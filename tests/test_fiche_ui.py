@@ -1,12 +1,14 @@
 import asyncio
 from datetime import UTC, date, timedelta
 
+import pytest
 from nicegui import ui
 from nicegui.testing import User
 
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import ecran_parametres, fiche_sejour, lister_clients, lister_produits
 from ma_receptionniste.db import get_session
+from ma_receptionniste.models import ModeReglement
 from ma_receptionniste.saisie import (
     NOM_CLIENT_PASSAGE,
     ajouter_sejour,
@@ -105,6 +107,25 @@ async def _ligne_consommation(
             return ligne
         await asyncio.sleep(0.05)
     raise AssertionError(fiche_sejour(reservation_id)["consommations"][0])
+
+
+async def _ligne_reglement(
+    reservation_id: int,
+    *,
+    mode: ModeReglement | None = None,
+    montant_centimes: int | None = None,
+    jour: date | None = None,
+) -> dict:
+    for _ in range(40):
+        ligne = fiche_sejour(reservation_id)["reglements"][0]
+        moment = ligne["date"]
+        affiche = (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone().date()
+        mode_ok = mode is None or ligne["mode"] == mode
+        montant_ok = montant_centimes is None or ligne["montant_centimes"] == montant_centimes
+        if mode_ok and montant_ok and (jour is None or affiche == jour):
+            return ligne
+        await asyncio.sleep(0.05)
+    raise AssertionError(fiche_sejour(reservation_id)["reglements"][0])
 
 
 async def test_nouvelle_reservation_ouvre_directement_client_passage(user: User) -> None:
@@ -331,7 +352,19 @@ async def test_un_produit_desactive_avant_validation_est_refuse(user: User) -> N
     assert cafe not in select.options
 
 
-async def test_une_consommation_se_modifie_dans_la_ligne(user: User) -> None:
+async def test_une_consommation_se_modifie_dans_la_ligne(user: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    notifier = ui.notify
+    erreurs: list[Exception] = []
+
+    def verifier_notify(message: str, **kwargs) -> None:
+        try:
+            _ = ui.context.client
+        except RuntimeError as erreur:
+            erreurs.append(erreur)
+        notifier(message, **kwargs)
+
+    monkeypatch.setattr(ui, "notify", verifier_notify)
+
     await _ouvrir_session(user, "ligne-consommation@hotel-panorama.fr")
     cafe = creer_produit("Café ligne", 250)
     reservation_id = creer_reservation()
@@ -349,12 +382,23 @@ async def test_une_consommation_se_modifie_dans_la_ligne(user: User) -> None:
     assert fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 4
     await user.should_see("10,00")
 
-    _champ(user, f"prix-ligne-{identifiant}").set_value(1.5)
+    prix_ligne = _champ(user, f"prix-ligne-{identifiant}")
+    assert "sans-fleches" in prix_ligne._classes
+    assert prix_ligne._props.get("step") == "any"
+    prix_ligne.set_value(1.5)
     user.find(marker=f"prix-ligne-{identifiant}").trigger("blur")
     ligne = await _ligne_consommation(reservation_id, prix_unitaire_centimes=150)
     assert (ligne["quantite"], ligne["prix_unitaire_centimes"], ligne["montant"]) == (4, 150, 600)
 
-    _champ(user, f"date-ligne-{identifiant}").set_value("05/01/2026")
+    date_ligne = _champ(user, f"date-ligne-{identifiant}")
+    assert not any(isinstance(element, (ui.button, ui.icon)) for element in date_ligne.descendants())
+    menu_date = _champ(user, f"menu-date-ligne-{identifiant}")
+    assert menu_date.value is False
+    user.find(marker=f"date-ligne-{identifiant}").click()
+    assert menu_date.value is True
+
+    _champ(user, f"calendrier-ligne-{identifiant}").set_value("05/01/2026")
+    assert menu_date.value is False
     ligne = await _ligne_consommation(reservation_id, jour=date(2026, 1, 5))
     moment = ligne["date"]
     jour_affiche = (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone().date()
@@ -365,6 +409,65 @@ async def test_une_consommation_se_modifie_dans_la_ligne(user: User) -> None:
     user.find(marker=f"quantite-ligne-{identifiant}").clear().trigger("blur")
     await user.should_see("La quantité doit être un entier supérieur à 0")
     assert fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 4
+    assert erreurs == []
+    assert user.notify.messages.count("Consommation modifiée") == 3
+
+
+async def test_un_reglement_se_modifie_dans_la_ligne(user: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    notifier = ui.notify
+    erreurs: list[Exception] = []
+
+    def verifier_notify(message: str, **kwargs) -> None:
+        try:
+            _ = ui.context.client
+        except RuntimeError as erreur:
+            erreurs.append(erreur)
+        notifier(message, **kwargs)
+
+    monkeypatch.setattr(ui, "notify", verifier_notify)
+
+    await _ouvrir_session(user, "ligne-reglement@hotel-panorama.fr")
+    reservation_id = creer_reservation()
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Fiche séjour")
+    _champ(user, "montant-reglement").set_value(50)
+    user.find(marker="ajouter-reglement").click()
+    await user.should_see("Règlement enregistré")
+    identifiant = fiche_sejour(reservation_id)["reglements"][0]["id"]
+
+    _champ(user, f"mode-reglement-{identifiant}").set_value(ModeReglement.virement.value)
+    ligne = await _ligne_reglement(reservation_id, mode=ModeReglement.virement)
+    assert (ligne["mode"], ligne["montant_centimes"]) == (ModeReglement.virement, 5000)
+
+    montant_ligne = _champ(user, f"montant-reglement-{identifiant}")
+    assert "sans-fleches" in montant_ligne._classes
+    assert montant_ligne._props.get("step") == "any"
+    montant_ligne.set_value(75.5)
+    user.find(marker=f"montant-reglement-{identifiant}").trigger("blur")
+    ligne = await _ligne_reglement(reservation_id, montant_centimes=7550)
+    assert (ligne["mode"], ligne["montant_centimes"]) == (ModeReglement.virement, 7550)
+
+    date_ligne = _champ(user, f"date-reglement-{identifiant}")
+    assert not any(isinstance(element, (ui.button, ui.icon)) for element in date_ligne.descendants())
+    menu_date = _champ(user, f"menu-date-reglement-{identifiant}")
+    assert menu_date.value is False
+    user.find(marker=f"date-reglement-{identifiant}").click()
+    assert menu_date.value is True
+
+    _champ(user, f"calendrier-reglement-{identifiant}").set_value("05/01/2026")
+    assert menu_date.value is False
+    ligne = await _ligne_reglement(reservation_id, jour=date(2026, 1, 5))
+    moment = ligne["date"]
+    jour_affiche = (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone().date()
+    assert jour_affiche == date(2026, 1, 5)
+    assert (ligne["mode"], ligne["montant_centimes"]) == (ModeReglement.virement, 7550)
+
+    user.find(marker=f"montant-reglement-{identifiant}").clear().trigger("blur")
+    await user.should_see("Indiquez un montant")
+    assert fiche_sejour(reservation_id)["reglements"][0]["montant_centimes"] == 7550
+    assert erreurs == []
+    assert user.notify.messages.count("Règlement modifié") == 3
 
 
 async def test_parametres_affiche_la_taxe_et_reprend_l_ancienne_adresse(user: User) -> None:

@@ -176,10 +176,9 @@ def _contexte(
     avertissement: str,
 ) -> ContexteFactureODT:
     from ma_receptionniste.facturation import (
-        FORMES_AVEC_CAPITAL,
-        LIBELLE_FORME,
         LIBELLE_NATURE,
         LIBELLES_MODE,
+        LIBELLES_REGIME_TVA,
         MENTION_40,
         CategorieLigne,
         RegimeTVA,
@@ -200,7 +199,15 @@ def _contexte(
     else:
         periode = ""
     return {
-        "hotel": _hotel(identite, FORMES_AVEC_CAPITAL, LIBELLE_FORME, RegimeTVA, format_euros),
+        "hotel": {
+            "nom": identite.nom,
+            "adresse": identite.adresse,
+            "siret": f"SIRET {identite.siret}" if identite.siret else "",
+            "regime_tva": (
+                f"Régime de TVA : {LIBELLES_REGIME_TVA[identite.regime_tva]}" if identite.regime_tva is not None else ""
+            ),
+            "informations_supplementaires": identite.complements,
+        },
         "facture": {
             "numero": numero,
             "date_emission": emission,
@@ -255,35 +262,6 @@ def _contexte(
         },
         "mentions": _mentions(identite, destinataire, MENTION_40, TypeDestinataire),
         "message_remerciement": _remerciement(identite),
-    }
-
-
-def _hotel(identite, formes_capital, libelles_forme, regime_tva, format_euros) -> dict[str, str]:
-    forme = ""
-    if identite.forme_juridique is not None:
-        forme = libelles_forme[identite.forme_juridique]
-        if identite.forme_juridique in formes_capital and identite.capital_centimes is not None:
-            forme = f"{forme} au capital de {format_euros(identite.capital_centimes)}"
-    identifiants = " · ".join(
-        morceau
-        for morceau in (
-            f"SIREN {identite.siren}" if identite.siren else "",
-            f"SIRET {identite.siret}" if identite.siret else "",
-        )
-        if morceau
-    )
-    immatriculation = [identite.immatriculation or ""]
-    if identite.regime_tva is regime_tva.assujetti and identite.numero_tva:
-        immatriculation.append(f"TVA {identite.numero_tva}")
-    return {
-        "nom_commercial": identite.nom_commercial or "",
-        "denomination": identite.denomination or "",
-        "forme_capital": forme,
-        "adresse_siege": identite.adresse_siege or "",
-        "adresse_facturation": identite.adresse_facturation or "",
-        "identifiants": identifiants,
-        "immatriculation_tva": " · ".join(morceau for morceau in immatriculation if morceau),
-        "contact": "",
     }
 
 
@@ -360,5 +338,5 @@ def _mentions(identite, destinataire, mention_40: str, type_destinataire) -> lis
 
 
 def _remerciement(identite) -> str:
-    nom = identite.nom_commercial or identite.denomination or "l'hôtel"
+    nom = identite.nom or "l'hôtel"
     return f"Merci pour votre séjour à {nom}.\nAu plaisir de vous accueillir à nouveau."

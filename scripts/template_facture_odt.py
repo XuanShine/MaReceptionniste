@@ -148,14 +148,9 @@ def styles_document() -> str:
             paragraphe("Alerte", "9pt", VIOLET, gras=True, avant="0.1cm", apres="0.2cm"),
         )
     )
-    pied = (
-        p(variable("hotel.nom_commercial") + " · " + variable("hotel.adresse_siege"), "Pied")
-        + p_optionnel("hotel.contact", "Pied")
-        + p(
-            'Page <text:page-number text:select-page="current">1</text:page-number>'
-            " / <text:page-count>1</text:page-count>",
-            "Pied",
-        )
+    pied = p(variable("hotel.nom") + " · " + variable("hotel.adresse"), "Pied") + p(
+        'Page <text:page-number text:select-page="current">1</text:page-number> / <text:page-count>1</text:page-count>',
+        "Pied",
     )
     return (
         XML + f'<office:document-styles {NS} office:version="1.2">'
@@ -209,13 +204,11 @@ def contenu_document() -> str:
     )
     hotel = (
         p(logo)
-        + p(variable("hotel.nom_commercial"), "Hotel")
-        + p(variable("hotel.denomination"), "Petit")
-        + p(variable("hotel.forme_capital"), "Petit")
-        + p(variable("hotel.adresse_siege"), "Petit")
-        + p_optionnel("hotel.adresse_facturation", "Petit")
-        + p(variable("hotel.identifiants"), "Petit")
-        + p(variable("hotel.immatriculation_tva"), "Petit")
+        + p(variable("hotel.nom"), "Hotel")
+        + p(variable("hotel.adresse"), "Petit")
+        + p_optionnel("hotel.siret", "Petit")
+        + p_optionnel("hotel.regime_tva", "Petit")
+        + p_optionnel("hotel.informations_supplementaires", "Petit")
     )
     facture = (
         p("FACTURE", "Titre")

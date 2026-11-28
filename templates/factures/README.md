@@ -48,9 +48,9 @@ des chaînes vides, les collections vides sont `[]`. Les dates, montants et taux
 sont des **chaînes déjà formatées** par le moteur métier : le template ne recalcule
 ni TVA, ni solde, ni arrondis.
 
-- `hotel` : nom commercial, dénomination, forme/capital, adresse du siège,
-  éventuelle adresse de facturation distincte, identifiants et immatriculation/TVA.
-  `contact` est un texte libre facultatif pour téléphone, email et site.
+- `hotel` contient `nom`, `adresse`, `siret`, `regime_tva` et
+  `informations_supplementaires`. Le dernier champ accepte du texte libre sur
+  plusieurs lignes. Le SIRET et le régime de TVA sont fournis avec leur libellé.
 - `facture` : numéro, émission, date de prestation ;
   `remplacement` porte, le cas échéant, « Annule et remplace la facture n° … du … » ;
   `avertissement` vaut « Aperçu — facture non émise » pour un aperçu, `""` pour une

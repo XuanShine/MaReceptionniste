@@ -1,4 +1,5 @@
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
@@ -36,7 +37,13 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
 )
-from ma_receptionniste.sejours import ChambreOccupee, chambre_libre, enregistrer_sejour
+from ma_receptionniste.sejours import (
+    ChambreOccupee,
+    appliquer_delogements,
+    chambre_libre,
+    enregistrer_sejour,
+    verifier_delogements_en_session,
+)
 
 # Réservations sans personne identifiée : un seul client partagé, jamais une fiche individuelle.
 NOM_CLIENT_PASSAGE = "CLIENT PASSAGE"
@@ -76,6 +83,10 @@ class CatalogueInvalide(ValueError):
 
 class ProduitInvalide(ValueError):
     """Un produit ou une vente de produit est refusé."""
+
+
+class ReglementInvalide(ValueError):
+    """Un règlement est refusé."""
 
 
 @dataclass(frozen=True)
@@ -506,6 +517,35 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         session.commit()
 
 
+def verifier_delogements(deplacements: Mapping[int, int]) -> None:
+    if not deplacements:
+        return
+    with get_session() as session:
+        verifier_delogements_en_session(session, deplacements)
+
+
+def deloger_sejours(deplacements: Mapping[int, int], user_id: int | None = None) -> int:
+    if not deplacements:
+        return 0
+    with get_session() as session:
+        changements = appliquer_delogements(session, deplacements)
+        if not changements:
+            return 0
+        for changement in changements:
+            _journaliser(
+                session,
+                changement.reservation_id,
+                user_id,
+                (
+                    f"Délogement : chambre {changement.ancienne_chambre_nom}"
+                    f" → chambre {changement.nouvelle_chambre_nom}"
+                    f" du {changement.date_debut:%d/%m/%Y} au {changement.date_fin:%d/%m/%Y}"
+                ),
+            )
+        session.commit()
+        return len(changements)
+
+
 def modifier_consommation_ponctuelle(
     reservation_id: int, operation: OperationPonctuelle, user_id: int | None
 ) -> None:
@@ -738,6 +778,41 @@ def ajouter_reglement(
         return reglement.id
 
 
+def modifier_reglement(
+    reglement_id: int,
+    mode: ModeReglement | str,
+    montant_centimes: int,
+    jour: date,
+    user_id: int | None = None,
+) -> bool:
+    """Met à jour un règlement existant (date, mode, montant) et journalise le changement."""
+    mode_valide = _exiger_mode_reglement(mode)
+    montant = _exiger_montant_reglement(montant_centimes)
+    jour = _exiger_jour_reglement(jour)
+    with get_session() as session:
+        reglement = session.get(Reglement, reglement_id)
+        if reglement is None:
+            raise ReglementInvalide("Ce règlement est introuvable")
+        if (
+            ModeReglement(str(reglement.mode)) == mode_valide
+            and reglement.montant_centimes == montant
+            and _en_local(reglement.date).date() == jour
+        ):
+            return False
+        reglement.mode = mode_valide
+        reglement.montant_centimes = montant
+        reglement.date = _poser_jour(reglement.date, jour)
+        session.add(reglement)
+        _journaliser(
+            session,
+            reglement.reservation_id,
+            user_id,
+            f"Règlement modifié : {MODE_REGLEMENT_LABEL[mode_valide]} ({format_euros(montant)}) le {jour:%d/%m/%Y}",
+        )
+        session.commit()
+        return True
+
+
 def annuler_reservation(reservation_id: int, user_id: int | None = None) -> None:
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)
@@ -922,6 +997,31 @@ def _exiger_quantite(quantite: int) -> int:
 def _exiger_jour(jour: date) -> date:
     if type(jour) is not date:
         raise ProduitInvalide("La date n'est pas reconnue")
+    return jour
+
+
+def _exiger_mode_reglement(mode: ModeReglement | str) -> ModeReglement:
+    if isinstance(mode, ModeReglement):
+        return mode
+    if not isinstance(mode, str):
+        raise ReglementInvalide("Ce mode de règlement n'est pas reconnu")
+    try:
+        return ModeReglement(mode)
+    except ValueError as erreur:
+        raise ReglementInvalide("Ce mode de règlement n'est pas reconnu") from erreur
+
+
+def _exiger_montant_reglement(montant: int) -> int:
+    if isinstance(montant, bool) or not isinstance(montant, int):
+        raise ReglementInvalide("Le montant doit être un entier de centimes")
+    if montant <= 0:
+        raise ReglementInvalide("Le montant doit être supérieur à 0")
+    return montant
+
+
+def _exiger_jour_reglement(jour: date) -> date:
+    if type(jour) is not date:
+        raise ReglementInvalide("La date n'est pas reconnue")
     return jour
 
 

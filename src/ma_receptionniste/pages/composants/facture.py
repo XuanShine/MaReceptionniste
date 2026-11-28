@@ -1,6 +1,7 @@
 """Parcours de facturation : saisie, aperçu, émission, consultation."""
 
 import base64
+from dataclasses import replace
 from functools import partial
 from uuid import uuid4
 
@@ -8,19 +9,16 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from nicegui import app, context, run, ui
 
 from ma_receptionniste.facturation import (
-    TAUX_TVA_POUR_MILLE,
+    LIBELLES_REGIME_TVA,
     ApercuPerime,
     DestinataireFacture,
     EmissionImpossible,
     EnvoiIndisponible,
-    IdentiteFacturation,
     PdfIndisponible,
-    centimes,
     destinataire_de_sejour,
     email_du_sejour,
     emettre_facture,
     enregistrer_identite,
-    libelle_taux,
     lire_facture,
     lire_identite,
     lister_factures,
@@ -30,25 +28,9 @@ from ma_receptionniste.facturation import (
 )
 from ma_receptionniste.facturation_email import envoi_configure, envoyer_facture
 from ma_receptionniste.facturation_pdf import generer_pdf, generer_pdf_apercu
-from ma_receptionniste.models import FormeJuridique, RegimeTVA
+from ma_receptionniste.models import RegimeTVA
 
 _CHEMIN_PDF = "/factures/{facture_id}.pdf"
-LIBELLES_FORME = {
-    FormeJuridique.ei: "Entrepreneur individuel",
-    FormeJuridique.eurl: "EURL",
-    FormeJuridique.sarl: "SARL",
-    FormeJuridique.sasu: "SASU",
-    FormeJuridique.sas: "SAS",
-    FormeJuridique.sa: "SA",
-    FormeJuridique.sci: "SCI",
-    FormeJuridique.association: "Association",
-    FormeJuridique.autre: "Autre",
-}
-LIBELLES_REGIME = {
-    RegimeTVA.assujetti: "Assujetti à la TVA",
-    RegimeTVA.franchise: "Franchise en base",
-    RegimeTVA.exonere: "Exonéré",
-}
 
 
 def _pdf(facture_id: int):
@@ -89,32 +71,20 @@ async def carte_identite_hotel() -> None:
     elle, refuse tant qu'une mention obligatoire manque.
     """
     identite = await run.io_bound(lire_identite)
-    valeurs = {
-        "nom_commercial": identite.nom_commercial or "",
-        "denomination": identite.denomination or "",
-        "forme": None if identite.forme_juridique is None else identite.forme_juridique.value,
-        "capital": None if identite.capital_centimes is None else identite.capital_centimes / 100,
-        "adresse_siege": identite.adresse_siege or "",
-        "adresse_facturation": identite.adresse_facturation or "",
-        "siren": identite.siren or "",
-        "siret": identite.siret or "",
-        "immatriculation": identite.immatriculation or "",
-        "numero_tva": identite.numero_tva or "",
-        "regime": None if identite.regime_tva is None else identite.regime_tva.value,
-        "taux": identite.taux_hebergement_pour_mille,
-        "delai": identite.delai_paiement_jours,
-        "conditions": identite.conditions_paiement or "",
-        "escompte": identite.escompte or "",
-        "penalites": identite.penalites or "",
-    }
-
-    champs: dict = {}
 
     async def enregistrer() -> None:
-        for cle, element in champs.items():
-            valeurs[cle] = element.value
         try:
-            await run.io_bound(enregistrer_identite, _identite_saisie(valeurs))
+            await run.io_bound(
+                enregistrer_identite,
+                replace(
+                    identite,
+                    denomination=nom.value,
+                    adresse_siege=adresse.value,
+                    siret=siret.value,
+                    regime_tva=RegimeTVA(regime.value) if regime.value else None,
+                    informations_supplementaires=complements.value or "",
+                ),
+            )
         except EmissionImpossible as erreur:
             ui.notify(str(erreur), type="warning")
             return
@@ -122,70 +92,30 @@ async def carte_identite_hotel() -> None:
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
         ui.label("Informations de facturation de l'hôtel").classes("text-sm font-semibold")
-        ui.label(
-            "La fiche peut être remplie en plusieurs fois. "
-            "L'émission reste bloquée tant qu'une mention obligatoire manque."
-        ).classes("text-sm text-ardoise")
+        ui.label("Le nom, l'adresse, le SIRET et le régime de TVA sont requis pour émettre une facture.").classes(
+            "text-sm text-ardoise"
+        )
         with ui.grid(columns=2).classes("w-full gap-3"):
-            champs["nom_commercial"] = ui.input("Nom commercial").bind_value(valeurs, "nom_commercial").mark(
-                "nom-commercial"
-            )
-            champs["denomination"] = ui.input("Dénomination sociale").bind_value(valeurs, "denomination").mark(
-                "denomination-hotel"
-            )
-            champs["forme"] = (
-                ui.select(
-                    {None: "—", **{forme.value: libelle for forme, libelle in LIBELLES_FORME.items()}},
-                    label="Forme juridique",
-                    value=valeurs["forme"],
-                )
-                .bind_value(valeurs, "forme")
-                .mark("forme-juridique")
-            )
-            champs["capital"] = (
-                ui.number("Capital (€)", value=valeurs["capital"], min=0, precision=2, step=0.01)
-                .bind_value(valeurs, "capital")
-                .mark("capital-hotel")
-            )
-            champs["adresse_siege"] = ui.textarea("Adresse du siège").props("rows=3").classes("col-span-2")
-            champs["adresse_siege"].bind_value(valeurs, "adresse_siege")
-            champs["adresse_facturation"] = (
-                ui.textarea("Adresse de facturation si elle est différente")
-                .bind_value(valeurs, "adresse_facturation")
-                .props("rows=2")
+            nom = ui.input("Nom", value=identite.nom).classes("col-span-2").mark("nom-hotel")
+            adresse = (
+                ui.textarea("Adresse", value=identite.adresse)
+                .props("rows=3")
                 .classes("col-span-2")
+                .mark("adresse-hotel")
             )
-            champs["siren"] = ui.input("SIREN").bind_value(valeurs, "siren").mark("siren-hotel")
-            champs["siret"] = ui.input("SIRET").bind_value(valeurs, "siret")
-            champs["immatriculation"] = (
-                ui.input("Immatriculation").bind_value(valeurs, "immatriculation").classes("col-span-2")
-            )
-            champs["numero_tva"] = ui.input("Numéro de TVA").bind_value(valeurs, "numero_tva")
-            champs["regime"] = (
-                ui.select(
-                    {None: "—", **{regime.value: libelle for regime, libelle in LIBELLES_REGIME.items()}},
-                    label="Régime de TVA",
-                    value=valeurs["regime"],
-                )
-                .bind_value(valeurs, "regime")
-                .mark("regime-tva")
-            )
-            champs["taux"] = ui.select(
-                {taux: libelle_taux(taux) for taux in TAUX_TVA_POUR_MILLE},
-                label="TVA hébergement",
-                value=valeurs["taux"],
-            ).bind_value(valeurs, "taux")
-            champs["delai"] = ui.number(
-                "Délai de paiement (jours)", value=valeurs["delai"], min=0, precision=0
-            ).bind_value(valeurs, "delai")
-            champs["conditions"] = (
-                ui.textarea("Conditions de paiement")
-                .bind_value(valeurs, "conditions")
-                .props("rows=2")
+            siret = ui.input("SIRET", value=identite.siret or "").mark("siret-hotel")
+            regime = ui.select(
+                {cle.value: libelle for cle, libelle in LIBELLES_REGIME_TVA.items()},
+                label="Régime de TVA",
+                value=identite.regime_tva.value if identite.regime_tva is not None else None,
+                clearable=True,
+            ).mark("regime-tva")
+            complements = (
+                ui.textarea("Informations Supplémentaires", value=identite.complements)
+                .props("rows=3")
                 .classes("col-span-2")
+                .mark("informations-supplementaires-hotel")
             )
-            champs["escompte"] = ui.input("Escompte").bind_value(valeurs, "escompte")
-            champs["penalites"] = ui.textarea("Pénalités").bind_value(valeurs, "penalites").props("rows=2")
         ui.button("Enregistrer les informations de facturation", on_click=enregistrer).mark("enregistrer-identite")
 
 
@@ -501,29 +431,3 @@ def _dialogue_sans_archive(numero: int, jour) -> None:
         with ui.row().classes("w-full justify-end"):
             ui.button("Fermer", on_click=dialogue.delete).props("flat")
     dialogue.open()
-
-
-def _identite_saisie(valeurs: dict) -> IdentiteFacturation:
-    """Transforme les champs du formulaire hôtel en identité, euros compris en centimes."""
-    forme = valeurs["forme"]
-    regime = valeurs["regime"]
-    capital = valeurs["capital"]
-    delai = valeurs["delai"]
-    return IdentiteFacturation(
-        nom_commercial=valeurs["nom_commercial"],
-        denomination=valeurs["denomination"],
-        forme_juridique=None if not forme else FormeJuridique(forme),
-        capital_centimes=None if capital is None or capital == "" else centimes(capital),
-        adresse_siege=valeurs["adresse_siege"],
-        adresse_facturation=valeurs["adresse_facturation"],
-        siren=valeurs["siren"],
-        siret=valeurs["siret"],
-        immatriculation=valeurs["immatriculation"],
-        numero_tva=valeurs["numero_tva"],
-        regime_tva=None if not regime else RegimeTVA(regime),
-        taux_hebergement_pour_mille=int(valeurs["taux"]),
-        delai_paiement_jours=0 if delai is None or delai == "" else int(delai),
-        conditions_paiement=valeurs["conditions"],
-        escompte=valeurs["escompte"],
-        penalites=valeurs["penalites"],
-    )

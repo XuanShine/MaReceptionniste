@@ -1,13 +1,10 @@
 {
   "hotel": {
-    "nom_commercial": "Hôtel Panorama",
-    "denomination": "Panorama SAS",
-    "forme_capital": "SAS au capital de 10 000,00 €",
-    "adresse_siege": "1 quai du Port, 29200 Brest",
-    "adresse_facturation": "",
-    "identifiants": "SIREN 123456789 · SIRET 12345678900012",
-    "immatriculation_tva": "RCS Brest · TVA FR12123456789",
-    "contact": ""
+    "nom": "Hôtel Panorama",
+    "adresse": "1 quai du Port, 29200 Brest",
+    "siret": "SIRET 12345678900012",
+    "regime_tva": "Régime de TVA : Assujetti à la TVA",
+    "informations_supplementaires": "Panorama SAS · Capital de 10 000,00 €\nRCS Brest · TVA FR12123456789"
   },
   "facture": {
     "numero": "1",

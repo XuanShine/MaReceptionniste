@@ -54,6 +54,11 @@ class TemplateFactureTests(unittest.TestCase):
         _, texte = self.rendre()
         for attendu in (
             "Hôtel Panorama",
+            "1 quai du Port, 29200 Brest",
+            "SIRET 12345678900012",
+            "Régime de TVA : Assujetti à la TVA",
+            "Panorama SAS · Capital de 10 000,00 €",
+            "RCS Brest · TVA FR12123456789",
             "Facturation Alice",
             "Chambre 202",
             "Double Balcon",
@@ -76,12 +81,14 @@ class TemplateFactureTests(unittest.TestCase):
         contexte["chambres"] = []
         contexte["consommations"] = []
         contexte["ventilations"] = []
+        contexte["hotel"]["informations_supplementaires"] = ""
         contexte["facture"]["avertissement"] = ""
         _, texte = self.rendre(contexte)
         self.assertIn("Aucune chambre.", texte)
         self.assertIn("Aucune consommation.", texte)
         self.assertNotIn("EXEMPLE DE MISE EN PAGE", texte)
         self.assertNotIn("Base HT", texte)
+        self.assertNotIn("RCS Brest", texte)
 
     def test_boucles_tva_reglements_remplacement_et_echappement(self) -> None:
         contexte = copy.deepcopy(self.contexte)
@@ -169,6 +176,9 @@ class TemplateFactureTests(unittest.TestCase):
                 ).stdout
                 self.assertIn("102,00", texte_pdf)
                 self.assertIn("Échéance : à réception.", texte_pdf)
+                self.assertIn("SIRET 12345678900012", texte_pdf)
+                self.assertIn("Régime de TVA : Assujetti à la TVA", texte_pdf)
+                self.assertIn("RCS Brest · TVA FR12123456789", texte_pdf)
                 if long:
                     self.assertIn("Chambre test 059", texte_pdf)
                     self.assertGreater(texte_pdf.count("DÉSIGNATION / DATES"), 2)

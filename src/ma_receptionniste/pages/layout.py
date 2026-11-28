@@ -1,8 +1,9 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date
+from weakref import WeakKeyDictionary
 
-from nicegui import app, run, ui
+from nicegui import Client, app, run, ui
 
 from ma_receptionniste.auth import logout_user
 from ma_receptionniste.pages.theme import date_longue
@@ -13,13 +14,27 @@ ACTIF_DETAIL = "detail"
 CHEMIN_PARAMETRES = "/parametres"
 NOM_ETABLISSEMENT = "Hôtel Panorama"
 
+_MENUS_PAR_CLIENT: WeakKeyDictionary[Client, Callable[[], None]] = WeakKeyDictionary()
+
+
+def _rafraichir_menu_courant() -> None:
+    try:
+        client = ui.context.client
+    except RuntimeError:
+        return
+    rafraichir = _MENUS_PAR_CLIENT.get(client)
+    if rafraichir is not None:
+        rafraichir()
+
 
 def ouvrir_reservation(reservation_id: int) -> None:
     app.storage.user[RESERVATION_OUVERTE] = reservation_id
+    _rafraichir_menu_courant()
 
 
 def fermer_reservation() -> None:
     app.storage.user.pop(RESERVATION_OUVERTE, None)
+    _rafraichir_menu_courant()
 
 
 def _entrees() -> tuple[tuple[str | None, str, str, str], ...]:
@@ -83,9 +98,18 @@ def _menu(actif: str) -> None:
         with ui.column().classes("gap-0 px-5 pt-5 pb-6"):
             ui.label(NOM_ETABLISSEMENT).classes("text-lg font-semibold text-primary leading-tight")
             ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
-        with ui.column().classes("w-full gap-1 px-3"):
-            for cible, libelle, icone, cle in _entrees():
-                _entree_menu(cible, libelle, icone, courant=cle == actif)
+        conteneur_entrees = ui.column().classes("w-full gap-1 px-3")
+
+        def remplir_entrees() -> None:
+            if conteneur_entrees.is_deleted:
+                return
+            conteneur_entrees.clear()
+            with conteneur_entrees:
+                for cible, libelle, icone, cle in _entrees():
+                    _entree_menu(cible, libelle, icone, courant=cle == actif)
+
+        remplir_entrees()
+        _MENUS_PAR_CLIENT[ui.context.client] = remplir_entrees
         ui.space()
         with ui.row().classes("w-full items-center gap-2 px-4 py-3 border-t border-slate-200 no-wrap"):
             ui.avatar(_initiales(nom), color="primary-soft", text_color="primary", size="2rem").classes("text-xs")

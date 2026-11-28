@@ -149,12 +149,13 @@ async def test_apercu_bloque_sans_mentions(user: User) -> None:
     user.find("Facturer").click()
     await user.should_see("Aperçu", retries=20)
     user.find(marker="apercu-facture").click()
-    await user.should_see("dénomination sociale", retries=20)
+    await user.should_see("nom de l'hôtel", retries=20)
     assert fiche_sejour(reservation_id)["reservation"]["numero_facture"] is None
     assert lister_factures(reservation_id) == []
 
 
 async def test_parametres_enregistrent_l_identite_incomplete(user: User) -> None:
+    _identite()
     email = "identite-ui@hotel-panorama.fr"
     with get_session() as session:
         try:
@@ -168,15 +169,28 @@ async def test_parametres_enregistrent_l_identite_incomplete(user: User) -> None
     await user.should_see("Aujourd'hui", retries=30)
     await user.open("/parametres")
     await user.should_see("Informations de facturation de l'hôtel", retries=20)
+    await user.should_not_see("Dénomination sociale")
+    await user.should_not_see("TVA hébergement")
+    assert _champ(user, "nom-hotel").value == "Panorama SAS"
+    assert "RCS Brest" in _champ(user, "informations-supplementaires-hotel").value
+    _champ(user, "nom-hotel").set_value("Panorama Brest")
+    _champ(user, "adresse-hotel").set_value("")
+    _champ(user, "siret-hotel").set_value("98765432100012")
+    _champ(user, "regime-tva").set_value(RegimeTVA.franchise.value)
+    _champ(user, "informations-supplementaires-hotel").set_value("")
     user.find(marker="enregistrer-identite").click()
     await user.should_see("Informations de facturation enregistrées", retries=20)
-    _champ(user, "denomination-hotel").set_value("Panorama SAS")
-    user.find(marker="enregistrer-identite").click()
     for _ in range(40):
-        if lire_identite().denomination == "Panorama SAS":
+        if lire_identite().nom == "Panorama Brest":
             break
         await asyncio.sleep(0.05)
-    assert lire_identite().denomination == "Panorama SAS"
+    identite = lire_identite()
+    assert identite.nom == "Panorama Brest"
+    assert identite.adresse == ""
+    assert identite.siret == "98765432100012"
+    assert identite.regime_tva is RegimeTVA.franchise
+    assert identite.informations_supplementaires == ""
     await user.open("/parametres")
     await user.should_see("Informations de facturation de l'hôtel", retries=20)
-    assert _champ(user, "denomination-hotel").value == "Panorama SAS"
+    assert _champ(user, "nom-hotel").value == "Panorama Brest"
+    assert _champ(user, "informations-supplementaires-hotel").value == ""

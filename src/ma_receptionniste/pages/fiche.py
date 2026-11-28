@@ -40,6 +40,7 @@ from ma_receptionniste.saisie import (
     FicheInvalide,
     OperationPonctuelle,
     ProduitInvalide,
+    ReglementInvalide,
     ajouter_consommation_produit,
     ajouter_note,
     ajouter_reglement,
@@ -50,6 +51,7 @@ from ma_receptionniste.saisie import (
     enregistrer_fiche,
     modifier_consommation,
     modifier_consommation_ponctuelle,
+    modifier_reglement,
     modifier_sejour,
     reprendre_reservation,
     supprimer_sejour,
@@ -176,6 +178,7 @@ async def fiche(reservation_id: int) -> None:
     ajout_en_cours = False
     enregistrement_en_cours = False
     vente_en_cours = False
+    reglement_en_cours = False
     ecriture_ponctuelle = False
     produits_vente = await run.io_bound(lister_produits, actifs_seulement=True) or []
     catalogue_complet = await run.io_bound(lister_produits) or []
@@ -362,14 +365,27 @@ async def fiche(reservation_id: int) -> None:
             bouton_consommation.enable()
 
     async def ajouter_un_reglement() -> None:
+        nonlocal reglement_en_cours
+        if reglement_en_cours:
+            return
         if not montant_reglement.value or montant_reglement.value <= 0:
             ui.notify("Indiquez un montant", type="warning")
             return
-        await run.io_bound(
-            ajouter_reglement, reservation_id, ModeReglement(mode.value), centimes(montant_reglement.value), user_id
-        )
-        await recharger()
-        ui.notify("Règlement enregistré", type="positive")
+        reglement_en_cours = True
+        bouton_reglement.disable()
+        try:
+            await run.io_bound(
+                ajouter_reglement,
+                reservation_id,
+                ModeReglement(mode.value),
+                centimes(montant_reglement.value),
+                user_id,
+            )
+            ui.notify("Règlement enregistré", type="positive")
+            await recharger()
+        finally:
+            reglement_en_cours = False
+            bouton_reglement.enable()
 
     async def noter() -> None:
         if not (note.value or "").strip():
@@ -405,8 +421,8 @@ async def fiche(reservation_id: int) -> None:
             rechargee = True
         else:
             if modifie:
-                await recharger()
                 ui.notify("Consommation modifiée", type="positive")
+                await recharger()
                 rechargee = True
         finally:
             vente_en_cours = False
@@ -417,20 +433,36 @@ async def fiche(reservation_id: int) -> None:
     def consommations() -> None:
         _tableau_consommations(donnees["consommations"], enregistrer_consommation, lambda: vente_en_cours)
 
+    async def enregistrer_reglement(
+        ligne: dict, mode_choisi: ModeReglement, montant_accepte: int, jour: date
+    ) -> bool:
+        nonlocal reglement_en_cours
+        if reglement_en_cours:
+            return False
+        reglement_en_cours = True
+        bouton_reglement.disable()
+        rechargee = False
+        try:
+            modifie = await run.io_bound(
+                modifier_reglement, ligne["id"], mode_choisi, montant_accepte, jour, user_id
+            )
+        except ReglementInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            await recharger()
+            rechargee = True
+        else:
+            if modifie:
+                ui.notify("Règlement modifié", type="positive")
+                await recharger()
+                rechargee = True
+        finally:
+            reglement_en_cours = False
+            bouton_reglement.enable()
+        return rechargee
+
     @ui.refreshable
     def reglements() -> None:
-        _tableau(
-            COLONNES_REGLEMENTS,
-            [
-                [
-                    date_courte(heure_locale(reglement["date"])),
-                    MODE_REGLEMENT_LABEL[reglement["mode"]],
-                    format_euros(reglement["montant_centimes"]),
-                ]
-                for reglement in donnees["reglements"]
-            ],
-            "Aucun règlement.",
-        )
+        _tableau_reglements(donnees["reglements"], enregistrer_reglement, lambda: reglement_en_cours)
 
     @ui.refreshable
     def historique() -> None:
@@ -873,7 +905,9 @@ async def fiche(reservation_id: int) -> None:
                                 .classes("w-24")
                                 .mark("quantite-consommation")
                             )
-                            prix_unitaire = _champ_euros("PU TTC").classes("w-36").mark("prix-consommation")
+                            prix_unitaire = (
+                                _champ_euros("PU TTC", fleches=False).classes("w-36").mark("prix-consommation")
+                            )
                             produit_choisi.on_value_change(proposer_prix)
                             bouton_consommation = ui.button(
                                 "Ajouter", icon="add", on_click=ajouter_une_consommation
@@ -885,13 +919,19 @@ async def fiche(reservation_id: int) -> None:
                         totaux()
                         reglements()
                         with _barre_saisie():
-                            mode = ui.select(OPTIONS_MODES, label="Mode", value=ModeReglement.carte.value).classes(
-                                "w-56"
+                            mode = (
+                                ui.select(OPTIONS_MODES, label="Mode", value=ModeReglement.carte.value)
+                                .classes("w-56")
+                                .mark("mode-reglement")
                             )
-                            montant_reglement = _champ_euros(
-                                "Montant", _euros(max(donnees["totaux"].solde, 0))
-                            ).classes("w-36")
-                            ui.button("Enregistrer le règlement", icon="add", on_click=ajouter_un_reglement)
+                            montant_reglement = (
+                                _champ_euros("Montant", _euros(max(donnees["totaux"].solde, 0)), fleches=False)
+                                .classes("w-36")
+                                .mark("montant-reglement")
+                            )
+                            bouton_reglement = ui.button(
+                                "Enregistrer le règlement", icon="add", on_click=ajouter_un_reglement
+                            ).mark("ajouter-reglement")
                     with ui.tab_panel("modifications").classes("p-0"):
                         with _barre_saisie(haut=True):
                             note = ui.input("Ajouter une note au journal").classes("flex-1").on("keydown.enter", noter)
@@ -1196,10 +1236,7 @@ def _rangee_consommation(
     identifiant = ligne["id"]
     with ui.element("tr").mark(f"ligne-consommation-{identifiant}"):
         with _cellule_saisie():
-            date_ligne = (
-                _champ_date("").props(PROPS_SAISIE).classes("w-36").mark(f"date-ligne-{identifiant}")
-            )
-            date_ligne.set_value(date_courte(heure_locale(ligne["date"])))
+            date_ligne = _champ_date_sans_icone(date_courte(heure_locale(ligne["date"])), "ligne", identifiant)
         with ui.element("td").classes(f"{TD} {A_GAUCHE} align-middle"):
             ui.label(ligne["libelle"]).mark(f"libelle-ligne-{identifiant}")
         with _cellule_saisie():
@@ -1211,7 +1248,7 @@ def _rangee_consommation(
             )
         with _cellule_saisie():
             prix = (
-                _champ_euros("", _euros(ligne["prix_unitaire_centimes"]))
+                _champ_euros("", _euros(ligne["prix_unitaire_centimes"]), fleches=False)
                 .props(f"{PROPS_SAISIE} input-class=text-right")
                 .classes("w-28")
                 .mark(f"prix-ligne-{identifiant}")
@@ -1227,7 +1264,7 @@ def _rangee_consommation(
         )
 
     async def memoriser(ignorer_date_incomplete: bool) -> None:
-        if occupee():
+        if occupee() or date_ligne.is_deleted:
             return
         quantite_saisie = _entier_positif(quantite.value)
         prix_accepte = _prix_saisi(prix.value)
@@ -1264,6 +1301,86 @@ def _rangee_consommation(
     quantite.on("blur", sortir).on("keydown.enter", sortir).on_value_change(lambda _: afficher_montant())
     prix.on("blur", sortir).on("keydown.enter", sortir).on_value_change(lambda _: afficher_montant())
     date_ligne.on("blur", sortir).on("keydown.enter", sortir).on_value_change(saisir_date)
+
+
+def _tableau_reglements(
+    lignes: list[dict],
+    enregistrer: Callable[[dict, ModeReglement, int, date], Awaitable[bool]],
+    occupee: Callable[[], bool],
+) -> None:
+    with ui.element("table").classes("w-full text-sm border-collapse"):
+        with ui.element("thead"), ui.element("tr"):
+            for titre, classes in COLONNES_REGLEMENTS:
+                _th(titre, classes)
+        with ui.element("tbody"):
+            if not lignes:
+                _rangee_vide("Aucun règlement.", len(COLONNES_REGLEMENTS))
+            for ligne in lignes:
+                _rangee_reglement(ligne, enregistrer, occupee)
+
+
+def _rangee_reglement(
+    ligne: dict,
+    enregistrer: Callable[[dict, ModeReglement, int, date], Awaitable[bool]],
+    occupee: Callable[[], bool],
+) -> None:
+    identifiant = ligne["id"]
+    with ui.element("tr").mark(f"ligne-reglement-{identifiant}"):
+        with _cellule_saisie():
+            date_ligne = _champ_date_sans_icone(date_courte(heure_locale(ligne["date"])), "reglement", identifiant)
+        with _cellule_saisie():
+            mode_ligne = (
+                ui.select(OPTIONS_MODES, value=ligne["mode"].value)
+                .props(PROPS_SAISIE)
+                .classes("w-48")
+                .mark(f"mode-reglement-{identifiant}")
+            )
+        with _cellule_saisie():
+            montant = (
+                _champ_euros("", _euros(ligne["montant_centimes"]), fleches=False)
+                .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
+                .classes("w-28")
+                .mark(f"montant-reglement-{identifiant}")
+            )
+
+    async def memoriser(ignorer_date_incomplete: bool) -> None:
+        if occupee() or date_ligne.is_deleted:
+            return
+        if mode_ligne.value not in OPTIONS_MODES:
+            ui.notify("Choisissez un mode de règlement", type="warning")
+            return
+        mode_choisi = ModeReglement(mode_ligne.value)
+        montant_accepte = _prix_saisi(montant.value)
+        if montant_accepte is None or montant_accepte <= 0:
+            ui.notify("Indiquez un montant", type="warning")
+            return
+        jour = _lire_date(date_ligne.value)
+        if jour is None:
+            if ignorer_date_incomplete:
+                return
+            ui.notify("Indiquez la date", type="warning")
+            return
+        if (
+            mode_choisi == ligne["mode"]
+            and montant_accepte == ligne["montant_centimes"]
+            and jour == heure_locale(ligne["date"]).date()
+        ):
+            return
+        for champ in (date_ligne, mode_ligne, montant):
+            champ.disable()
+        if not await enregistrer(ligne, mode_choisi, montant_accepte, jour):
+            for champ in (date_ligne, mode_ligne, montant):
+                champ.enable()
+
+    async def sortir() -> None:
+        await memoriser(False)
+
+    async def saisir_direct() -> None:
+        await memoriser(True)
+
+    mode_ligne.on_value_change(saisir_direct)
+    montant.on("blur", sortir).on("keydown.enter", sortir)
+    date_ligne.on("blur", sortir).on("keydown.enter", sortir).on_value_change(saisir_direct)
 
 
 def _tableau(colonnes: tuple[tuple[str, str], ...], rangees: list[list[str]], vide: str) -> None:
@@ -1321,15 +1438,42 @@ def _confirmation(titre: str, texte: str, action: str, sur_action: Callable[[], 
     return dialogue
 
 
-def _champ_euros(libelle: str, valeur: float | None = None) -> ui.number:
-    champ = ui.number(libelle, value=valeur, min=0, step=0.01, precision=2, format="%.2f")
+def _champ_euros(libelle: str, valeur: float | None = None, *, fleches: bool = True) -> ui.number:
+    champ = ui.number(
+        libelle,
+        value=valeur,
+        min=0,
+        step=0.01 if fleches else None,
+        precision=2,
+        format="%.2f",
+    )
     champ.props["suffix"] = "€"
+    if not fleches:
+        champ.props["step"] = "any"
+        champ.classes("sans-fleches")
     return champ
 
 
 def _champ_date(libelle: str) -> ui.date_input:
     champ = ui.date_input(libelle)
     champ.picker.props["mask"] = "DD/MM/YYYY"
+    return champ
+
+
+def _champ_date_sans_icone(valeur: str, prefixe: str, identifiant: int) -> ui.input:
+    champ = (
+        ui.input(value=valeur)
+        .props(f"{PROPS_SAISIE} input-class=cursor-pointer")
+        .classes("w-32")
+        .mark(f"date-{prefixe}-{identifiant}")
+    )
+    with champ, ui.menu().props("no-parent-event no-focus").mark(f"menu-date-{prefixe}-{identifiant}") as menu_date:
+        calendrier = ui.date(value=valeur, mask="DD/MM/YYYY").mark(f"calendrier-{prefixe}-{identifiant}")
+    calendrier.bind_value(champ)
+    calendrier.on_value_change(menu_date.close)
+    champ.on("click", lambda: champ.enabled and menu_date.open())
+    champ.on("keydown.tab", menu_date.close)
+    champ.on("keydown.enter", menu_date.close)
     return champ
 
 

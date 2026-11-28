@@ -1,6 +1,6 @@
 """Écritures de la fiche séjour, appelées comme le font les pages, et ce que la fiche relit ensuite."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -23,6 +23,7 @@ from ma_receptionniste.saisie import (
     CatalogueInvalide,
     FacturationImpossible,
     FicheInvalide,
+    ReglementInvalide,
     ajouter_consommation,
     ajouter_reglement,
     ajouter_sejour,
@@ -41,6 +42,7 @@ from ma_receptionniste.saisie import (
     facturer,
     modifier_etage_chambre,
     modifier_occupation_chambre,
+    modifier_reglement,
     modifier_sejour,
     renommer_type_chambre,
     reprendre_reservation,
@@ -675,3 +677,45 @@ def test_creer_chambre_prend_les_identifiants_en_mot_cle(base) -> None:
     assert attribuer_type_chambre(chambre_id, None) is True
     assert ecran_parametres()["chambres"][0]["type_chambre"] is None
     assert ecran_parametres()["position"] == 407
+
+
+def test_modifier_un_reglement_met_a_jour_date_mode_montant_et_journalise(reception: int) -> None:
+    reservation_id = nouvelle_reservation()
+    chambre_id = creer_chambre("406", 406)
+    ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, prix_nuit_centimes=5000, user_id=reception)
+    reglement_id = ajouter_reglement(reservation_id, ModeReglement.carte, 4000, reception)
+
+    avant = fiche_sejour(reservation_id)["reglements"][0]["date"]
+    avant_local = (avant if avant.tzinfo else avant.replace(tzinfo=UTC)).astimezone()
+
+    with pytest.raises(ReglementInvalide):
+        modifier_reglement(999, ModeReglement.carte, 4000, avant_local.date(), reception)
+    with pytest.raises(ReglementInvalide):
+        modifier_reglement(reglement_id, "bitcoin", 4000, avant_local.date(), reception)
+    with pytest.raises(ReglementInvalide):
+        modifier_reglement(reglement_id, ModeReglement.carte, 0, avant_local.date(), reception)
+    with pytest.raises(ReglementInvalide):
+        modifier_reglement(reglement_id, ModeReglement.carte, -100, avant_local.date(), reception)
+    with pytest.raises(ReglementInvalide):
+        modifier_reglement(reglement_id, ModeReglement.carte, True, avant_local.date(), reception)  # type: ignore[arg-type]
+    with pytest.raises(ReglementInvalide):
+        modifier_reglement(reglement_id, ModeReglement.carte, 4000, datetime(2026, 6, 15, 8, 45), reception)  # type: ignore[arg-type]
+
+    assert modifier_reglement(reglement_id, ModeReglement.carte, 4000, avant_local.date(), reception) is False
+    assert modifier_reglement(reglement_id, ModeReglement.virement, 6550, date(2026, 1, 20), reception) is True
+
+    fiche = fiche_sejour(reservation_id)
+    modifie = fiche["reglements"][0]
+    apres = modifie["date"]
+    apres_local = (apres if apres.tzinfo else apres.replace(tzinfo=UTC)).astimezone()
+    assert modifie["mode"] == ModeReglement.virement
+    assert modifie["montant_centimes"] == 6550
+    assert apres_local.date() == date(2026, 1, 20)
+    assert (apres_local.hour, apres_local.minute, apres_local.second) == (
+        avant_local.hour,
+        avant_local.minute,
+        avant_local.second,
+    )
+    assert fiche["totaux"].regle == 6550
+    assert fiche["totaux"].solde == 10400 - 6550
+    assert fiche["historique"][0]["description"] == "Règlement modifié : Virement (65,50\u00a0€) le 20/01/2026"

@@ -283,6 +283,7 @@ class IdentiteFacturation(SQLModel, table=True):
     conditions_paiement: str | None = None
     escompte: str | None = None
     penalites: str | None = None
+    informations_supplementaires: str | None = None
 
 
 class CompteurFacture(SQLModel, table=True):
@@ -328,6 +329,7 @@ class Facture(SQLModel, table=True):
     hotel_conditions_paiement: str | None = None
     hotel_escompte: str | None = None
     hotel_penalites: str | None = None
+    hotel_informations_supplementaires: str | None = None
     taxe_sejour_centimes: int
     total_ht_centimes: int
     total_tva_centimes: int

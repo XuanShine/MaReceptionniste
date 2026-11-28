@@ -169,7 +169,7 @@ def test_enregistrer_l_identite_autorise_une_fiche_incomplete(base) -> None:
     assert lire_identite().nom_commercial == "Hôtel Panorama"
     with pytest.raises(MentionsManquantes) as erreur:
         preparer_apercu(creer_reservation(creer_client("LE CLOEREC", adresse="1 rue")), destinataire())
-    assert "dénomination sociale" in erreur.value.mentions
+    assert erreur.value.mentions == ("SIRET",)
 
 
 def test_l_apercu_n_ecrit_rien(reception: int) -> None:
@@ -551,6 +551,17 @@ def test_prefill_nom(reception: int) -> None:
 
 def test_contexte_apercu_sans_numero_et_facture_figee(reception: int) -> None:
     reservation_id = sejour_facture(reception)
+    informations = "Accueil & réservations\nRCS Brest"
+    profil = identite(
+        denomination="Hôtel du Port",
+        forme_juridique=None,
+        capital_centimes=None,
+        siren=None,
+        immatriculation=None,
+        numero_tva=None,
+        informations_supplementaires=informations,
+    )
+    enregistrer_identite(profil)
     apercu = preparer_apercu(
         reservation_id,
         destinataire(nom="Dupond & Fils <hôtel>", type=TypeDestinataire.professionnel, siren="123456789"),
@@ -559,6 +570,13 @@ def test_contexte_apercu_sans_numero_et_facture_figee(reception: int) -> None:
     assert contexte["facture"]["numero"] == ""
     assert contexte["facture"]["date_emission"] == ""
     assert contexte["facture"]["avertissement"] == AVERTISSEMENT_APERCU
+    assert contexte["hotel"] == {
+        "nom": "Hôtel du Port",
+        "adresse": "1 quai du Port\n29200 Brest",
+        "siret": "SIRET 12345678900012",
+        "regime_tva": "Régime de TVA : Assujetti à la TVA",
+        "informations_supplementaires": informations,
+    }
     assert contexte["client"]["nom"] == "Dupond & Fils <hôtel>"
     assert {ligne["taux"] for ligne in contexte["ventilations"]} >= {"10\u202f%", "20\u202f%"}
     assert contexte["totaux"]["taxe_sejour"]
@@ -566,7 +584,9 @@ def test_contexte_apercu_sans_numero_et_facture_figee(reception: int) -> None:
     assert contexte["mentions"]
     assert lister_factures(reservation_id) == []
     facture = emettre_facture(apercu, uuid4())
+    enregistrer_identite(identite(informations_supplementaires="Nouvelle information"))
     figee = contexte_facture(lire_facture(facture.id))
+    assert figee["hotel"] == contexte["hotel"]
     assert figee["facture"]["numero"] == "1"
     assert figee["facture"]["avertissement"] == ""
     assert figee["client"]["nom"] == "Dupond & Fils <hôtel>"

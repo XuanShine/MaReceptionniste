@@ -67,6 +67,11 @@ LIBELLE_FORME = {
     FormeJuridique.association: "Association",
     FormeJuridique.autre: "Autre",
 }
+LIBELLES_REGIME_TVA = {
+    RegimeTVA.assujetti: "Assujetti à la TVA",
+    RegimeTVA.franchise: "Franchise en base",
+    RegimeTVA.exonere: "Exonéré",
+}
 LIBELLES_MODE = {
     "especes": "Espèces",
     "carte": "Carte bancaire",
@@ -203,6 +208,42 @@ class IdentiteFacturation:
     conditions_paiement: str | None
     escompte: str | None
     penalites: str | None
+    # None identifie une fiche antérieure au champ libre. Une chaîne vide est un choix enregistré.
+    informations_supplementaires: str | None = None
+
+    @property
+    def nom(self) -> str:
+        if self.informations_supplementaires is None:
+            return self.denomination or self.nom_commercial or ""
+        return self.denomination or ""
+
+    @property
+    def adresse(self) -> str:
+        if self.informations_supplementaires is None:
+            return self.adresse_siege or self.adresse_facturation or ""
+        return self.adresse_siege or ""
+
+    @property
+    def complements(self) -> str:
+        if self.informations_supplementaires is not None:
+            return self.informations_supplementaires
+        lignes: list[str] = []
+        if self.nom_commercial and self.nom_commercial != self.nom:
+            lignes.append(self.nom_commercial)
+        if self.forme_juridique is not None:
+            forme = LIBELLE_FORME[self.forme_juridique]
+            if self.forme_juridique in FORMES_AVEC_CAPITAL and self.capital_centimes is not None:
+                forme = f"{forme} au capital de {format_euros(self.capital_centimes)}"
+            lignes.append(forme)
+        if self.adresse_facturation and self.adresse_facturation != self.adresse:
+            lignes.append(f"Adresse de facturation : {self.adresse_facturation}")
+        if self.siren:
+            lignes.append(f"SIREN {self.siren}")
+        if self.immatriculation:
+            lignes.append(self.immatriculation)
+        if self.regime_tva is RegimeTVA.assujetti and self.numero_tva:
+            lignes.append(f"N° TVA {self.numero_tva}")
+        return "\n".join(lignes)
 
 
 @dataclass(frozen=True)
@@ -421,6 +462,9 @@ def normaliser_identite(identite: IdentiteFacturation) -> IdentiteFacturation:
         conditions_paiement=_vide(identite.conditions_paiement),
         escompte=_vide(identite.escompte),
         penalites=_vide(identite.penalites),
+        informations_supplementaires=(
+            None if identite.informations_supplementaires is None else identite.informations_supplementaires.strip()
+        ),
     )
 
 
@@ -440,22 +484,14 @@ def valider_identite_facturation(identite: IdentiteFacturation) -> None:
     propre = normaliser_identite(identite)
     _verifier_format_identite(propre)
     mentions: list[str] = []
-    if not propre.denomination:
-        mentions.append("dénomination sociale")
-    if propre.forme_juridique is None:
-        mentions.append("forme juridique")
-    if not propre.adresse_siege:
-        mentions.append("adresse du siège")
-    if not propre.siren and not propre.siret:
-        mentions.append("SIREN ou SIRET")
-    if propre.forme_juridique is not FormeJuridique.association and not propre.immatriculation:
-        mentions.append("immatriculation")
-    if propre.forme_juridique in FORMES_AVEC_CAPITAL and propre.capital_centimes is None:
-        mentions.append("capital social")
+    if not propre.nom:
+        mentions.append("nom de l'hôtel")
+    if not propre.adresse:
+        mentions.append("adresse de l'hôtel")
+    if not propre.siret and not (propre.informations_supplementaires is None and propre.siren):
+        mentions.append("SIRET")
     if propre.regime_tva is None:
         mentions.append("régime de TVA")
-    elif propre.regime_tva is RegimeTVA.assujetti and not propre.numero_tva:
-        mentions.append("numéro de TVA")
     if mentions:
         raise MentionsManquantes(mentions)
 
@@ -712,29 +748,13 @@ def _texte_ligne(ligne: LigneFacture) -> str:
 
 
 def _lignes_hotel(identite: IdentiteFacturation) -> list[str]:
-    lignes: list[str] = []
-    if identite.nom_commercial:
-        lignes.append(identite.nom_commercial)
-    if identite.denomination:
-        lignes.append(identite.denomination)
-    if identite.forme_juridique is not None:
-        forme = LIBELLE_FORME[identite.forme_juridique]
-        if identite.forme_juridique in FORMES_AVEC_CAPITAL and identite.capital_centimes is not None:
-            forme = f"{forme} au capital de {format_euros(identite.capital_centimes)}"
-        lignes.append(forme)
-    if identite.adresse_siege:
-        lignes.append(identite.adresse_siege)
-    if identite.adresse_facturation:
-        lignes.append(f"Adresse de facturation : {identite.adresse_facturation}")
-    if identite.siren:
-        lignes.append(f"SIREN {identite.siren}")
+    lignes = [valeur for valeur in (identite.nom, identite.adresse) if valeur]
     if identite.siret:
         lignes.append(f"SIRET {identite.siret}")
-    if identite.immatriculation:
-        lignes.append(identite.immatriculation)
-    if identite.regime_tva is RegimeTVA.assujetti and identite.numero_tva:
-        lignes.append(f"N° TVA {identite.numero_tva}")
-    elif identite.regime_tva is RegimeTVA.franchise:
+    if identite.regime_tva is not None:
+        lignes.append(f"Régime de TVA : {LIBELLES_REGIME_TVA[identite.regime_tva]}")
+    lignes.extend(identite.complements.splitlines())
+    if identite.regime_tva is RegimeTVA.franchise:
         lignes.append("TVA non applicable, article 293 B du CGI")
     elif identite.regime_tva is RegimeTVA.exonere:
         lignes.append("Exonération de TVA")
@@ -742,14 +762,15 @@ def _lignes_hotel(identite: IdentiteFacturation) -> list[str]:
 
 
 def _verifier_format_identite(identite: IdentiteFacturation) -> None:
-    if identite.siren and not _siren_valide(identite.siren):
-        raise EmissionImpossible("Le SIREN doit comporter 9 chiffres")
     if identite.siret and not _siret_valide(identite.siret):
         raise EmissionImpossible("Le SIRET doit comporter 14 chiffres")
-    if identite.siren and identite.siret and not identite.siret.startswith(identite.siren):
-        raise EmissionImpossible("Le SIRET ne correspond pas au SIREN")
-    if identite.numero_tva and not _tva_valide(identite.numero_tva):
-        raise EmissionImpossible("Le numéro de TVA n'est pas reconnu")
+    if identite.informations_supplementaires is None:
+        if identite.siren and not _siren_valide(identite.siren):
+            raise EmissionImpossible("Le SIREN doit comporter 9 chiffres")
+        if identite.siren and identite.siret and not identite.siret.startswith(identite.siren):
+            raise EmissionImpossible("Le SIRET ne correspond pas au SIREN")
+        if identite.numero_tva and not _tva_valide(identite.numero_tva):
+            raise EmissionImpossible("Le numéro de TVA n'est pas reconnu")
     if identite.taux_hebergement_pour_mille not in TAUX_TVA_POUR_MILLE:
         raise EmissionImpossible("Le taux de TVA de l'hébergement n'est pas reconnu")
     if isinstance(identite.delai_paiement_jours, bool) or identite.delai_paiement_jours < 0:
@@ -1002,6 +1023,7 @@ def _table_depuis_apercu(apercu: ApercuFacture, numero: int, cle: UUID, emission
         hotel_conditions_paiement=identite.conditions_paiement,
         hotel_escompte=identite.escompte,
         hotel_penalites=identite.penalites,
+        hotel_informations_supplementaires=identite.informations_supplementaires,
         taxe_sejour_centimes=totaux_facture.taxe_sejour_centimes,
         total_ht_centimes=totaux_facture.total_ht_centimes,
         total_tva_centimes=totaux_facture.total_tva_centimes,
@@ -1075,6 +1097,7 @@ def _vue(ligne: FactureTable) -> Facture:
         conditions_paiement=ligne.hotel_conditions_paiement,
         escompte=ligne.hotel_escompte,
         penalites=ligne.hotel_penalites,
+        informations_supplementaires=ligne.hotel_informations_supplementaires,
     )
     destinataire = DestinataireFacture(
         type=TypeDestinataire(str(ligne.destinataire_type)),
@@ -1165,6 +1188,7 @@ def _identite_de_session(session) -> IdentiteFacturation:
         conditions_paiement=ligne.conditions_paiement,
         escompte=ligne.escompte,
         penalites=ligne.penalites,
+        informations_supplementaires=ligne.informations_supplementaires,
     )
 
 
@@ -1185,6 +1209,7 @@ def _copier_identite(ligne: IdentiteTable, identite: IdentiteFacturation) -> Non
     ligne.conditions_paiement = identite.conditions_paiement
     ligne.escompte = identite.escompte
     ligne.penalites = identite.penalites
+    ligne.informations_supplementaires = identite.informations_supplementaires
 
 
 def _charger(session, sejour_id: int) -> Reservation | None:

@@ -27,6 +27,9 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 .q-table--dense .q-table th, .q-table--dense .q-table td { height: 34px; padding: 4px 10px; }
 .q-table th { font-weight: 600; color: #64748b; font-size: 12px; }
 .q-table td { font-variant-numeric: tabular-nums; }
+.sans-fleches input[type="number"]::-webkit-inner-spin-button,
+.sans-fleches input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
+.sans-fleches input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

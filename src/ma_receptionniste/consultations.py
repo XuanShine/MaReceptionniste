@@ -153,6 +153,7 @@ def _sejours_visibles(session: Session, debut: date, fin: date) -> list[dict]:
         {
             "id": sejour.id,
             "chambre_id": sejour.chambre_id,
+            "type_chambre_id": sejour.type_chambre_id,
             "reservation_id": sejour.reservation_id,
             "date_debut": sejour.date_debut,
             "date_fin": sejour.date_fin,

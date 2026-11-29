@@ -3,13 +3,40 @@ from datetime import date, timedelta
 
 from nicegui import app, events, run, ui
 
-from ma_receptionniste.consultations import STATUT_SEJOUR, charger_planning, nom_planning, segments
+from ma_receptionniste.consultations import (
+    STATUT_SEJOUR,
+    charger_planning,
+    nom_planning,
+    options_types_chambre,
+    segments,
+)
 from ma_receptionniste.pages.layout import CHEMIN_PARAMETRES, etat_vide, fermer_reservation, page
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, ChambreOccupee, SejourInvalide
 
 _LARGEUR_CHAMBRE_PX = 208
+
+_PALETTE_TYPES = (
+    ("#dbeafe", "#1d4ed8"),
+    ("#dcfce7", "#15803d"),
+    ("#fef3c7", "#b45309"),
+    ("#fce7f3", "#be185d"),
+    ("#ede9fe", "#6d28d9"),
+    ("#ccfbf1", "#0f766e"),
+    ("#ffedd5", "#c2410c"),
+    ("#e0f2fe", "#0369a1"),
+)
+
+
+def _couleurs_types(types_chambre: Mapping[int, str]) -> dict[int, tuple[str, str]]:
+    ids_types = sorted(types_chambre, key=types_chambre.__getitem__)
+    couleurs = dict(zip(ids_types, _PALETTE_TYPES, strict=False))
+    for i, type_id in enumerate(ids_types[len(_PALETTE_TYPES) :]):
+        teinte = (i * 137.508) % 360  # Le pas de l'angle d'or espace les teintes successives.
+        couleurs[type_id] = (f"hsl({teinte:.3f}, 72%, 90%)", f"hsl({teinte:.3f}, 75%, 29%)")
+    return couleurs
+
 
 ZOOMS: dict[str, tuple[str, int]] = {
     "large": ("7j", 144),
@@ -396,6 +423,7 @@ async def planning() -> None:
     scroll_top: int | float = 0
     zoom = "normal"
     brouillon: BrouillonDelogement | None = None
+    couleur_types = False
     sauvegarde_en_cours = False
     extension_en_cours = False
     origines_visibles: dict[int, int] = {}
@@ -534,6 +562,11 @@ async def planning() -> None:
             ui.notify(f"{deplaces} séjours délogés", type="positive")
         await contenu.refresh()
 
+    async def basculer_couleur_types() -> None:
+        nonlocal couleur_types
+        couleur_types = not couleur_types
+        await contenu.refresh()
+
     async def annuler_delogement() -> None:
         nonlocal brouillon
         if brouillon is None or sauvegarde_en_cours:
@@ -576,6 +609,7 @@ async def planning() -> None:
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
         data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
+        types_chambre = await run.io_bound(options_types_chambre) if couleur_types else {}
         origines_visibles = {sejour["id"]: sejour["chambre_id"] for sejour in data["sejours"]}
         chambres_visibles = {chambre["id"] for chambre in data["chambres"]}
         mode_delogement = brouillon is not None
@@ -605,9 +639,7 @@ async def planning() -> None:
             ui.button(
                 icon="chevron_right",
                 on_click=lambda: decaler_jours(_PAS_FLECHES_JOURS),
-            ).props("outline dense color=ardoise").tooltip("Glisser de 2 jours vers le futur").mark(
-                "planning-suivant"
-            )
+            ).props("outline dense color=ardoise").tooltip("Glisser de 2 jours vers le futur").mark("planning-suivant")
             with (
                 ui.button(icon="calendar_month")
                 .props("outline dense color=ardoise")
@@ -615,6 +647,7 @@ async def planning() -> None:
                 .mark("aller-date-planning")
             ):
                 with ui.menu() as menu_date:
+
                     async def _sur_choix_date(e: events.ValueChangeEventArguments) -> None:
                         menu_date.close()
                         await aller_a_date(e.value)
@@ -643,11 +676,34 @@ async def planning() -> None:
                         ui.badge(str(brouillon.nombre_modifications)).props("color=white text-color=accent").classes(
                             "ml-2 font-semibold"
                         )
-                ui.button("Annuler", on_click=annuler_delogement).props("outline color=ardoise")
             else:
                 ui.button("Délogement : OFF", icon="swap_vert", on_click=basculer_delogement).props(
                     "outline color=ardoise"
                 ).classes("ml-2")
+            ui.button(
+                f"Couleur Type de chambre : {'ON' if couleur_types else 'OFF'}",
+                icon="palette",
+                on_click=basculer_couleur_types,
+            ).props(
+                f'no-caps aria-label="Couleur Type de chambre" aria-pressed="{str(couleur_types).lower()}" '
+                + ("color=accent" if couleur_types else "outline color=ardoise")
+            ).classes("ml-2").mark("couleur-types-planning")
+            if mode_delogement:
+                ui.button("Annuler", on_click=annuler_delogement).props("outline color=ardoise")
+        palette = _couleurs_types(types_chambre) if couleur_types else {}
+        if palette:
+            types_visibles = {
+                ligne["type_chambre_id"] for lignes in (data["chambres"], sejours_affiches) for ligne in lignes
+            }
+            palette = {type_id: couleurs for type_id, couleurs in palette.items() if type_id in types_visibles}
+        if palette:
+            with ui.row().classes("w-full items-center gap-3 flex-wrap").mark("legende-types-planning"):
+                for type_id, (fond, texte) in palette.items():
+                    with ui.row().classes("items-center gap-1 no-wrap"):
+                        ui.element("div").classes("w-3 h-3 rounded-sm").style(
+                            f"background-color: {fond}; border: 2px solid {texte};"
+                        )
+                        ui.label(types_chambre[type_id]).classes("text-xs text-ardoise")
         with ui.card().props("flat bordered").classes("w-full p-0 overflow-hidden rounded-lg"):
             if not data["chambres"]:
                 scroll_zone = None
@@ -666,6 +722,7 @@ async def planning() -> None:
                 mode_delogement=mode_delogement,
                 sur_depot=sur_depot,
                 sur_position=sur_position,
+                palette=palette,
             )
             ui.run_javascript("requestAnimationFrame(() => window.__planning?.syncAll())")
 
@@ -698,6 +755,7 @@ def _grille(
     mode_delogement: bool,
     sur_depot: Callable[[events.GenericEventArguments], object],
     sur_position: Callable[[events.GenericEventArguments], object],
+    palette: Mapping[int, tuple[str, str]],
 ) -> ui.element:
     scroll_zone = (
         ui.element("div")
@@ -722,10 +780,7 @@ def _grille(
     )
     with scroll_zone:
         grille = (
-            ui.element("div")
-            .classes("grid text-sm")
-            .style(_style_grille(len(jours), col_px))
-            .mark("grille-planning")
+            ui.element("div").classes("grid text-sm").style(_style_grille(len(jours), col_px)).mark("grille-planning")
         )
         if mode_delogement:
             grille.on("dragstart", handler=None, js_handler=_JS_DRAGSTART)
@@ -754,7 +809,15 @@ def _grille(
             for jour in jours:
                 _entete_jour(jour, aujourd_hui)
             for chambre in chambres:
-                _ligne(chambre, jours, aujourd_hui, sejours, basculer, mode_delogement=mode_delogement)
+                _ligne(
+                    chambre,
+                    jours,
+                    aujourd_hui,
+                    sejours,
+                    basculer,
+                    mode_delogement=mode_delogement,
+                    palette=palette,
+                )
     return scroll_zone
 
 
@@ -784,11 +847,18 @@ def _ligne(
     basculer: Callable[[int], object],
     *,
     mode_delogement: bool,
+    palette: Mapping[int, tuple[str, str]],
 ) -> None:
     prete = chambre["etat"] == "pret"
+    couleurs_chambre = palette.get(chambre["type_chambre_id"])
     entete = ui.row().classes(
-        "sticky left-0 z-10 bg-white border-b border-r border-slate-200 px-3 h-10 items-center gap-2 no-wrap"
+        "sticky left-0 z-10 border-b border-r border-slate-200 px-3 h-10 items-center gap-2 no-wrap"
     )
+    if couleurs_chambre is None:
+        entete.classes("bg-white")
+    else:
+        fond, texte = couleurs_chambre
+        entete.style(f"background-color: {fond}; color: {texte};")
     if mode_delogement:
         entete.props(f'data-chambre-id="{chambre["id"]}"')
     with entete:
@@ -813,7 +883,14 @@ def _ligne(
             if mode_delogement:
                 case.props(f'data-chambre-id="{chambre["id"]}"')
             continue
-        _bloc(sejour, bloc["longueur"], jours, chambre_id=chambre["id"], mode_delogement=mode_delogement)
+        _bloc(
+            sejour,
+            bloc["longueur"],
+            jours,
+            chambre_id=chambre["id"],
+            mode_delogement=mode_delogement,
+            couleurs=palette.get(sejour["type_chambre_id"]),
+        )
 
 
 def _bloc(
@@ -823,8 +900,8 @@ def _bloc(
     *,
     chambre_id: int,
     mode_delogement: bool,
+    couleurs: tuple[str, str] | None = None,
 ) -> None:
-    couleur = STATUT_SEJOUR[sejour["statut"]].couleur
     nom = nom_planning(sejour["nom"], sejour["statut"])
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
@@ -839,19 +916,31 @@ def _bloc(
     with cellule:
         curseur = "cursor-grab active:cursor-grabbing" if mode_delogement else "cursor-pointer"
         surbrillance = "ring-2 ring-accent" if sejour.get("deloge") else ""
-        carte = ui.element("div").classes(
-            f"h-full rounded-md bg-{couleur}-soft text-{couleur} flex items-stretch overflow-clip "
-            f"{curseur} transition-shadow hover:shadow-md {arrondi} {surbrillance}"
+        carte = (
+            ui.element("div")
+            .props(f'data-sejour-id="{sejour["id"]}"')
+            .classes(
+                "h-full rounded-md flex items-stretch overflow-clip "
+                f"{curseur} transition-shadow hover:shadow-md {arrondi} {surbrillance}"
+            )
         )
         if mode_delogement:
-            carte.props(f'draggable="true" data-sejour-id="{sejour["id"]}"')
+            carte.props('draggable="true"')
         else:
             carte.on(
                 "click",
                 lambda reservation_id=sejour["reservation_id"]: ui.navigate.to(f"/reservations/{reservation_id}"),
             )
         with carte:
-            ui.element("div").classes(f"w-1 shrink-0 bg-{couleur}")
+            barre = ui.element("div").classes("w-1 shrink-0")
+            if couleurs is None:
+                couleur_statut = STATUT_SEJOUR[sejour["statut"]].couleur
+                carte.classes(f"bg-{couleur_statut}-soft text-{couleur_statut}")
+                barre.classes(f"bg-{couleur_statut}")
+            else:
+                fond, texte = couleurs
+                carte.style(f"background-color: {fond}; color: {texte};")
+                barre.style(f"background-color: {texte};")
             if mode_delogement:
                 ui.icon("drag_indicator", size="14px").classes("self-center opacity-50 ml-1 shrink-0")
             with ui.column().classes(

@@ -227,3 +227,116 @@ async def test_delogement_echange_deux_chambres_via_chambre_libre_atomiquement(u
     await user.should_see("Délogement : OFF")
     await user.should_see("2 séjours délogés")
     assert (_sejour_en_base(s1).chambre_id, _sejour_en_base(s2).chambre_id) == (c102, c101)
+
+
+async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base) -> None:
+    from ma_receptionniste.pages.theme import MOIS
+
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    c101 = creer_chambre("101", 1)
+    ajouter_sejour(
+        creer_reservation(creer_client("LongSejour")),
+        c101,
+        aujourd_hui,
+        aujourd_hui + timedelta(days=15),
+    )
+
+    await user.open("/")
+    await user.should_see("LongSejour")
+    mois_courant = f"{MOIS[aujourd_hui.month - 1].capitalize()} {aujourd_hui.year}"
+    await user.should_see(mois_courant)
+
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    assert conteneur.props["data-col-px"] == "88"
+    assert int(conteneur.props["data-nb-jours"]) >= 52
+    assert any(
+        el.style.get("grid-column") == "span 15 / span 15"
+        for el in user.client.elements.values()
+    )
+
+    zoom = next(iter(user.find(marker="zoom-planning").elements))
+    zoom.set_value("compact")
+    for _ in range(20):
+        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+        if conteneur.props["data-col-px"] == "48":
+            break
+        await asyncio.sleep(0.05)
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48"
+
+    zoom = next(iter(user.find(marker="zoom-planning").elements))
+    zoom.set_value("large")
+    for _ in range(20):
+        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+        if conteneur.props["data-col-px"] == "144":
+            break
+        await asyncio.sleep(0.05)
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "144"
+
+
+async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User, base) -> None:
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    c101 = creer_chambre("101", 1)
+    ajouter_sejour(
+        creer_reservation(creer_client("FuturLoin")),
+        c101,
+        aujourd_hui + timedelta(days=60),
+        aujourd_hui + timedelta(days=62),
+    )
+    ajouter_sejour(
+        creer_reservation(creer_client("PasseLoin")),
+        c101,
+        aujourd_hui - timedelta(days=20),
+        aujourd_hui - timedelta(days=18),
+    )
+    ajouter_sejour(
+        creer_reservation(creer_client("SautCible")),
+        c101,
+        aujourd_hui + timedelta(days=180),
+        aujourd_hui + timedelta(days=182),
+    )
+
+    await user.open("/")
+    await user.should_not_see("FuturLoin")
+    await user.should_not_see("PasseLoin")
+    await user.should_not_see("SautCible")
+
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    ancre_initiale = int(conteneur.props["data-ancre-index"])
+    nb_jours_initial = int(conteneur.props["data-nb-jours"])
+
+    user.find(marker="planning-suivant").click()
+    for _ in range(20):
+        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+        if int(conteneur.props["data-ancre-index"]) == ancre_initiale + 2:
+            break
+        await asyncio.sleep(0.05)
+    assert int(conteneur.props["data-ancre-index"]) == ancre_initiale + 2
+
+    user.find(marker="planning-precedent").click()
+    for _ in range(20):
+        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+        if int(conteneur.props["data-ancre-index"]) == ancre_initiale:
+            break
+        await asyncio.sleep(0.05)
+    assert int(conteneur.props["data-ancre-index"]) == ancre_initiale
+
+    user.find(marker="conteneur-planning").trigger(
+        "planningposition",
+        args={"ancre_index": nb_jours_initial - 3, "offset_px": 0, "nb_visibles": 14},
+    )
+    await user.should_see("FuturLoin")
+
+    user.find(marker="conteneur-planning").trigger(
+        "planningposition",
+        args={"ancre_index": 1, "offset_px": 0, "nb_visibles": 14},
+    )
+    await user.should_see("PasseLoin")
+
+    calendrier = next(iter(user.find(marker="calendrier-planning").elements))
+    calendrier.set_value((aujourd_hui + timedelta(days=180)).isoformat())
+    await user.should_see("SautCible")
+
+    user.find("Aujourd'hui").click()
+    await user.should_not_see("SautCible")

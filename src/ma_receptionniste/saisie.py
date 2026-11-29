@@ -2,7 +2,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -38,6 +38,7 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.sejours import (
+    INCHANGE,
     ChambreOccupee,
     appliquer_delogements,
     chambre_libre,
@@ -199,8 +200,11 @@ def supprimer_type_chambre(type_chambre_id: int) -> None:
             raise CatalogueInvalide("Ce type est utilisé par une chambre")
         if _virtuelle_cite(session, type_chambre_id):
             raise CatalogueInvalide("Ce type est utilisé par une chambre virtuelle")
+        sejour = select(Sejour.id).where(Sejour.type_chambre_id == type_chambre_id).limit(1)
+        if session.exec(sejour).first() is not None:
+            raise CatalogueInvalide("Ce type est utilisé par un séjour")
         session.delete(type_chambre)
-        _commit_utilise(session, "Ce type est utilisé par une chambre")
+        _commit_utilise(session, "Ce type est utilisé par une chambre ou un séjour")
 
 
 def creer_chambre_virtuelle(
@@ -460,6 +464,8 @@ def ajouter_sejour(
     enfants: int = 0,
     prix_nuit_centimes: int = 0,
     user_id: int | None = None,
+    *,
+    type_chambre_id: Any = INCHANGE,
 ) -> int:
     with get_session() as session:
         sejour = enregistrer_sejour(
@@ -472,6 +478,7 @@ def ajouter_sejour(
             adultes=adultes,
             enfants=enfants,
             prix_nuit_centimes=prix_nuit_centimes,
+            type_chambre_id=type_chambre_id,
         )
         _journaliser(session, reservation_id, user_id, f"Séjour ajouté : {_decrire(session, sejour)}")
         session.commit()
@@ -488,6 +495,8 @@ def modifier_sejour(
     prix_nuit_centimes: int,
     nom_client: str | None,
     user_id: int | None = None,
+    *,
+    type_chambre_id: Any = INCHANGE,
 ) -> None:
     with get_session() as session:
         reservation_id = session.exec(select(Sejour.reservation_id).where(Sejour.id == sejour_id)).first()
@@ -503,6 +512,7 @@ def modifier_sejour(
             adultes=adultes,
             enfants=enfants,
             prix_nuit_centimes=prix_nuit_centimes,
+            type_chambre_id=type_chambre_id,
             ignorer_sejour_id=sejour_id,
         )
         _journaliser(session, reservation_id, user_id, f"Séjour modifié : {_decrire(session, sejour)}")

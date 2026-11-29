@@ -341,4 +341,5 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_du_meme_type(
         fiche = fiche_sejour(creee.id)
     assert fiche["lignes"][0]["chambre_id"] == suite_id
     assert fiche["lignes"][0]["chambre_nom"] == "301"
+    assert fiche["lignes"][0]["type_chambre"] == "Double"
 

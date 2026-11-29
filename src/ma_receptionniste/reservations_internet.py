@@ -52,6 +52,7 @@ from ma_receptionniste.saisie import (
     _vide,
 )
 from ma_receptionniste.sejours import (
+    INCHANGE,
     ChambreOccupee,
     SejourInvalide,
     chambre_libre,
@@ -359,8 +360,7 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         client_passage = session.exec(
             select(Client).where(Client.nom == NOM_CLIENT_PASSAGE).order_by(Client.id)
         ).first()
-        noms_chambres = _noms_chambres_wubook(session)
-        lignes, alerte_repartition = _construire_lignes_sejours(session, reservation, noms_chambres)
+        lignes, alerte_repartition = _construire_lignes_sejours(session, reservation)
         total_sejours = sum(ligne["montant"] for ligne in lignes)
         consommations, ecart_centimes = _construire_consommations(session, reservation, total_sejours)
 
@@ -524,6 +524,7 @@ def enregistrer_reservation_internet(
                 adultes=int(ligne["adultes"]),
                 enfants=int(ligne["enfants"]),
                 prix_nuit_centimes=int(ligne["prix_nuit_centimes"]),
+                type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
             )
 
         for conso in consommations:
@@ -586,22 +587,21 @@ def _resumer_chambres(reservation: WubookReservation, noms_chambres: dict[int, s
     return ", ".join(f"{nombre}× {nom}" if nombre > 1 else nom for nom, nombre in comptes.items())
 
 
-def _candidates_chambres(session: Session, wubook_room_id: int) -> list[Chambre]:
+def _type_et_chambres_wubook(session: Session, wubook_room_id: int) -> tuple[TypeChambre | None, list[Chambre]]:
     virtuelle = session.exec(
         select(ChambreVirtuelle)
-        .options(selectinload(ChambreVirtuelle.chambres).selectinload(Chambre.type_de_chambre))
+        .options(selectinload(ChambreVirtuelle.chambres), selectinload(ChambreVirtuelle.type_de_chambre))
         .where(ChambreVirtuelle.wubook_id == wubook_room_id)
     ).first()
     if virtuelle is not None:
-        return sorted(virtuelle.chambres, key=lambda c: (c.position, c.nom, c.id or 0))
-    type_chambre = session.exec(
-        select(TypeChambre)
-        .options(selectinload(TypeChambre.chambres).selectinload(Chambre.type_de_chambre))
-        .where(TypeChambre.wubook_id == wubook_room_id)
-    ).first()
-    if type_chambre is None:
-        return []
-    return sorted(type_chambre.chambres, key=lambda c: (c.position, c.nom, c.id or 0))
+        type_chambre, chambres = virtuelle.type_de_chambre, virtuelle.chambres
+    else:
+        type_chambre = session.exec(
+            select(TypeChambre).options(selectinload(TypeChambre.chambres))
+            .where(TypeChambre.wubook_id == wubook_room_id)
+        ).first()
+        chambres = type_chambre.chambres if type_chambre is not None else []
+    return type_chambre, sorted(chambres, key=lambda c: (c.position, c.nom, c.id or 0))
 
 
 def _paliers_chambre(reservation: WubookReservation, booked_room: BookedRoom) -> list[tuple[date, date, int]]:
@@ -655,7 +655,6 @@ def _occupation_chambre(
 def _construire_lignes_sejours(
     session: Session,
     reservation: WubookReservation,
-    noms_chambres: dict[int, str],
 ) -> tuple[list[dict], bool]:
     if reservation.booked_rooms:
         chambres_reservees = list(reservation.booked_rooms)
@@ -686,7 +685,7 @@ def _construire_lignes_sejours(
         if guest_name and guest_name.lower() == occupant_principal:
             guest_name = None
 
-        candidates = _candidates_chambres(session, booked_room.room_id)
+        type_chambre, candidates = _type_et_chambres_wubook(session, booked_room.room_id)
         chambre_choisie: Chambre | None = None
         for candidate in candidates:
             if candidate.id is None:
@@ -705,16 +704,10 @@ def _construire_lignes_sejours(
             occupations_locales.append((chambre_choisie.id, debut_chambre, fin_chambre))
             chambre_id = chambre_choisie.id
             chambre_nom = chambre_choisie.nom
-            type_nom = (
-                chambre_choisie.type_de_chambre.libelle
-                if chambre_choisie.type_de_chambre is not None
-                else noms_chambres.get(booked_room.room_id)
-            )
             manquante = False
         else:
             chambre_id = None
             chambre_nom = "À choisir"
-            type_nom = noms_chambres.get(booked_room.room_id) or f"#{booked_room.room_id}"
             manquante = True
 
         for debut, fin, prix_nuit in paliers:
@@ -724,7 +717,8 @@ def _construire_lignes_sejours(
                     "id": prochain_id,
                     "chambre_id": chambre_id,
                     "chambre_nom": chambre_nom,
-                    "type_chambre": type_nom,
+                    "type_chambre_id": type_chambre.id if type_chambre is not None else None,
+                    "type_chambre": type_chambre.libelle if type_chambre is not None else None,
                     "chambre_manquante": manquante,
                     "date_debut": debut,
                     "date_fin": fin,

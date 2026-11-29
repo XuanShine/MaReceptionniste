@@ -11,6 +11,7 @@ from ma_receptionniste.saisie import creer_reservation
 
 RESERVATION_OUVERTE = "reservation_ouverte"
 ACTIF_DETAIL = "detail"
+CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_PARAMETRES = "/parametres"
 NOM_ETABLISSEMENT = "Hôtel Panorama"
 
@@ -44,6 +45,12 @@ def _entrees() -> tuple[tuple[str | None, str, str, str], ...]:
         ("/", "Planning", "calendar_month", "/"),
         ("/disponibilites", "Disponibilités", "event_available", "/disponibilites"),
         ("/reservations", "Réservations", "book_online", "/reservations"),
+        (
+            CHEMIN_RESERVATIONS_INTERNET,
+            "Réservations Internet",
+            "cloud_download",
+            CHEMIN_RESERVATIONS_INTERNET,
+        ),
         (
             f"/reservations/{ouverte}" if ouverte else None,
             "Détail Réservation",

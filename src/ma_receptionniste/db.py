@@ -83,6 +83,7 @@ def ajouter_colonnes_manquantes(engine: Engine) -> list[str]:
         _archiver_anciennes_cellules_virtuelles(connexion)
         _retirer_tarif_bb(connexion)
         _indexer_les_liens_chambre(connexion)
+        _indexer_rcode(connexion)
 
     _executer_en_transaction(engine, _appliquer)
     return ajoutees
@@ -249,6 +250,11 @@ def _indexer_les_liens_chambre(connexion) -> None:
             connexion.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_chambre_{nom} ON chambre ({nom})")
 
 
+def _indexer_rcode(connexion) -> None:
+    if _table_existe(connexion, "reservation") and _a_colonne(connexion, "reservation", "rcode"):
+        connexion.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_reservation_rcode ON reservation (rcode)")
+
+
 def _table_existe(connexion, table: str) -> bool:
     return (
         connexion.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).first()
@@ -262,7 +268,7 @@ def _a_colonne(connexion, table: str, colonne: str) -> bool:
 
 
 def _reprendre_valeurs_anciennes(connexion, ajoutees: set[str]) -> None:
-    """Recopie les euros d'un schéma antérieur, seulement pour les colonnes qui viennent d'être ajoutées."""
+    """Recopie les colonnes d'un schéma antérieur, seulement pour les colonnes qui viennent d'être ajoutées."""
     if "sejour.prix_nuit_centimes" in ajoutees and _a_colonne(connexion, "sejour", "prix_ttc"):
         connexion.exec_driver_sql(
             "UPDATE sejour SET prix_nuit_centimes = CAST(ROUND(prix_ttc * 100) AS INTEGER) WHERE prix_ttc IS NOT NULL"
@@ -274,6 +280,10 @@ def _reprendre_valeurs_anciennes(connexion, ajoutees: set[str]) -> None:
         connexion.exec_driver_sql("UPDATE reglement SET mode = 'carte' WHERE mode = 'CB'")
     if "reglement.date" in ajoutees and _a_colonne(connexion, "reglement", "jour"):
         connexion.exec_driver_sql("UPDATE reglement SET date = date(jour) || ' 00:00:00' WHERE jour IS NOT NULL")
+    if "reservation.notes_informatiques" in ajoutees and _a_colonne(connexion, "reservation", "notes_tempo"):
+        connexion.exec_driver_sql(
+            "UPDATE reservation SET notes_informatiques = notes_tempo WHERE notes_tempo IS NOT NULL"
+        )
 
 
 def _preparer_facturation(engine: Engine) -> None:
@@ -304,7 +314,7 @@ def _preparer_facturation(engine: Engine) -> None:
 
 
 def _retirer_colonnes_remplacees(connexion) -> None:
-    """Ces colonnes ne sont plus dans le modèle. NOT NULL les fait rejeter tout INSERT qui ne les nomme pas."""
+    """Recopie puis retire les colonnes qui ne sont plus dans le modèle."""
     if _a_colonne(connexion, "reglement", "jour") and _a_colonne(connexion, "reglement", "date"):
         connexion.exec_driver_sql(
             "UPDATE reglement SET date = date(jour) || ' 00:00:00' "
@@ -315,10 +325,18 @@ def _retirer_colonnes_remplacees(connexion) -> None:
             "UPDATE consommation SET date = date(jour) || ' 00:00:00' "
             "WHERE jour IS NOT NULL AND date = '1970-01-01 00:00:00'"
         )
+    if _a_colonne(connexion, "reservation", "notes_tempo") and _a_colonne(
+        connexion, "reservation", "notes_informatiques"
+    ):
+        connexion.exec_driver_sql(
+            "UPDATE reservation SET notes_informatiques = notes_tempo "
+            "WHERE notes_tempo IS NOT NULL AND notes_informatiques IS NULL"
+        )
     remplacees = (
         ("reglement", "montant", "montant_centimes"),
         ("reglement", "jour", "date"),
         ("consommation", "jour", "date"),
+        ("reservation", "notes_tempo", "notes_informatiques"),
     )
     for table, ancienne, nouvelle in remplacees:
         if _a_colonne(connexion, table, ancienne) and _a_colonne(connexion, table, nouvelle):

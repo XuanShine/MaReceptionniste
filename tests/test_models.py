@@ -6,7 +6,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, Client, TypeChambre
+from ma_receptionniste.models import (
+    Chambre,
+    ChambreChambreVirtuelle,
+    ChambreVirtuelle,
+    Client,
+    Reservation,
+    TypeChambre,
+)
 
 
 def test_creer_client() -> None:
@@ -115,3 +122,30 @@ def test_suppression_en_cascade_des_liaisons(base_relations: Engine, cote: str, 
         assert session.get(TypeChambre, 1).libelle == "Double"
         liens = {(lien.chambre_id, lien.chambre_virtuelle_id) for lien in session.exec(select(ChambreChambreVirtuelle))}
         assert liens == ({(2, 1), (2, 2)} if cote == "chambre" else {(1, 2), (2, 2)})
+
+
+def test_reservation_rcode_nullable_et_unique() -> None:
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        client = Client(nom="Dupont")
+        session.add(client)
+        session.flush()
+        session.add_all(
+            [
+                Reservation(client_id=client.id),
+                Reservation(client_id=client.id),
+                Reservation(client_id=client.id, rcode=1793181697),
+            ]
+        )
+        session.commit()
+
+        session.add(Reservation(client_id=client.id, rcode=1793181697))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+        reservations = session.exec(select(Reservation).order_by(Reservation.id)).all()
+        assert [r.rcode for r in reservations] == [None, None, 1793181697]
+

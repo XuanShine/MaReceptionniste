@@ -8,7 +8,7 @@ from nicegui.testing import User
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import ecran_parametres, fiche_sejour, lister_clients, lister_produits
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import ModeReglement
+from ma_receptionniste.models import ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.saisie import (
     NOM_CLIENT_PASSAGE,
     ajouter_sejour,
@@ -58,8 +58,77 @@ async def test_la_fiche_montre_la_ligne_les_actions_et_le_total(user: User) -> N
     await user.should_see("Réservations (1)")
     await user.should_see("Facturer")
     await user.should_see("Notes Client")
+    await user.should_see("Notes informatiques")
     # 2 nuits à 68,82 € et 2 nuits de taxe à 2,00 € pour un adulte.
     await user.should_see("141,64\u00a0€")
+
+
+async def test_notes_informatiques_s_affichent_et_s_enregistrent(user: User) -> None:
+    await _ouvrir_session(user, "notes-info@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Notes informatiques")
+    user.find("Notes informatiques").click()
+    _champ(user, "notes-informatiques").set_value("ref: WB-9988")
+    user.find("Confirmer").click()
+    await user.should_see("Fiche enregistrée", retries=20)
+    assert fiche_sejour(reservation_id)["reservation"]["notes_informatiques"] == "ref: WB-9988"
+
+
+async def test_rcode_s_affiche_sur_la_fiche(user: User) -> None:
+    await _ouvrir_session(user, "rcode-fiche@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Rcode")
+    assert _champ(user, "rcode-reservation").text == "—"
+
+    with get_session() as session:
+        reservation = session.get(Reservation, reservation_id)
+        reservation.rcode = 1793181697
+        session.add(reservation)
+        session.commit()
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("1793181697")
+    assert _champ(user, "rcode-reservation").text == "1793181697"
+
+
+async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
+    await _ouvrir_session(user, "style-statut@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+
+    await user.open(f"/reservations/{reservation_id}")
+    select_statut = _champ(user, "statut-reservation")
+    badge_statut = _champ(user, "badge-statut")
+
+    # Confirmé : bien visible (important)
+    assert select_statut._props.get("bg-color") == "warning"
+    assert select_statut._props.get("color") == "warning"
+    assert badge_statut.text == "Confirmé"
+    assert badge_statut._props.get("color") == "warning"
+    assert badge_statut._props.get("text-color") == "white"
+
+    # En cours : vert
+    select_statut.set_value(StatutReservation.en_cours.value)
+    assert select_statut._props.get("bg-color") == "positive-soft"
+    assert select_statut._props.get("color") == "positive"
+    assert badge_statut.text == "En cours"
+    assert badge_statut._props.get("color") == "positive-soft"
+    assert badge_statut._props.get("text-color") == "positive"
+
+    # Parti / Option Devis : normal
+    for statut, libelle in (
+        (StatutReservation.parti.value, "Parti"),
+        (StatutReservation.option_devis.value, "Option Devis"),
+    ):
+        select_statut.set_value(statut)
+        assert "bg-color" not in select_statut._props
+        assert "color" not in select_statut._props
+        assert badge_statut.text == libelle
+        assert badge_statut._props.get("color") == "ardoise-soft"
+        assert badge_statut._props.get("text-color") == "ardoise"
 
 
 async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:

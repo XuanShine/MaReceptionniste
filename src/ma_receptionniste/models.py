@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
 from enum import StrEnum
 
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import Index, UniqueConstraint
 from sqlmodel import AutoString, Field, Relationship, SQLModel
 
 # La base applique RESTRICT ou SET NULL. L'ORM ne réécrit pas les liens avant un DELETE.
@@ -167,8 +167,12 @@ class Chambre(SQLModel, table=True):
 
 
 class Reservation(SQLModel, table=True):
+    # L'unicité est un index, pas une contrainte de colonne : SQLite refuse UNIQUE dans un ALTER.
+    __table_args__ = (Index("uq_reservation_rcode", "rcode", unique=True),)
+
     id: int | None = Field(default=None, primary_key=True)
     client_id: int = Field(foreign_key="client.id", index=True)
+    rcode: int | None = None
     statut: StatutReservation = Field(default=StatutReservation.confirmee, sa_type=AutoString)
     date_creation: datetime = Field(default_factory=lambda: datetime.now(UTC))
     partenaire: str | None = None
@@ -179,7 +183,7 @@ class Reservation(SQLModel, table=True):
     numero_facture: int | None = None
     notes: str | None = None
     notes_internes: str | None = None
-    notes_tempo: str | None = None
+    notes_informatiques: str | None = None
     notes_facturation: str | None = None
     facturation: str | None = None
 

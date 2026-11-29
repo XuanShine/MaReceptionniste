@@ -9,12 +9,32 @@ from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, ChambreOccupee, SejourInvalide
 
-GRILLE = "grid-template-columns: 13rem repeat(7, minmax(7.5rem, 1fr)); min-width: 65.5rem;"
+_LARGEUR_CHAMBRE_PX = 208
 
-_CSS_DELOGEMENT = """
+ZOOMS: dict[str, tuple[str, int]] = {
+    "large": ("7j", 144),
+    "normal": ("14j", 88),
+    "compact": ("30j", 48),
+}
+
+_MARGE_GAUCHE_INITIALE = 7
+_MARGE_DROITE_INITIALE = 45
+_PAS_EXTENSION = 30
+_SEUIL_BORD_JOURS = 4
+_PAS_FLECHES_JOURS = 2
+
+_CSS_PLANNING = """
 .delogement-cible {
   background-color: #f7efe3 !important;
   box-shadow: inset 0 1px 0 0 var(--q-accent, #c08a3e), inset 0 -1px 0 0 var(--q-accent, #c08a3e);
+}
+[data-planning-scroll="1"][data-delogement="0"] {
+  cursor: grab;
+}
+[data-planning-scroll="1"].planning-pan-actif,
+[data-planning-scroll="1"].planning-pan-actif * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 """
 
@@ -77,15 +97,196 @@ _JS_DROP = """(e) => {
   }
 }"""
 
+_JS_PLANNING = """
+(() => {
+  const MOIS = [
+    'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
+    'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre',
+  ];
+  const LARGEUR_CHAMBRE = 208;
+  const SEUIL_BORD_JOURS = 4;
+
+  function ajouterJours(isoDebut, delta) {
+    const [a, m, j] = isoDebut.split('-').map(Number);
+    return new Date(Date.UTC(a, m - 1, j + delta));
+  }
+
+  function formaterPeriode(debut, fin) {
+    const j1 = debut.getUTCDate();
+    const m1 = debut.getUTCMonth();
+    const a1 = debut.getUTCFullYear();
+    const j2 = fin.getUTCDate();
+    const m2 = fin.getUTCMonth();
+    const a2 = fin.getUTCFullYear();
+    if (a1 === a2 && m1 === m2) return `Du ${j1} au ${j2} ${MOIS[m2]} ${a2}`;
+    if (a1 === a2) return `Du ${j1} ${MOIS[m1]} au ${j2} ${MOIS[m2]} ${a2}`;
+    return `Du ${j1} ${MOIS[m1]} ${a1} au ${j2} ${MOIS[m2]} ${a2}`;
+  }
+
+  function majLibellePeriode(el) {
+    const label = document.querySelector('[data-planning-periode="1"]');
+    if (!label || !el.dataset.debut) return;
+    const colPx = Number(el.dataset.colPx) || 88;
+    const nbJours = Number(el.dataset.nbJours) || 1;
+    const debutIdx = Math.max(0, Math.min(nbJours - 1, Math.floor(el.scrollLeft / colPx)));
+    const largeurGrille = Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE);
+    const nbVisibles = Math.max(1, Math.round(largeurGrille / colPx));
+    const finIdx = Math.max(debutIdx, Math.min(nbJours - 1, debutIdx + nbVisibles - 1));
+    label.textContent = formaterPeriode(
+      ajouterJours(el.dataset.debut, debutIdx),
+      ajouterJours(el.dataset.debut, finIdx),
+    );
+  }
+
+  function emettrePosition(el) {
+    const colPx = Number(el.dataset.colPx) || 88;
+    const nbJours = Number(el.dataset.nbJours) || 1;
+    const ancreIndex = Math.max(0, Math.min(nbJours - 1, Math.floor(el.scrollLeft / colPx)));
+    const offsetPx = Math.max(0, Math.round(el.scrollLeft - ancreIndex * colPx));
+    const largeurGrille = Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE);
+    const nbVisibles = Math.max(1, Math.round(largeurGrille / colPx));
+    el.dispatchEvent(new CustomEvent('planningposition', {
+      detail: { ancre_index: ancreIndex, offset_px: offsetPx, nb_visibles: nbVisibles },
+    }));
+  }
+
+  function bind(el) {
+    if (el.dataset.planningBound === '1') return;
+    el.dataset.planningBound = '1';
+    let timer = null;
+    let panActif = false;
+    let panDeplace = false;
+    let departX = 0;
+    let departScroll = 0;
+
+    el.addEventListener('scroll', () => {
+      majLibellePeriode(el);
+      if (Number(el.dataset.ignoreScrollUntil || 0) > Date.now()) return;
+      const colPx = Number(el.dataset.colPx) || 88;
+      const nbJours = Number(el.dataset.nbJours) || 1;
+      const debutIdx = Math.floor(el.scrollLeft / colPx);
+      const nbVisibles = Math.max(1, Math.round(Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE) / colPx));
+      const presDuBord = debutIdx < SEUIL_BORD_JOURS || (debutIdx + nbVisibles) > (nbJours - SEUIL_BORD_JOURS);
+      clearTimeout(timer);
+      timer = setTimeout(() => emettrePosition(el), presDuBord ? 40 : 120);
+    }, { passive: true });
+
+    el.addEventListener('wheel', (e) => {
+      if (e.deltaY !== 0 && e.deltaX === 0 && !e.ctrlKey && !e.shiftKey) {
+        if (el.scrollHeight <= el.clientHeight + 2) {
+          e.preventDefault();
+          el.scrollLeft += e.deltaY;
+        }
+      }
+    }, { passive: false });
+
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || el.dataset.delogement !== '0') return;
+      if (e.target.closest('[data-sejour-id], button, a, input, [role="button"], .cursor-pointer')) return;
+      panActif = true;
+      panDeplace = false;
+      departX = e.clientX;
+      departScroll = el.scrollLeft;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!panActif) return;
+      const dx = e.clientX - departX;
+      if (Math.abs(dx) > 4) {
+        panDeplace = true;
+        el.classList.add('planning-pan-actif');
+      }
+      if (panDeplace) el.scrollLeft = departScroll - dx;
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!panActif) return;
+      panActif = false;
+      el.classList.remove('planning-pan-actif');
+      if (panDeplace) setTimeout(() => { panDeplace = false; }, 50);
+    });
+
+    el.addEventListener('click', (e) => {
+      if (panDeplace) {
+        e.preventDefault();
+        e.stopPropagation();
+        panDeplace = false;
+      }
+    }, true);
+  }
+
+  function scrollToDayIndex(index, offsetPx, smooth) {
+    const el = document.querySelector('[data-planning-scroll="1"]');
+    if (!el) return;
+    const colPx = Number(el.dataset.colPx) || 88;
+    const cible = Math.max(0, index * colPx + (offsetPx || 0));
+    el.dataset.ignoreScrollUntil = String(Date.now() + (smooth ? 450 : 120));
+    el.scrollTo({ left: cible, behavior: smooth ? 'smooth' : 'auto' });
+    majLibellePeriode(el);
+  }
+
+  function syncAll() {
+    document.querySelectorAll('[data-planning-scroll="1"]').forEach((el) => {
+      bind(el);
+      const index = Number(el.dataset.ancreIndex || 0);
+      const offsetPx = Number(el.dataset.ancreOffset || 0);
+      const colPx = Number(el.dataset.colPx) || 88;
+      el.dataset.ignoreScrollUntil = String(Date.now() + 120);
+      el.scrollLeft = Math.max(0, index * colPx + offsetPx);
+      majLibellePeriode(el);
+    });
+  }
+
+  window.__planning = { syncAll, scrollToDayIndex };
+  requestAnimationFrame(syncAll);
+})();
+"""
+
 
 def _lundi(jour: date) -> date:
     return jour - timedelta(days=jour.weekday())
 
 
-def _periode(lundi: date) -> str:
-    dimanche = lundi + timedelta(days=6)
-    debut = f"{lundi.day} {MOIS[lundi.month - 1]}" if lundi.month != dimanche.month else str(lundi.day)
-    return f"Du {debut} au {dimanche.day} {MOIS[dimanche.month - 1]} {dimanche.year}"
+def _fenetre_autour(centre: date, *, inclure_lundi_de: date | None = None) -> tuple[date, date]:
+    debut = centre - timedelta(days=_MARGE_GAUCHE_INITIALE)
+    if inclure_lundi_de is not None:
+        debut = min(debut, _lundi(inclure_lundi_de))
+    return debut, centre + timedelta(days=_MARGE_DROITE_INITIALE)
+
+
+def _groupes_mois(jours: list[date]) -> list[tuple[str, int]]:
+    groupes: list[tuple[str, int]] = []
+    courant: tuple[int, int] | None = None
+    compte = 0
+    for jour in jours:
+        cle = (jour.year, jour.month)
+        if cle != courant:
+            if courant is not None:
+                groupes.append((f"{MOIS[courant[1] - 1].capitalize()} {courant[0]}", compte))
+            courant = cle
+            compte = 1
+        else:
+            compte += 1
+    if courant is not None:
+        groupes.append((f"{MOIS[courant[1] - 1].capitalize()} {courant[0]}", compte))
+    return groupes
+
+
+def _periode_visible(debut: date, fin_incluse: date) -> str:
+    if debut.year == fin_incluse.year and debut.month == fin_incluse.month:
+        return f"Du {debut.day} au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
+    if debut.year == fin_incluse.year:
+        debut_texte = f"{debut.day} {MOIS[debut.month - 1]}"
+        return f"Du {debut_texte} au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
+    return (
+        f"Du {debut.day} {MOIS[debut.month - 1]} {debut.year} "
+        f"au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
+    )
+
+
+def _style_grille(nb_jours: int, col_px: int) -> str:
+    largeur = _LARGEUR_CHAMBRE_PX + nb_jours * col_px
+    return f"grid-template-columns: {_LARGEUR_CHAMBRE_PX}px repeat({nb_jours}, {col_px}px); width: {largeur}px;"
 
 
 def _parser_depot(brut: object) -> tuple[int, int] | None:
@@ -100,20 +301,142 @@ def _parser_depot(brut: object) -> tuple[int, int] | None:
     return sejour_id, chambre_id
 
 
+def _parser_position(brut: object) -> tuple[int, int, int | None] | None:
+    if not isinstance(brut, Mapping):
+        return None
+    ancre_index = brut.get("ancre_index")
+    offset_px = brut.get("offset_px", 0)
+    nb_visibles = brut.get("nb_visibles")
+    if isinstance(ancre_index, bool) or not isinstance(ancre_index, int) or ancre_index < 0:
+        return None
+    if isinstance(offset_px, bool) or not isinstance(offset_px, (int, float)) or offset_px < 0:
+        return None
+    if nb_visibles is not None and (
+        isinstance(nb_visibles, bool) or not isinstance(nb_visibles, int) or nb_visibles <= 0
+    ):
+        return None
+    return ancre_index, int(round(offset_px)), nb_visibles
+
+
+def _nb_jours_zoom(zoom: str) -> int:
+    return int(ZOOMS[zoom][0].rstrip("j"))
+
+
 @ui.page("/")
 async def planning() -> None:
-    ui.add_css(_CSS_DELOGEMENT, shared=False)
+    ui.add_css(_CSS_PLANNING, shared=False)
+    ui.add_body_html(f"<script>{_JS_PLANNING}</script>")
     aujourd_hui = date.today()
-    lundi = _lundi(aujourd_hui)
+    debut_fenetre, fin_fenetre = _fenetre_autour(aujourd_hui, inclure_lundi_de=aujourd_hui)
+    jour_ancre = aujourd_hui - timedelta(days=1)
+    offset_px = 0
+    zoom = "normal"
     brouillon: BrouillonDelogement | None = None
     sauvegarde_en_cours = False
+    extension_en_cours = False
     origines_visibles: dict[int, int] = {}
     chambres_visibles: set[int] = set()
+    scroll_zone: ui.element | None = None
+    label_periode: ui.label | None = None
 
-    async def aller_a(nouveau_lundi: date) -> None:
-        nonlocal lundi
-        lundi = nouveau_lundi
+    def _libelle_periode_courant() -> str:
+        nb_visibles = _nb_jours_zoom(zoom)
+        fin_incluse = min(fin_fenetre - timedelta(days=1), jour_ancre + timedelta(days=nb_visibles - 1))
+        return _periode_visible(jour_ancre, max(jour_ancre, fin_incluse))
+
+    def _etendre_si_proche_bord(ancre: date, nb_visibles: int) -> bool:
+        nonlocal debut_fenetre, fin_fenetre
+        modifie = False
+        if ancre - debut_fenetre < timedelta(days=_SEUIL_BORD_JOURS):
+            debut_fenetre = min(debut_fenetre - timedelta(days=_PAS_EXTENSION), ancre - timedelta(days=_PAS_EXTENSION))
+            modifie = True
+        if fin_fenetre - (ancre + timedelta(days=nb_visibles)) < timedelta(days=_SEUIL_BORD_JOURS):
+            fin_fenetre = max(
+                fin_fenetre + timedelta(days=_PAS_EXTENSION),
+                ancre + timedelta(days=nb_visibles + _PAS_EXTENSION),
+            )
+            modifie = True
+        return modifie
+
+    async def decaler_jours(delta: int) -> None:
+        nonlocal jour_ancre, offset_px
+        nouvelle_ancre = jour_ancre + timedelta(days=delta)
+        jour_ancre = nouvelle_ancre
+        offset_px = 0
+        if _etendre_si_proche_bord(nouvelle_ancre, _nb_jours_zoom(zoom)):
+            await contenu.refresh()
+            return
+        ancre_index = (jour_ancre - debut_fenetre).days
+        if scroll_zone is not None:
+            scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
+        if label_periode is not None:
+            label_periode.text = _libelle_periode_courant()
+        ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
+
+    async def aller_a_date(valeur: object, *, garder_fenetre: bool = False) -> None:
+        nonlocal debut_fenetre, fin_fenetre, jour_ancre, offset_px
+        if isinstance(valeur, date):
+            cible = valeur
+        elif isinstance(valeur, str) and valeur:
+            try:
+                cible = date.fromisoformat(valeur)
+            except ValueError:
+                return
+        else:
+            return
+        jour_ancre = cible - timedelta(days=1)
+        offset_px = 0
+        if not garder_fenetre and not (
+            debut_fenetre + timedelta(days=_SEUIL_BORD_JOURS)
+            <= jour_ancre
+            <= fin_fenetre - timedelta(days=_nb_jours_zoom(zoom) + _SEUIL_BORD_JOURS)
+        ):
+            debut_fenetre, fin_fenetre = _fenetre_autour(
+                cible,
+                inclure_lundi_de=cible if cible == aujourd_hui else None,
+            )
+            await contenu.refresh()
+            return
+        ancre_index = max(0, (jour_ancre - debut_fenetre).days)
+        if scroll_zone is not None:
+            scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
+        if label_periode is not None:
+            label_periode.text = _libelle_periode_courant()
+        ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
+
+    async def aller_aujourd_hui() -> None:
+        await aller_a_date(aujourd_hui)
+
+    async def changer_zoom(evenement: events.ValueChangeEventArguments) -> None:
+        nonlocal zoom, offset_px
+        nouveau = evenement.value
+        if not isinstance(nouveau, str) or nouveau not in ZOOMS or nouveau == zoom:
+            return
+        zoom = nouveau
+        offset_px = 0
         await contenu.refresh()
+
+    async def sur_position(evenement: events.GenericEventArguments) -> None:
+        nonlocal jour_ancre, offset_px, extension_en_cours
+        position = _parser_position(evenement.args)
+        if position is None:
+            return
+        ancre_index, nouvel_offset, nb_visibles_client = position
+        nb_jours = (fin_fenetre - debut_fenetre).days
+        index_borne = min(ancre_index, max(0, nb_jours - 1))
+        jour_ancre = debut_fenetre + timedelta(days=index_borne)
+        offset_px = nouvel_offset
+        if scroll_zone is not None:
+            scroll_zone.props(f'data-ancre-index="{index_borne}" data-ancre-offset="{offset_px}"')
+        if extension_en_cours:
+            return
+        nb_visibles = nb_visibles_client or _nb_jours_zoom(zoom)
+        if _etendre_si_proche_bord(jour_ancre, nb_visibles):
+            extension_en_cours = True
+            try:
+                await contenu.refresh()
+            finally:
+                extension_en_cours = False
 
     async def basculer(chambre_id: int) -> None:
         await run.io_bound(basculer_etat, chambre_id)
@@ -185,9 +508,10 @@ async def planning() -> None:
 
     @ui.refreshable
     async def contenu() -> None:
-        nonlocal origines_visibles, chambres_visibles
-        jours = [lundi + timedelta(days=offset) for offset in range(7)]
-        data = await run.io_bound(charger_planning, lundi, lundi + timedelta(days=7))
+        nonlocal origines_visibles, chambres_visibles, scroll_zone, label_periode
+        nb_jours = (fin_fenetre - debut_fenetre).days
+        jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
+        data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
         origines_visibles = {sejour["id"]: sejour["chambre_id"] for sejour in data["sejours"]}
         chambres_visibles = {chambre["id"] for chambre in data["chambres"]}
         mode_delogement = brouillon is not None
@@ -203,15 +527,48 @@ async def planning() -> None:
                 for sejour in data["sejours"]
             ]
 
-        with ui.row().classes("w-full items-center gap-2"):
-            ui.button(icon="chevron_left", on_click=lambda: aller_a(lundi - timedelta(days=7))).props(
-                "outline dense color=ardoise"
-            ).tooltip("Semaine précédente")
-            ui.button("Aujourd'hui", on_click=lambda: aller_a(_lundi(aujourd_hui))).props("outline color=ardoise")
-            ui.button(icon="chevron_right", on_click=lambda: aller_a(lundi + timedelta(days=7))).props(
-                "outline dense color=ardoise"
-            ).tooltip("Semaine suivante")
-            ui.label(_periode(lundi)).classes("text-base font-medium ml-2")
+        _, col_px = ZOOMS[zoom]
+        ancre_index = max(0, min(nb_jours - 1, (jour_ancre - debut_fenetre).days))
+
+        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+            ui.button(
+                icon="chevron_left",
+                on_click=lambda: decaler_jours(-_PAS_FLECHES_JOURS),
+            ).props("outline dense color=ardoise").tooltip("Glisser de 2 jours vers le passé").mark(
+                "planning-precedent"
+            )
+            ui.button("Aujourd'hui", on_click=aller_aujourd_hui).props("outline color=ardoise")
+            ui.button(
+                icon="chevron_right",
+                on_click=lambda: decaler_jours(_PAS_FLECHES_JOURS),
+            ).props("outline dense color=ardoise").tooltip("Glisser de 2 jours vers le futur").mark(
+                "planning-suivant"
+            )
+            with (
+                ui.button(icon="calendar_month")
+                .props("outline dense color=ardoise")
+                .tooltip("Aller à une date")
+                .mark("aller-date-planning")
+            ):
+                with ui.menu() as menu_date:
+                    async def _sur_choix_date(e: events.ValueChangeEventArguments) -> None:
+                        menu_date.close()
+                        await aller_a_date(e.value)
+
+                    ui.date(value=jour_ancre.isoformat(), on_change=_sur_choix_date).mark("calendrier-planning")
+            label_periode = (
+                ui.label(_libelle_periode_courant())
+                .classes("text-base font-medium ml-2")
+                .props('data-planning-periode="1"')
+                .mark("periode-planning")
+            )
+            ui.toggle(
+                {cle: libelle for cle, (libelle, _) in ZOOMS.items()},
+                value=zoom,
+                on_change=changer_zoom,
+            ).props("dense outline no-caps toggle-color=primary color=white text-color=ardoise").classes("ml-2").mark(
+                "zoom-planning"
+            )
             if mode_delogement:
                 with (
                     ui.button("Délogement : ON", icon="swap_vert", on_click=basculer_delogement)
@@ -236,17 +593,23 @@ async def planning() -> None:
                     ui.label(statut.libelle)
         with ui.card().props("flat bordered").classes("w-full p-0 overflow-hidden rounded-lg"):
             if not data["chambres"]:
+                scroll_zone = None
                 etat_vide("bed", "Aucune chambre n'est encore configurée.", "Ajouter une chambre", CHEMIN_PARAMETRES)
                 return
-            _grille(
+            scroll_zone = _grille(
                 jours,
                 aujourd_hui,
                 data["chambres"],
                 sejours_affiches,
                 basculer,
+                col_px=col_px,
+                ancre_index=ancre_index,
+                offset_px=offset_px,
                 mode_delogement=mode_delogement,
                 sur_depot=sur_depot,
+                sur_position=sur_position,
             )
+            ui.run_javascript("window.__planning?.syncAll()")
 
     with page("/", "Planning"):
         await contenu()
@@ -259,11 +622,40 @@ def _grille(
     sejours: list[dict],
     basculer: Callable[[int], object],
     *,
+    col_px: int,
+    ancre_index: int,
+    offset_px: int,
     mode_delogement: bool,
     sur_depot: Callable[[events.GenericEventArguments], object],
-) -> None:
-    with ui.element("div").classes("w-full overflow-x-auto"):
-        grille = ui.element("div").classes("grid text-sm").style(GRILLE).mark("grille-planning")
+    sur_position: Callable[[events.GenericEventArguments], object],
+) -> ui.element:
+    scroll_zone = (
+        ui.element("div")
+        .classes("w-full overflow-x-auto overflow-y-auto max-h-[calc(100vh-12rem)]")
+        .props(
+            f'data-planning-scroll="1" '
+            f'data-debut="{jours[0].isoformat()}" '
+            f'data-nb-jours="{len(jours)}" '
+            f'data-col-px="{col_px}" '
+            f'data-ancre-index="{ancre_index}" '
+            f'data-ancre-offset="{offset_px}" '
+            f'data-delogement="{"1" if mode_delogement else "0"}"'
+        )
+        .mark("conteneur-planning")
+    )
+    scroll_zone.on(
+        "planningposition",
+        handler=sur_position,
+        args=["ancre_index", "offset_px", "nb_visibles"],
+        js_handler="(e) => emit(e.detail || e)",
+    )
+    with scroll_zone:
+        grille = (
+            ui.element("div")
+            .classes("grid text-sm")
+            .style(_style_grille(len(jours), col_px))
+            .mark("grille-planning")
+        )
         if mode_delogement:
             grille.on("dragstart", handler=None, js_handler=_JS_DRAGSTART)
             grille.on("dragover", handler=None, js_handler=_JS_DRAGOVER)
@@ -271,14 +663,28 @@ def _grille(
             grille.on("dragend", handler=None, js_handler=_JS_DRAGEND)
             grille.on("drop", handler=sur_depot, args=["sejour_id", "chambre_id"], js_handler=_JS_DROP)
         with grille:
-            with ui.element("div").classes(
-                "sticky left-0 z-20 bg-white border-b border-r border-slate-200 px-3 flex items-end pb-1.5"
+            with (
+                ui.element("div")
+                .classes(
+                    "sticky top-0 left-0 z-30 bg-white border-b border-r border-slate-200 px-3 flex items-end pb-1.5"
+                )
+                .style("grid-column: 1; grid-row: 1 / span 2;")
             ):
                 ui.label("Chambre").classes("text-xs font-semibold text-ardoise")
+            for mois_libelle, nb_jours_mois in _groupes_mois(jours):
+                with (
+                    ui.element("div")
+                    .classes("sticky top-0 z-20 bg-white border-b border-r border-slate-200 h-7 flex items-center")
+                    .style(f"grid-column: span {nb_jours_mois} / span {nb_jours_mois}; grid-row: 1;")
+                ):
+                    ui.label(mois_libelle).classes(
+                        "sticky left-[208px] px-2 text-xs font-semibold text-ardoise whitespace-nowrap"
+                    )
             for jour in jours:
                 _entete_jour(jour, aujourd_hui)
             for chambre in chambres:
                 _ligne(chambre, jours, aujourd_hui, sejours, basculer, mode_delogement=mode_delogement)
+    return scroll_zone
 
 
 def _fond(jour: date, aujourd_hui: date) -> str:
@@ -289,8 +695,11 @@ def _fond(jour: date, aujourd_hui: date) -> str:
 
 def _entete_jour(jour: date, aujourd_hui: date) -> None:
     couleur = "text-primary" if jour == aujourd_hui else "text-ardoise"
-    with ui.column().classes(
-        f"{_fond(jour, aujourd_hui)} border-b border-r border-slate-200 items-center gap-0 py-1.5"
+    fond = _fond(jour, aujourd_hui) or "bg-white"
+    with (
+        ui.column()
+        .classes(f"sticky top-7 z-20 {fond} border-b border-r border-slate-200 items-center justify-center gap-0 h-12")
+        .style("grid-row: 2;")
     ):
         ui.label(JOURS[jour.weekday()][:3] + ".").classes(f"text-[11px] uppercase tracking-wide {couleur}")
         ui.label(str(jour.day)).classes(f"text-base font-semibold tabular-nums leading-tight {couleur}")
@@ -349,14 +758,18 @@ def _bloc(
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
-    cellule = ui.element("div").classes(f"col-span-{longueur} h-10 border-b border-r border-slate-200 p-1")
+    cellule = (
+        ui.element("div")
+        .classes("h-10 border-b border-r border-slate-200 p-1")
+        .style(f"grid-column: span {longueur} / span {longueur};")
+    )
     if mode_delogement:
         cellule.props(f'data-chambre-id="{chambre_id}"')
     with cellule:
         curseur = "cursor-grab active:cursor-grabbing" if mode_delogement else "cursor-pointer"
         surbrillance = "ring-2 ring-accent" if sejour.get("deloge") else ""
         carte = ui.element("div").classes(
-            f"h-full rounded-md bg-{couleur}-soft text-{couleur} flex items-stretch overflow-hidden "
+            f"h-full rounded-md bg-{couleur}-soft text-{couleur} flex items-stretch overflow-clip "
             f"{curseur} transition-shadow hover:shadow-md {arrondi} {surbrillance}"
         )
         if mode_delogement:
@@ -370,7 +783,9 @@ def _bloc(
             ui.element("div").classes(f"w-1 shrink-0 bg-{couleur}")
             if mode_delogement:
                 ui.icon("drag_indicator", size="14px").classes("self-center opacity-50 ml-1 shrink-0")
-            with ui.column().classes("gap-0 px-2 justify-center min-w-0"):
+            with ui.column().classes(
+                "gap-0 px-2 justify-center min-w-0 max-w-full overflow-hidden sticky left-[208px]"
+            ):
                 ui.label(nom).classes("text-[13px] font-semibold leading-tight truncate")
                 if sejour["partenaire"]:
                     ui.label(sejour["partenaire"]).classes("text-[11px] leading-tight opacity-75 truncate")

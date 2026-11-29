@@ -250,10 +250,7 @@ async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     assert conteneur.props["data-col-px"] == "88"
     assert int(conteneur.props["data-nb-jours"]) >= 52
-    assert any(
-        el.style.get("grid-column") == "span 15 / span 15"
-        for el in user.client.elements.values()
-    )
+    assert any(el.style.get("grid-column") == "span 15 / span 15" for el in user.client.elements.values())
 
     zoom = next(iter(user.find(marker="zoom-planning").elements))
     zoom.set_value("compact")
@@ -340,3 +337,32 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
 
     user.find("Aujourd'hui").click()
     await user.should_not_see("SautCible")
+
+
+async def test_couleur_type_de_chambre_affiche_la_legende(user: User, base) -> None:
+    from ma_receptionniste.saisie import creer_type_chambre
+
+    await _connecter(user, base)
+    lundi = date.today() - timedelta(days=date.today().weekday())
+    type_id = creer_type_chambre("Suite Panorama")
+    chambre_id = creer_chambre("101", 1, type_chambre_id=type_id)
+    res_id = creer_reservation(creer_client("Dupont"))
+    ajouter_sejour(res_id, chambre_id, lundi, lundi + timedelta(days=2))
+
+    await user.open("/")
+    await user.should_see("Couleur type de chambre : OFF")
+    await user.should_not_see(marker="legende-types-planning")
+
+    user.find("Couleur type de chambre : OFF").click()
+    await user.should_see("Couleur type de chambre : ON")
+    assert len(user.find(marker="legende-types-planning").elements) == 1
+    await user.should_see("Suite Panorama")
+    assert any(
+        el.style.get("background-color") == "#dbeafe" and el.style.get("color") == "#1d4ed8"
+        for el in user.client.elements.values()
+    )
+
+    user.find("Couleur type de chambre : ON").click()
+    await user.should_see("Couleur type de chambre : OFF")
+    await user.should_not_see(marker="legende-types-planning")
+    assert not any(el.style.get("background-color") == "#dbeafe" for el in user.client.elements.values())

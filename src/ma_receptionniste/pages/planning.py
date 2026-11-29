@@ -126,6 +126,9 @@ _JS_PLANNING = """
   ];
   const LARGEUR_CHAMBRE = 208;
   const SEUIL_BORD_JOURS = 4;
+  const CLE_POSITION = 'ma-receptionniste.planning.position';
+  let grilleInitialisee = null;
+  let positionCourante = null;
 
   function ajouterJours(isoDebut, delta) {
     const [a, m, j] = isoDebut.split('-').map(Number);
@@ -143,6 +146,39 @@ _JS_PLANNING = """
     if (a1 === a2) return `Du ${j1} ${MOIS[m1]} au ${j2} ${MOIS[m2]} ${a2}`;
     return `Du ${j1} ${MOIS[m1]} ${a1} au ${j2} ${MOIS[m2]} ${a2}`;
   }
+
+  function positionVisible(el) {
+    const colPx = Number(el.dataset.colPx) || 88;
+    const gauche = Math.max(0, el.scrollLeft);
+    const index = Math.floor(gauche / colPx);
+    return {
+      jour: ajouterJours(el.dataset.debut, index).toISOString().slice(0, 10),
+      fraction: (gauche - index * colPx) / colPx,
+      haut: Math.max(0, el.scrollTop),
+    };
+  }
+
+  function lirePosition() {
+    try {
+      if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') {
+        sessionStorage.removeItem(CLE_POSITION);
+        return null;
+      }
+      return JSON.parse(sessionStorage.getItem(CLE_POSITION));
+    } catch {
+      return null;
+    }
+  }
+
+  window.addEventListener('pagehide', () => {
+    const position = grilleInitialisee?.isConnected ? positionVisible(grilleInitialisee) : positionCourante;
+    if (!position) return;
+    try {
+      sessionStorage.setItem(CLE_POSITION, JSON.stringify(position));
+    } catch {
+      // Le stockage peut être bloqué par le navigateur.
+    }
+  });
 
   function majLibellePeriode(el) {
     const label = document.querySelector('[data-planning-periode="1"]');
@@ -172,8 +208,6 @@ _JS_PLANNING = """
   }
 
   function bind(el) {
-    if (el.dataset.planningBound === '1') return;
-    el.dataset.planningBound = '1';
     let timer = null;
     let panActif = false;
     let panDeplace = false;
@@ -181,6 +215,8 @@ _JS_PLANNING = """
     let departScroll = 0;
 
     el.addEventListener('scroll', () => {
+      if (!el.isConnected) return;
+      positionCourante = positionVisible(el);
       majLibellePeriode(el);
       if (Number(el.dataset.ignoreScrollUntil || 0) > Date.now()) return;
       const colPx = Number(el.dataset.colPx) || 88;
@@ -189,7 +225,9 @@ _JS_PLANNING = """
       const nbVisibles = Math.max(1, Math.round(Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE) / colPx));
       const presDuBord = debutIdx < SEUIL_BORD_JOURS || (debutIdx + nbVisibles) > (nbJours - SEUIL_BORD_JOURS);
       clearTimeout(timer);
-      timer = setTimeout(() => emettrePosition(el), presDuBord ? 40 : 120);
+      timer = setTimeout(() => {
+        if (el.isConnected) emettrePosition(el);
+      }, presDuBord ? 40 : 120);
     }, { passive: true });
 
     el.addEventListener('wheel', (e) => {
@@ -247,19 +285,21 @@ _JS_PLANNING = """
   }
 
   function syncAll() {
-    document.querySelectorAll('[data-planning-scroll="1"]').forEach((el) => {
-      bind(el);
-      const index = Number(el.dataset.ancreIndex || 0);
-      const offsetPx = Number(el.dataset.ancreOffset || 0);
-      const colPx = Number(el.dataset.colPx) || 88;
-      el.dataset.ignoreScrollUntil = String(Date.now() + 120);
-      el.scrollLeft = Math.max(0, index * colPx + offsetPx);
-      majLibellePeriode(el);
-    });
+    const el = document.querySelector('[data-planning-scroll="1"]');
+    if (!el || el === grilleInitialisee) return;
+    grilleInitialisee = el;
+    bind(el);
+    const index = Number(el.dataset.ancreIndex || 0);
+    const offsetPx = Number(el.dataset.ancreOffset || 0);
+    const colPx = Number(el.dataset.colPx) || 88;
+    el.dataset.ignoreScrollUntil = String(Date.now() + 120);
+    el.scrollLeft = Math.max(0, index * colPx + offsetPx);
+    el.scrollTop = positionCourante?.haut ?? Number(el.dataset.scrollTop || 0);
+    positionCourante = positionVisible(el);
+    majLibellePeriode(el);
   }
 
-  window.__planning = { syncAll, scrollToDayIndex };
-  requestAnimationFrame(syncAll);
+  window.__planning = { lirePosition, syncAll, scrollToDayIndex };
 })();
 """
 
@@ -339,6 +379,29 @@ def _parser_position(brut: object) -> tuple[int, int, int | None] | None:
     return ancre_index, int(round(offset_px)), nb_visibles
 
 
+def _parser_position_memorisee(brut: object) -> tuple[date, int | float, int | float] | None:
+    if not isinstance(brut, Mapping):
+        return None
+    jour_iso = brut.get("jour")
+    fraction = brut.get("fraction")
+    haut = brut.get("haut")
+    if not isinstance(jour_iso, str):
+        return None
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 <= fraction < 1:
+        return None
+    if isinstance(haut, bool) or not isinstance(haut, (int, float)) or not 0 <= haut < float("inf"):
+        return None
+    try:
+        jour = date.fromisoformat(jour_iso)
+    except ValueError:
+        return None
+    premier_jour = date.min + timedelta(days=_MARGE_GAUCHE_INITIALE)
+    dernier_jour = date.max - timedelta(days=_MARGE_DROITE_INITIALE)
+    if not premier_jour <= jour <= dernier_jour:
+        return None
+    return jour, fraction, haut
+
+
 def _nb_jours_zoom(zoom: str) -> int:
     return int(ZOOMS[zoom][0].rstrip("j"))
 
@@ -351,6 +414,7 @@ async def planning() -> None:
     debut_fenetre, fin_fenetre = _fenetre_autour(aujourd_hui, inclure_lundi_de=aujourd_hui)
     jour_ancre = aujourd_hui - timedelta(days=1)
     offset_px = 0
+    scroll_top: int | float = 0
     zoom = "normal"
     brouillon: BrouillonDelogement | None = None
     couleur_types = False
@@ -642,14 +706,26 @@ async def planning() -> None:
                 col_px=col_px,
                 ancre_index=ancre_index,
                 offset_px=offset_px,
+                scroll_top=scroll_top,
                 mode_delogement=mode_delogement,
                 sur_depot=sur_depot,
                 sur_position=sur_position,
                 palette=palette,
             )
-            ui.run_javascript("window.__planning?.syncAll()")
+            ui.run_javascript("requestAnimationFrame(() => window.__planning?.syncAll())")
 
     with page("/", "Planning"):
+        try:
+            position = _parser_position_memorisee(await ui.run_javascript("window.__planning?.lirePosition() ?? null"))
+        except TimeoutError:
+            position = None
+        if ui.context.client.is_deleted:
+            return
+        if position is not None:
+            jour_ancre, fraction, scroll_top = position
+            debut_fenetre, fin_fenetre = _fenetre_autour(jour_ancre)
+            _, col_px = ZOOMS[zoom]
+            offset_px = min(col_px - 1, round(fraction * col_px))
         await contenu()
 
 
@@ -663,6 +739,7 @@ def _grille(
     col_px: int,
     ancre_index: int,
     offset_px: int,
+    scroll_top: int | float,
     mode_delogement: bool,
     sur_depot: Callable[[events.GenericEventArguments], object],
     sur_position: Callable[[events.GenericEventArguments], object],
@@ -678,6 +755,7 @@ def _grille(
             f'data-col-px="{col_px}" '
             f'data-ancre-index="{ancre_index}" '
             f'data-ancre-offset="{offset_px}" '
+            f'data-scroll-top="{scroll_top}" '
             f'data-delogement="{"1" if mode_delogement else "0"}"'
         )
         .mark("conteneur-planning")

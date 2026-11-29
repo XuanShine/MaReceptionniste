@@ -116,6 +116,25 @@ def test_migration_idempotente() -> None:
     assert seconde == []
 
 
+def test_migration_reprend_le_type_de_la_chambre_une_seule_fois() -> None:
+    engine = ancienne_base(
+        ANCIEN_SCHEMA + "ALTER TABLE chambre ADD COLUMN type_chambre VARCHAR; "
+        "UPDATE chambre SET type_chambre = 'Double';"
+    )
+    create_db_and_tables(engine)
+
+    with Session(engine) as session:
+        sejour = session.get(Sejour, 1)
+        assert sejour.type_chambre_id == session.get(Chambre, 1).type_chambre_id
+        assert sejour.type_de_chambre.libelle == "Double"
+        sejour.type_chambre_id = None
+        session.commit()
+
+    create_db_and_tables(engine)
+    with Session(engine) as session:
+        assert session.get(Sejour, 1).type_chambre_id is None
+
+
 ANCIEN_ARGENT = """
 CREATE TABLE client (
     id INTEGER NOT NULL, nom VARCHAR NOT NULL, prenom VARCHAR, telephone VARCHAR, email VARCHAR,

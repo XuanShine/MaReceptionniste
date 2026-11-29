@@ -25,6 +25,7 @@ from ma_receptionniste.consultations import (
     lister_chambres,
     lister_produits,
     options_chambres,
+    options_types_chambre,
     rechercher_clients,
 )
 from ma_receptionniste.facturation import Totaux, centimes, format_euros, montant_ligne, nuits, taxe_sejour
@@ -153,15 +154,13 @@ window.addEventListener('keydown', (event) => {
 @dataclass
 class BrouillonLigne:
     chambre: ui.select
+    type_chambre: ui.select
     nom: ui.input
     arrivee: ui.date_input
     depart: ui.date_input
     adultes: ui.number
     enfants: ui.number
     prix: ui.number
-    options: dict[int, str]
-    types_chambres: dict[int, str | None]
-    libelle_type: ui.label
     libelle_nuits: ui.label
     libelle_taxe: ui.label
     libelle_montant: ui.label
@@ -945,12 +944,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         )
         catalogue = await run.io_bound(lister_chambres)
         chambre_info = next((c for c in catalogue if c["id"] == champs_ligne["chambre_id"]), None)
+        types = await run.io_bound(options_types_chambre)
         nb_nuits = nuits(champs_ligne["date_debut"], champs_ligne["date_fin"])
         ligne.update(
             {
                 "chambre_id": champs_ligne["chambre_id"],
                 "chambre_nom": chambre_info["nom"] if chambre_info is not None else str(champs_ligne["chambre_id"]),
-                "type_chambre": chambre_info["type_chambre"] if chambre_info is not None else None,
+                "type_chambre_id": champs_ligne["type_chambre_id"],
+                "type_chambre": types.get(champs_ligne["type_chambre_id"]),
                 "chambre_manquante": False,
                 "date_debut": champs_ligne["date_debut"],
                 "date_fin": champs_ligne["date_fin"],
@@ -1052,7 +1053,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 return
                             ajout_en_cours = True
                             try:
-                                options, types_chambres = await run.io_bound(_catalogue_chambres)
+                                options, types_par_chambre, types = await run.io_bound(_catalogue_chambres)
                                 if brouillon is not None:
                                     return
                                 if not options:
@@ -1062,7 +1063,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 brouillon = _monter_brouillon(
                                     corps_brouillon,
                                     options,
-                                    types_chambres,
+                                    types_par_chambre,
+                                    types,
                                     debut,
                                     donnees["fin"] or debut + timedelta(days=1),
                                 )
@@ -1076,6 +1078,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             if brouillon is None or enregistrement_en_cours:
                                 return
                             chambre_id = brouillon.chambre.value
+                            type_chambre_id = brouillon.type_chambre.value
                             debut = _lire_date(brouillon.arrivee.value)
                             fin = _lire_date(brouillon.depart.value)
                             if chambre_id is None or debut is None or fin is None:
@@ -1105,15 +1108,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     nom_chambre = (
                                         chambre_info["nom"] if chambre_info is not None else str(chambre_id)
                                     )
-                                    type_chambre_nom = (
-                                        chambre_info["type_chambre"] if chambre_info is not None else None
-                                    )
                                     donnees["lignes"].append(
                                         {
                                             "id": prochain_id,
                                             "chambre_id": chambre_id,
                                             "chambre_nom": nom_chambre,
-                                            "type_chambre": type_chambre_nom,
+                                            "type_chambre_id": type_chambre_id,
+                                            "type_chambre": brouillon.type_chambre.options.get(type_chambre_id),
                                             "chambre_manquante": False,
                                             "date_debut": debut,
                                             "date_fin": fin,
@@ -1138,6 +1139,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                         enfants,
                                         prix_nuit,
                                         user_id,
+                                        type_chambre_id=type_chambre_id,
                                     )
                             except ChambreOccupee as erreur:
                                 ui.notify(str(erreur), type="negative")
@@ -1540,7 +1542,7 @@ def _boutons_brouillon(
     with ui.element("tr"):
         with ui.element("td").classes("px-3 py-1 border-b border-slate-100").props(f"colspan={len(COLONNES_LIGNES)}"):
             with ui.row().classes("items-center gap-2"):
-                ui.button("Enregistrer", on_click=enregistrer)
+                ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ajout-sejour")
                 ui.button("Annuler", on_click=annuler).props("flat color=ardoise")
 
 
@@ -1851,9 +1853,10 @@ def _lire_date(texte: str | None) -> date | None:
         return None
 
 
-def _catalogue_chambres() -> tuple[dict[int, str], dict[int, str | None]]:
+def _catalogue_chambres() -> tuple[dict[int, str], dict[int, int | None], dict[int, str]]:
     chambres = lister_chambres()
-    return options_chambres(), {chambre["id"]: chambre["type_chambre"] for chambre in chambres}
+    types_par_chambre = {chambre["id"]: chambre["type_chambre_id"] for chambre in chambres}
+    return options_chambres(chambres), types_par_chambre, options_types_chambre()
 
 
 def _ajuster_depart(ligne: BrouillonLigne) -> None:
@@ -1863,7 +1866,6 @@ def _ajuster_depart(ligne: BrouillonLigne) -> None:
 
 
 def _mettre_a_jour_brouillon(ligne: BrouillonLigne) -> None:
-    ligne.libelle_type.set_text(ligne.types_chambres.get(ligne.chambre.value) or "—")
     debut, fin = _lire_date(ligne.arrivee.value), _lire_date(ligne.depart.value)
     if debut is None or fin is None or fin <= debut:
         ligne.libelle_nuits.set_text("—")
@@ -1890,16 +1892,23 @@ def _etiquette_colonne(classes: str) -> ui.label:
 def _monter_brouillon(
     corps: ui.element,
     options: dict[int, str],
-    types_chambres: dict[int, str | None],
+    types_par_chambre: dict[int, int | None],
+    types: dict[int, str],
     debut: date,
     fin: date,
 ) -> BrouillonLigne:
     corps.clear()
     with corps, ui.element("tr").classes("ligne-ouverte"):
-        libelle_type = _etiquette_colonne(A_GAUCHE)
+        with _cellule_saisie():
+            type_chambre = (
+                ui.select(types, with_input=True, clearable=True)
+                .props(f'{PROPS_SAISIE} aria-label="Type de chambre"')
+                .classes("w-40")
+                .mark("type-sejour-ajout")
+            )
         with _cellule_saisie():
             with ui.row().classes("no-wrap items-center gap-1"):
-                chambre = ui.select(options, with_input=True).props(PROPS_SAISIE).classes("w-40")
+                chambre = ui.select(options, with_input=True).props(PROPS_SAISIE).classes("w-40").mark("chambre-ajout")
                 nom = ui.input(placeholder="Nom").props(PROPS_SAISIE).classes("w-32")
         libelle_nuits = _etiquette_colonne(A_DROITE)
         with _cellule_saisie():
@@ -1924,15 +1933,13 @@ def _monter_brouillon(
         libelle_montant = _etiquette_colonne(f"{A_DROITE} font-semibold")
     ligne = BrouillonLigne(
         chambre=chambre,
+        type_chambre=type_chambre,
         nom=nom,
         arrivee=arrivee,
         depart=depart,
         adultes=adultes,
         enfants=enfants,
         prix=prix,
-        options=options,
-        types_chambres=types_chambres,
-        libelle_type=libelle_type,
         libelle_nuits=libelle_nuits,
         libelle_taxe=libelle_taxe,
         libelle_montant=libelle_montant,
@@ -1945,11 +1952,22 @@ def _monter_brouillon(
         _ajuster_depart(ligne)
         _mettre_a_jour_brouillon(ligne)
 
+    premiere_chambre_choisie = False
+
+    def proposer_type(evenement) -> None:
+        nonlocal premiere_chambre_choisie
+        if evenement.value is None or premiere_chambre_choisie:
+            return
+        premiere_chambre_choisie = True
+        type_propose = types_par_chambre.get(evenement.value)
+        if type_chambre.value is None and type_propose in types:
+            type_chambre.value = type_propose
+
     depart.value = f"{fin:%d/%m/%Y}"
     arrivee.value = f"{debut:%d/%m/%Y}"
     _ajuster_depart(ligne)
     _mettre_a_jour_brouillon(ligne)
-    chambre.on_value_change(sur_champs)
+    chambre.on_value_change(proposer_type)
     arrivee.on_value_change(sur_arrivee)
     depart.on_value_change(sur_champs)
     adultes.on_value_change(sur_champs)
@@ -2054,7 +2072,6 @@ def _dialogue_ligne(
     sur_enregistrer: Callable[[int, dict], Awaitable[None]] | None = None,
     sur_supprimer: Callable[[int], Awaitable[None]] | None = None,
 ) -> Callable[[dict], Awaitable[None]]:
-    options: dict[int, str] = {}
     sejour_id: int | None = None
     suppression_armee = False
 
@@ -2084,6 +2101,7 @@ def _dialogue_ligne(
             return
         champs = {
             "chambre_id": chambre.value,
+            "type_chambre_id": type_chambre.value,
             "date_debut": debut,
             "date_fin": fin,
             "adultes": int(adultes.value or 0),
@@ -2123,6 +2141,11 @@ def _dialogue_ligne(
 
     with ui.dialog() as dialogue, ui.card().classes("w-[34rem] gap-4 p-5"):
         titre = ui.label().classes("text-base font-semibold")
+        type_chambre = (
+            ui.select({}, label="Type de chambre", with_input=True, clearable=True)
+            .classes("w-full")
+            .mark("type-sejour-modification")
+        )
         chambre = ui.select({}, label="Chambre", with_input=True).classes("w-full").mark("chambre-dialogue-ligne")
         with ui.grid(columns=2).classes("w-full gap-3"):
             arrivee = _champ_date("Arrivée").on_value_change(arrivee_changee)
@@ -2141,9 +2164,8 @@ def _dialogue_ligne(
             ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ligne")
 
     async def ouvrir(ligne: dict) -> None:
-        nonlocal options, sejour_id, suppression_armee
-        if not options:
-            options = await run.io_bound(options_chambres)
+        nonlocal sejour_id, suppression_armee
+        options, _, types = await run.io_bound(_catalogue_chambres)
         if not options:
             ui.notify("Ajoutez d'abord une chambre", type="warning")
             return
@@ -2155,6 +2177,8 @@ def _dialogue_ligne(
             else f"Ligne de séjour · chambre {ligne['chambre_nom']}"
         )
         chambre.set_options(options, value=ligne["chambre_id"] if ligne.get("chambre_id") in options else None)
+        type_id = ligne.get("type_chambre_id")
+        type_chambre.set_options(types, value=type_id if type_id in types else None)
         arrivee.value = f"{ligne['date_debut']:%d/%m/%Y}"
         depart.value = f"{ligne['date_fin']:%d/%m/%Y}"
         adultes.value = ligne["adultes"]

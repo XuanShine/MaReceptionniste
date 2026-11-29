@@ -133,6 +133,9 @@ async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
 
 async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
     reservation_id = _reservation_de_la_capture()
+    type_chambre_id = _type_single_bb()
+    chambre_id = creer_chambre(f"407-{reservation_id}", 2, type_chambre_id=type_chambre_id)
+    type_reserve_id = creer_type_chambre("Double réservé")
 
     await user.open("/login")
     user.find("Email").type(EMAIL)
@@ -145,6 +148,28 @@ async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
     await user.should_not_see("Ajouter une nouvelle ligne", retries=20)
     await user.should_see("Enregistrer")
     await user.should_not_see("Nouvelle ligne de séjour")
+
+    _champ(user, "chambre-ajout").set_value(chambre_id)
+    type_sejour = _champ(user, "type-sejour-ajout")
+    assert type_sejour.value == type_chambre_id
+    type_sejour.set_value(type_reserve_id)
+    user.find(marker="enregistrer-ajout-sejour").click()
+    await user.should_see("Réservations (2)", retries=20)
+    await user.should_see("Double réservé", retries=20)
+    ligne = next(ligne for ligne in fiche_sejour(reservation_id)["lignes"] if ligne["chambre_id"] == chambre_id)
+    assert ligne["type_chambre_id"] == type_reserve_id
+
+    autre_type_id = creer_type_chambre("Suite attribuée")
+    autre_chambre_id = creer_chambre(f"408-{reservation_id}", 3, type_chambre_id=autre_type_id)
+    user.find(marker=f"ligne-sejour-{ligne['id']}").click()
+    await user.should_see(f"Ligne de séjour · chambre 407-{reservation_id}", retries=20)
+    assert _champ(user, "type-sejour-modification").value == type_reserve_id
+    _champ(user, "chambre-dialogue-ligne").set_value(autre_chambre_id)
+    user.find(marker="enregistrer-ligne").click()
+    await user.should_see(kind=ui.label, content=f"408-{reservation_id}", retries=20)
+    ligne_affichee = _champ(user, f"ligne-sejour-{ligne['id']}")
+    libelles = [element.text for element in ligne_affichee.descendants() if isinstance(element, ui.label)]
+    assert libelles[:2] == ["Double réservé", f"408-{reservation_id}"]
 
 
 async def _ouvrir_session(user: User, email: str) -> None:

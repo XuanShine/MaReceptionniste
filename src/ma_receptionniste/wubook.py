@@ -1,6 +1,7 @@
 import math
 import os
 from collections import Counter
+from uuid import uuid4
 from xmlrpc.client import Error as XmlRpcError
 
 from handling_rooms import HandlingRooms, Room
@@ -9,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import delete, select, update
 
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, TypeChambre
+from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, Sejour, TypeChambre
 
 
 class ImportWubookImpossible(ValueError):
@@ -37,6 +38,9 @@ def mettre_a_jour_types_wubook() -> tuple[int, int]:
     try:
         with get_session() as session:
             anciens = {type_.id: type_.wubook_id for type_ in session.exec(select(TypeChambre))}
+            types_des_sejours = session.exec(
+                select(TypeChambre).where(TypeChambre.id.in_(select(Sejour.type_chambre_id)))
+            ).all()
             anciennes_virtuelles = {
                 virtuelle.id: virtuelle.wubook_id for virtuelle in session.exec(select(ChambreVirtuelle))
             }
@@ -47,22 +51,30 @@ def mettre_a_jour_types_wubook() -> tuple[int, int]:
                 for lien in session.exec(select(ChambreChambreVirtuelle))
             ]
             _refuser_affectations_ambigues(anciens.values(), affectations.values())
+            _refuser_affectations_ambigues(anciens.values(), (type_.wubook_id for type_ in types_des_sejours))
             _refuser_affectations_ambigues(anciennes_virtuelles.values(), (wubook_id for _, wubook_id in liens))
             session.exec(update(Chambre).values(type_chambre_id=None))
             session.exec(delete(ChambreVirtuelle))
-            session.exec(delete(TypeChambre))
+            session.exec(delete(TypeChambre).where(TypeChambre.id.notin_([type_.id for type_ in types_des_sejours])))
 
+            ids_distants = {room.id for room in reels}
+            types_a_actualiser = {
+                type_.wubook_id: type_ for type_ in types_des_sejours if type_.wubook_id in ids_distants
+            }
+            # Libère les valeurs uniques avant la mise à jour, même si deux types échangent leurs libellés.
+            for type_ in types_a_actualiser.values():
+                type_.libelle = uuid4().hex
+                type_.nom_raccourci = None
+            session.flush()
             nouveaux = {}
             for room in reels:
-                type_ = TypeChambre(
-                    wubook_id=room.id,
-                    libelle=room.name.strip(),
-                    disponibilite=room.availability,
-                    nom_raccourci=room.shortname.strip(),
-                    prix_defaut=room.price,
-                    prix_mini=room.min_price,
-                    channel_manager_uniquement=bool(room.woodoo),
-                )
+                type_ = types_a_actualiser.get(room.id) or TypeChambre(wubook_id=room.id)
+                type_.libelle = room.name.strip()
+                type_.disponibilite = room.availability
+                type_.nom_raccourci = room.shortname.strip()
+                type_.prix_defaut = room.price
+                type_.prix_mini = room.min_price
+                type_.channel_manager_uniquement = bool(room.woodoo)
                 session.add(type_)
                 nouveaux[room.id] = type_
             session.flush()

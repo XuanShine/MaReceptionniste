@@ -78,11 +78,20 @@ def ajouter_colonnes_manquantes(engine: Engine) -> list[str]:
             ajoutees.append("type_chambre.libelle")
         _remplir_libelle_depuis_name(connexion)
         _repartir_les_types_de_chambre(connexion)
+        if "sejour.type_chambre_id" in ajoutees:
+            connexion.exec_driver_sql(
+                "UPDATE sejour SET type_chambre_id = "
+                "(SELECT type_chambre_id FROM chambre WHERE chambre.id = sejour.chambre_id)"
+            )
         _indexer_libelle(connexion)
         _ajouter_champs_type_chambre(connexion, ajoutees)
         _archiver_anciennes_cellules_virtuelles(connexion)
         _retirer_tarif_bb(connexion)
         _indexer_les_liens_chambre(connexion)
+        if _a_colonne(connexion, "sejour", "type_chambre_id"):
+            connexion.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_sejour_type_chambre_id ON sejour (type_chambre_id)"
+            )
         _indexer_rcode(connexion)
 
     _executer_en_transaction(engine, _appliquer)

@@ -201,6 +201,7 @@ class Sejour(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
     chambre_id: int = Field(foreign_key="chambre.id", index=True)
+    type_chambre_id: int | None = Field(default=None, foreign_key="type_chambre.id", ondelete="RESTRICT", index=True)
     date_debut: date
     date_fin: date
     nom_client: str | None = None
@@ -210,6 +211,7 @@ class Sejour(SQLModel, table=True):
 
     reservation: Reservation = Relationship(back_populates="sejours")
     chambre: Chambre = Relationship(back_populates="sejours")
+    type_de_chambre: TypeChambre | None = Relationship()
 
 
 class Produit(SQLModel, table=True):

@@ -1,3 +1,4 @@
+from datetime import date
 from xmlrpc.client import Fault
 
 import pytest
@@ -7,7 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ma_receptionniste.db import create_db_and_tables
-from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, TypeChambre
+from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, Sejour, TypeChambre
+from ma_receptionniste.saisie import ajouter_sejour, creer_reservation
 from ma_receptionniste.wubook import ImportWubookImpossible, mettre_a_jour_types_wubook
 
 
@@ -164,6 +166,23 @@ def test_import_remplace_le_catalogue_et_retablit_les_affectations(catalogue, se
     assert mettre_a_jour_types_wubook() == (2, 1)
     with Session(catalogue) as session:
         assert session.exec(select(TypeChambre).where(TypeChambre.wubook_id == 123)).one().prix_defaut == 95.5
+
+
+def test_import_conserve_les_types_references_par_des_sejours(catalogue, serveur):
+    reservation_id = creer_reservation()
+    with Session(catalogue) as session:
+        chambres = {chambre.nom: chambre.id for chambre in session.exec(select(Chambre))}
+    sejours = [
+        ajouter_sejour(reservation_id, chambres[nom], date(2026, 11, 29), date(2026, 11, 30))
+        for nom in ("101", "102", "103")
+    ]
+    assert mettre_a_jour_types_wubook() == (2, 1)
+    with Session(catalogue) as session:
+        assert [session.get(Sejour, identifiant).type_de_chambre.libelle for identifiant in sejours] == [
+            "Double Wubook",
+            "Disparu",
+            "Local",
+        ]
 
 
 def test_un_catalogue_distant_vide_vide_le_catalogue_local(catalogue, serveur):

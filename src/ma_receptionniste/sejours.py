@@ -6,9 +6,9 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from ma_receptionniste.models import Chambre, Reservation, Sejour, StatutReservation
+from ma_receptionniste.models import Chambre, Reservation, Sejour, StatutReservation, TypeChambre
 
-_INCHANGE = object()
+INCHANGE = object()
 
 
 class SejourInvalide(ValueError):
@@ -222,31 +222,42 @@ def enregistrer_sejour(
     chambre_id: int,
     date_debut: date,
     date_fin: date,
-    nom_client: Any = _INCHANGE,
-    adultes: Any = _INCHANGE,
-    enfants: Any = _INCHANGE,
-    prix_nuit_centimes: Any = _INCHANGE,
+    nom_client: Any = INCHANGE,
+    adultes: Any = INCHANGE,
+    enfants: Any = INCHANGE,
+    prix_nuit_centimes: Any = INCHANGE,
+    type_chambre_id: Any = INCHANGE,
     ignorer_sejour_id: int | None = None,
 ) -> Sejour:
     if date_fin <= date_debut:
         raise SejourInvalide("Le départ doit être après l'arrivée")
-    if any(valeur is not _INCHANGE and valeur < 0 for valeur in (adultes, enfants, prix_nuit_centimes)):
+    if any(valeur is not INCHANGE and valeur < 0 for valeur in (adultes, enfants, prix_nuit_centimes)):
         raise SejourInvalide("Les occupants et le prix ne peuvent pas être négatifs")
     if not chambre_libre(session, chambre_id, date_debut, date_fin, ignorer_sejour_id):
         raise ChambreOccupee("La chambre est déjà occupée sur cette période")
+
+    if type_chambre_id is INCHANGE and ignorer_sejour_id is None:
+        chambre = session.get(Chambre, chambre_id)
+        if chambre is None:
+            raise SejourInvalide("Chambre introuvable")
+        type_chambre_id = chambre.type_chambre_id
+    elif type_chambre_id is not INCHANGE and type_chambre_id is not None:
+        if session.get(TypeChambre, type_chambre_id) is None:
+            raise SejourInvalide("Type de chambre introuvable")
 
     facultatifs = {
         "nom_client": nom_client,
         "adultes": adultes,
         "enfants": enfants,
         "prix_nuit_centimes": prix_nuit_centimes,
+        "type_chambre_id": type_chambre_id,
     }
     champs = {
         "reservation_id": reservation_id,
         "chambre_id": chambre_id,
         "date_debut": date_debut,
         "date_fin": date_fin,
-        **{nom: valeur for nom, valeur in facultatifs.items() if valeur is not _INCHANGE},
+        **{nom: valeur for nom, valeur in facultatifs.items() if valeur is not INCHANGE},
     }
 
     if ignorer_sejour_id is None:

@@ -675,9 +675,10 @@ def test_chambre_virtuelle_resout_chambres_liees(base, monkeypatch) -> None:
     aujourd_hui = date(2026, 11, 29)
     with Session(base) as session:
         double = TypeChambre(libelle="Double", wubook_id=329039)
-        session.add(double)
+        suite = TypeChambre(libelle="Suite")
+        session.add_all([double, suite])
         session.flush()
-        chambre_201 = Chambre(nom="201", position=1, type_chambre_id=double.id)
+        chambre_201 = Chambre(nom="201", position=1, type_chambre_id=suite.id)
         virt = ChambreVirtuelle(
             type_chambre_id=double.id, nom_raccourci="V201", prix_defaut=80, prix_mini=60, wubook_id=405127
         )
@@ -700,4 +701,5 @@ def test_chambre_virtuelle_resout_chambres_liees(base, monkeypatch) -> None:
     assert brouillon is not None
     assert brouillon["chambres_manquantes"] is False
     assert brouillon["lignes"][0]["chambre_nom"] == "201"
+    assert brouillon["lignes"][0]["type_chambre"] == "Double"
 

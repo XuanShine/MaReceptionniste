@@ -110,8 +110,7 @@ def _etat(valeur: EtatChambre | str) -> str:
     return valeur.value if isinstance(valeur, EtatChambre) else str(valeur)
 
 
-def _libelle_type(chambre: Chambre) -> str | None:
-    type_chambre = chambre.type_de_chambre
+def _libelle_type(type_chambre: TypeChambre | None) -> str | None:
     if type_chambre is None or not type_chambre.libelle:
         return None
     return type_chambre.libelle.strip() or None
@@ -126,7 +125,7 @@ def _chambre_dict(chambre: Chambre) -> dict:
         "etage": chambre.etage,
         "etat": etat,
         "etat_label": ETAT_LABEL.get(EtatChambre(etat), etat),
-        "type_chambre": _libelle_type(chambre),
+        "type_chambre": _libelle_type(chambre.type_de_chambre),
         "type_chambre_id": chambre.type_chambre_id,
         "occupation_chambre_id": chambre.occupation_chambre_id,
     }
@@ -373,17 +372,23 @@ def rechercher_clients(texte: str) -> list[dict]:
     return exacts + contenus + [client for _, client in proches]
 
 
-def options_chambres() -> dict[int, str]:
+def options_chambres(chambres: list[dict] | None = None) -> dict[int, str]:
     return {
         chambre["id"]: " · ".join(filter(None, (chambre["nom"], chambre["type_chambre"])))
-        for chambre in lister_chambres()
+        for chambre in (lister_chambres() if chambres is None else chambres)
     }
+
+
+def options_types_chambre() -> dict[int, str]:
+    with get_session() as session:
+        return dict(session.exec(select(TypeChambre.id, TypeChambre.libelle).order_by(TypeChambre.libelle)).all())
 
 
 def _avec_tout(requete):
     return requete.options(
         selectinload(Reservation.client),
-        selectinload(Reservation.sejours).selectinload(Sejour.chambre).selectinload(Chambre.type_de_chambre),
+        selectinload(Reservation.sejours).selectinload(Sejour.chambre),
+        selectinload(Reservation.sejours).selectinload(Sejour.type_de_chambre),
         selectinload(Reservation.consommations),
         selectinload(Reservation.reglements),
     )
@@ -466,7 +471,8 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "id": sejour.id,
                     "chambre_id": sejour.chambre_id,
                     "chambre_nom": sejour.chambre.nom,
-                    "type_chambre": _libelle_type(sejour.chambre),
+                    "type_chambre_id": sejour.type_chambre_id,
+                    "type_chambre": _libelle_type(sejour.type_de_chambre),
                     "date_debut": sejour.date_debut,
                     "date_fin": sejour.date_fin,
                     "nuits": nuits(sejour.date_debut, sejour.date_fin),

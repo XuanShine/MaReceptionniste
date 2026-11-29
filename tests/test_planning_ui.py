@@ -15,6 +15,7 @@ from ma_receptionniste.saisie import (
     creer_chambre,
     creer_client,
     creer_reservation,
+    creer_type_chambre,
     enregistrer_fiche,
 )
 
@@ -339,30 +340,83 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
     await user.should_not_see("SautCible")
 
 
-async def test_couleur_type_de_chambre_affiche_la_legende(user: User, base) -> None:
-    from ma_receptionniste.saisie import creer_type_chambre
-
-    await _connecter(user, base)
+async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejours(user: User, base) -> None:
+    user_id = await _connecter(user, base)
     lundi = date.today() - timedelta(days=date.today().weekday())
-    type_id = creer_type_chambre("Suite Panorama")
-    chambre_id = creer_chambre("101", 1, type_chambre_id=type_id)
-    res_id = creer_reservation(creer_client("Dupont"))
-    ajouter_sejour(res_id, chambre_id, lundi, lundi + timedelta(days=2))
+    suite = creer_type_chambre("Suite Panorama")
+    double = creer_type_chambre("Double")
+    chambres = [
+        creer_chambre(str(100 + i), i, type_chambre_id=type_id)
+        for i, type_id in enumerate((suite, suite, double, None), start=1)
+    ]
+    creer_chambre("105", 5, type_chambre_id=double)
+    sejours = []
+    for chambre, nom in zip(chambres, ("Dupont", "Durand", "Martin", "Bernard"), strict=True):
+        reservation = creer_reservation(creer_client(nom))
+        sejours.append(ajouter_sejour(reservation, chambre, lundi, lundi + timedelta(days=2)))
+        if nom == "Durand":
+            enregistrer_fiche(reservation, user_id, {"statut": StatutReservation.confirmee.value})
+
+    def fonds_des_sejours() -> dict[int, str | None]:
+        grille = next(iter(user.find(marker="grille-planning").elements))
+        fonds = {}
+        for element in grille.descendants():
+            if "data-sejour-id" not in element.props:
+                continue
+            fond = element.style.get("background-color")
+            classes_de_couleur = [classe for classe in element.classes if classe.startswith(("bg-", "text-"))]
+            assert bool(classes_de_couleur) == (fond is None)
+            fonds[int(element.props["data-sejour-id"])] = fond
+        return fonds
+
+    def verifier_position(delogement: str) -> None:
+        bouton = next(iter(user.find(marker="couleur-types-planning").elements))
+        precedent = next(iter(user.find(delogement).elements))
+        boutons = list(bouton.parent_slot.parent)
+        assert boutons[boutons.index(bouton) - 1] is precedent
+
+    def fonds_des_chambres() -> list[str | None]:
+        fonds = []
+        with user.scope(marker="grille-planning"):
+            for numero in range(101, 106):
+                etiquette = next(iter(user.find(kind=ui.label, content=str(numero)).elements))
+                cellule = etiquette.parent_slot.parent
+                fond = cellule.style.get("background-color")
+                assert ("bg-white" in cellule.classes) == (fond is None)
+                fonds.append(fond)
+        return fonds
 
     await user.open("/")
-    await user.should_see("Couleur type de chambre : OFF")
+    await user.should_see("Couleur Type de chambre : OFF")
     await user.should_not_see(marker="legende-types-planning")
+    assert fonds_des_sejours() == dict.fromkeys(sejours)
+    assert fonds_des_chambres() == [None] * 5
+    verifier_position("Délogement : OFF")
 
-    user.find("Couleur type de chambre : OFF").click()
-    await user.should_see("Couleur type de chambre : ON")
-    assert len(user.find(marker="legende-types-planning").elements) == 1
-    await user.should_see("Suite Panorama")
-    assert any(
-        el.style.get("background-color") == "#dbeafe" and el.style.get("color") == "#1d4ed8"
-        for el in user.client.elements.values()
-    )
+    user.find("Couleur Type de chambre : OFF").click()
+    await user.should_see("Couleur Type de chambre : ON")
+    with user.scope(marker="legende-types-planning"):
+        fonds = {}
+        for libelle in ("Suite Panorama", "Double"):
+            etiquette = next(iter(user.find(libelle).elements))
+            carre = next(element for element in etiquette.parent_slot.parent if element is not etiquette)
+            fonds[libelle] = carre.style["background-color"]
+    assert fonds["Suite Panorama"] != fonds["Double"]
+    fonds_attendus = [fonds["Suite Panorama"], fonds["Suite Panorama"], fonds["Double"], None, fonds["Double"]]
+    couleurs_sejours = dict(zip(sejours, fonds_attendus[:4], strict=True))
+    assert fonds_des_chambres() == fonds_attendus
+    assert fonds_des_sejours() == couleurs_sejours
+    await user.should_see("📁 Durand")
 
-    user.find("Couleur type de chambre : ON").click()
-    await user.should_see("Couleur type de chambre : OFF")
+    user.find("Délogement : OFF").click()
+    await user.should_see("Délogement : ON")
+    verifier_position("Délogement : ON")
+    assert fonds_des_chambres() == fonds_attendus
+    assert fonds_des_sejours() == couleurs_sejours
+
+    user.find("Couleur Type de chambre : ON").click()
+    await user.should_see("Couleur Type de chambre : OFF")
     await user.should_not_see(marker="legende-types-planning")
-    assert not any(el.style.get("background-color") == "#dbeafe" for el in user.client.elements.values())
+    assert fonds_des_sejours() == dict.fromkeys(sejours)
+    assert fonds_des_chambres() == [None] * 5
+    await user.should_see("Délogement : ON")

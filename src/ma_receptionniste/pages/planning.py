@@ -25,7 +25,11 @@ _PALETTE_TYPES = (
 
 def _couleurs_types(chambres: list[dict]) -> dict[str, tuple[str, str]]:
     libelles = sorted({chambre["type_chambre"] for chambre in chambres if chambre["type_chambre"]})
-    return {libelle: _PALETTE_TYPES[i % len(_PALETTE_TYPES)] for i, libelle in enumerate(libelles)}
+    couleurs = dict(zip(libelles, _PALETTE_TYPES, strict=False))
+    for i, libelle in enumerate(libelles[len(_PALETTE_TYPES) :]):
+        teinte = (i * 137.508) % 360  # Le pas de l'angle d'or espace les teintes successives.
+        couleurs[libelle] = (f"hsl({teinte:.3f}, 72%, 90%)", f"hsl({teinte:.3f}, 75%, 29%)")
+    return couleurs
 
 
 ZOOMS: dict[str, tuple[str, int]] = {
@@ -601,18 +605,20 @@ async def planning() -> None:
                         ui.badge(str(brouillon.nombre_modifications)).props("color=white text-color=accent").classes(
                             "ml-2 font-semibold"
                         )
-                ui.button("Annuler", on_click=annuler_delogement).props("outline color=ardoise")
             else:
                 ui.button("Délogement : OFF", icon="swap_vert", on_click=basculer_delogement).props(
                     "outline color=ardoise"
                 ).classes("ml-2")
             ui.button(
-                f"Couleur type de chambre : {'ON' if couleur_types else 'OFF'}",
+                f"Couleur Type de chambre : {'ON' if couleur_types else 'OFF'}",
                 icon="palette",
                 on_click=basculer_couleur_types,
-            ).props("color=accent" if couleur_types else "outline color=ardoise").classes("ml-2").mark(
-                "couleur-types-planning"
-            )
+            ).props(
+                f'no-caps aria-label="Couleur Type de chambre" aria-pressed="{str(couleur_types).lower()}" '
+                + ("color=accent" if couleur_types else "outline color=ardoise")
+            ).classes("ml-2").mark("couleur-types-planning")
+            if mode_delogement:
+                ui.button("Annuler", on_click=annuler_delogement).props("outline color=ardoise")
         palette = _couleurs_types(data["chambres"]) if couleur_types else {}
         if palette:
             with ui.row().classes("w-full items-center gap-3 flex-wrap").mark("legende-types-planning"):
@@ -660,7 +666,7 @@ def _grille(
     mode_delogement: bool,
     sur_depot: Callable[[events.GenericEventArguments], object],
     sur_position: Callable[[events.GenericEventArguments], object],
-    palette: Mapping[str, tuple[str, str]] | None = None,
+    palette: Mapping[str, tuple[str, str]],
 ) -> ui.element:
     scroll_zone = (
         ui.element("div")
@@ -713,7 +719,15 @@ def _grille(
             for jour in jours:
                 _entete_jour(jour, aujourd_hui)
             for chambre in chambres:
-                _ligne(chambre, jours, aujourd_hui, sejours, basculer, mode_delogement=mode_delogement, palette=palette)
+                _ligne(
+                    chambre,
+                    jours,
+                    aujourd_hui,
+                    sejours,
+                    basculer,
+                    mode_delogement=mode_delogement,
+                    couleurs=palette.get(chambre["type_chambre"]),
+                )
     return scroll_zone
 
 
@@ -743,12 +757,17 @@ def _ligne(
     basculer: Callable[[int], object],
     *,
     mode_delogement: bool,
-    palette: Mapping[str, tuple[str, str]] | None = None,
+    couleurs: tuple[str, str] | None,
 ) -> None:
     prete = chambre["etat"] == "pret"
     entete = ui.row().classes(
-        "sticky left-0 z-10 bg-white border-b border-r border-slate-200 px-3 h-10 items-center gap-2 no-wrap"
+        "sticky left-0 z-10 border-b border-r border-slate-200 px-3 h-10 items-center gap-2 no-wrap"
     )
+    if couleurs is None:
+        entete.classes("bg-white")
+    else:
+        fond, texte = couleurs
+        entete.style(f"background-color: {fond}; color: {texte};")
     if mode_delogement:
         entete.props(f'data-chambre-id="{chambre["id"]}"')
     with entete:
@@ -779,7 +798,7 @@ def _ligne(
             jours,
             chambre_id=chambre["id"],
             mode_delogement=mode_delogement,
-            couleurs=(palette or {}).get(chambre["type_chambre"]),
+            couleurs=couleurs,
         )
 
 
@@ -792,7 +811,6 @@ def _bloc(
     mode_delogement: bool,
     couleurs: tuple[str, str] | None = None,
 ) -> None:
-    couleur = STATUT_SEJOUR[sejour["statut"]].couleur
     nom = nom_planning(sejour["nom"], sejour["statut"])
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
@@ -807,23 +825,31 @@ def _bloc(
     with cellule:
         curseur = "cursor-grab active:cursor-grabbing" if mode_delogement else "cursor-pointer"
         surbrillance = "ring-2 ring-accent" if sejour.get("deloge") else ""
-        carte = ui.element("div").classes(
-            f"h-full rounded-md bg-{couleur}-soft text-{couleur} flex items-stretch overflow-clip "
-            f"{curseur} transition-shadow hover:shadow-md {arrondi} {surbrillance}"
+        carte = (
+            ui.element("div")
+            .props(f'data-sejour-id="{sejour["id"]}"')
+            .classes(
+                "h-full rounded-md flex items-stretch overflow-clip "
+                f"{curseur} transition-shadow hover:shadow-md {arrondi} {surbrillance}"
+            )
         )
-        if couleurs:
-            carte.style(f"background-color: {couleurs[0]}; color: {couleurs[1]};")
         if mode_delogement:
-            carte.props(f'draggable="true" data-sejour-id="{sejour["id"]}"')
+            carte.props('draggable="true"')
         else:
             carte.on(
                 "click",
                 lambda reservation_id=sejour["reservation_id"]: ui.navigate.to(f"/reservations/{reservation_id}"),
             )
         with carte:
-            barre = ui.element("div").classes(f"w-1 shrink-0 bg-{couleur}")
-            if couleurs:
-                barre.style(f"background-color: {couleurs[1]};")
+            barre = ui.element("div").classes("w-1 shrink-0")
+            if couleurs is None:
+                couleur_statut = STATUT_SEJOUR[sejour["statut"]].couleur
+                carte.classes(f"bg-{couleur_statut}-soft text-{couleur_statut}")
+                barre.classes(f"bg-{couleur_statut}")
+            else:
+                fond, texte = couleurs
+                carte.style(f"background-color: {fond}; color: {texte};")
+                barre.style(f"background-color: {texte};")
             if mode_delogement:
                 ui.icon("drag_indicator", size="14px").classes("self-center opacity-50 ml-1 shrink-0")
             with ui.column().classes(

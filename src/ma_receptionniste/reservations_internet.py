@@ -1,3 +1,5 @@
+import logging
+import math
 import os
 import threading
 from collections import Counter
@@ -60,6 +62,7 @@ from ma_receptionniste.wubook import ImportWubookImpossible
 
 _FENETRE_JOURS = 60
 HORIZON_JOURS_DEFAUT = 365
+_LOGGER = logging.getLogger(__name__)
 
 CANAUX_WUBOOK = {
     0: "Direct",
@@ -125,6 +128,97 @@ def classer_reservation_wubook(reservation: WubookReservation) -> StatutReservat
     return None
 
 
+def _premiere_ligne(erreur: BaseException) -> str:
+    for ligne in str(erreur).splitlines():
+        propre = ligne.strip()
+        if propre:
+            return propre
+    return type(erreur).__name__
+
+
+def _resumer_erreur_wubook(erreur: BaseException, *, secret: str = "") -> str:
+    texte = _premiere_ligne(erreur)
+    if erreur.__cause__ is not None:
+        cause = _premiere_ligne(erreur.__cause__)
+        if cause and cause not in texte:
+            texte = f"{texte} : {cause}"
+    if secret:
+        texte = texte.replace(secret, "***")
+    return texte[:199] + "…" if len(texte) > 200 else texte
+
+
+def _normaliser_date_vcc(valeur: object) -> object:
+    if isinstance(valeur, (int, float)) and not isinstance(valeur, bool):
+        if not math.isfinite(valeur):
+            return valeur
+        ts = int(valeur)
+        return None if ts <= 0 else datetime.fromtimestamp(ts, UTC).strftime("%d/%m/%Y")
+    if isinstance(valeur, str):
+        brut = valeur.strip()
+        if brut.isascii() and brut.isdigit():
+            ts = int(brut)
+            return None if ts <= 0 else datetime.fromtimestamp(ts, UTC).strftime("%d/%m/%Y")
+    return valeur
+
+
+def _assainir_fount(valeur: object) -> int | None:
+    if valeur is None or isinstance(valeur, bool):
+        return None
+    if isinstance(valeur, int):
+        return valeur if valeur >= 0 else None
+    if isinstance(valeur, str):
+        brut = valeur.strip()
+        return int(brut) if brut.isascii() and brut.isdigit() else None
+    return None
+
+
+def _assainir_vcc(brut_vcc: dict) -> dict:
+    vcc = dict(brut_vcc)
+    for cle in ("vcc_valid_from", "vcc_valid_til"):
+        if cle in vcc:
+            vcc[cle] = _normaliser_date_vcc(vcc[cle])
+    if "vcc_balance" in vcc and isinstance(vcc["vcc_balance"], str):
+        solde = vcc["vcc_balance"].strip()
+        if solde == "":
+            vcc["vcc_balance"] = None
+        else:
+            try:
+                nombre = float(solde)
+            except ValueError:
+                pass
+            else:
+                if math.isfinite(nombre):
+                    vcc["vcc_balance"] = nombre
+    return vcc
+
+
+def _assainir_payload_wubook(item: object) -> object:
+    if not isinstance(item, dict):
+        return item
+    nettoye = dict(item)
+    if "fount" in nettoye and nettoye["fount"] is not None:
+        nettoye["fount"] = _assainir_fount(nettoye["fount"])
+    modifs = nettoye.get("modified_reservations")
+    if isinstance(modifs, list) and len(modifs) > 1:
+        nettoye["modified_reservations"] = modifs[:1]
+    canal = nettoye.get("channel_data")
+    if isinstance(canal, dict) and isinstance(canal.get("vcc_additional_info"), dict):
+        nettoye_canal = dict(canal)
+        nettoye_canal["vcc_additional_info"] = _assainir_vcc(canal["vcc_additional_info"])
+        nettoye["channel_data"] = nettoye_canal
+    return nettoye
+
+
+class _ClientWubook(FetchingReservations):
+    """Normalise les champs hors-schéma de WuBook avant la validation Pydantic amont."""
+
+    def _call(self, method: str, args: tuple[object, ...]) -> object:
+        payload = super()._call(method, args)
+        if method == "fetch_bookings" and isinstance(payload, list):
+            return [_assainir_payload_wubook(item) for item in payload]
+        return payload
+
+
 def telecharger_reservations_wubook(
     *,
     aujourd_hui: date | None = None,
@@ -140,14 +234,16 @@ def telecharger_reservations_wubook(
     debut = reference - timedelta(days=1)
     fin = reference + timedelta(days=horizon_jours)
 
-    client = FetchingReservations()
+    client = _ClientWubook()
     client.token = token
     client.lcode = lcode
     try:
         nouvelles = _recuperer_plage(client, debut, fin)
     except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
+        _LOGGER.exception("Échec du téléchargement des réservations WuBook")
+        detail = _resumer_erreur_wubook(erreur, secret=token)
         raise ImportWubookImpossible(
-            "Impossible de télécharger les réservations Wubook. Le cache précédent est conservé."
+            f"Impossible de télécharger les réservations Wubook ({detail}). Le cache précédent est conservé."
         ) from erreur
     finally:
         try:

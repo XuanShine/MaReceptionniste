@@ -584,13 +584,6 @@ async def planning() -> None:
                 ui.button("Délogement : OFF", icon="swap_vert", on_click=basculer_delogement).props(
                     "outline color=ardoise"
                 ).classes("ml-2")
-            ui.space()
-            for statut in STATUT_SEJOUR.values():
-                if statut.couleur == "negative":
-                    continue
-                with ui.row().classes("items-center gap-1.5 text-xs text-ardoise"):
-                    ui.element("div").classes(f"w-2.5 h-2.5 rounded-sm bg-{statut.couleur}")
-                    ui.label(statut.libelle)
         with ui.card().props("flat bordered").classes("w-full p-0 overflow-hidden rounded-lg"):
             if not data["chambres"]:
                 scroll_zone = None

@@ -85,6 +85,9 @@ def safe_redirect(target: str | None) -> str:
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
-        if "user_id" not in app.storage.user and path not in PUBLIC_ROUTES and not path.startswith("/_nicegui"):
-            return RedirectResponse(f"/login?redirect_to={path}")
+        if path not in PUBLIC_ROUTES and not path.startswith("/_nicegui"):
+            # Une session ouverte sur une autre base pointe vers un utilisateur qui n'existe plus ici.
+            if current_user() is None:
+                logout_user()
+                return RedirectResponse(f"/login?redirect_to={path}")
         return await call_next(request)

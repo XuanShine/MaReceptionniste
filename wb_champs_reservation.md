@@ -1,6 +1,6 @@
 # WuBook Wired — champs d'une réservation (fetch_booking / fetch_bookings)
 
-Source : 5 092 réservations en cache (`wb_cache.json`, créées du 29/10/2024 au 19/11/2026, récupérées via `fetch_bookings`), et la doc officielle https://tdocs.wubook.net/wired/fetch.html. Aucun appel API pour ce document.
+Source : 5 092 réservations en cache (`wb_cache.json`, créées du 29/10/2024 au 19/11/2026, récupérées via `fetch_bookings`), et la doc officielle https://tdocs.wubook.net/wired/fetch.html. Aucun appel API pour ce document. Les champs obsolètes, inutiles, toujours vides/nuls ou jamais présents dans nos données ont été retirés des tableaux.
 
 Noms des champs = clés EXACTES renvoyées par l'API. `[]` = élément d'une liste, `.` = sous-champ, `<room_id>` = clé variable (id du type de chambre).
 
@@ -19,16 +19,15 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `was_modified` | 1 = cette réservation a été annulée parce qu'elle a été REMPLACÉE par une modification (status=5 dans ce cas). 0 sinon. | 0 (4975), 1 (117) | entier · présent 100.0 % · rempli 2.3 % · 2 val. | documenté |
 | `modified_reservations` | Chaîne de modification (liste de rcode). Sur la nouvelle réservation : le rcode qu'elle remplace. Sur l'ancienne (was_modified=1) : son propre rcode, ou le rcode d'origine de la chaîne si elle était déjà une modification. Vide si jamais modifiée. | [1791733319] | liste · présent 100.0 % · rempli 4.2 % · 0 val. | documenté |
 | `modified_reservations[]` | Un rcode WuBook de la chaîne de modification. | 1791733319 | entier · présent 4.2 % · rempli 4.2 % · 119 val. | documenté |
-| `amount_reason` | Commentaire saisi quand le montant a été modifié dans l'extranet. Toujours vide ici. | "" (5092) | texte · présent 100.0 % · rempli 0.0 % · 1 val. | documenté |
-| `sessionSeed` | Étiquette sessionSeed éventuellement passée à l'ouverture du moteur de réservation (WooDoo Online Reception). Toujours vide ici. | "" (5092) | texte · présent 100.0 % · rempli 0.0 % · 1 val. | documenté |
-| `origin_company_name` | Paramètre « origin » passé lors d'une création via new_reservation (API). Toujours vide ici. | "" (5092) | texte · présent 100.0 % · rempli 0.0 % · 1 val. | documenté |
+| `deleted_at_time` | Date et heure d'annulation (JJ/MM/AAAA HH:MM:SS). | "19/10/2026 00:01:48" | texte · présent 16.4 % · rempli 16.4 % · 835 val. | documenté |
+| `deleted_advance` | Nombre de jours entre l'annulation et l'arrivée (0 = le jour même ; vérifié = arrivée − date d'annulation dans 99 % des cas). | 1, 10, 8 | entier · présent 16.4 % · rempli 15.5 % · 151 val. | documenté + précisé par les données |
+| `deleted_from` | Origine de l'annulation : 1 client (site), 2 back-office (vous), 3 canal OTA, 4 staff WuBook, 5 Alien, 6 Wired (API), 7 passerelle de paiement, 8 annulée suite à une modification. | 3 (611), 8 (117), 1 (62), 7 (22), 2 (21), 6 (2) | entier · présent 16.4 % · rempli 16.4 % · 6 val. | documenté |
 
 ## 2. Dates
 
 | Champ | Sens | Exemple / valeurs | Données | Fiabilité |
 |---|---|---|---|---|
 | `date_received_time` | Date et heure de création de la réservation, format « JJ/MM/AAAA HH:MM:SS », heure de Paris. | "28/10/2026 11:01:37" | texte · présent 100.0 % · rempli 100.0 % · 5092 val. | documenté |
-| `date_received` | Date de création seule (JJ/MM/AAAA). Obsolète, remplacée par date_received_time (toujours identique à sa partie date). | "27/08/2026", "05/10/2026", "17/07/2026" | texte · présent 100.0 % · rempli 100.0 % · 509 val. | documenté |
 | `date_arrival` | Date d'arrivée (JJ/MM/AAAA). | "12/10/2026", "05/09/2026", "15/09/2026" | texte · présent 100.0 % · rempli 100.0 % · 519 val. | documenté |
 | `date_departure` | Date de départ (JJ/MM/AAAA). La nuit du départ n'est PAS facturée : nuits = départ − arrivée. | "18/09/2026", "30/08/2026", "27/08/2026" | texte · présent 100.0 % · rempli 100.0 % · 527 val. | documenté |
 | `arrival_hour` | Heure d'arrivée annoncée par le client (« HH:MM »), « -- » si inconnue (toujours « -- » pour Booking/Expedia/canal 43), parfois vide en saisie manuelle. La doc ne décrit pas la valeur. | "--", "14:00", "10:00" | texte · présent 100.0 % · rempli 99.8 % · 43 val. | déduit, non documenté |
@@ -42,16 +41,6 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `channel_reservation_code` | Numéro de réservation chez l'OTA (n° Booking, n° Expedia, code « HM… » pour le canal 43). Vide si pas d'OTA. | "5052128670" (Booking/Expedia), "HM…" (canal 43) | texte · présent 100.0 % · rempli 65.6 % · 3224 val. | documenté |
 | `fount` | Identifiant de la source « Fount » quand id_channel=0. Valeurs vues : 1946abbf… = YouBook (saisie manuelle : téléphone, comptoir, mail confondus) ; wowowowo… = WooDoo Online Reception (le moteur du site) ; 4ecadd50… = Google Free Booking Link ; f41t2217… = Alien. Vide pour les OTA. | "" (3338), "1946abbfb5d94fb6961da5eb657408e3" (955), "wowowowowowwowowowowowowwowowowo" (727), "4ecadd502b4eecea08aba6b3ef74dc72" (60), "f41t22170134e2dc176c3c4eehb5ab4a" (12) | texte · présent 100.0 % · rempli 34.4 % · 5 val. | documenté + précisé par les données |
 | `device` | Appareil utilisé (moteur du site uniquement) : -1 non détectable, 0 inconnu, 1 mobile, 2 tablette, 3 ordinateur, 4 iPhone, 5 iPad, 6 Android, 7 BlackBerry, 8 iPod. Toujours -1 hors site/Google. | -1 (4305), 3 (435), 1 (191), 4 (153), 5 (5), 2 (3) | entier · présent 100.0 % · rempli 100.0 % · 6 val. | documenté |
-| `channel_data` | Infos normalisées pour tous les canaux. Vide pour site, manuel, Google, Alien. | (structure) | objet · présent 100.0 % · rempli 65.6 % · 0 val. | documenté |
-| `channel_data.pay_model` | Modèle de paiement : « merchant » = le client paie l'OTA qui reverse à l'hôtel ; « agency » = le client paie l'hôtel qui paie la commission. Ici toujours « merchant ». (La doc l'écrit « paymodel », la clé réelle est pay_model.) | "merchant" (3338) | texte · présent 65.6 % · rempli 65.6 % · 1 val. | documenté + précisé par les données |
-| `channel_data.vat_included` | 1 = la TVA est incluse dans le montant ; 0 = non. | 1 (3318), 0 (2) | entier · présent 65.2 % · rempli 65.2 % · 2 val. | documenté |
-| `channel_data.addons_embedded` | true = les suppléments (addons) sont inclus dans amount. true seulement pour le canal 43 (frais de ménage inclus). | false (3320), true (18) | booléen · présent 65.6 % · rempli 0.4 % · 2 val. | documenté + précisé par les données |
-| `channel_data.vcc_additional_info` | Infos sur la carte virtuelle (VCC) de l'OTA (Booking ici). Absent quand pas de VCC. | (structure) | objet · présent 27.4 % · rempli 27.4 % · 0 val. | documenté |
-| `channel_data.vcc_additional_info.vcc_valid_from` | Début de validité de la carte virtuelle (horodatage Unix, minuit heure de Paris). | 1758751200 (= 25/09/2025 00:00, heure de Paris) | entier · présent 27.4 % · rempli 27.4 % · 363 val. | documenté + précisé par les données |
-| `channel_data.vcc_additional_info.vcc_valid_til` | Fin de validité de la carte virtuelle (horodatage Unix). | 1817071200 (= 01/08/2027 00:00, heure de Paris) | entier · présent 27.4 % · rempli 27.4 % · 14 val. | documenté + précisé par les données |
-| `channel_data.vcc_additional_info.vcc_balance` | Montant disponible sur la carte virtuelle. | 43.63, 47.51, 66.82 | décimal · présent 27.4 % · rempli 27.4 % · 1092 val. | documenté |
-| `channel_data.vcc_additional_info.vcc_currency_code` | Devise de la carte virtuelle. | "EUR" (1395) | texte · présent 27.4 % · rempli 27.4 % · 1 val. | documenté |
-| `channel_data.split_reservation` | (Documenté mais jamais présent ici) n_stream / tot_stream : partie d'une réservation éclatée. | — | jamais présent | documenté |
 
 ## 4. Client
 
@@ -83,7 +72,6 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `currency` | Devise (EUR). | "EUR" (5092) | texte · présent 100.0 % · rempli 100.0 % · 1 val. | documenté |
 | `city_tax` | Taxe de séjour calculée par WuBook selon la règle de l'hôtel, NON incluse dans amount. Remplie seulement pour site, manuel, Google, Alien ; 0 pour les OTA (pour Booking elle est dans addons_list). | 4.0, 2.0, 8.0 | décimal · présent 100.0 % · rempli 34.4 % · 44 val. | documenté + précisé par les données |
 | `rooms` | Liste des identifiants de types de chambre réservés, séparés par des virgules (un id répété = plusieurs chambres du même type). | "329039", "405127", "329667" | texte · présent 100.0 % · rempli 100.0 % · 148 val. | documenté |
-| `roomnight` | « Nuitées » selon WuBook ; la doc dit « presque inutile ». En pratique = nuits × adultes dans ~80 % des cas, ce n'est PAS le nombre de chambres-nuits. Ne pas l'utiliser. | 2, 1, 4 | entier · présent 100.0 % · rempli 100.0 % · 44 val. | documenté + précisé par les données |
 | `booked_rooms` | Détail par chambre réservée et par nuit — la source fiable pour compter les nuits et le CA hébergement. | (structure) | liste · présent 100.0 % · rempli 100.0 % · 0 val. | documenté |
 | `booked_rooms[].room_id` | Identifiant WuBook du type de chambre. | 329039, 405127, 329667 | entier · présent 100.0 % · rempli 100.0 % · 15 val. | documenté |
 | `booked_rooms[].roomdays` | Une ligne par nuit pour cette chambre. | (structure) | liste · présent 100.0 % · rempli 100.0 % · 0 val. | documenté |
@@ -93,11 +81,7 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `booked_rooms[].roomdays[].board_code` | Pension de la nuit : « nb » = sans repas, « bb » = petit-déjeuner. Présent pour Booking/Expedia uniquement. | "nb" (5100), "bb" (2246) | texte · présent 65.2 % · rempli 65.2 % · 2 val. | déduit, non documenté |
 | `booked_rooms[].ancillary` | Infos non standard propres au canal, niveau chambre. Vide pour site/manuel/Google/Alien/43. Documenté : « auto_generated: True » si WuBook a reconstruit le détail par jour (jamais vu ici). | (structure) | objet · présent 99.6 % · rempli 65.2 % · 0 val. | documenté |
 | `booked_rooms[].roomdays[].ancillary` | Infos non standard propres au canal, niveau nuit. | (structure) | objet · présent 99.6 % · rempli 65.2 % · 0 val. | documenté |
-| `dayprices` | Prix par jour, par TYPE de chambre (clé = id du type). Doc : obsolète pour les OTA. Piège : plusieurs chambres du même type sont fusionnées/écrasées → ne pas utiliser pour compter. | (structure) | objet · présent 100.0 % · rempli 100.0 % · 0 val. | documenté + précisé par les données |
-| `dayprices.<room_id>` | Liste des prix par nuit pour ce type de chambre (non arrondis, ex. 77.855). | (structure) | liste · présent 100.0 % · rempli 100.0 % · 0 val. | documenté + précisé par les données |
-| `dayprices.<room_id>[]` | Un prix de nuit. | 69.0, 50.0, 43.65 | décimal · présent 100.0 % · rempli 100.0 % · 4929 val. | documenté + précisé par les données |
 | `forced_price` | 1 = prix forcé : ignorer dayprices (saisies manuelles et Alien). Absent sinon. | 1 (22) | entier · présent 0.4 % · rempli 0.4 % · 1 val. | documenté |
-| `booked_rate` | Obsolète (voir booked_rooms[].roomdays[].rate_id) : plan tarifaire réservé, -1 inconnu, 0 standard. | 185704 (1932), 0 (1360), 231174 (849), 231177 (400), 231258 (320), 231259 (168), 231176 (46), 231260 (10), 231173 (7) | entier · présent 100.0 % · rempli 73.3 % · 9 val. | documenté |
 | `boards` | Pension choisie sur le moteur WuBook, par type de chambre (clé = id). Objet pour site/manuel/Google/Alien, texte vide pour les OTA. | "" (3345) | objet/texte · présent 100.0 % · rempli 34.3 % · 1 val. | documenté |
 | `boards.<room_id>` | Code pension : « nb » sans repas, « bb » petit-déjeuner (doc cite aussi « fb » pension complète). | "nb" (1880), "bb" (2) | texte · présent 34.3 % · rempli 34.3 % · 2 val. | documenté + précisé par les données |
 | `tboard` | Montant total des repas (pensions) sur tout le séjour. Presque toujours 0 (le petit-déjeuner est vendu en extra). | 0.0 (5090), 16.0 (1), 8.0 (1) | décimal · présent 100.0 % · rempli 0.0 % · 3 val. | documenté |
@@ -108,9 +92,7 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `addons_list[].id` | Site/manuel : id de l'« opportunité » (extra) WuBook. 25344 = petit-déjeuner, 31344 = parking (ancien nom « Voiture »), 25635 = animal, 31373 = plateau d'accueil, 31371 = mini-frigo, 31370 = lit bébé. | 25344 (739), 31344 (421), 25635 (48), 31373 (36), 31371 (26), 31370 (8) | entier · présent 18.2 % · rempli 18.2 % · 6 val. | documenté + précisé par les données |
 | `addons_list[].number` | Site/manuel : quantité demandée. | 1, 2, 3 | entier · présent 18.2 % · rempli 18.2 % · 24 val. | documenté |
 | `addons_list[].perday` | Site/manuel : 1 = prix par jour, 0 = prix global. | 0 (774), 1 (504) | entier · présent 18.2 % · rempli 9.5 % · 2 val. | documenté |
-| `addons_list[].id_room` | (Documenté, jamais présent ici) chambre concernée par l'extra. | — | jamais présent | documenté |
 | `opportunities` | Nombre d'extras « génériques » dans addons_list (moteur WuBook). | 0 (4165), 1 (600), 2 (306), 3 (20), 6 (1) | entier · présent 100.0 % · rempli 18.2 % · 5 val. | documenté |
-| `room_opportunities` | Nombre d'extras liés à une chambre (toujours 0 ici). | 0 (5092) | entier · présent 100.0 % · rempli 0.0 % · 1 val. | documenté |
 | `special_offer` | Offre spéciale du moteur WuBook appliquée (objet) ; texte vide sinon. | "" (4692) | texte/objet · présent 100.0 % · rempli 7.9 % · 1 val. | documenté |
 | `special_offer.id` | Id de l'offre (65034). | 65034 (400) | entier · présent 7.9 % · rempli 7.9 % · 1 val. | documenté |
 | `special_offer.name` | Nom de l'offre (« Prix Spécial Site Web », ancien nom « Site Web »). | "Prix Spécial Site Web" (322), "Site Web" (78) | texte · présent 7.9 % · rempli 7.9 % · 2 val. | documenté + précisé par les données |
@@ -123,10 +105,7 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `discount.value` | Valeur de la remise (ici un % calculé : (prix nuits − amount) / prix nuits × 100). | 15.083798882681565, 9.615384615384615, 9.836065573770492 | décimal · présent 0.5 % · rempli 0.5 % · 27 val. | documenté + précisé par les données |
 | `discount.code` | Code utilisé (« YB: Custom Discount » = remise saisie à la main dans YouBook). | "YB: Custom Discount" (27) | texte · présent 0.5 % · rempli 0.5 % · 1 val. | documenté + précisé par les données |
 | `discount.name` | Nom de la remise. | "YB: Custom Discount" (27) | texte · présent 0.5 % · rempli 0.5 % · 1 val. | documenté |
-| `discount.id` | Id de la remise (vide ici). | "" (27) | texte · présent 0.5 % · rempli 0.0 % · 1 val. | documenté |
 | `discount.pricing_plan` | Plan lié (-1 = aucun). | -1 (27) | entier · présent 0.5 % · rempli 0.5 % · 1 val. | documenté |
-| `mandatory_costs` | (Documenté, jamais présent ici) frais obligatoires, réservations directes. | — | jamais présent | documenté |
-| `ancillary` | (Documenté au niveau réservation avec ancillary=1, jamais présent ici au premier niveau ; les infos ancillary sont dans booked_rooms.) | — | jamais présent | documenté |
 
 ## 5b. Détails Booking.com (booked_rooms[].ancillary et roomdays[].ancillary)
 
@@ -142,7 +121,6 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `booked_rooms[].ancillary.occupancy_children` | Liste des âges des enfants. | (structure) | liste · présent 54.9 % · rempli 4.9 % · 0 val. | déduit, non documenté |
 | `booked_rooms[].ancillary.occupancy_children[].age` | Âge de l'enfant. | 11, 15, 12 | entier · présent 4.9 % · rempli 4.6 % · 18 val. | déduit, non documenté |
 | `booked_rooms[].ancillary.occupancy_children[].count` | Nombre d'enfants de cet âge. | 1 (345), 2 (6) | entier · présent 4.9 % · rempli 4.9 % · 2 val. | déduit, non documenté |
-| `booked_rooms[].ancillary.addons` | Liste de suppléments au niveau chambre (toujours vide). | (structure) | liste · présent 54.9 % · rempli 0.0 % · 0 val. | déduit, non documenté |
 | `booked_rooms[].ancillary.extracomponents` | Taxes détaillées par Booking : une ligne « TVA » et une ligne « taxe de séjour ». | (structure) | liste · présent 54.9 % · rempli 54.9 % · 0 val. | déduit, non documenté |
 | `booked_rooms[].ancillary.extracomponents[].description` | « TVA » ou « taxe de séjour ». | "TVA" (3155), "taxe de séjour" (3155) | texte · présent 54.9 % · rempli 54.9 % · 2 val. | déduit, non documenté |
 | `booked_rooms[].ancillary.extracomponents[].amount` | Montant total de la taxe pour la chambre (ex. TVA 11.15 sur 122.64 = 10 %). | 6.0, 4.0, 3.0 | décimal · présent 54.9 % · rempli 54.9 % · 1465 val. | déduit, non documenté |
@@ -158,15 +136,9 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 
 | Champ | Sens | Exemple / valeurs | Données | Fiabilité |
 |---|---|---|---|---|
-| `booked_rooms[].ancillary.expedia_payment_model` | Modèle de paiement Expedia (toujours « n/d »). | "n/d" (522) | texte · présent 10.3 % · rempli 10.3 % · 1 val. | déduit, non documenté |
-| `booked_rooms[].ancillary.expedia_payment_method` | Moyen de paiement Expedia (toujours « n/d »). | "n/d" (522) | texte · présent 10.3 % · rempli 10.3 % · 1 val. | déduit, non documenté |
-| `booked_rooms[].ancillary.expedia_payment_amount` | Montant payé via Expedia (toujours « n/d »). | "n/d" (522) | texte · présent 10.3 % · rempli 10.3 % · 1 val. | déduit, non documenté |
-| `booked_rooms[].ancillary.expedia_compensation_inclusive` | Commission incluse ou non (toujours false). | false (522) | booléen · présent 10.3 % · rempli 0.0 % · 1 val. | déduit, non documenté |
 | `booked_rooms[].ancillary.tax_inclusive` | true = prix TTC. | true (520), false (2) | booléen · présent 10.3 % · rempli 10.2 % · 2 val. | déduit, non documenté |
 | `booked_rooms[].ancillary.taxes` | Taxes ajoutées par Expedia (2 cas à 9.46 €, et alors amount = nuits + taxes). | 0.0 (520), 9.46 (2) | décimal · présent 10.3 % · rempli 0.0 % · 2 val. | déduit, non documenté |
-| `booked_rooms[].ancillary.fees` | Frais Expedia (toujours 0). | 0.0 (522) | décimal · présent 10.3 % · rempli 0.0 % · 1 val. | déduit, non documenté |
 | `booked_rooms[].roomdays[].ancillary.promoName` | Promo Expedia appliquée à la nuit (« Offre Mobile 10%-Members », « September Sale 2026-Members »…). | "Contracted Improved Member Only ", "Offre Mobile 10%-Members", "September Sale 2026-Members" | texte · présent 10.3 % · rempli 10.3 % · 18 val. | déduit, non documenté |
-| `booked_rooms[].roomdays[].ancillary.additional_guests_amount` | Supplément personnes additionnelles (toujours liste vide). | (structure) | liste · présent 10.3 % · rempli 0.0 % · 0 val. | déduit, non documenté |
 
 ## 6. Paiement / carte
 
@@ -175,32 +147,16 @@ Colonne « Données » : type · % des réservations où le champ existe · % o�
 | `payment_gateway_fee` | Montant payé en ligne par le client (acompte) sur le moteur du site. Texte vide si rien ; ici égal à amount à chaque fois (paiement intégral). | 43.65, 72.0, 85.0 | texte/décimal · présent 100.0 % · rempli 5.6 % · 269 val. | documenté + précisé par les données |
 | `cc_info` | 1 = une carte bancaire est enregistrée dans WuBook pour cette résa, 0 sinon. Les données de carte ne sont PAS dans la réponse (consultables seulement dans l'extranet). Pour info, la doc de new_reservation décrit les champs carte cc_number, cc_owner, cc_exp_month, cc_exp_year, cc_cvv, cc_type — jamais renvoyés par fetch. | 0 (5030), 1 (62) | entier · présent 100.0 % · rempli 1.2 % · 2 val. | déduit, non documenté |
 
-## 7. Annulation (présents uniquement si annulée)
 
-| Champ | Sens | Exemple / valeurs | Données | Fiabilité |
-|---|---|---|---|---|
-| `deleted_at_time` | Date et heure d'annulation (JJ/MM/AAAA HH:MM:SS). | "19/10/2026 00:01:48" | texte · présent 16.4 % · rempli 16.4 % · 835 val. | documenté |
-| `deleted_at` | Date d'annulation seule. Obsolète. | "10/06/2026", "18/05/2026", "01/06/2026" | texte · présent 16.4 % · rempli 16.4 % · 392 val. | documenté |
-| `deleted_advance` | Nombre de jours entre l'annulation et l'arrivée (0 = le jour même ; vérifié = arrivée − date d'annulation dans 99 % des cas). | 1, 10, 8 | entier · présent 16.4 % · rempli 15.5 % · 151 val. | documenté + précisé par les données |
-| `deleted_from` | Origine de l'annulation : 1 client (site), 2 back-office (vous), 3 canal OTA, 4 staff WuBook, 5 Alien, 6 Wired (API), 7 passerelle de paiement, 8 annulée suite à une modification. | 3 (611), 8 (117), 1 (62), 7 (22), 2 (21), 6 (2) | entier · présent 16.4 % · rempli 16.4 % · 6 val. | documenté |
 
 ## Pièges
 
-1. **`dayprices` ne sert pas à compter.** Il est indexé par TYPE de chambre : deux chambres du même type dans une résa sont fusionnées. Il n'est pas arrondi, et la doc le déclare obsolète pour les OTA. Pour compter les chambres-nuits et le CA hébergement, utiliser `booked_rooms[].roomdays[]` (`day`, `price`). Une ligne = une chambre × une nuit.
-2. **`amount` ≠ somme des `roomdays[].price`. C'est normal :**
-   - **Site (wowowowo…) et Google Free Booking Link :** `amount` = nuits + extras de `addons_list` (petit-déjeuner, parking…). L'écart s'explique entièrement par les extras (1 seule résa sur 633 a un écart résiduel de 7,99 €).
-   - **Manuel (YouBook) :** `amount` = prix final saisi. Il est en général égal à nuits + extras. Dans 26 cas il est plus bas que les nuits à cause d'une remise (`discount.code` = « YB: Custom Discount »), et dans 10 cas il est forcé (`forced_price` = 1). Dans ces cas, les `roomdays[].price` sont les prix AVANT remise, et `amount` est le vrai montant.
-   - **Booking :** `amount` = somme des nuits exactement, TVA comprise. La taxe de séjour est dans `addons_list` (« taxe de séjour », `price` unitaire × `req`) et dans `extracomponents` avec `amount_included`=false. Elle n'est PAS dans `amount`.
-   - **Expedia :** `amount` = nuits, plus `booked_rooms[].ancillary.taxes` quand il y en a (2 cas).
-   - **Canal 43 :** `amount` = nuits + `PASS_THROUGH_CLEANING_FEE` (`channel_data.addons_embedded` = true).
-   - **Alien :** prix forcé (`forced_price`=1). Tout l'écart vient de 5 réservations de test du 12/12/2025 (note « Test », 300 € saisis pour 45 € de nuits) ; les vraies résas Alien sont égales aux nuits.
-   - **`city_tax` n'est jamais incluse dans `amount`.** Elle n'est calculée que pour les réservations hors OTA.
-   - **CA hébergement :** somme des `roomdays[].price`, sauf pour les résas manuelles remisées ou forcées, où il faut partir de `amount` moins les extras. **CA total encaissé :** `amount`, et pour une vue client ajouter `city_tax` ou la taxe de séjour Booking.
-3. **Format des dates :** texte européen « JJ/MM/AAAA », sans fuseau, en heure de Paris. `date_received_time` et `deleted_at_time` ajoutent « HH:MM:SS ». Les champs `vcc_valid_from` et `vcc_valid_til` sont en revanche des horodatages Unix. `reservation_code` est lui aussi un horodatage Unix, celui de la création. Le jour de départ n'est pas une nuit.
-4. **Statuts :** sont confirmées `status` 1 et 4 (4 = acceptée, site seulement). 2 = en attente, 3 = refusée par la passerelle de paiement ; elles ne sont pas des ventes. 5 = annulée. Il n'existe pas de statut « modifiée ».
-5. **Modifications OTA :** l'ancienne résa passe en `status`=5 avec `was_modified`=1 et `deleted_from`=8. Une NOUVELLE résa (nouveau `reservation_code`) porte dans `modified_reservations` le code qu'elle remplace. Il ne faut compter que la nouvelle. 117 résas sont dans ce cas (Booking 111, Expedia 6).
-6. **Annulées :** seules elles ont `deleted_at`, `deleted_at_time`, `deleted_advance` et `deleted_from`, soit 4 clés de plus : 54 clés au lieu de 50. `status_reason` contient alors souvent la note OTA, ou « Unknown reason ».
-7. **`roomnight` n'est pas le nombre de chambres-nuits** (c'est environ nuits × adultes). `booked_rate` est obsolète ; utiliser `roomdays[].rate_id`.
-8. **Types variables :** `special_offer` et `boards` valent "" (texte) quand ils sont vides, et un objet sinon. `id_woodoo` est "" ou un entier. `payment_gateway_fee` est "" ou un décimal. Il faut tester le type avant de lire.
-9. **Saisie manuelle (YouBook) :** téléphone, comptoir et mail y sont mélangés, il est impossible de les distinguer.
-10. **Le canal 43 = Airbnb est une déduction.** Elle repose sur les codes « HM… » et les frais « PASS_THROUGH ». Il n'y a pas eu d'appel `get_channels_info` pour la confirmer.
+
+1. **Format des dates :** texte européen « JJ/MM/AAAA », sans fuseau, en heure de Paris. `date_received_time` et `deleted_at_time` ajoutent « HH:MM:SS ». Les champs `vcc_valid_from` et `vcc_valid_til` sont en revanche des horodatages Unix. `reservation_code` est lui aussi un horodatage Unix, celui de la création. Le jour de départ n'est pas une nuit.
+2. **Statuts :** sont confirmées `status` 1 et 4 (4 = acceptée, site seulement). 2 = en attente, 3 = refusée par la passerelle de paiement ; elles ne sont pas des ventes. 5 = annulée. Il n'existe pas de statut « modifiée ».
+3. **Modifications OTA :** l'ancienne résa passe en `status`=5 avec `was_modified`=1 et `deleted_from`=8. Une NOUVELLE résa (nouveau `reservation_code`) porte dans `modified_reservations` le code qu'elle remplace. Il ne faut compter que la nouvelle. 117 résas sont dans ce cas (Booking 111, Expedia 6).
+4. **Annulées :** seules elles ont `deleted_at`, `deleted_at_time`, `deleted_advance` et `deleted_from`, soit 4 clés de plus : 54 clés au lieu de 50. `status_reason` contient alors souvent la note OTA, ou « Unknown reason ».
+5. **`roomnight` n'est pas le nombre de chambres-nuits** (c'est environ nuits × adultes). `booked_rate` est obsolète ; utiliser `roomdays[].rate_id`.
+6. **Types variables :** `special_offer` et `boards` valent "" (texte) quand ils sont vides, et un objet sinon. `id_woodoo` est "" ou un entier. `payment_gateway_fee` est "" ou un décimal. Il faut tester le type avant de lire.
+7. **Saisie manuelle (YouBook) :** téléphone, comptoir et mail y sont mélangés, il est impossible de les distinguer.
+8.  **Le canal 43 = Airbnb est une déduction.** Elle repose sur les codes « HM… » et les frais « PASS_THROUGH ». Il n'y a pas eu d'appel `get_channels_info` pour la confirmer.

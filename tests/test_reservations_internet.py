@@ -35,6 +35,8 @@ from ma_receptionniste.reservations_internet import (
     STATUT_RESERVATION_INTERNET,
     ErreurImportInternet,
     StatutReservationInternet,
+    _assainir_payload_wubook,
+    _ClientWubook,
     classer_reservation_wubook,
     enregistrer_reservation_internet,
     lister_reservations_internet,
@@ -106,8 +108,9 @@ def _resa_wubook(**kwargs) -> WubookReservation:
     return _reservation("fetch_bookings", _payload_wubook(**kwargs))
 
 
-def test_client_wubook_accepte_fount_chaine_timestamps_vcc_et_modifications_multiples() -> None:
-    resa = _resa_wubook(
+def test_client_wubook_assainit_fount_timestamps_vcc_et_modifications_multiples() -> None:
+    payload_hexa = _payload_wubook(
+        code=1793181701,
         modified_reservations=[1790000001, 1790000002],
         extra={
             "fount": "1946abbfb5d94fb6961da5eb657408e3",
@@ -122,31 +125,59 @@ def test_client_wubook_accepte_fount_chaine_timestamps_vcc_et_modifications_mult
             },
         },
     )
-
-    assert resa.fount == "1946abbfb5d94fb6961da5eb657408e3"
-    assert resa.modification.replaces == 1790000001
-    assert resa.channel_data is not None
-    assert resa.channel_data.virtual_card is not None
-    assert resa.channel_data.virtual_card.valid_from == date(2026, 6, 1)
-    assert resa.channel_data.virtual_card.valid_to == date(2026, 6, 8)
-    assert resa.channel_data.virtual_card.balance == 145.50
-
-    resa_date_eu = _resa_wubook(
+    payload_texte = _payload_wubook(
+        code=1793181702,
         extra={
-            "fount": 0,
+            "fount": "Direct / Site web",
             "channel_data": {
                 "vcc_additional_info": {
                     "vcc_valid_from": "10/06/2026",
                     "vcc_valid_til": 0,
                 }
             },
-        }
+        },
     )
-    assert resa_date_eu.fount is None
-    assert resa_date_eu.channel_data is not None
-    assert resa_date_eu.channel_data.virtual_card is not None
-    assert resa_date_eu.channel_data.virtual_card.valid_from == date(2026, 6, 10)
-    assert resa_date_eu.channel_data.virtual_card.valid_to is None
+    payload_numerique = _payload_wubook(code=1793181703, extra={"fount": "42"})
+
+    assaini = _assainir_payload_wubook(payload_hexa)
+    assert isinstance(assaini, dict)
+    assert assaini["fount"] is None
+    assert assaini["modified_reservations"] == [1790000001]
+    assert assaini["channel_data"]["vcc_additional_info"] == {
+        "vcc_valid_from": "01/06/2026",
+        "vcc_valid_til": "08/06/2026",
+        "vcc_balance": 145.5,
+        "vcc_currency_code": "EUR",
+    }
+    assert payload_hexa["fount"] == "1946abbfb5d94fb6961da5eb657408e3"
+    assert _assainir_payload_wubook(payload_numerique)["fount"] == 42
+
+    class _FauxServeur:
+        def fetch_bookings(self, token: str, lcode: str, dfrom: str, dto: str, axis: int, import_rooms: int):
+            return (0, [payload_hexa, payload_texte, payload_numerique])
+
+    client = _ClientWubook()
+    client.token = "token-test"
+    client.lcode = "123456"
+    client.server = _FauxServeur()
+
+    lot = client.fetch_bookings(date(2026, 6, 1), date(2026, 6, 30), axis="arrival")
+    resa_hexa, resa_texte, resa_numerique = lot.reservations
+    assert resa_hexa.fount is None
+    assert resa_hexa.modification.replaces == 1790000001
+    assert resa_hexa.channel_data is not None
+    assert resa_hexa.channel_data.virtual_card is not None
+    assert resa_hexa.channel_data.virtual_card.valid_from == date(2026, 6, 1)
+    assert resa_hexa.channel_data.virtual_card.valid_to == date(2026, 6, 8)
+    assert resa_hexa.channel_data.virtual_card.balance == 145.50
+
+    assert resa_texte.fount is None
+    assert resa_texte.channel_data is not None
+    assert resa_texte.channel_data.virtual_card is not None
+    assert resa_texte.channel_data.virtual_card.valid_from == date(2026, 6, 10)
+    assert resa_texte.channel_data.virtual_card.valid_to is None
+
+    assert resa_numerique.fount == 42
 
 
 def test_classification_des_statuts_wubook() -> None:
@@ -319,11 +350,13 @@ def test_erreurs_wubook_conservent_le_cache_precedent(base, monkeypatch) -> None
     assert telecharger_reservations_wubook(horizon_jours=1) == 1
 
     def echec_xmlrpc(self, dfrom: date, dto: date, *, axis: str = "created"):
-        raise Fault(1, "Erreur serveur")
+        raise Fault(1, "Erreur serveur (jeton token-test)")
 
     monkeypatch.setattr(FetchingReservations, "fetch_bookings", echec_xmlrpc)
-    with pytest.raises(ImportWubookImpossible):
+    with pytest.raises(ImportWubookImpossible, match="Erreur serveur") as exc_info:
         telecharger_reservations_wubook(horizon_jours=1)
+    assert "token-test" not in str(exc_info.value)
+    assert "***" in str(exc_info.value)
 
     lignes, _ = lister_reservations_internet()
     assert [ligne["rcode"] for ligne in lignes] == [7001]

@@ -8,6 +8,7 @@ from ma_receptionniste.pages import (
     planning,
     produits,
     reservations,
+    reservations_internet,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "planning",
     "produits",
     "reservations",
+    "reservations_internet",
 ]

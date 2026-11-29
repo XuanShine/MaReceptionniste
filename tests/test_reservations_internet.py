@@ -1,0 +1,670 @@
+from datetime import date, timedelta
+from uuid import uuid4
+from xmlrpc.client import Fault
+
+import pytest
+from fetching_reservations import (
+    FETCH_CAP,
+    DatedBatch,
+    FetchingReservations,
+    _reservation,
+)
+from fetching_reservations import (
+    Reservation as WubookReservation,
+)
+from sqlmodel import Session, select
+
+from ma_receptionniste.auth import register_user
+from ma_receptionniste.consultations import fiche_sejour
+from ma_receptionniste.facturation import destinataire_de_sejour, emettre_facture, preparer_apercu
+from ma_receptionniste.models import (
+    Chambre,
+    ChambreChambreVirtuelle,
+    ChambreVirtuelle,
+    Client,
+    Consommation,
+    IdentiteFacturation,
+    Produit,
+    RegimeTVA,
+    Reservation,
+    Sejour,
+    StatutReservation,
+    TypeChambre,
+)
+from ma_receptionniste.reservations_internet import (
+    STATUT_RESERVATION_INTERNET,
+    ErreurImportInternet,
+    StatutReservationInternet,
+    classer_reservation_wubook,
+    enregistrer_reservation_internet,
+    lister_reservations_internet,
+    obtenir_reservation_internet,
+    preparer_brouillon_internet,
+    telecharger_reservations_wubook,
+    vider_cache_reservations_internet,
+)
+from ma_receptionniste.sejours import ChambreOccupee
+from ma_receptionniste.wubook import ImportWubookImpossible
+
+
+@pytest.fixture(autouse=True)
+def nettoyer_cache():
+    vider_cache_reservations_internet()
+    yield
+    vider_cache_reservations_internet()
+
+
+def _payload_wubook(
+    *,
+    code: int = 1793181697,
+    status: int = 1,
+    arrival: date | None = None,
+    departure: date | None = None,
+    was_modified: int = 0,
+    modified_reservations: list[int] | None = None,
+    id_channel: int = 2,
+    room_id: int = 329039,
+    amount: float = 120.0,
+    customer_name: str = "Alice",
+    customer_surname: str = "Dupont",
+    extra: dict | None = None,
+) -> dict:
+    debut = arrival or date.today()
+    fin = departure or (debut + timedelta(days=2))
+    payload: dict = {
+        "reservation_code": code,
+        "status": status,
+        "was_modified": was_modified,
+        "modified_reservations": modified_reservations or [],
+        "amount": amount,
+        "date_received_time": "28/10/2026 11:01:37",
+        "date_arrival": debut.strftime("%d/%m/%Y"),
+        "date_departure": fin.strftime("%d/%m/%Y"),
+        "id_channel": id_channel,
+        "customer_name": customer_name,
+        "customer_surname": customer_surname,
+        "booked_rooms": [
+            {
+                "room_id": room_id,
+                "roomdays": [
+                    {"day": debut.strftime("%d/%m/%Y"), "price": amount / 2, "rate_id": 0},
+                    {"day": (debut + timedelta(days=1)).strftime("%d/%m/%Y"), "price": amount / 2, "rate_id": 0},
+                ],
+            }
+        ],
+    }
+    if status in (5, 6):
+        payload["deleted_at_time"] = "29/10/2026 09:00:00"
+        payload["deleted_advance"] = 3
+        payload["deleted_from"] = 8 if was_modified else 3
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+def _resa_wubook(**kwargs) -> WubookReservation:
+    return _reservation("fetch_bookings", _payload_wubook(**kwargs))
+
+
+def test_client_wubook_accepte_fount_chaine_timestamps_vcc_et_modifications_multiples() -> None:
+    resa = _resa_wubook(
+        modified_reservations=[1790000001, 1790000002],
+        extra={
+            "fount": "1946abbfb5d94fb6961da5eb657408e3",
+            "channel_data": {
+                "paymodel": "merchant",
+                "vcc_additional_info": {
+                    "vcc_valid_from": 1780272000,
+                    "vcc_valid_til": "1780876800",
+                    "vcc_balance": "145.50",
+                    "vcc_currency_code": "EUR",
+                },
+            },
+        },
+    )
+
+    assert resa.fount == "1946abbfb5d94fb6961da5eb657408e3"
+    assert resa.modification.replaces == 1790000001
+    assert resa.channel_data is not None
+    assert resa.channel_data.virtual_card is not None
+    assert resa.channel_data.virtual_card.valid_from == date(2026, 6, 1)
+    assert resa.channel_data.virtual_card.valid_to == date(2026, 6, 8)
+    assert resa.channel_data.virtual_card.balance == 145.50
+
+    resa_date_eu = _resa_wubook(
+        extra={
+            "fount": 0,
+            "channel_data": {
+                "vcc_additional_info": {
+                    "vcc_valid_from": "10/06/2026",
+                    "vcc_valid_til": 0,
+                }
+            },
+        }
+    )
+    assert resa_date_eu.fount is None
+    assert resa_date_eu.channel_data is not None
+    assert resa_date_eu.channel_data.virtual_card is not None
+    assert resa_date_eu.channel_data.virtual_card.valid_from == date(2026, 6, 10)
+    assert resa_date_eu.channel_data.virtual_card.valid_to is None
+
+
+def test_classification_des_statuts_wubook() -> None:
+    assert classer_reservation_wubook(_resa_wubook(status=1)) == StatutReservationInternet.nouvelle
+    assert classer_reservation_wubook(_resa_wubook(status=4)) == StatutReservationInternet.nouvelle
+    assert STATUT_RESERVATION_INTERNET[StatutReservationInternet.nouvelle] == ("Nouvelle réservation", "ardoise")
+
+    assert (
+        classer_reservation_wubook(_resa_wubook(status=1, modified_reservations=[111]))
+        == StatutReservationInternet.modification
+    )
+    assert (
+        classer_reservation_wubook(_resa_wubook(status=4, modified_reservations=[111]))
+        == StatutReservationInternet.modification
+    )
+    assert STATUT_RESERVATION_INTERNET[StatutReservationInternet.modification] == ("Modification", "warning")
+
+    assert classer_reservation_wubook(_resa_wubook(status=5, was_modified=1, modified_reservations=[999])) is None
+    assert classer_reservation_wubook(_resa_wubook(status=5, was_modified=0)) == StatutReservationInternet.annulation
+    assert classer_reservation_wubook(_resa_wubook(status=6, was_modified=0)) == StatutReservationInternet.annulation
+    assert STATUT_RESERVATION_INTERNET[StatutReservationInternet.annulation] == ("Annulation", "negative")
+
+    assert classer_reservation_wubook(_resa_wubook(status=2)) is None
+    assert classer_reservation_wubook(_resa_wubook(status=3)) is None
+
+
+def test_telecharger_et_lister_filtre_dates_planning_et_resout_chambres(base, monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    veille = aujourd_hui - timedelta(days=1)
+    avant_veille = aujourd_hui - timedelta(days=2)
+
+    with Session(base) as session:
+        client = Client(nom="Existant")
+        double = TypeChambre(libelle="Double Éco", wubook_id=329039)
+        session.add_all([client, double])
+        session.flush()
+        virtuelle = ChambreVirtuelle(
+            type_chambre_id=double.id,
+            nom_raccourci="SGL",
+            prix_defaut=70,
+            prix_mini=50,
+            wubook_id=405127,
+        )
+        session.add(virtuelle)
+        session.add_all(
+            [
+                Reservation(client_id=client.id, rcode=1001, statut=StatutReservation.confirmee),
+                Reservation(client_id=client.id, rcode=1002, statut=StatutReservation.confirmee),
+                Reservation(client_id=client.id, rcode=1003, statut=StatutReservation.annulee),
+            ]
+        )
+        session.commit()
+
+    reservations_api = [
+        _resa_wubook(code=2001, status=1, arrival=veille, id_channel=2, room_id=329039, amount=140.0),
+        _resa_wubook(code=2002, status=4, arrival=aujourd_hui, id_channel=0, room_id=405127, amount=75.5),
+        _resa_wubook(
+            code=2003,
+            status=1,
+            arrival=aujourd_hui + timedelta(days=3),
+            modified_reservations=[2000],
+            id_channel=1,
+            room_id=329039,
+        ),
+        # Ancienne remplacée : masquée
+        _resa_wubook(
+            code=2000,
+            status=5,
+            was_modified=1,
+            modified_reservations=[2000],
+            arrival=aujourd_hui + timedelta(days=3),
+        ),
+        # Annulation sans dossier local -> visible
+        _resa_wubook(code=2004, status=5, was_modified=0, arrival=aujourd_hui + timedelta(days=1), id_channel=43),
+        # Annulation d'un dossier encore actif en base -> visible
+        _resa_wubook(code=1002, status=5, was_modified=0, arrival=aujourd_hui + timedelta(days=2)),
+        # Annulation déjà annulée en base -> masquée
+        _resa_wubook(code=1003, status=5, was_modified=0, arrival=aujourd_hui + timedelta(days=2)),
+        # Nouvelle déjà importée dans le planning -> masquée
+        _resa_wubook(code=1001, status=1, arrival=aujourd_hui + timedelta(days=2)),
+        # Trop ancienne (< veille) -> masquée
+        _resa_wubook(code=2005, status=1, arrival=avant_veille),
+        # En attente / refusée -> masquée
+        _resa_wubook(code=2006, status=2, arrival=aujourd_hui),
+        _resa_wubook(code=2007, status=3, arrival=aujourd_hui),
+    ]
+
+    appels: list[tuple[date, date, str]] = []
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        appels.append((dfrom, dto, axis))
+        return DatedBatch(reservations=tuple(reservations_api))
+
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    total = telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=30)
+    assert total == len(reservations_api)
+    assert appels == [(veille, aujourd_hui + timedelta(days=30), "arrival")]
+
+    lignes, telecharge_le = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    assert telecharge_le is not None
+    assert [ligne["rcode"] for ligne in lignes] == [2001, 2002, 2004, 1002, 2003]
+
+    par_rcode = {ligne["rcode"]: ligne for ligne in lignes}
+    assert par_rcode[2001]["statut_label"] == "Nouvelle réservation"
+    assert par_rcode[2001]["couleur"] == "ardoise"
+    assert par_rcode[2001]["canal"] == "Booking.com"
+    assert par_rcode[2001]["chambres"] == "Double Éco"
+    assert par_rcode[2001]["montant_centimes"] == 14000
+
+    assert par_rcode[2002]["statut_label"] == "Nouvelle réservation"
+    assert par_rcode[2002]["canal"] == "Direct"
+    assert par_rcode[2002]["chambres"] == "SGL"
+    assert par_rcode[2002]["montant_centimes"] == 7550
+
+    assert par_rcode[2003]["statut_label"] == "Modification"
+    assert par_rcode[2003]["couleur"] == "warning"
+    assert par_rcode[2003]["remplace_rcode"] == 2000
+    assert par_rcode[2003]["canal"] == "Expedia"
+
+    assert par_rcode[2004]["statut_label"] == "Annulation"
+    assert par_rcode[2004]["couleur"] == "negative"
+    assert par_rcode[2004]["canal"] == "Airbnb"
+
+    assert obtenir_reservation_internet(2001) is not None
+    assert obtenir_reservation_internet(999999) is None
+
+
+def test_telecharger_subdivise_la_plage_en_cas_d_overflow(monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    veille = aujourd_hui - timedelta(days=1)
+    tranches: list[tuple[date, date]] = []
+
+    def faux_fetch_overflow(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        tranches.append((dfrom, dto))
+        if dfrom == veille and dto == aujourd_hui + timedelta(days=3):
+            return DatedBatch(
+                reservations=tuple(_resa_wubook(code=5000 + i, arrival=dfrom) for i in range(FETCH_CAP))
+            )
+        if dfrom <= aujourd_hui <= dto:
+            return DatedBatch(reservations=(_resa_wubook(code=6001, arrival=aujourd_hui),))
+        return DatedBatch(reservations=(_resa_wubook(code=6002, arrival=dfrom),))
+
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_overflow)
+
+    total = telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=3)
+    assert len(tranches) == 3
+    assert total == 2
+    assert obtenir_reservation_internet(6001) is not None
+    assert obtenir_reservation_internet(6002) is not None
+
+
+def test_erreurs_wubook_conservent_le_cache_precedent(base, monkeypatch) -> None:
+    monkeypatch.delenv("WUBOOK_TOKEN", raising=False)
+    monkeypatch.delenv("WUBOOK_LCODE", raising=False)
+    with pytest.raises(ImportWubookImpossible, match="WUBOOK_TOKEN"):
+        telecharger_reservations_wubook()
+
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(_resa_wubook(code=7001),)),
+    )
+    assert telecharger_reservations_wubook(horizon_jours=1) == 1
+
+    def echec_xmlrpc(self, dfrom: date, dto: date, *, axis: str = "created"):
+        raise Fault(1, "Erreur serveur")
+
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", echec_xmlrpc)
+    with pytest.raises(ImportWubookImpossible):
+        telecharger_reservations_wubook(horizon_jours=1)
+
+    lignes, _ = lister_reservations_internet()
+    assert [ligne["rcode"] for ligne in lignes] == [7001]
+
+
+def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double Éco", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        chambre_1 = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        chambre_2 = Chambre(nom="102", position=2, type_chambre_id=double.id)
+        session.add_all([chambre_1, chambre_2])
+        session.add(Produit(nom="Petit-Déjeuner", prix_unitaire_centimes=1000, taux_tva_pour_mille=100, ponctuel=True))
+        session.commit()
+
+    # Réservation Direct avec 2 nuits à prix différents, 2 extras (1 par jour + 1 global) et remise Discount
+    payload_direct = _payload_wubook(
+        code=8101,
+        status=1,
+        arrival=aujourd_hui,
+        departure=aujourd_hui + timedelta(days=2),
+        id_channel=0,
+        amount=135.0,  # 60 + 70 = 130 nuits + 20 PDJ + 10 Parking = 160 -> Discount -25.00
+        customer_name="Jean",
+        customer_surname="Direct",
+        extra={
+            "arrival_hour": "15:30",
+            "customer_mail": "jean@example.com",
+            "customer_phone": "0600000001",
+            "customer_address": "12 rue des Fleurs",
+            "customer_zip": "06130",
+            "customer_city": "Grasse",
+            "customer_country": "FR",
+            "customer_notes": "Chambre calme svp",
+            "forced_price": 1,
+            "men": 2,
+            "children": 1,
+            "booked_rooms": [
+                {
+                    "room_id": 329039,
+                    "roomdays": [
+                        {"day": aujourd_hui.strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0, "board_code": "nb"},
+                        {
+                            "day": (aujourd_hui + timedelta(days=1)).strftime("%d/%m/%Y"),
+                            "price": 70.0,
+                            "rate_id": 0,
+                            "board_code": "bb",
+                        },
+                    ],
+                }
+            ],
+            "addons_list": [
+                {"id": 25344, "name": "Petit-Déjeuner Continental (total)", "number": 1, "perday": 1, "price": 20.0},
+                {"id": 31344, "name": "Parking", "number": 1, "perday": 0, "price": 10.0},
+            ],
+        },
+    )
+
+    # Réservation Booking multi-chambres (même type, doit prendre 101 et 102)
+    payload_booking = _payload_wubook(
+        code=8102,
+        status=1,
+        arrival=aujourd_hui + timedelta(days=5),
+        departure=aujourd_hui + timedelta(days=7),
+        id_channel=2,
+        amount=240.0,
+        customer_name="Marie",
+        customer_surname="Booking",
+        extra={
+            "channel_reservation_code": "5052128670",
+            "booked_rooms": [
+                {
+                    "room_id": 329039,
+                    "ancillary": {
+                        "guest_name": "Marie Booking",
+                        "guests_adults": 2,
+                        "guests_children": 0,
+                        "channel_room_name": "Chambre Double Éco",
+                    },
+                    "roomdays": [
+                        {
+                            "day": (aujourd_hui + timedelta(days=5)).strftime("%d/%m/%Y"),
+                            "price": 60.0,
+                            "rate_id": 185704,
+                            "board_code": "bb",
+                            "ancillary": {"channel_rate_name": "Double Petit-déjeuner inclus"},
+                        },
+                        {
+                            "day": (aujourd_hui + timedelta(days=6)).strftime("%d/%m/%Y"),
+                            "price": 60.0,
+                            "rate_id": 185704,
+                            "board_code": "bb",
+                            "ancillary": {"channel_rate_name": "Double Petit-déjeuner inclus"},
+                        },
+                    ],
+                },
+                {
+                    "room_id": 329039,
+                    "ancillary": {
+                        "guest_name": "Paul Invité",
+                        "guests_adults": 1,
+                        "guests_children": 1,
+                    },
+                    "roomdays": [
+                        {
+                            "day": (aujourd_hui + timedelta(days=5)).strftime("%d/%m/%Y"),
+                            "price": 60.0,
+                            "rate_id": 185704,
+                        },
+                        {
+                            "day": (aujourd_hui + timedelta(days=6)).strftime("%d/%m/%Y"),
+                            "price": 60.0,
+                            "rate_id": 185704,
+                        },
+                    ],
+                },
+            ],
+            "addons_list": [
+                {"name": "taxe de séjour", "req": 6, "price": 2.0},
+            ],
+        },
+    )
+
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(
+            reservations=(
+                _reservation("fetch_bookings", payload_direct),
+                _reservation("fetch_bookings", payload_booking),
+            )
+        ),
+    )
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=30)
+
+    brouillon_direct = preparer_brouillon_internet(8101)
+    assert brouillon_direct is not None
+    assert brouillon_direct["id"] is None
+    assert brouillon_direct["client"]["nom"] == "CLIENT PASSAGE"
+    assert brouillon_direct["reservation"]["rcode"] == 8101
+    assert brouillon_direct["reservation"]["statut"] == StatutReservation.confirmee
+    assert brouillon_direct["reservation"]["partenaire"] == "Direct"
+    assert brouillon_direct["reservation"]["nom_occupant"] == "Jean Direct"
+    assert "Arrivée prévue : 15:30" in brouillon_direct["reservation"]["notes"]
+    assert "jean@example.com" in brouillon_direct["reservation"]["notes"]
+    assert "Chambre calme svp" in brouillon_direct["reservation"]["notes"]
+    assert "Montant WuBook (hors taxe de séjour)" in brouillon_direct["reservation"]["notes_informatiques"]
+    assert "Discount" in brouillon_direct["reservation"]["notes_informatiques"]
+
+    assert [
+        (ligne["chambre_nom"], ligne["nuits"], ligne["prix_nuit_centimes"]) for ligne in brouillon_direct["lignes"]
+    ] == [
+        ("101", 1, 6000),
+        ("101", 1, 7000),
+    ]
+    assert [
+        (c["libelle"], c["quantite"], c["prix_unitaire_centimes"], c["montant"])
+        for c in brouillon_direct["consommations"]
+    ] == [
+        ("Petit-Déjeuner", 2, 1000, 2000),
+        ("Parking", 1, 1000, 1000),
+        ("Discount", 1, -2500, -2500),
+    ]
+    assert brouillon_direct["totaux"].hebergement == 13000
+    assert brouillon_direct["totaux"].consommations == 500
+    assert brouillon_direct["totaux"].taxe_sejour == 800
+
+    # Rien écrit en base avant confirmation
+    with Session(base) as session:
+        assert session.exec(select(Reservation)).all() == []
+        assert session.exec(select(Sejour)).all() == []
+        assert session.exec(select(Consommation)).all() == []
+        assert session.exec(select(Client)).all() == []
+
+    # Booking multi-chambres : 2 chambres distinctes attribuées, pas de consommation taxe de séjour
+    brouillon_booking = preparer_brouillon_internet(8102)
+    assert brouillon_booking is not None
+    assert [
+        (ligne["chambre_nom"], ligne["adultes"], ligne["enfants"], ligne["nom_client"])
+        for ligne in brouillon_booking["lignes"]
+    ] == [
+        ("101", 2, 0, None),
+        ("102", 1, 1, "Paul Invité"),
+    ]
+    assert brouillon_booking["consommations"] == []
+    assert "Booking.com : 5052128670" in brouillon_booking["reservation"]["notes"]
+
+
+def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    with Session(base) as session:
+        user_id = register_user(session, "import@hotel-panorama.fr", "Réception", "mdp-secret").id
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        chambre_1 = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        session.add(chambre_1)
+        session.add(
+            IdentiteFacturation(
+                id=1,
+                nom_commercial="Hôtel Panorama",
+                denomination="Hôtel Panorama SAS",
+                adresse_siege="1 rue de la Gare, 06130 Grasse",
+                siren="123456789",
+                siret="12345678900012",
+                regime_tva=RegimeTVA.assujetti,
+                taux_hebergement_pour_mille=100,
+            )
+        )
+        session.commit()
+        chambre_id = chambre_1.id
+
+    payload = _payload_wubook(
+        code=8201,
+        status=1,
+        arrival=aujourd_hui,
+        departure=aujourd_hui + timedelta(days=2),
+        id_channel=0,
+        amount=100.0,  # 2 × 60 = 120 -> Discount -20.00
+        extra={
+            "booked_rooms": [
+                {
+                    "room_id": 329039,
+                    "roomdays": [
+                        {"day": aujourd_hui.strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0},
+                        {"day": (aujourd_hui + timedelta(days=1)).strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0},
+                    ],
+                }
+            ]
+        },
+    )
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(
+            reservations=(_reservation("fetch_bookings", payload),)
+        ),
+    )
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=5)
+
+    brouillon = preparer_brouillon_internet(8201)
+    assert brouillon is not None
+    valeurs = {
+        "statut": brouillon["reservation"]["statut"].value,
+        "partenaire": brouillon["reservation"]["partenaire"],
+        "nom_occupant": brouillon["reservation"]["nom_occupant"],
+        "notes": brouillon["reservation"]["notes"],
+        "notes_informatiques": brouillon["reservation"]["notes_informatiques"],
+    }
+    res_id = enregistrer_reservation_internet(
+        8201,
+        user_id,
+        valeurs,
+        brouillon["client"]["id"],
+        brouillon["lignes"],
+        brouillon["consommations"],
+    )
+
+    fiche = fiche_sejour(res_id)
+    assert fiche["client"]["nom"] == "CLIENT PASSAGE"
+    assert fiche["reservation"]["rcode"] == 8201
+    assert [(ligne["chambre_id"], ligne["prix_nuit_centimes"]) for ligne in fiche["lignes"]] == [(chambre_id, 6000)]
+    assert [(c["libelle"], c["montant"]) for c in fiche["consommations"]] == [("Discount", -2000)]
+    assert "Import WuBook (rcode 8201" in fiche["historique"][0]["description"]
+
+    # Vérifier la création automatique du produit Discount et la facturation avec montant négatif
+    with Session(base) as session:
+        assert session.exec(select(Produit).where(Produit.nom == "Discount")).one().prix_unitaire_centimes == 0
+    apercu = preparer_apercu(res_id, destinataire_de_sejour(res_id))
+    assert apercu.totaux.total_prestations_ttc_centimes == 10000
+    facture = emettre_facture(apercu, uuid4(), user_id=user_id)
+    assert facture.totaux.total_prestations_ttc_centimes == 10000
+
+    # Doublon rcode refusé
+    with pytest.raises(ErreurImportInternet, match="déjà dans le planning"):
+        enregistrer_reservation_internet(8201, user_id, valeurs, None, brouillon["lignes"], brouillon["consommations"])
+
+    # Sans chambre libre : chambre_manquante=True dans le brouillon, et enregistrement refusé si chambre occupée
+    payload_conflit = _payload_wubook(
+        code=8202, status=1, arrival=aujourd_hui, departure=aujourd_hui + timedelta(days=2)
+    )
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(
+            reservations=(_reservation("fetch_bookings", payload_conflit),)
+        ),
+    )
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=5)
+    brouillon_sans_chambre = preparer_brouillon_internet(8202)
+    assert brouillon_sans_chambre["chambres_manquantes"] is True
+    assert brouillon_sans_chambre["lignes"][0]["chambre_id"] is None
+
+    with pytest.raises(ErreurImportInternet, match="Choisissez une chambre"):
+        enregistrer_reservation_internet(
+            8202, user_id, valeurs, None, brouillon_sans_chambre["lignes"], brouillon_sans_chambre["consommations"]
+        )
+
+    # Si l'appelant force la chambre déjà occupée, rollback atomique sans créer la réservation
+    brouillon_sans_chambre["lignes"][0]["chambre_id"] = chambre_id
+    with pytest.raises(ChambreOccupee):
+        enregistrer_reservation_internet(
+            8202, user_id, valeurs, None, brouillon_sans_chambre["lignes"], brouillon_sans_chambre["consommations"]
+        )
+    with Session(base) as session:
+        assert session.exec(select(Reservation).where(Reservation.rcode == 8202)).first() is None
+
+
+def test_chambre_virtuelle_resout_chambres_liees(base, monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        chambre_201 = Chambre(nom="201", position=1, type_chambre_id=double.id)
+        virt = ChambreVirtuelle(
+            type_chambre_id=double.id, nom_raccourci="V201", prix_defaut=80, prix_mini=60, wubook_id=405127
+        )
+        session.add_all([chambre_201, virt])
+        session.flush()
+        session.add(ChambreChambreVirtuelle(chambre_id=chambre_201.id, chambre_virtuelle_id=virt.id))
+        session.commit()
+
+    payload = _payload_wubook(code=8301, status=1, arrival=aujourd_hui, room_id=405127)
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(_reservation("fetch_bookings", payload),)),
+    )
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=5)
+
+    brouillon = preparer_brouillon_internet(8301)
+    assert brouillon is not None
+    assert brouillon["chambres_manquantes"] is False
+    assert brouillon["lignes"][0]["chambre_nom"] == "201"
+

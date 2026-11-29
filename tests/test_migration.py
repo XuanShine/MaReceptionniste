@@ -90,6 +90,7 @@ def test_ancienne_base_recoit_les_nouvelles_colonnes() -> None:
         assert (client.nom, client.pays) == ("Dupont", None)
         assert (chambre.nom, chambre.type_chambre_id, chambre.occupation_chambre_id) == ("101", None, None)
         assert reservation.statut == "confirmee"
+        assert reservation.rcode is None
         assert reservation.nom_occupant is None
         assert reservation.partenaire is None
         assert reservation.numero_facture is None
@@ -746,3 +747,33 @@ def test_produit_ponctuel_s_ajoute_sur_l_ancien_schema() -> None:
         session.add(produit)
         session.commit()
         assert session.get(Produit, 1).ponctuel is True
+
+
+def test_notes_tempo_devient_notes_informatiques() -> None:
+    engine = ancienne_base(
+        """
+        CREATE TABLE client (
+            id INTEGER NOT NULL, nom VARCHAR NOT NULL, cree_le DATETIME NOT NULL, PRIMARY KEY (id)
+        );
+        CREATE TABLE reservation (
+            id INTEGER NOT NULL, client_id INTEGER NOT NULL, statut VARCHAR NOT NULL,
+            date_creation DATETIME NOT NULL, notes_tempo VARCHAR,
+            PRIMARY KEY (id), FOREIGN KEY(client_id) REFERENCES client (id)
+        );
+        INSERT INTO client (id, nom, cree_le) VALUES (1, 'Dupont', '2026-10-01 09:00:00');
+        INSERT INTO reservation (id, client_id, statut, date_creation, notes_tempo)
+            VALUES (1, 1, 'confirmee', '2026-10-01 09:05:00', 'wubook:12345');
+        """
+    )
+
+    ajoutees = ajouter_colonnes_manquantes(engine)
+
+    assert "reservation.notes_informatiques" in ajoutees
+    assert "notes_tempo" not in _colonnes(engine, "reservation")
+    assert "notes_informatiques" in _colonnes(engine, "reservation")
+    with Session(engine) as session:
+        assert session.get(Reservation, 1).notes_informatiques == "wubook:12345"
+    assert "reservation.rcode" in ajoutees
+    assert "uq_reservation_rcode" in _index(engine, "reservation")
+    assert ajouter_colonnes_manquantes(engine) == []
+

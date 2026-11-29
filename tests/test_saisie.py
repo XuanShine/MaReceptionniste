@@ -172,6 +172,17 @@ def test_notes_client_partagees_et_independantes_des_notes_reservation(reception
     assert descriptions(premiere) == ["Fiche modifiée : Notes, Notes Client"]
 
 
+def test_enregistrer_fiche_enregistre_notes_informatiques(reception: int) -> None:
+    reservation_id = nouvelle_reservation()
+
+    assert fiche_sejour(reservation_id)["reservation"]["notes_informatiques"] is None
+    assert enregistrer_fiche(reservation_id, reception, {"notes_informatiques": "sync wubook #42"}) == [
+        "Notes informatiques"
+    ]
+    assert fiche_sejour(reservation_id)["reservation"]["notes_informatiques"] == "sync wubook #42"
+    assert descriptions(reservation_id) == ["Fiche modifiée : Notes informatiques"]
+
+
 def test_enregistrer_fiche_refuse_un_nom_vide(base) -> None:
     reservation_id = nouvelle_reservation()
 

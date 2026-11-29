@@ -446,6 +446,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 "notes_client": client.notes,
             },
             "reservation": {
+                "rcode": reservation.rcode,
                 "statut": StatutReservation(str(reservation.statut)),
                 "partenaire": reservation.partenaire,
                 "nom_occupant": reservation.nom_occupant,
@@ -454,6 +455,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 "numero_facture": reservation.numero_facture,
                 "notes": reservation.notes,
                 "notes_internes": reservation.notes_internes,
+                "notes_informatiques": reservation.notes_informatiques,
                 "facturation": reservation.facturation,
             },
             "debut": debut,

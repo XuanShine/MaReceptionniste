@@ -1,0 +1,344 @@
+from datetime import date, timedelta
+
+import pytest
+from fetching_reservations import DatedBatch, FetchingReservations, _reservation
+from nicegui import ui
+from nicegui.testing import User
+from sqlmodel import Session, select
+
+from ma_receptionniste.auth import register_user
+from ma_receptionniste.consultations import fiche_sejour
+from ma_receptionniste.models import Chambre, Client, Reservation, Sejour, StatutReservation, TypeChambre
+from ma_receptionniste.reservations_internet import vider_cache_reservations_internet
+
+
+@pytest.fixture(autouse=True)
+def nettoyer_cache():
+    vider_cache_reservations_internet()
+    yield
+    vider_cache_reservations_internet()
+
+
+def _payload(
+    *,
+    code: int,
+    status: int,
+    arrival: date,
+    customer_name: str,
+    customer_surname: str,
+    was_modified: int = 0,
+    modified_reservations: list[int] | None = None,
+    id_channel: int = 2,
+    amount: float = 100.0,
+) -> dict:
+    departure = arrival + timedelta(days=2)
+    payload: dict = {
+        "reservation_code": code,
+        "status": status,
+        "was_modified": was_modified,
+        "modified_reservations": modified_reservations or [],
+        "amount": amount,
+        "date_received_time": "28/10/2026 11:01:37",
+        "date_arrival": arrival.strftime("%d/%m/%Y"),
+        "date_departure": departure.strftime("%d/%m/%Y"),
+        "id_channel": id_channel,
+        "customer_name": customer_name,
+        "customer_surname": customer_surname,
+        "booked_rooms": [
+            {
+                "room_id": 329039,
+                "roomdays": [
+                    {"day": arrival.strftime("%d/%m/%Y"), "price": amount / 2, "rate_id": 0},
+                    {"day": (arrival + timedelta(days=1)).strftime("%d/%m/%Y"), "price": amount / 2, "rate_id": 0},
+                ],
+            }
+        ],
+    }
+    if status in (5, 6):
+        payload["deleted_at_time"] = "29/10/2026 09:00:00"
+        payload["deleted_advance"] = 2
+        payload["deleted_from"] = 8 if was_modified else 3
+    return payload
+
+
+async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache(
+    user: User, base, monkeypatch
+) -> None:
+    aujourd_hui = date.today()
+    veille = aujourd_hui - timedelta(days=1)
+    avant_veille = aujourd_hui - timedelta(days=2)
+
+    with Session(base) as session:
+        register_user(session, "internet@hotel-panorama.fr", "Réception", "panorama-internet")
+        client = Client(nom="Déjà importé")
+        session.add(client)
+        session.add(TypeChambre(libelle="Double", wubook_id=329039))
+        session.flush()
+        session.add(Reservation(client_id=client.id, rcode=9006, statut=StatutReservation.confirmee))
+        session.commit()
+
+    reservations_wubook = (
+        _reservation(
+            "fetch_bookings",
+            _payload(code=9001, status=1, arrival=veille, customer_name="Alice", customer_surname="Nouvelle"),
+        ),
+        _reservation(
+            "fetch_bookings",
+            _payload(
+                code=9002,
+                status=4,
+                arrival=aujourd_hui,
+                customer_name="Bob",
+                customer_surname="Accepte",
+                id_channel=0,
+            ),
+        ),
+        _reservation(
+            "fetch_bookings",
+            _payload(
+                code=9003,
+                status=1,
+                arrival=aujourd_hui + timedelta(days=2),
+                customer_name="Claire",
+                customer_surname="Modifiee",
+                modified_reservations=[9000],
+                id_channel=1,
+            ),
+        ),
+        _reservation(
+            "fetch_bookings",
+            _payload(
+                code=9000,
+                status=5,
+                arrival=aujourd_hui + timedelta(days=2),
+                customer_name="Claire",
+                customer_surname="Ancienne",
+                was_modified=1,
+                modified_reservations=[9000],
+            ),
+        ),
+        _reservation(
+            "fetch_bookings",
+            _payload(
+                code=9004,
+                status=5,
+                arrival=aujourd_hui + timedelta(days=1),
+                customer_name="David",
+                customer_surname="Annule",
+                was_modified=0,
+            ),
+        ),
+        _reservation(
+            "fetch_bookings",
+            _payload(
+                code=9005,
+                status=1,
+                arrival=avant_veille,
+                customer_name="Ancien",
+                customer_surname="TropTot",
+            ),
+        ),
+        _reservation(
+            "fetch_bookings",
+            _payload(
+                code=9006,
+                status=1,
+                arrival=aujourd_hui + timedelta(days=3),
+                customer_name="Deja",
+                customer_surname="Planning",
+            ),
+        ),
+    )
+
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(
+            reservations=tuple(r for r in reservations_wubook if dfrom <= r.arrival <= dto)
+        ),
+    )
+
+    await user.open("/login")
+    user.find("Email").type("internet@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-internet")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.should_see("Réservations Internet")
+    assert any(lien.props.get("href") == "/reservations-internet" for lien in user.find(ui.link).elements)
+    await user.open("/reservations-internet")
+    await user.should_see("Télécharger les réservations", retries=20)
+    await user.should_see("Aucun téléchargement effectué")
+
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("4 réservations en attente", retries=20)
+    await user.should_see("Dernier téléchargement :", retries=20)
+
+    tableau = next(iter(user.find(ui.table).elements))
+    par_rcode = {ligne["rcode"]: ligne for ligne in tableau.rows}
+    assert set(par_rcode) == {9001, 9002, 9003, 9004}
+    assert par_rcode[9001]["client"] == "Alice Nouvelle"
+    assert par_rcode[9002]["client"] == "Bob Accepte"
+    assert par_rcode[9003]["client"] == "Claire Modifiee"
+    assert par_rcode[9004]["client"] == "David Annule"
+    assert (par_rcode[9001]["statut"], par_rcode[9001]["couleur"]) == ("Nouvelle réservation", "ardoise")
+    assert (par_rcode[9001]["action_label"], par_rcode[9001]["action_couleur"]) == ("Ajouter", "positive")
+    assert (par_rcode[9002]["statut"], par_rcode[9002]["couleur"]) == ("Nouvelle réservation", "ardoise")
+    assert (par_rcode[9002]["action_label"], par_rcode[9002]["action_couleur"]) == ("Ajouter", "positive")
+    assert (par_rcode[9003]["statut"], par_rcode[9003]["couleur"]) == ("Modification", "warning")
+    assert (par_rcode[9003]["action_label"], par_rcode[9003]["action_couleur"]) == ("Modifier", "warning")
+    assert par_rcode[9003]["rcode_affiche"] == "9003 (remplace 9000)"
+    assert (par_rcode[9004]["statut"], par_rcode[9004]["couleur"]) == ("Annulation", "negative")
+    assert (par_rcode[9004]["action_label"], par_rcode[9004]["action_couleur"]) == ("Annuler", "negative")
+
+    await user.open("/")
+    await user.should_see("Aujourd'hui", retries=20)
+    await user.open("/reservations-internet")
+    await user.should_see("4 réservations en attente", retries=20)
+    tableau_recharge = next(iter(user.find(ui.table).elements))
+    assert {ligne["rcode"] for ligne in tableau_recharge.rows} == {9001, 9002, 9003, 9004}
+
+
+async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(user: User, base, monkeypatch) -> None:
+    aujourd_hui = date.today()
+    with Session(base) as session:
+        register_user(session, "ajout@hotel-panorama.fr", "Réception", "panorama-ajout")
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.commit()
+
+    payload_9101 = _payload(
+        code=9101,
+        status=1,
+        arrival=aujourd_hui,
+        customer_name="Léa",
+        customer_surname="Martin",
+        id_channel=0,
+        amount=85.0,  # 2 × 50 = 100 -> Discount -15.00
+    )
+    for jour_item in payload_9101["booked_rooms"][0]["roomdays"]:
+        jour_item["price"] = 50.0
+    resa = _reservation("fetch_bookings", payload_9101)
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(resa,)),
+    )
+
+    await user.open("/login")
+    user.find("Email").type("ajout@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-ajout")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+
+    await user.open("/reservations-internet/ajouter/9101")
+    await user.should_see("Nouvelle réservation WuBook", retries=20)
+    await user.should_see("CLIENT PASSAGE")
+    await user.should_see("9101")
+    await user.should_see("Discount")
+
+    # Abandonner ne crée rien en base
+    user.find("Abandon").click()
+    await user.should_see("Abandonner l'import ?", retries=10)
+    user.find(kind=ui.button, content="Abandonner").click()
+    await user.should_see("1 réservation en attente", retries=20)
+    with Session(base) as session:
+        assert session.exec(select(Reservation).where(Reservation.rcode == 9101)).first() is None
+
+    # Revenir et Confirmer -> enregistre en base et ouvre la fiche créée
+    await user.open("/reservations-internet/ajouter/9101")
+    await user.should_see("Nouvelle réservation WuBook", retries=20)
+    user.find("Confirmer").click()
+    await user.should_see("Réservation enregistrée", retries=20)
+    await user.should_see("Réservation n° 1", retries=20)
+
+    with Session(base) as session:
+        creee = session.exec(select(Reservation).where(Reservation.rcode == 9101)).one()
+        fiche = fiche_sejour(creee.id)
+    assert fiche["client"]["nom"] == "CLIENT PASSAGE"
+    assert fiche["reservation"]["nom_occupant"] == "Léa Martin"
+    assert [(c["libelle"], c["montant"]) for c in fiche["consommations"]] == [("Discount", -1500)]
+
+    await user.open("/reservations-internet")
+    await user.should_see("Aucune réservation Internet en attente.", retries=20)
+
+
+async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_du_meme_type(
+    user: User, base, monkeypatch
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base) as session:
+        register_user(session, "manuel@hotel-panorama.fr", "Réception", "panorama-manuel")
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        suite = TypeChambre(libelle="Suite", wubook_id=469743)
+        session.add_all([double, suite])
+        session.flush()
+        chambre_double = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        chambre_suite = Chambre(nom="301", position=2, type_chambre_id=suite.id)
+        occupant = Client(nom="Déjà là")
+        session.add_all([chambre_double, chambre_suite, occupant])
+        session.flush()
+        resa_existante = Reservation(client_id=occupant.id, statut=StatutReservation.confirmee)
+        session.add(resa_existante)
+        session.flush()
+        session.add(
+            Sejour(
+                reservation_id=resa_existante.id,
+                chambre_id=chambre_double.id,
+                date_debut=aujourd_hui,
+                date_fin=aujourd_hui + timedelta(days=2),
+            )
+        )
+        session.commit()
+        suite_id = chambre_suite.id
+
+    resa = _reservation(
+        "fetch_bookings",
+        _payload(code=9201, status=1, arrival=aujourd_hui, customer_name="Paul", customer_surname="Surclasse"),
+    )
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(resa,)),
+    )
+
+    await user.open("/login")
+    user.find("Email").type("manuel@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-manuel")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+
+    await user.open("/reservations-internet/ajouter/9201")
+    await user.should_see("Ligne de séjour · chambre à choisir", retries=30)
+    await user.should_see("Aucune chambre libre du même type")
+
+    chambre_select = next(iter(user.find(marker="chambre-dialogue-ligne").elements))
+    chambre_select.set_value(suite_id)
+    user.find(marker="enregistrer-ligne").click()
+    await user.should_see("Ligne modifiée", retries=20)
+
+    user.find("Ok").click()
+    await user.should_see("Aujourd'hui", retries=20)
+
+    with Session(base) as session:
+        creee = session.exec(select(Reservation).where(Reservation.rcode == 9201)).one()
+        fiche = fiche_sejour(creee.id)
+    assert fiche["lignes"][0]["chambre_id"] == suite_id
+    assert fiche["lignes"][0]["chambre_nom"] == "301"
+

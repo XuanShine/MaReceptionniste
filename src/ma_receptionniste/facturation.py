@@ -381,17 +381,18 @@ def ligne_ttc(
     periode_debut: date | None = None,
     periode_fin: date | None = None,
     remise_centimes: int = 0,
+    autoriser_negatif: bool = False,
 ) -> LigneFacture:
     if isinstance(quantite, bool) or not isinstance(quantite, int) or quantite <= 0:
         raise EmissionImpossible("La quantité doit être un entier supérieur à 0")
     if isinstance(prix_unitaire_ttc_centimes, bool) or not isinstance(prix_unitaire_ttc_centimes, int):
         raise EmissionImpossible("Le prix doit être un entier de centimes")
-    if prix_unitaire_ttc_centimes < 0 or remise_centimes < 0:
+    if remise_centimes < 0 or (not autoriser_negatif and prix_unitaire_ttc_centimes < 0):
         raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
     if taux_tva_pour_mille not in TAUX_TVA_POUR_MILLE:
         raise EmissionImpossible("Le taux de TVA n'est pas reconnu")
     montant_ttc = quantite * prix_unitaire_ttc_centimes - remise_centimes
-    if montant_ttc < 0:
+    if not autoriser_negatif and montant_ttc < 0:
         raise EmissionImpossible("La remise dépasse le montant de la ligne")
     montant_ht = ht_depuis_ttc(montant_ttc, taux_tva_pour_mille)
     return LigneFacture(
@@ -801,7 +802,10 @@ def _composer(
     lignes = tuple(_lignes_sejour(reservation, identite.taux_hebergement_pour_mille))
     reglements = tuple(_reglements_sejour(reservation))
     taxe = sum(taxe_du_sejour(sejour) for sejour in reservation.sejours)
-    totaux_facture = appliquer_taxe_et_reglements(calculer_totaux(lignes), taxe, reglements)
+    totaux_lignes = calculer_totaux(lignes)
+    if totaux_lignes.total_prestations_ttc_centimes < 0:
+        raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
+    totaux_facture = appliquer_taxe_et_reglements(totaux_lignes, taxe, reglements)
     dates = [sejour.date_debut for sejour in reservation.sejours]
     apercu = ApercuFacture(
         sejour_id=reservation.id,
@@ -966,6 +970,7 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
                 consommation.prix_unitaire_centimes,
                 consommation.taux_tva_pour_mille,
                 periode_debut=_jour(consommation.date),
+                autoriser_negatif=consommation.prix_unitaire_centimes < 0,
             )
         )
     return lignes

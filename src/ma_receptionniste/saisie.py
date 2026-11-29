@@ -47,6 +47,7 @@ from ma_receptionniste.sejours import (
 
 # Réservations sans personne identifiée : un seul client partagé, jamais une fiche individuelle.
 NOM_CLIENT_PASSAGE = "CLIENT PASSAGE"
+NOM_PRODUIT_DISCOUNT = "Discount"
 CHAMPS_CLIENT = ("nom", "pays", "telephone", "email", "adresse", "notes_client")
 # Deux fiches ouvertes en même temps ne doivent pas créer deux clients de passage.
 _VERROU_CLIENT_PASSAGE = threading.Lock()
@@ -65,6 +66,7 @@ CHAMPS_FICHE: dict[str, tuple[type[Client] | type[Reservation], str]] = {
     "notes": (Reservation, "Notes"),
     "notes_client": (Client, "Notes Client"),
     "facturation": (Reservation, "Facturation client"),
+    "notes_informatiques": (Reservation, "Notes informatiques"),
 }
 ATTRIBUTS_FICHE = {"notes_client": "notes"}
 
@@ -692,13 +694,15 @@ def ajouter_consommation_produit(
     user_id: int | None = None,
 ) -> int:
     quantite = _exiger_quantite(quantite)
-    prix = _exiger_centimes(prix_unitaire_centimes)
+    prix = _exiger_centimes_entiers(prix_unitaire_centimes)
     with get_session() as session:
         if session.get(Reservation, reservation_id) is None:
             raise ProduitInvalide("Cette réservation est introuvable")
         produit = session.get(Produit, produit_id)
         if produit is None:
             raise ProduitInvalide("Ce produit est introuvable")
+        if produit.nom != NOM_PRODUIT_DISCOUNT:
+            prix = _exiger_centimes(prix)
         if not produit.actif:
             raise ProduitInvalide("Ce produit n'est plus en vente")
         consommation = Consommation(
@@ -735,12 +739,14 @@ def modifier_consommation(
 ) -> bool:
     """Met à jour la ligne vendue. Le catalogue et le libellé restent inchangés."""
     quantite = _exiger_quantite(quantite)
-    prix = _exiger_centimes(prix_unitaire_centimes)
+    prix = _exiger_centimes_entiers(prix_unitaire_centimes)
     jour = _exiger_jour(jour)
     with get_session() as session:
         consommation = session.get(Consommation, consommation_id)
         if consommation is None:
             raise ProduitInvalide("Cette consommation est introuvable")
+        if consommation.libelle != NOM_PRODUIT_DISCOUNT:
+            prix = _exiger_centimes(prix)
         if (
             consommation.quantite == quantite
             and consommation.prix_unitaire_centimes == prix
@@ -974,9 +980,14 @@ def _exiger_nom_produit(nom: str | None) -> str:
     return propre
 
 
-def _exiger_centimes(prix: int) -> int:
+def _exiger_centimes_entiers(prix: int) -> int:
     if isinstance(prix, bool) or not isinstance(prix, int):
         raise ProduitInvalide("Le prix doit être un entier de centimes")
+    return prix
+
+
+def _exiger_centimes(prix: int) -> int:
+    _exiger_centimes_entiers(prix)
     if prix < 0:
         raise ProduitInvalide("Le prix ne peut pas être négatif")
     return prix

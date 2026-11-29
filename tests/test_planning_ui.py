@@ -345,7 +345,7 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
     await user.should_not_see("SautCible")
 
 
-async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejours(user: User, base) -> None:
+async def test_delogement_colore_les_chambres_et_sejours_selon_la_legende(user: User, base) -> None:
     user_id = await _connecter(user, base)
     lundi = date.today() - timedelta(days=date.today().weekday())
     suite = creer_type_chambre("Suite Panorama")
@@ -362,9 +362,7 @@ async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejou
         chambres, ("Dupont", "Durand", "Martin", "Bernard"), (double, simple, None, suite), strict=True
     ):
         reservation = creer_reservation(creer_client(nom))
-        sejours.append(
-            ajouter_sejour(reservation, chambre, lundi, lundi + timedelta(days=2), type_chambre_id=type_id)
-        )
+        sejours.append(ajouter_sejour(reservation, chambre, lundi, lundi + timedelta(days=2), type_chambre_id=type_id))
         if nom == "Durand":
             enregistrer_fiche(reservation, user_id, {"statut": StatutReservation.confirmee.value})
     debut_lointain = lundi + timedelta(days=180)
@@ -388,12 +386,6 @@ async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejou
             fonds[int(element.props["data-sejour-id"])] = fond
         return fonds
 
-    def verifier_position(delogement: str) -> None:
-        bouton = next(iter(user.find(marker="couleur-types-planning").elements))
-        precedent = next(iter(user.find(delogement).elements))
-        boutons = list(bouton.parent_slot.parent)
-        assert boutons[boutons.index(bouton) - 1] is precedent
-
     def fonds_des_chambres() -> list[str | None]:
         fonds = []
         with user.scope(marker="grille-planning"):
@@ -406,14 +398,15 @@ async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejou
         return fonds
 
     await user.open("/")
-    await user.should_see("Couleur Type de chambre : OFF")
+    await user.should_see("Délogement : OFF")
+    await user.should_not_see(kind=ui.button, content="Couleur Type de chambre")
     await user.should_not_see(marker="legende-types-planning")
     assert fonds_des_sejours() == dict.fromkeys(sejours)
     assert fonds_des_chambres() == [None] * 5
-    verifier_position("Délogement : OFF")
 
-    user.find("Couleur Type de chambre : OFF").click()
-    await user.should_see("Couleur Type de chambre : ON")
+    user.find("Délogement : OFF").click()
+    await user.should_see("Délogement : ON")
+    await user.should_not_see(kind=ui.button, content="Couleur Type de chambre")
     with user.scope(marker="legende-types-planning"):
         fonds = {}
         for libelle in ("Suite Panorama", "Double", "Simple réservé"):
@@ -429,12 +422,6 @@ async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejou
     assert fonds_des_sejours() == couleurs_sejours
     await user.should_see("📁 Durand")
 
-    user.find("Délogement : OFF").click()
-    await user.should_see("Délogement : ON")
-    verifier_position("Délogement : ON")
-    assert fonds_des_chambres() == fonds_attendus
-    assert fonds_des_sejours() == couleurs_sejours
-
     sejour_deloge = sejours[1]
     user.find(marker="grille-planning").trigger("drop", args={"sejour_id": sejour_deloge, "chambre_id": chambre_cible})
     await _attendre_chambre(user, sejour_deloge, chambre_cible)
@@ -446,9 +433,12 @@ async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejou
     await user.should_see("Délogement : OFF")
     sejour_en_base = _sejour_en_base(sejour_deloge)
     assert (sejour_en_base.chambre_id, sejour_en_base.type_chambre_id) == (chambre_cible, simple)
-    assert fonds_des_chambres() == fonds_attendus
-    assert fonds_des_sejours() == couleurs_sejours
+    await user.should_not_see(marker="legende-types-planning")
+    assert fonds_des_chambres() == [None] * 5
+    assert fonds_des_sejours() == dict.fromkeys(sejours)
 
+    user.find("Délogement : OFF").click()
+    await user.should_see("Délogement : ON")
     calendrier = next(iter(user.find(marker="calendrier-planning").elements))
     calendrier.set_value(debut_lointain.isoformat())
     await user.should_see(kind=ui.label, content="Séjour lointain")
@@ -457,12 +447,11 @@ async def test_couleur_type_de_chambre_applique_la_legende_aux_chambres_et_sejou
         await user.should_see("Classique")
         await user.should_not_see("Simple réservé")
 
-    user.find("Couleur Type de chambre : ON").click()
-    await user.should_see("Couleur Type de chambre : OFF")
+    user.find("Annuler").click()
+    await user.should_see("Délogement : OFF")
     await user.should_not_see(marker="legende-types-planning")
     assert fonds_des_sejours() == {sejour_lointain: None}
     assert fonds_des_chambres() == [None] * 5
-    await user.should_see("Délogement : OFF")
 
 
 async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: User, base, position_planning) -> None:

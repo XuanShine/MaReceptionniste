@@ -423,7 +423,6 @@ async def planning() -> None:
     scroll_top: int | float = 0
     zoom = "normal"
     brouillon: BrouillonDelogement | None = None
-    couleur_types = False
     sauvegarde_en_cours = False
     extension_en_cours = False
     origines_visibles: dict[int, int] = {}
@@ -562,11 +561,6 @@ async def planning() -> None:
             ui.notify(f"{deplaces} séjours délogés", type="positive")
         await contenu.refresh()
 
-    async def basculer_couleur_types() -> None:
-        nonlocal couleur_types
-        couleur_types = not couleur_types
-        await contenu.refresh()
-
     async def annuler_delogement() -> None:
         nonlocal brouillon
         if brouillon is None or sauvegarde_en_cours:
@@ -609,18 +603,19 @@ async def planning() -> None:
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
         data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
-        types_chambre = await run.io_bound(options_types_chambre) if couleur_types else {}
+        brouillon_affiche = brouillon
+        mode_delogement = brouillon_affiche is not None
+        types_chambre = await run.io_bound(options_types_chambre) if mode_delogement else {}
         origines_visibles = {sejour["id"]: sejour["chambre_id"] for sejour in data["sejours"]}
         chambres_visibles = {chambre["id"] for chambre in data["chambres"]}
-        mode_delogement = brouillon is not None
-        if brouillon is None:
+        if brouillon_affiche is None:
             sejours_affiches = data["sejours"]
         else:
             sejours_affiches = [
                 {
                     **sejour,
-                    "chambre_id": brouillon.chambre_de(sejour["id"], sejour["chambre_id"]),
-                    "deloge": brouillon.est_deplace(sejour["id"]),
+                    "chambre_id": brouillon_affiche.chambre_de(sejour["id"], sejour["chambre_id"]),
+                    "deloge": brouillon_affiche.est_deplace(sejour["id"]),
                 }
                 for sejour in data["sejours"]
             ]
@@ -666,31 +661,22 @@ async def planning() -> None:
             ).props("dense outline no-caps toggle-color=primary color=white text-color=ardoise").classes("ml-2").mark(
                 "zoom-planning"
             )
-            if mode_delogement:
+            if brouillon_affiche is not None:
                 with (
                     ui.button("Délogement : ON", icon="swap_vert", on_click=basculer_delogement)
                     .props("color=accent")
                     .classes("ml-2")
                 ):
-                    if brouillon.nombre_modifications:
-                        ui.badge(str(brouillon.nombre_modifications)).props("color=white text-color=accent").classes(
-                            "ml-2 font-semibold"
-                        )
+                    if brouillon_affiche.nombre_modifications:
+                        ui.badge(str(brouillon_affiche.nombre_modifications)).props(
+                            "color=white text-color=accent"
+                        ).classes("ml-2 font-semibold")
+                ui.button("Annuler", on_click=annuler_delogement).props("outline color=ardoise")
             else:
                 ui.button("Délogement : OFF", icon="swap_vert", on_click=basculer_delogement).props(
                     "outline color=ardoise"
                 ).classes("ml-2")
-            ui.button(
-                f"Couleur Type de chambre : {'ON' if couleur_types else 'OFF'}",
-                icon="palette",
-                on_click=basculer_couleur_types,
-            ).props(
-                f'no-caps aria-label="Couleur Type de chambre" aria-pressed="{str(couleur_types).lower()}" '
-                + ("color=accent" if couleur_types else "outline color=ardoise")
-            ).classes("ml-2").mark("couleur-types-planning")
-            if mode_delogement:
-                ui.button("Annuler", on_click=annuler_delogement).props("outline color=ardoise")
-        palette = _couleurs_types(types_chambre) if couleur_types else {}
+        palette = _couleurs_types(types_chambre)
         if palette:
             types_visibles = {
                 ligne["type_chambre_id"] for lignes in (data["chambres"], sejours_affiches) for ligne in lignes

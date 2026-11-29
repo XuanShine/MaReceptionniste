@@ -138,6 +138,7 @@ async def test_delogement_glisser_deposer_puis_annuler_ne_modifie_pas_la_base(us
     sejour_id = ajouter_sejour(res_id, c101, lundi, lundi + timedelta(days=2))
 
     await user.open("/")
+    await user.should_see("Délogement : OFF")
     user.find("Délogement : OFF").click()
     await user.should_see("Délogement : ON")
     assert _chambre_affichee(user, sejour_id) == c101
@@ -162,6 +163,7 @@ async def test_delogement_valide_enregistre_en_base_sans_changer_les_dates(user:
     sejour_id = ajouter_sejour(res_id, c101, lundi, fin)
 
     await user.open("/")
+    await user.should_see("Délogement : OFF")
     user.find("Délogement : OFF").click()
     await user.should_see("Délogement : ON")
 
@@ -192,6 +194,7 @@ async def test_delogement_refuse_une_chambre_occupee_meme_hors_semaine_visible(u
     )
 
     await user.open("/")
+    await user.should_see("Délogement : OFF")
     user.find("Délogement : OFF").click()
     await user.should_see("Délogement : ON")
 
@@ -212,6 +215,7 @@ async def test_delogement_echange_deux_chambres_via_chambre_libre_atomiquement(u
     s2 = ajouter_sejour(creer_reservation(creer_client("Bob")), c102, lundi, fin)
 
     await user.open("/")
+    await user.should_see("Délogement : OFF")
     user.find("Délogement : OFF").click()
     await user.should_see("Délogement : ON")
 
@@ -298,6 +302,7 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
     )
 
     await user.open("/")
+    await user.should_see(marker="conteneur-planning")
     await user.should_not_see("FuturLoin")
     await user.should_not_see("PasseLoin")
     await user.should_not_see("SautCible")
@@ -340,3 +345,28 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
 
     user.find("Aujourd'hui").click()
     await user.should_not_see("SautCible")
+
+
+async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: User, base, position_planning) -> None:
+    await _connecter(user, base)
+    jour = date.today() + timedelta(days=180)
+    chambre = creer_chambre("101", 1)
+    ajouter_sejour(creer_reservation(creer_client("Séjour à retrouver")), chambre, jour, jour + timedelta(days=2))
+    position_planning.update(jour=jour.isoformat(), fraction=0.25, haut=217)
+
+    await user.open("/")
+    await user.should_see("Séjour à retrouver")
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    debut = date.fromisoformat(conteneur.props["data-debut"])
+    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == jour
+    assert conteneur.props["data-ancre-offset"] == "22"
+    assert conteneur.props["data-scroll-top"] == "217"
+
+    position_planning["jour"] = "date invalide"
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    debut = date.fromisoformat(conteneur.props["data-debut"])
+    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=1)
+    assert conteneur.props["data-ancre-offset"] == "0"
+    assert conteneur.props["data-scroll-top"] == "0"

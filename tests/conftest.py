@@ -1,9 +1,11 @@
 import atexit
 import os
+import re
 import shutil
 import tempfile
 
 import pytest
+from nicegui.testing import User
 from sqlalchemy import event
 from sqlalchemy.pool import StaticPool
 from sqlmodel import create_engine
@@ -15,6 +17,18 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_DOSSIER}/app.db"
 os.environ["FACTURES_DIR"] = f"{_DOSSIER}/factures"
 
 from ma_receptionniste import db  # noqa: E402
+
+
+@pytest.fixture
+def position_planning() -> dict[str, object]:
+    return {}
+
+
+@pytest.fixture
+def user(user: User, position_planning: dict[str, object]) -> User:
+    lecture_position = re.compile(r"window\.__planning\?\.lirePosition\(\)")
+    user.javascript_rules[lecture_position] = lambda _: position_planning or None
+    return user
 
 
 @pytest.fixture

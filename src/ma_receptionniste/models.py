@@ -208,6 +208,13 @@ class Reservation(SQLModel, table=True):
     factures: list["Facture"] = Relationship(back_populates="reservation", sa_relationship_kwargs=_LA_BASE_DECIDE)
 
 
+class ReservationInternetIgnoree(SQLModel, table=True):
+    __tablename__ = "reservation_internet_ignoree"
+
+    rcode: int = Field(primary_key=True)
+    statut: str = Field(primary_key=True)
+
+
 class Sejour(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)

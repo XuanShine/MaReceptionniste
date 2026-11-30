@@ -38,6 +38,7 @@ from ma_receptionniste.reservations_internet import (
     _assainir_payload_wubook,
     _ClientWubook,
     classer_reservation_wubook,
+    definir_reservation_internet_ignoree,
     enregistrer_reservation_internet,
     lister_reservations_internet,
     obtenir_reservation_internet,
@@ -305,6 +306,50 @@ def test_telecharger_et_lister_filtre_dates_planning_et_resout_chambres(base, mo
 
     assert obtenir_reservation_internet(2001) is not None
     assert obtenir_reservation_internet(999999) is None
+
+
+def test_ignorer_survit_au_rechargement_du_cache_et_laisse_apparaitre_une_annulation(base, monkeypatch) -> None:
+    rcode = 7251
+    nouvelle = StatutReservationInternet.nouvelle
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.commit()
+
+    reservation_api = _resa_wubook(code=rcode)
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(reservation_api,)),
+    )
+    telecharger_reservations_wubook(horizon_jours=1)
+    brouillon = preparer_brouillon_internet(rcode)
+    assert brouillon is not None
+
+    definir_reservation_internet_ignoree(rcode, nouvelle, ignoree=True)
+    definir_reservation_internet_ignoree(rcode, nouvelle, ignoree=True)
+    assert preparer_brouillon_internet(rcode) is None
+    with pytest.raises(ErreurImportInternet, match="ignorée"):
+        enregistrer_reservation_internet(rcode, None, {}, None, brouillon["lignes"], brouillon["consommations"])
+    with Session(base) as session:
+        assert session.exec(select(Reservation)).first() is None
+
+    vider_cache_reservations_internet()
+    telecharger_reservations_wubook(horizon_jours=1)
+    assert lister_reservations_internet()[0] == []
+    lignes, _ = lister_reservations_internet(afficher_ignorees=True)
+    assert [(ligne["rcode"], ligne["ignoree"]) for ligne in lignes] == [(rcode, True)]
+
+    reservation_api = _resa_wubook(code=rcode, status=5)
+    telecharger_reservations_wubook(horizon_jours=1)
+    lignes, _ = lister_reservations_internet()
+    assert [(ligne["rcode"], ligne["statut"], ligne["ignoree"]) for ligne in lignes] == [
+        (rcode, StatutReservationInternet.annulation, False)
+    ]
 
 
 def test_telecharger_subdivise_la_plage_en_cas_d_overflow(monkeypatch) -> None:

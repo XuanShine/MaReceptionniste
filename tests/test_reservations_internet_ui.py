@@ -201,6 +201,60 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
     assert {ligne["rcode"] for ligne in tableau_recharge.rows} == {9001, 9002, 9003, 9004}
 
 
+async def test_ignorer_afficher_et_reactiver_une_reservation_internet(user: User, base, monkeypatch) -> None:
+    with Session(base) as session:
+        register_user(session, "internet@hotel-panorama.fr", "Réception", "panorama-internet")
+
+    reservation = _reservation(
+        "fetch_bookings",
+        _payload(code=9401, status=1, arrival=date.today(), customer_name="Alice", customer_surname="Martin"),
+    )
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(reservation,)),
+    )
+
+    await user.open("/login")
+    user.find("Email").type("internet@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-internet")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+    interrupteur = user.find(kind=ui.switch, content="Afficher les réservations ignorées")
+    assert not next(iter(interrupteur.elements)).value
+    user.find(ui.input).type("Alice")
+
+    tableau = user.find(ui.table)
+    ligne = next(iter(tableau.elements)).rows[0]
+    tableau.trigger("changerIgnoree", args=ligne)
+    await user.should_see("Aucune réservation Internet en attente.", retries=20)
+    await user.should_see("0 réservation en attente")
+
+    interrupteur.click()
+    await user.should_see(ui.table)
+    tableau = user.find(ui.table)
+    affiche = next(iter(tableau.elements))
+    assert affiche.filter == "Alice"
+    assert [(ligne["rcode"], ligne["ignoree"]) for ligne in affiche.rows] == [(9401, True)]
+    interrupteur.click()
+    await user.should_see("Aucune réservation Internet en attente.")
+    interrupteur.click()
+    await user.should_see(ui.table)
+    tableau = user.find(ui.table)
+    tableau.trigger("changerIgnoree", args=next(iter(tableau.elements)).rows[0])
+    await user.should_see("1 réservation en attente", retries=20)
+    ligne_reactivee = next(iter(user.find(ui.table).elements)).rows[0]
+    assert (ligne_reactivee["rcode"], ligne_reactivee["ignoree"], ligne_reactivee["action_label"]) == (
+        9401, False, "Ajouter"
+    )
+
+
 async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(user: User, base, monkeypatch) -> None:
     aujourd_hui = date.today()
     with Session(base) as session:

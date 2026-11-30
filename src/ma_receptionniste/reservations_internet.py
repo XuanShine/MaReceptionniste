@@ -36,6 +36,7 @@ from ma_receptionniste.models import (
     Consommation,
     Produit,
     Reservation,
+    ReservationInternetIgnoree,
     StatutReservation,
     TypeChambre,
 )
@@ -285,7 +286,38 @@ def _recuperer_tranche(
         collectees[reservation.code] = reservation
 
 
-def lister_reservations_internet(*, aujourd_hui: date | None = None) -> tuple[list[dict], datetime | None]:
+def _est_en_attente(statut: StatutReservationInternet, statut_local: StatutReservation | None) -> bool:
+    if statut == StatutReservationInternet.annulation:
+        return statut_local != StatutReservation.annulee
+    return statut_local is None
+
+
+def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationInternet, *, ignoree: bool) -> None:
+    reservation = obtenir_reservation_internet(rcode)
+    if (
+        reservation is None
+        or reservation.arrival < date.today() - timedelta(days=1)
+        or classer_reservation_wubook(reservation) != statut
+    ):
+        raise ErreurImportInternet("Cette réservation WuBook n'est plus disponible dans la liste")
+
+    with get_session() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        statut_local = session.exec(select(Reservation.statut).where(Reservation.rcode == rcode)).first()
+        if not _est_en_attente(statut, statut_local):
+            raise ErreurImportInternet("Cet événement WuBook a déjà été traité dans le planning")
+
+        marque = session.get(ReservationInternetIgnoree, (rcode, statut.value))
+        if ignoree and marque is None:
+            session.add(ReservationInternetIgnoree(rcode=rcode, statut=statut.value))
+        elif not ignoree and marque is not None:
+            session.delete(marque)
+        session.commit()
+
+
+def lister_reservations_internet(
+    *, aujourd_hui: date | None = None, afficher_ignorees: bool = False
+) -> tuple[list[dict], datetime | None]:
     with _VERROU_CACHE:
         en_cache = list(_cache_reservations.values())
         telecharge_le = _telecharge_le
@@ -300,23 +332,22 @@ def lister_reservations_internet(*, aujourd_hui: date | None = None) -> tuple[li
             if rcode is not None
         }
         noms_chambres = _noms_chambres_wubook(session)
+        ignorees = {
+            (rcode, statut)
+            for rcode, statut in session.exec(
+                select(ReservationInternetIgnoree.rcode, ReservationInternetIgnoree.statut)
+            )
+        }
 
     lignes: list[dict] = []
     for reservation in en_cache:
         if reservation.arrival < veille:
             continue
         statut = classer_reservation_wubook(reservation)
-        if statut is None:
+        if statut is None or not _est_en_attente(statut, en_base.get(reservation.code)):
             continue
-        if (
-            statut in (StatutReservationInternet.nouvelle, StatutReservationInternet.modification)
-            and reservation.code in en_base
-        ):
-            continue
-        if (
-            statut == StatutReservationInternet.annulation
-            and en_base.get(reservation.code) == StatutReservation.annulee
-        ):
+        ignoree = (reservation.code, statut.value) in ignorees
+        if ignoree and not afficher_ignorees:
             continue
 
         libelle, couleur = STATUT_RESERVATION_INTERNET[statut]
@@ -326,6 +357,7 @@ def lister_reservations_internet(*, aujourd_hui: date | None = None) -> tuple[li
                 "remplace_rcode": (
                     reservation.modification.replaces if statut == StatutReservationInternet.modification else None
                 ),
+                "ignoree": ignoree,
                 "statut": statut,
                 "statut_label": libelle,
                 "couleur": couleur,
@@ -353,6 +385,8 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         if existante is not None:
             return {"deja_importee_id": existante.id}
         if classer_reservation_wubook(reservation) != StatutReservationInternet.nouvelle:
+            return None
+        if session.get(ReservationInternetIgnoree, (rcode, StatutReservationInternet.nouvelle.value)) is not None:
             return None
 
         client_passage = session.exec(
@@ -438,8 +472,12 @@ def enregistrer_reservation_internet(
     statut = _valeur_fiche("statut", valeurs.get("statut") or StatutReservation.confirmee.value)
 
     with get_session() as session:
+        # Sérialise la confirmation et l'action Ignorer, même depuis deux sessions de réception.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if session.exec(select(Reservation).where(Reservation.rcode == rcode)).first() is not None:
             raise ErreurImportInternet("Cette réservation WuBook est déjà dans le planning")
+        if session.get(ReservationInternetIgnoree, (rcode, StatutReservationInternet.nouvelle.value)) is not None:
+            raise ErreurImportInternet("Cette réservation WuBook est ignorée. Réactivez-la pour l'ajouter au planning.")
 
         if client_id is None:
             cible = _client_passage(session)

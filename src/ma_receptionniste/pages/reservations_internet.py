@@ -1,10 +1,14 @@
+import asyncio
+
 from nicegui import run, ui
 
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.pages.layout import CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte, date_heure
 from ma_receptionniste.reservations_internet import (
+    ErreurImportInternet,
     StatutReservationInternet,
+    definir_reservation_internet_ignoree,
     lister_reservations_internet,
     telecharger_reservations_wubook,
 )
@@ -33,13 +37,19 @@ BADGE_STATUT = """
 <q-td :props="props">
   <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.value"
            class="px-2 py-1 font-medium" />
+  <q-badge v-if="props.row.ignoree" color="ardoise-soft" text-color="ardoise" label="Ignorée"
+           class="ml-2 px-2 py-1 font-medium" />
 </q-td>
 """
 
-BOUTON_ACTION = """
+BOUTONS_ACTION = """
 <q-td :props="props">
-  <q-btn dense unelevated no-caps :color="props.row.action_couleur" :label="props.value"
-         class="px-3 font-medium" @click="$parent.$emit('action-reservation', props.row)" />
+  <div class="flex flex-wrap justify-end gap-2">
+    <q-btn v-if="!props.row.ignoree" dense unelevated no-caps :color="props.row.action_couleur" :label="props.value"
+           class="px-3 font-medium" @click="$parent.$emit('action-reservation', props.row)" />
+    <q-btn dense flat no-caps color="ardoise" :label="props.row.ignoree ? 'Réactiver' : 'Ignorer'"
+           class="px-3 font-medium" @click="$parent.$emit('changer-ignoree', props.row)" />
+  </div>
 </q-td>
 """
 
@@ -54,6 +64,7 @@ def _ligne_tableau(reservation: dict) -> dict:
         "statut_cle": reservation["statut"].value,
         "statut": reservation["statut_label"],
         "couleur": reservation["couleur"],
+        "ignoree": reservation["ignoree"],
         "client": reservation["client"],
         "canal": reservation["canal"],
         "chambres": reservation["chambres"],
@@ -72,32 +83,64 @@ def _texte_telechargement(telecharge_le) -> str:
     return f"Dernier téléchargement : {date_heure(telecharge_le)}"
 
 
+def _texte_en_attente(lignes: list[dict]) -> str:
+    total = sum(not ligne["ignoree"] for ligne in lignes)
+    return f"{total} réservation{'s' if total > 1 else ''} en attente"
+
+
 @ui.page(CHEMIN_RESERVATIONS_INTERNET)
 async def reservations_internet() -> None:
-    lignes, telecharge_le = await run.io_bound(lister_reservations_internet)
+    lignes, telecharge_le = await run.io_bound(lister_reservations_internet, afficher_ignorees=True)
     telechargement_en_cours = False
+    verrou_actualisation = asyncio.Lock()
+
+    async def actualiser_liste() -> None:
+        nonlocal lignes, telecharge_le
+        async with verrou_actualisation:
+            lignes, telecharge_le = await run.io_bound(lister_reservations_internet, afficher_ignorees=True)
+            libelle_telechargement.set_text(_texte_telechargement(telecharge_le))
+            compteur.set_text(_texte_en_attente(lignes))
+            await contenu.refresh()
 
     async def telecharger() -> None:
-        nonlocal lignes, telecharge_le, telechargement_en_cours
+        nonlocal telechargement_en_cours
         if telechargement_en_cours:
             return
         telechargement_en_cours = True
         bouton_telecharger.disable()
         try:
             total = await run.io_bound(telecharger_reservations_wubook)
+            await actualiser_liste()
         except ImportWubookImpossible as erreur:
             ui.notify(str(erreur), type="negative")
             return
         finally:
             telechargement_en_cours = False
             bouton_telecharger.enable()
-        lignes, telecharge_le = await run.io_bound(lister_reservations_internet)
-        libelle_telechargement.set_text(_texte_telechargement(telecharge_le))
-        contenu.refresh()
         ui.notify(
             f"{total} réservation{'s' if total > 1 else ''} téléchargée{'s' if total > 1 else ''} depuis WuBook",
             type="positive",
         )
+
+    async def changer_ignoree(evenement) -> None:
+        ligne = evenement.args
+        try:
+            await run.io_bound(
+                definir_reservation_internet_ignoree,
+                ligne["rcode"],
+                StatutReservationInternet(ligne["statut_cle"]),
+                ignoree=not ligne["ignoree"],
+            )
+        except ErreurImportInternet as erreur:
+            ui.notify(str(erreur), type="warning")
+        await actualiser_liste()
+
+    def gerer_action(evenement) -> None:
+        ligne = evenement.args
+        if ligne.get("statut_cle") == StatutReservationInternet.nouvelle.value:
+            ui.navigate.to(f"{CHEMIN_RESERVATIONS_INTERNET}/ajouter/{ligne['rcode']}")
+        else:
+            ui.notify("Cette action sera disponible dans une prochaine étape")
 
     with page(CHEMIN_RESERVATIONS_INTERNET, "Réservations Internet"):
         with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):
@@ -113,21 +156,24 @@ async def reservations_internet() -> None:
                     on_click=telecharger,
                 ).mark("telecharger-reservations")
 
-        @ui.refreshable
-        def contenu() -> None:
-            with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
-                with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
-                    ui.label(
-                        f"{len(lignes)} réservation{'s' if len(lignes) > 1 else ''} en attente"
-                    ).classes("text-sm text-ardoise")
-                    recherche = (
-                        ui.input(placeholder="Rechercher un client, un rcode, un canal…")
-                        .props("clearable")
-                        .classes("w-96")
-                    )
-                    with recherche.add_slot("prepend"):
-                        ui.icon("search", size="1.1rem")
-                if not lignes:
+        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
+            with ui.row().classes("w-full items-center justify-between gap-3 px-4 py-3 border-b border-slate-200"):
+                compteur = ui.label(_texte_en_attente(lignes)).classes("text-sm text-ardoise")
+                afficher_ignorees = ui.switch(
+                    "Afficher les réservations ignorées", on_change=lambda: contenu.refresh()
+                ).classes("text-sm")
+                recherche = (
+                    ui.input(placeholder="Rechercher un client, un rcode, un canal…")
+                    .props("clearable")
+                    .classes("w-full sm:w-96")
+                )
+                with recherche.add_slot("prepend"):
+                    ui.icon("search", size="1.1rem")
+
+            @ui.refreshable
+            def contenu() -> None:
+                lignes_visibles = [ligne for ligne in lignes if afficher_ignorees.value or not ligne["ignoree"]]
+                if not lignes_visibles:
                     if telecharge_le is None:
                         etat_vide(
                             "cloud_download",
@@ -139,23 +185,17 @@ async def reservations_internet() -> None:
                 tableau = (
                     ui.table(
                         columns=COLONNES,
-                        rows=[_ligne_tableau(ligne) for ligne in lignes],
+                        rows=[_ligne_tableau(ligne) for ligne in lignes_visibles],
                         row_key="rcode",
                         pagination=50,
                     )
                     .props("dense flat no-results-label='Aucune réservation ne correspond'")
                     .classes("w-full")
                 )
-                def _gerer_action(evenement) -> None:
-                    ligne = evenement.args
-                    if ligne.get("statut_cle") == StatutReservationInternet.nouvelle.value:
-                        ui.navigate.to(f"{CHEMIN_RESERVATIONS_INTERNET}/ajouter/{ligne['rcode']}")
-                    else:
-                        ui.notify("Cette action sera disponible dans une prochaine étape")
-
                 tableau.add_slot("body-cell-statut", BADGE_STATUT)
-                tableau.add_slot("body-cell-action", BOUTON_ACTION)
-                tableau.on("action-reservation", _gerer_action)
+                tableau.add_slot("body-cell-action", BOUTONS_ACTION)
+                tableau.on("action-reservation", gerer_action)
+                tableau.on("changer-ignoree", changer_ignoree)
                 recherche.bind_value_to(tableau, "filter")
 
-        contenu()
+            contenu()

@@ -68,6 +68,7 @@ from ma_receptionniste.saisie import (
     modifier_reglement,
     modifier_sejour,
     reprendre_reservation,
+    supprimer_consommation,
     supprimer_sejour,
 )
 from ma_receptionniste.sejours import SejourInvalide, verifier_dates_sejour
@@ -112,14 +113,16 @@ COLONNES_LIGNES: tuple[tuple[str, Callable[[dict], str], str], ...] = (
     ("Enfants", lambda ligne: str(ligne["enfants"]), A_DROITE),
     ("Taxe de séjour", lambda ligne: format_euros(ligne["taxe"]), A_DROITE),
     ("Montant", lambda ligne: format_euros(ligne["montant"]), f"{A_DROITE} font-semibold"),
+    ("", lambda _: "", A_DROITE),
 )
-GROUPES_LIGNES = ((None, 2), ("Période / Prix", 4), ("Occupation / Taxe", 3), (None, 1))
+GROUPES_LIGNES = ((None, 2), ("Période / Prix", 4), ("Occupation / Taxe", 3), (None, 2))
 COLONNES_CONSOMMATIONS = (
     ("Date", A_GAUCHE),
     ("Libellé", f"{A_GAUCHE} w-full"),
     ("Qté", A_DROITE),
     ("PU TTC", A_DROITE),
     ("Montant", f"{A_DROITE} font-semibold"),
+    ("", A_DROITE),
 )
 COLONNES_REGLEMENTS = (("Date", A_GAUCHE), ("Mode", f"{A_GAUCHE} w-full"), ("Montant", f"{A_DROITE} font-semibold"))
 COLONNES_HISTORIQUE = (
@@ -213,6 +216,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     ajout_en_cours = False
     enregistrement_en_cours = False
     vente_en_cours = False
+    consommation_a_supprimer: dict | None = None
     reglement_en_cours = False
     ecriture_ponctuelle = False
     produits_vente = await run.io_bound(lister_produits, actifs_seulement=True) or []
@@ -303,27 +307,35 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if await ouvrir_prochaine_chambre_manquante(alerte=True):
             return None
         try:
+            lignes = list(donnees["lignes"])
+            if brouillon is not None:
+                lignes.append(_lire_brouillon(brouillon))
             return await run.io_bound(
                 enregistrer_reservation_internet,
                 rcode_brouillon,
                 user_id,
                 dict(valeurs),
                 client_id,
-                list(donnees["lignes"]),
+                lignes,
                 list(donnees["consommations"]),
             )
         except (ErreurImportInternet, FicheInvalide, SejourInvalide) as erreur:
             ui.notify(str(erreur), type="warning")
             return None
 
-    async def enregistrer_haut() -> list[str] | None:
+    async def sauver_fiche() -> list[str] | None:
         nonlocal enregistre, client_id, client_nom, enregistre_client_id
         try:
-            libelles = await run.io_bound(enregistrer_fiche, reservation_id, user_id, dict(valeurs), client_id)
-        except FicheInvalide as erreur:
+            nouveau_sejour = _lire_brouillon(brouillon) if brouillon is not None else None
+            libelles = await run.io_bound(
+                enregistrer_fiche, reservation_id, user_id, dict(valeurs), client_id, nouveau_sejour=nouveau_sejour
+            )
+        except (FicheInvalide, SejourInvalide) as erreur:
             ui.notify(str(erreur), type="warning")
             return None
         if libelles:
+            if nouveau_sejour is not None:
+                fermer_brouillon()
             await recharger()
             enregistre = _champs(donnees)
             client_id = donnees["client"]["id"]
@@ -333,28 +345,36 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             verrouiller_client()
         return libelles
 
-    async def confirmer() -> None:
-        if est_brouillon:
-            nouveau_id = await sauver_brouillon_internet()
-            if nouveau_id is not None:
-                ui.notify("Réservation enregistrée", type="positive")
-                ui.navigate.to(f"/reservations/{nouveau_id}")
+    async def enregistrer_reservation(*, quitter: bool) -> None:
+        nonlocal enregistrement_en_cours
+        if enregistrement_en_cours:
             return
-        libelles = await enregistrer_haut()
-        if libelles:
-            ui.notify("Fiche enregistrée", type="positive")
-        elif libelles is not None:
-            ui.notify("Aucune modification à enregistrer")
+        enregistrement_en_cours = True
+        try:
+            if est_brouillon:
+                nouveau_id = await sauver_brouillon_internet()
+                if nouveau_id is not None:
+                    ui.notify("Réservation enregistrée", type="positive")
+                    ui.navigate.to("/" if quitter else f"/reservations/{nouveau_id}")
+                return
+            libelles = await sauver_fiche()
+            if libelles is None:
+                return
+            if quitter:
+                fermer_reservation()
+                ui.navigate.to("/")
+            elif libelles:
+                ui.notify("Fiche enregistrée", type="positive")
+            else:
+                ui.notify("Aucune modification à enregistrer")
+        finally:
+            enregistrement_en_cours = False
+
+    async def confirmer() -> None:
+        await enregistrer_reservation(quitter=False)
 
     async def valider() -> None:
-        if est_brouillon:
-            if await sauver_brouillon_internet() is not None:
-                ui.notify("Réservation enregistrée", type="positive")
-                ui.navigate.to("/")
-            return
-        if await enregistrer_haut() is not None:
-            fermer_reservation()
-            ui.navigate.to("/")
+        await enregistrer_reservation(quitter=True)
 
     async def partir() -> None:
         fermer_reservation()
@@ -609,9 +629,45 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             bouton_consommation.enable()
         return rechargee
 
+    def demander_suppression_consommation(ligne: dict) -> None:
+        nonlocal consommation_a_supprimer
+        consommation_a_supprimer = ligne
+        confirmation_suppression_consommation.open()
+
+    async def supprimer_une_consommation() -> None:
+        nonlocal consommation_a_supprimer, vente_en_cours
+        ligne = consommation_a_supprimer
+        consommation_a_supprimer = None
+        if ligne is None:
+            return
+        if vente_en_cours:
+            ui.notify("Une consommation est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
+            return
+        vente_en_cours = True
+        bouton_consommation.disable()
+        try:
+            if est_brouillon:
+                donnees["consommations"] = [item for item in donnees["consommations"] if item is not ligne]
+            else:
+                await run.io_bound(supprimer_consommation, reservation_id, ligne["id"], ligne["date"], user_id)
+        except ProduitInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            await recharger()
+        else:
+            await recharger()
+            ui.notify("Consommation supprimée", type="positive")
+        finally:
+            vente_en_cours = False
+            bouton_consommation.enable()
+
     @ui.refreshable
     def consommations() -> None:
-        _tableau_consommations(donnees["consommations"], enregistrer_consommation, lambda: vente_en_cours)
+        _tableau_consommations(
+            donnees["consommations"],
+            enregistrer_consommation,
+            demander_suppression_consommation,
+            lambda: vente_en_cours,
+        )
 
     async def enregistrer_reglement(ligne: dict, mode_choisi: str, montant_accepte: int, jour: date) -> bool:
         nonlocal reglement_en_cours
@@ -1003,6 +1059,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             "Abandonner",
             partir,
         )
+        confirmation_suppression_consommation = _confirmation(
+            "Supprimer cette consommation ?",
+            "Le total de la réservation sera recalculé.",
+            "Supprimer",
+            supprimer_une_consommation,
+        ).mark("confirmation-suppression-consommation")
         ouvrir_clients.append(_dialogue_clients(appliquer_client))
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
             entete()
@@ -1030,7 +1092,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 compter()
                 signaler_incoherences()
                 with ui.tab_panels(onglets, value="reservations", animated=False).classes("w-full"):
-                    with ui.tab_panel("reservations").classes("p-0"):
+                    with ui.tab_panel("reservations").classes("p-0 overflow-x-auto"):
                         corps_persiste, corps_brouillon, pied_lignes = _tableau_lignes()
 
                         def dessiner_persiste() -> None:
@@ -1038,11 +1100,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         def dessiner_pied() -> None:
                             pied_lignes.clear()
-                            with pied_lignes:
-                                if brouillon is None:
+                            if brouillon is None:
+                                with pied_lignes:
                                     _lien_ajout(ajouter_ligne)
-                                else:
-                                    _boutons_brouillon(enregistrer_brouillon, annuler_brouillon)
 
                         def fermer_brouillon() -> None:
                             nonlocal brouillon
@@ -1051,17 +1111,19 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             dessiner_pied()
 
                         def annuler_brouillon() -> None:
+                            if enregistrement_en_cours:
+                                return
                             fermer_brouillon()
                             dessiner_persiste()
 
                         async def ajouter_ligne() -> None:
                             nonlocal brouillon, ajout_en_cours
-                            if brouillon is not None or ajout_en_cours:
+                            if brouillon is not None or ajout_en_cours or enregistrement_en_cours:
                                 return
                             ajout_en_cours = True
                             try:
                                 options, types_par_chambre, types = await run.io_bound(_catalogue_chambres)
-                                if brouillon is not None:
+                                if enregistrement_en_cours:
                                     return
                                 if not options:
                                     ui.notify("Ajoutez d'abord une chambre", type="warning")
@@ -1074,6 +1136,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     types,
                                     debut,
                                     donnees["fin"] or debut + timedelta(days=1),
+                                    enregistrer=enregistrer_brouillon,
+                                    annuler=annuler_brouillon,
                                 )
                                 dessiner_persiste()
                                 dessiner_pied()
@@ -1084,63 +1148,37 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             nonlocal enregistrement_en_cours
                             if brouillon is None or enregistrement_en_cours:
                                 return
-                            chambre_id = brouillon.chambre.value
-                            type_chambre_id = brouillon.type_chambre.value
-                            debut = _lire_date(brouillon.arrivee.value)
-                            fin = _lire_date(brouillon.depart.value)
-                            if chambre_id is None or debut is None or fin is None:
-                                ui.notify(
-                                    "Choisissez la chambre et les dates d'arrivée et de départ",
-                                    type="warning",
-                                )
-                                return
-                            nom_client = brouillon.nom.value
-                            adultes = int(brouillon.adultes.value or 0)
-                            enfants = int(brouillon.enfants.value or 0)
-                            prix_nuit = centimes(brouillon.prix.value or 0)
                             enregistrement_en_cours = True
                             try:
+                                champs_ligne = _lire_brouillon(brouillon)
                                 if est_brouillon:
-                                    verifier_dates_sejour(debut, fin)
+                                    chambre_id = champs_ligne["chambre_id"]
+                                    type_chambre_id = champs_ligne["type_chambre_id"]
                                     catalogue = await run.io_bound(lister_chambres)
                                     chambre_info = next((c for c in catalogue if c["id"] == chambre_id), None)
                                     prochain_id = min((ligne["id"] for ligne in donnees["lignes"]), default=0) - 1
-                                    nb_nuits = nuits(debut, fin)
+                                    nb_nuits = nuits(champs_ligne["date_debut"], champs_ligne["date_fin"])
                                     nom_chambre = (
                                         chambre_info["nom"] if chambre_info is not None else str(chambre_id)
                                     )
                                     donnees["lignes"].append(
                                         {
+                                            **champs_ligne,
                                             "id": prochain_id,
-                                            "chambre_id": chambre_id,
                                             "chambre_nom": nom_chambre,
-                                            "type_chambre_id": type_chambre_id,
                                             "type_chambre": brouillon.type_chambre.options.get(type_chambre_id),
                                             "chambre_manquante": False,
-                                            "date_debut": debut,
-                                            "date_fin": fin,
                                             "nuits": nb_nuits,
-                                            "prix_nuit_centimes": prix_nuit,
-                                            "adultes": adultes,
-                                            "enfants": enfants,
-                                            "nom_client": (nom_client or "").strip() or None,
-                                            "taxe": taxe_sejour(adultes, nb_nuits),
-                                            "montant": montant_ligne(prix_nuit, nb_nuits),
+                                            "taxe": taxe_sejour(champs_ligne["adultes"], nb_nuits),
+                                            "montant": montant_ligne(champs_ligne["prix_nuit_centimes"], nb_nuits),
                                         }
                                     )
                                 else:
                                     await run.io_bound(
                                         ajouter_sejour,
                                         reservation_id,
-                                        chambre_id,
-                                        debut,
-                                        fin,
-                                        nom_client,
-                                        adultes,
-                                        enfants,
-                                        prix_nuit,
-                                        user_id,
-                                        type_chambre_id=type_chambre_id,
+                                        user_id=user_id,
+                                        **champs_ligne,
                                     )
                             except SejourInvalide as erreur:
                                 ui.notify(str(erreur), type="warning")
@@ -1153,7 +1191,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         dessiner_persiste()
                         dessiner_pied()
-                    with ui.tab_panel("consommations").classes("p-0"):
+                    with ui.tab_panel("consommations").classes("p-0 overflow-x-auto"):
                         consommations()
                         with _barre_saisie():
                             produit_choisi = (
@@ -1538,19 +1576,10 @@ def _lien_ajout(ajouter: Callable[[], Awaitable[None]]) -> None:
                 ui.label("Ajouter une nouvelle ligne").on("click", ajouter)
 
 
-def _boutons_brouillon(
-    enregistrer: Callable[[], Awaitable[None]], annuler: Callable[[], None]
-) -> None:
-    with ui.element("tr"):
-        with ui.element("td").classes("px-3 py-1 border-b border-slate-100").props(f"colspan={len(COLONNES_LIGNES)}"):
-            with ui.row().classes("items-center gap-2"):
-                ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ajout-sejour")
-                ui.button("Annuler", on_click=annuler).props("flat color=ardoise")
-
-
 def _tableau_consommations(
     lignes: list[dict],
     enregistrer: Callable[[dict, int, int, date], Awaitable[bool]],
+    demander_suppression: Callable[[dict], None],
     occupee: Callable[[], bool],
 ) -> None:
     with ui.element("table").classes("w-full text-sm border-collapse"):
@@ -1561,12 +1590,13 @@ def _tableau_consommations(
             if not lignes:
                 _rangee_vide("Aucune consommation.", len(COLONNES_CONSOMMATIONS))
             for ligne in lignes:
-                _rangee_consommation(ligne, enregistrer, occupee)
+                _rangee_consommation(ligne, enregistrer, demander_suppression, occupee)
 
 
 def _rangee_consommation(
     ligne: dict,
     enregistrer: Callable[[dict, int, int, date], Awaitable[bool]],
+    demander_suppression: Callable[[dict], None],
     occupee: Callable[[], bool],
 ) -> None:
     identifiant = ligne["id"]
@@ -1596,6 +1626,13 @@ def _rangee_consommation(
             )
         with ui.element("td").classes(f"{TD} {A_DROITE} align-middle font-semibold"):
             montant = ui.label(format_euros(ligne["montant"])).mark(f"montant-ligne-{identifiant}")
+        with ui.element("td").classes(f"{TD} {A_DROITE} align-middle"):
+            (
+                ui.button(icon="delete", on_click=lambda: demander_suppression(ligne))
+                .props('flat dense round color=negative aria-label="Supprimer la consommation"')
+                .tooltip("Supprimer la consommation")
+                .mark(f"supprimer-consommation-{identifiant}")
+            )
 
     def afficher_montant() -> None:
         quantite_saisie = _entier_positif(quantite.value)
@@ -1858,6 +1895,24 @@ def _lire_date(texte: str | None) -> date | None:
         return None
 
 
+def _lire_brouillon(ligne: BrouillonLigne) -> dict:
+    debut, fin = _lire_date(ligne.arrivee.value), _lire_date(ligne.depart.value)
+    chambre_id = ligne.chambre.value
+    if chambre_id is None or debut is None or fin is None:
+        raise SejourInvalide("Choisissez la chambre et les dates d'arrivée et de départ")
+    verifier_dates_sejour(debut, fin)
+    return {
+        "chambre_id": chambre_id,
+        "type_chambre_id": ligne.type_chambre.value,
+        "date_debut": debut,
+        "date_fin": fin,
+        "nom_client": (ligne.nom.value or "").strip() or None,
+        "adultes": int(ligne.adultes.value or 0),
+        "enfants": int(ligne.enfants.value or 0),
+        "prix_nuit_centimes": centimes(ligne.prix.value or 0),
+    }
+
+
 def _catalogue_chambres() -> tuple[dict[int, str], dict[int, int | None], dict[int, str]]:
     chambres = lister_chambres()
     types_par_chambre = {chambre["id"]: chambre["type_chambre_id"] for chambre in chambres}
@@ -1901,6 +1956,9 @@ def _monter_brouillon(
     types: dict[int, str],
     debut: date,
     fin: date,
+    *,
+    enregistrer: Callable[[], Awaitable[None]],
+    annuler: Callable[[], None],
 ) -> BrouillonLigne:
     corps.clear()
     with corps, ui.element("tr").classes("ligne-ouverte"):
@@ -1936,6 +1994,10 @@ def _monter_brouillon(
             )
         libelle_taxe = _etiquette_colonne(A_DROITE)
         libelle_montant = _etiquette_colonne(f"{A_DROITE} font-semibold")
+        with ui.element("td").classes(f"{TD} align-middle"):
+            with ui.row().classes("no-wrap items-center justify-end gap-2"):
+                ui.button("Annuler", on_click=annuler).props("flat color=ardoise")
+                ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ajout-sejour")
     ligne = BrouillonLigne(
         chambre=chambre,
         type_chambre=type_chambre,

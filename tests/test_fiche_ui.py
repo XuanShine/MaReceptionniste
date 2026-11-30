@@ -11,6 +11,7 @@ from ma_receptionniste.db import get_session
 from ma_receptionniste.models import ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.saisie import (
     NOM_CLIENT_PASSAGE,
+    ajouter_consommation,
     ajouter_sejour,
     creer_chambre,
     creer_client,
@@ -148,6 +149,13 @@ async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
     await user.should_not_see("Ajouter une nouvelle ligne", retries=20)
     await user.should_see("Enregistrer")
     await user.should_not_see("Nouvelle ligne de séjour")
+    bouton = _champ(user, "enregistrer-ajout-sejour")
+    actions = bouton.parent_slot
+    cellule = actions.parent.parent_slot.parent
+    rangee = cellule.parent_slot
+    assert "ligne-ouverte" in rangee.parent.classes
+    assert rangee.children[-1] is cellule
+    assert actions.children[-1] is bouton
 
     _champ(user, "chambre-ajout").set_value(chambre_id)
     type_sejour = _champ(user, "type-sejour-ajout")
@@ -170,6 +178,38 @@ async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
     ligne_affichee = _champ(user, f"ligne-sejour-{ligne['id']}")
     libelles = [element.text for element in ligne_affichee.descendants() if isinstance(element, ui.label)]
     assert libelles[:2] == ["Double réservé", f"408-{reservation_id}"]
+
+
+@pytest.mark.parametrize("bouton", ["Confirmer", "Ok"])
+async def test_enregistrer_la_fiche_inclut_la_ligne_en_saisie(user: User, bouton: str) -> None:
+    await _ouvrir_session(user, "enregistrer-ligne-et-fiche@hotel-panorama.fr")
+    reservation_id = creer_reservation()
+    chambre_id = creer_chambre(f"401-{reservation_id}", 1, type_chambre_id=_type_single_bb())
+
+    await user.open(f"/reservations/{reservation_id}")
+    user.find("Ajouter une nouvelle ligne").click()
+    await user.should_see(marker="chambre-ajout")
+    if bouton == "Ok":
+        user.find(marker="partenaire-reservation").type("Direct")
+        user.find(kind=ui.button, content=bouton).click()
+        await user.should_see("Choisissez la chambre et les dates d'arrivée et de départ")
+        assert fiche_sejour(reservation_id)["reservation"]["partenaire"] is None
+
+    _champ(user, "chambre-ajout").set_value(chambre_id)
+    user.find(kind=ui.button, content=bouton).click()
+    if bouton == "Ok":
+        await user.should_see("Aujourd'hui", retries=30)
+        await user.open(f"/reservations/{reservation_id}")
+    else:
+        await user.should_see("Fiche enregistrée")
+        user.find(kind=ui.button, content=bouton).click()
+        await user.should_see("Aucune modification à enregistrer")
+    await user.should_see("Réservations (1)")
+    await user.should_not_see(marker="enregistrer-ajout-sejour")
+    fiche = fiche_sejour(reservation_id)
+    [ligne] = fiche["lignes"]
+    assert ligne["chambre_id"] == chambre_id
+    assert fiche["reservation"]["partenaire"] == ("Direct" if bouton == "Ok" else None)
 
 
 async def _ouvrir_session(user: User, email: str) -> None:
@@ -505,6 +545,39 @@ async def test_une_consommation_se_modifie_dans_la_ligne(user: User, monkeypatch
     assert fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 4
     assert erreurs == []
     assert user.notify.messages.count("Consommation modifiée") == 3
+
+
+async def test_supprimer_une_consommation_actualise_la_fiche(user: User) -> None:
+    await _ouvrir_session(user, "suppression-consommation@hotel-panorama.fr")
+    reservation_id = creer_reservation()
+    cafe = ajouter_consommation(reservation_id, "Café à retirer", 2, 250)
+    the = ajouter_consommation(reservation_id, "Thé à conserver", 1, 300)
+
+    await user.open(f"/reservations/{reservation_id}")
+    user.find("Consommations (2)").click()
+    bouton = f"supprimer-consommation-{cafe}"
+    user.find(marker=bouton).click()
+    confirmation = "confirmation-suppression-consommation"
+    with user.scope(kind=ui.dialog, marker=confirmation) as dialogue:
+        assert dialogue.value
+        await user.should_see("Supprimer cette consommation ?")
+        user.find(kind=ui.button, content="Retour").click()
+        assert not dialogue.value
+    assert {ligne["id"] for ligne in fiche_sejour(reservation_id)["consommations"]} == {cafe, the}
+
+    user.find(marker=bouton).click()
+    with user.scope(kind=ui.dialog, marker=confirmation) as dialogue:
+        assert dialogue.value
+        user.find(kind=ui.button, content="Supprimer").click()
+    await user.should_see("Consommation supprimée", retries=20)
+    await user.should_see("Consommations (1)")
+    await user.should_not_see(marker=f"ligne-consommation-{cafe}")
+    await user.should_see(marker=f"ligne-consommation-{the}")
+
+    fiche = fiche_sejour(reservation_id)
+    assert [ligne["id"] for ligne in fiche["consommations"]] == [the]
+    assert fiche["totaux"].solde == 300
+    assert fiche["historique"][0]["description"] == "Consommation supprimée : 2 × Café à retirer (5,00\u00a0€)"
 
 
 async def test_un_reglement_se_modifie_dans_la_ligne(user: User, monkeypatch: pytest.MonkeyPatch) -> None:

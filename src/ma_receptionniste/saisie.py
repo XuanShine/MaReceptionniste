@@ -468,21 +468,29 @@ def ajouter_sejour(
     type_chambre_id: Any = INCHANGE,
 ) -> int:
     with get_session() as session:
-        sejour = enregistrer_sejour(
+        sejour = _ajouter_sejour_en_session(
             session,
-            reservation_id=reservation_id,
+            reservation_id,
+            user_id,
             chambre_id=chambre_id,
             date_debut=date_debut,
             date_fin=date_fin,
-            nom_client=_vide(nom_client),
+            nom_client=nom_client,
             adultes=adultes,
             enfants=enfants,
             prix_nuit_centimes=prix_nuit_centimes,
             type_chambre_id=type_chambre_id,
         )
-        _journaliser(session, reservation_id, user_id, f"Séjour ajouté : {_decrire(session, sejour)}")
         session.commit()
         return sejour.id
+
+
+def _ajouter_sejour_en_session(
+    session: Session, reservation_id: int, user_id: int | None, *, nom_client: str | None, **champs: Any
+) -> Sejour:
+    sejour = enregistrer_sejour(session, reservation_id=reservation_id, nom_client=_vide(nom_client), **champs)
+    _journaliser(session, reservation_id, user_id, f"Séjour ajouté : {_decrire(session, sejour)}")
+    return sejour
 
 
 def modifier_sejour(
@@ -778,6 +786,30 @@ def modifier_consommation(
         return True
 
 
+def supprimer_consommation(
+    reservation_id: int, consommation_id: int, date_consommation: datetime, user_id: int | None = None
+) -> None:
+    with get_session() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        consommation = session.get(Consommation, consommation_id)
+        # Une autre fiche peut avoir supprimé la ligne depuis l'ouverture du dialogue et SQLite peut réutiliser son ID.
+        if (
+            consommation is None
+            or consommation.reservation_id != reservation_id
+            or consommation.date != date_consommation
+        ):
+            raise ProduitInvalide("Cette consommation a changé. Vérifiez la ligne avant de réessayer.")
+        montant = format_euros(consommation.quantite * consommation.prix_unitaire_centimes)
+        _journaliser(
+            session,
+            reservation_id,
+            user_id,
+            f"Consommation supprimée : {consommation.quantite} × {consommation.libelle} ({montant})",
+        )
+        session.delete(consommation)
+        session.commit()
+
+
 def ajouter_reglement(reservation_id: int, mode: str, montant_centimes: int, user_id: int | None = None) -> int:
     with get_session() as session:
         libelle = _libelle_reglement(session, mode)
@@ -859,11 +891,18 @@ def champs_modifies(avant: dict, apres: dict) -> list[str]:
 
 
 def enregistrer_fiche(
-    reservation_id: int, user_id: int | None, valeurs: dict, client_id: int | None = None
+    reservation_id: int,
+    user_id: int | None,
+    valeurs: dict,
+    client_id: int | None = None,
+    *,
+    nouveau_sejour: dict | None = None,
 ) -> list[str]:
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)
         if reservation is None:
+            if nouveau_sejour is not None:
+                raise FicheInvalide("Réservation introuvable")
             return []
         actuel = reservation.client
         if client_id is None or client_id == actuel.id:
@@ -886,8 +925,6 @@ def enregistrer_fiche(
             cle: getattr(cibles[modele], ATTRIBUTS_FICHE.get(cle, cle)) for cle, (modele, _) in CHAMPS_FICHE.items()
         }
         modifies = champs_modifies(avant, valeurs)
-        if not modifies and not changement:
-            return []
         if changement:
             reservation.client = cible
             session.add(reservation)
@@ -896,8 +933,13 @@ def enregistrer_fiche(
             setattr(cibles[modele], ATTRIBUTS_FICHE.get(cle, cle), _valeur_fiche(cle, valeurs[cle]))
             session.add(cibles[modele])
         libelles = (["Client"] if changement else []) + [CHAMPS_FICHE[cle][1] for cle in modifies]
-        _journaliser(session, reservation_id, user_id, f"Fiche modifiée : {', '.join(libelles)}")
-        session.commit()
+        if libelles:
+            _journaliser(session, reservation_id, user_id, f"Fiche modifiée : {', '.join(libelles)}")
+        if nouveau_sejour is not None:
+            _ajouter_sejour_en_session(session, reservation_id, user_id, **nouveau_sejour)
+            libelles.append("Séjour")
+        if libelles:
+            session.commit()
         return libelles
 
 

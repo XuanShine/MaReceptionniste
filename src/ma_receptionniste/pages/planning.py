@@ -929,6 +929,9 @@ def _bloc(
     couleurs: tuple[str, str] | None = None,
 ) -> None:
     nom = nom_planning(sejour["nom"], sejour["statut"])
+    reglee = sejour["reservation_reglee"]
+    couleur_reglement = "bg-positive" if reglee else "bg-negative"
+    libelle_reglement = "Réservation réglée" if reglee else "Reste à régler"
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
@@ -966,10 +969,17 @@ def _bloc(
             if mode_delogement:
                 ui.icon("drag_indicator", size="14px").classes("self-center opacity-50 ml-1 shrink-0")
             with ui.column().classes(
-                "gap-0 px-2 justify-center min-w-0 max-w-full overflow-hidden sticky left-[208px]"
+                "gap-0 px-1 justify-center min-w-0 max-w-full overflow-hidden sticky left-[208px]"
             ):
-                ui.label(nom).classes("text-[13px] font-semibold leading-tight truncate")
+                with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                    (
+                        ui.element("span")
+                        .classes(f"w-2 h-2 shrink-0 rounded-full {couleur_reglement}")
+                        .props(f'role="img" aria-label="{libelle_reglement}"')
+                        .mark("pastille-reglement")
+                    )
+                    ui.label(nom).classes("min-w-0 text-[13px] font-semibold leading-tight truncate")
                 if sejour["partenaire"]:
                     ui.label(sejour["partenaire"]).classes("text-[11px] leading-tight opacity-75 truncate")
             periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
-            ui.tooltip(" · ".join(filter(None, (nom, sejour["partenaire"], periode))))
+            ui.tooltip(" · ".join(filter(None, (nom, sejour["partenaire"], periode, libelle_reglement))))

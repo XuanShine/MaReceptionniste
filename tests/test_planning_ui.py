@@ -107,6 +107,32 @@ async def test_le_planning_place_le_symbole_devant_le_nom(user: User) -> None:
     await user.should_see("👋 Leroy Parti")
 
 
+async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) -> None:
+    chambre = creer_chambre("101", 1)
+    reservation = creer_reservation(creer_client("Martin"))
+    jour = date.today()
+    ajouter_sejour(reservation, chambre, jour, jour + timedelta(days=1), prix_nuit_centimes=8500)
+    await _connecter(user, base)
+
+    await user.should_see(marker="pastille-reglement")
+    pastille = next(iter(user.find(marker="pastille-reglement").elements))
+    assert "bg-negative" in pastille.classes
+    assert pastille.props["aria-label"] == "Reste à régler"
+    await user.should_see(kind=ui.tooltip, content="Reste à régler")
+
+    await user.open(f"/reservations/{reservation}")
+    user.find(marker="ajouter-reglement").click()
+    await user.should_see("Règlement enregistré")
+    assert fiche_sejour(reservation)["totaux"].solde == 0
+
+    await user.open("/")
+    await user.should_see(marker="pastille-reglement")
+    pastille = next(iter(user.find(marker="pastille-reglement").elements))
+    assert "bg-positive" in pastille.classes
+    assert pastille.props["aria-label"] == "Réservation réglée"
+    await user.should_see(kind=ui.tooltip, content="Réservation réglée")
+
+
 async def test_pastille_change_etat_sans_reconstruire_le_planning(user: User, base) -> None:
     chambre_id = creer_chambre("101", 1)
     await _connecter(user, base)

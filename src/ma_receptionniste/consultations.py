@@ -148,8 +148,8 @@ def _lire_chambres(session: Session) -> list[dict]:
     return [_chambre_dict(chambre) for chambre in session.exec(_requete_chambres())]
 
 
-def _sejours_visibles(session: Session, debut: date, fin: date) -> list[dict]:
-    lignes = session.exec(
+def _sejours_visibles(session: Session, debut: date, fin: date, *, avec_reglement: bool = False) -> list[dict]:
+    requete = (
         select(Sejour, Reservation, Client)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .join(Client, Client.id == Reservation.client_id)
@@ -157,9 +157,17 @@ def _sejours_visibles(session: Session, debut: date, fin: date) -> list[dict]:
         .where(Sejour.date_debut < fin)
         .where(Sejour.date_fin > debut)
         .order_by(Sejour.date_debut)
-    ).all()
-    return [
-        {
+    )
+    if avec_reglement:
+        requete = requete.options(
+            selectinload(Reservation.sejours),
+            selectinload(Reservation.consommations),
+            selectinload(Reservation.reglements),
+        )
+    reservations_reglees: dict[int, bool] = {}
+    sejours = []
+    for sejour, reservation, client in session.exec(requete):
+        visible = {
             "id": sejour.id,
             "chambre_id": sejour.chambre_id,
             "type_chambre_id": sejour.type_chambre_id,
@@ -171,8 +179,14 @@ def _sejours_visibles(session: Session, debut: date, fin: date) -> list[dict]:
             "statut": StatutReservation(str(reservation.statut)),
             "nuits": nuits_entre(sejour.date_debut, sejour.date_fin, debut, fin),
         }
-        for sejour, reservation, client in lignes
-    ]
+        if avec_reglement:
+            reservation_id = sejour.reservation_id
+            if reservation_id not in reservations_reglees:
+                solde = totaux(reservation.sejours, reservation.consommations, reservation.reglements).solde
+                reservations_reglees[reservation_id] = solde <= 0
+            visible["reservation_reglee"] = reservations_reglees[reservation_id]
+        sejours.append(visible)
+    return sejours
 
 
 def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None = None) -> dict:
@@ -182,7 +196,7 @@ def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None 
     du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
     return {
         "chambres": chambres,
-        "sejours": _sejours_visibles(session, debut, fin),
+        "sejours": _sejours_visibles(session, debut, fin, avec_reglement=True),
         "resume": resume_du_jour(du_jour, chambres, aujourd_hui),
     }
 

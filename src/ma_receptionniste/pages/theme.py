@@ -48,6 +48,7 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   color: #1f4e5f;
   font-weight: 600;
 }
+.q-drawer.menu-reduit .q-drawer__content { overflow-x: hidden; }
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

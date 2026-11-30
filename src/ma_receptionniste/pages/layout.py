@@ -19,10 +19,20 @@ CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
 CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 NOM_ETABLISSEMENT = "Hôtel Panorama"
+_CLE_MENU = "menu_etat"
+_CLE_LARGEUR_MENU = "menu_largeur"
+_ETAT_OUVERT = "ouvert"
+_ETAT_REDUIT = "reduit"
+_ETAT_CACHE = "cache"
+_ETATS_MENU = (_ETAT_OUVERT, _ETAT_REDUIT, _ETAT_CACHE)
+_LARGEUR_MENU = 272
+_LARGEUR_MENU_REDUIT = 72
 
 _Entree = tuple[str | None, str, str, str]
+_CommandeAffichage = tuple[ui.button, ui.tooltip]
 
 _MENUS_PAR_CLIENT: WeakKeyDictionary[Client, Callable[[], None]] = WeakKeyDictionary()
+_AFFICHAGE_PAR_CLIENT: WeakKeyDictionary[Client, _CommandeAffichage] = WeakKeyDictionary()
 
 
 def _rafraichir_menu_courant() -> None:
@@ -33,6 +43,89 @@ def _rafraichir_menu_courant() -> None:
     rafraichir = _MENUS_PAR_CLIENT.get(client)
     if rafraichir is not None:
         rafraichir()
+
+
+def _etat_menu() -> str:
+    etat = app.storage.user.get(_CLE_MENU, _ETAT_OUVERT)
+    return etat if etat in _ETATS_MENU else _ETAT_OUVERT
+
+
+def _largeur_menu() -> str:
+    largeur = app.storage.user.get(_CLE_LARGEUR_MENU, _ETAT_OUVERT)
+    return largeur if largeur in (_ETAT_OUVERT, _ETAT_REDUIT) else _ETAT_OUVERT
+
+
+def _definir_etat_menu(etat: str) -> None:
+    app.storage.user[_CLE_MENU] = etat
+    if etat != _ETAT_CACHE:
+        app.storage.user[_CLE_LARGEUR_MENU] = etat
+
+
+def _menu_cache() -> bool:
+    return _etat_menu() == _ETAT_CACHE
+
+
+def _menu_reduit() -> bool:
+    return _etat_menu() == _ETAT_REDUIT
+
+
+def _basculer_affichage_menu() -> None:
+    if _menu_cache():
+        _definir_etat_menu(_largeur_menu())
+    else:
+        app.storage.user[_CLE_MENU] = _ETAT_CACHE
+    _rafraichir_menu_courant()
+
+
+def _basculer_reduction_menu() -> None:
+    if _menu_cache():
+        return
+    _definir_etat_menu(_ETAT_OUVERT if _menu_reduit() else _ETAT_REDUIT)
+    _rafraichir_menu_courant()
+
+
+def _texte_affichage(cache: bool) -> str:
+    return "Afficher le menu" if cache else "Masquer le menu"
+
+
+def _texte_reduction(reduit: bool) -> str:
+    return "Agrandir le menu" if reduit else "Réduire le menu"
+
+
+def _infobulle(cible: ui.element, texte: str) -> ui.tooltip:
+    info = ui.tooltip(texte)
+    info.props["target"] = f"#{cible.html_id}"
+    return info
+
+
+def _ajuster_affichage_menu() -> None:
+    try:
+        client = ui.context.client
+    except RuntimeError:
+        return
+    commande = _AFFICHAGE_PAR_CLIENT.get(client)
+    if commande is None:
+        return
+    bouton, info = commande
+    if bouton.is_deleted:
+        return
+    cache = _menu_cache()
+    texte = _texte_affichage(cache)
+    bouton.set_icon("menu" if cache else "menu_open")
+    bouton.props["aria-label"] = texte
+    info.set_text(texte)
+
+
+def _commande_affichage_menu() -> None:
+    cache = _menu_cache()
+    texte = _texte_affichage(cache)
+    bouton = (
+        ui.button(icon="menu" if cache else "menu_open", on_click=_basculer_affichage_menu)
+        .props("flat round dense color=ardoise")
+        .mark("afficher-menu")
+    )
+    bouton.props["aria-label"] = texte
+    _AFFICHAGE_PAR_CLIENT[ui.context.client] = (bouton, _infobulle(bouton, texte))
 
 
 def ouvrir_reservation(reservation_id: int) -> None:
@@ -92,7 +185,9 @@ def page(actif: str, titre: str) -> Iterator[None]:
     _menu(actif)
     with ui.column().classes("w-full max-w-[1400px] mx-auto px-6 py-4 gap-4"):
         with ui.row().classes("w-full items-center justify-between no-wrap"):
-            ui.label(titre).classes("text-xl font-semibold")
+            with ui.row().classes("items-center gap-2 no-wrap min-w-0"):
+                _commande_affichage_menu()
+                ui.label(titre).classes("text-xl font-semibold")
             with ui.row().classes("items-center gap-4 no-wrap"):
                 ui.label(date_longue(date.today())).classes("text-sm text-ardoise first-letter:uppercase")
                 ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
@@ -118,35 +213,100 @@ def _menu(actif: str) -> None:
         logout_user()
         ui.navigate.to("/login")
 
-    with (
-        ui.left_drawer(value=True, fixed=True, bordered=True)
-        .props("width=272 behavior=desktop")
+    reduit = _menu_reduit()
+    tiroir = (
+        ui.left_drawer(value=not _menu_cache(), fixed=True, bordered=True)
+        .props(f"width={_LARGEUR_MENU} mini-width={_LARGEUR_MENU_REDUIT} behavior=desktop")
         .classes("bg-white p-0 column no-wrap")
-    ):
-        with ui.column().classes("gap-0 px-5 pt-5 pb-6"):
-            ui.label(NOM_ETABLISSEMENT).classes("text-lg font-semibold text-primary leading-tight")
-            ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
+    )
+    if reduit:
+        tiroir.props.set_bool("mini", True)
+        tiroir.classes(add="menu-reduit overflow-x-hidden")
+    with tiroir:
+        with ui.row().classes("w-full items-center no-wrap gap-2 justify-between px-3 pt-4 pb-3") as en_tete:
+            marque = ui.column().classes("gap-0 min-w-0").mark("marque-menu")
+            with marque:
+                ui.label(NOM_ETABLISSEMENT).classes("text-lg font-semibold text-primary leading-tight")
+                ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
+            texte_reduction = _texte_reduction(reduit)
+            bouton_reduire = (
+                ui.button(
+                    icon="keyboard_double_arrow_right" if reduit else "keyboard_double_arrow_left",
+                    on_click=_basculer_reduction_menu,
+                )
+                .props("flat round dense color=ardoise")
+                .mark("reduire-menu")
+            )
+            bouton_reduire.props["aria-label"] = texte_reduction
+            info_reduire = _infobulle(bouton_reduire, texte_reduction)
         conteneur_entrees = ui.column().classes("w-full gap-1 px-3 min-h-0 overflow-y-auto")
+        ui.space()
+        pied = ui.row().classes("w-full items-center gap-2 px-4 py-3 border-t border-slate-200 no-wrap")
 
         def remplir_entrees() -> None:
             if conteneur_entrees.is_deleted:
                 return
+            est_reduit = _menu_reduit()
+            conteneur_entrees.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
             conteneur_entrees.clear()
             with conteneur_entrees:
                 for cible, libelle, icone, cle in _entrees_principales():
-                    _entree_menu(cible, libelle, icone, courant=cle == actif)
-                _groupe("Données", "folder", _entrees_donnees(), actif, ecart=True)
-                _groupe("Paramètres", "settings", _entrees_parametres(), actif)
+                    _entree_menu(cible, libelle, icone, courant=cle == actif, reduit=est_reduit)
+                if est_reduit:
+                    _separateur_menu()
+                    for cible, libelle, icone, cle in _entrees_donnees():
+                        _entree_menu(cible, libelle, icone, courant=cle == actif, reduit=True)
+                    _separateur_menu()
+                    for cible, libelle, icone, cle in _entrees_parametres():
+                        _entree_menu(cible, libelle, icone, courant=cle == actif, reduit=True)
+                else:
+                    _groupe("Données", "folder", _entrees_donnees(), actif, ecart=True)
+                    _groupe("Paramètres", "settings", _entrees_parametres(), actif)
 
-        remplir_entrees()
-        _MENUS_PAR_CLIENT[ui.context.client] = remplir_entrees
-        ui.space()
-        with ui.row().classes("w-full items-center gap-2 px-4 py-3 border-t border-slate-200 no-wrap"):
-            ui.avatar(_initiales(nom), color="primary-soft", text_color="primary", size="2rem").classes("text-xs")
-            ui.label(nom).classes("text-sm truncate flex-1")
-            ui.button(icon="logout", on_click=deconnexion).props("flat round dense color=ardoise").tooltip(
-                "Se déconnecter"
-            )
+        def remplir_pied() -> None:
+            if pied.is_deleted:
+                return
+            est_reduit = _menu_reduit()
+            if est_reduit:
+                pied.classes(add="column px-1", remove="row no-wrap px-4")
+            else:
+                pied.classes(add="row no-wrap px-4", remove="column px-1")
+            pied.clear()
+            with pied:
+                avatar = ui.avatar(_initiales(nom), color="primary-soft", text_color="primary", size="2rem").classes(
+                    "text-xs"
+                )
+                if est_reduit and nom:
+                    avatar.tooltip(nom)
+                if not est_reduit:
+                    ui.label(nom).classes("text-sm truncate flex-1")
+                ui.button(icon="logout", on_click=deconnexion).props("flat round dense color=ardoise").tooltip(
+                    "Se déconnecter"
+                )
+
+        def appliquer() -> None:
+            if tiroir.is_deleted:
+                return
+            est_reduit = _menu_reduit()
+            tiroir.set_value(not _menu_cache())
+            tiroir.props.set_bool("mini", est_reduit)
+            if est_reduit:
+                tiroir.classes(add="menu-reduit overflow-x-hidden")
+                en_tete.classes(add="justify-center px-1", remove="justify-between px-3")
+            else:
+                tiroir.classes(remove="menu-reduit overflow-x-hidden")
+                en_tete.classes(add="justify-between px-3", remove="justify-center px-1")
+            marque.set_visibility(not est_reduit)
+            texte = _texte_reduction(est_reduit)
+            bouton_reduire.set_icon("keyboard_double_arrow_right" if est_reduit else "keyboard_double_arrow_left")
+            bouton_reduire.props["aria-label"] = texte
+            info_reduire.set_text(texte)
+            remplir_entrees()
+            remplir_pied()
+            _ajuster_affichage_menu()
+
+        appliquer()
+        _MENUS_PAR_CLIENT[ui.context.client] = appliquer
 
 
 def _groupe(libelle: str, icone: str, entrees: tuple[_Entree, ...], actif: str, *, ecart: bool = False) -> None:
@@ -161,20 +321,45 @@ def _groupe(libelle: str, icone: str, entrees: tuple[_Entree, ...], actif: str, 
                 _entree_menu(cible, nom, icone_entree, courant=cle == actif, sous_menu=True)
 
 
-def _entree_menu(cible: str | None, libelle: str, icone: str, *, courant: bool, sous_menu: bool = False) -> None:
+def _separateur_menu() -> None:
+    ui.element("div").classes("w-8 h-px bg-slate-200 mx-auto my-2")
+
+
+def _entree_menu(
+    cible: str | None,
+    libelle: str,
+    icone: str,
+    *,
+    courant: bool,
+    sous_menu: bool = False,
+    reduit: bool = False,
+) -> None:
     if cible is None:
         style = "text-slate-300 cursor-default"
     elif courant:
         style = "bg-primary-soft text-primary font-semibold"
     else:
         style = "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-    retrait = "pl-8 pr-3" if sous_menu else "px-3"
-    classes = f"w-full flex items-center gap-3 rounded-md {retrait} py-2 text-sm no-underline transition-colors {style}"
+    if reduit:
+        classes = (
+            "menu-entree w-full flex items-center justify-center rounded-md px-0 py-2"
+            f" text-sm no-underline transition-colors {style}"
+        )
+    else:
+        retrait = "pl-8 pr-3" if sous_menu else "px-3"
+        classes = (
+            f"menu-entree w-full flex items-center gap-3 rounded-md {retrait} py-2"
+            f" text-sm no-underline transition-colors {style}"
+        )
     conteneur = ui.element("div").classes(classes) if cible is None else ui.link(target=cible).classes(classes)
     with conteneur:
-        ui.element("div").classes("w-[3px] h-4 -ml-3 rounded-r " + ("bg-primary" if courant else ""))
+        if not reduit:
+            ui.element("div").classes("w-[3px] h-4 -ml-3 rounded-r " + ("bg-primary" if courant else ""))
         ui.icon(icone, size="1.25rem")
-        ui.label(libelle)
+        if not reduit:
+            ui.label(libelle)
+    if reduit:
+        conteneur.tooltip(libelle)
 
 
 async def nouvelle_reservation() -> None:

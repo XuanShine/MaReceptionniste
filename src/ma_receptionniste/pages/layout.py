@@ -15,6 +15,7 @@ CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
 CHEMIN_PARAMETRES = "/parametres"
 CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
+CHEMIN_FACTURATION = "/parametres/facturation"
 CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
 CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
@@ -171,6 +172,7 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
     return (
         ("/produits", "Produits", "inventory_2", "/produits"),
         (CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel", "apartment", CHEMIN_INFORMATIONS_HOTEL),
+        (CHEMIN_FACTURATION, "Facturation", "receipt_long", CHEMIN_FACTURATION),
         (CHEMIN_TAXE_SEJOUR, "Taxe de séjour", "account_balance", CHEMIN_TAXE_SEJOUR),
         (CHEMIN_MODES_PAIEMENT, "Modes de paiements", "payments", CHEMIN_MODES_PAIEMENT),
         (CHEMIN_GESTION_CHAMBRES, "Gestions Chambre", "bed", CHEMIN_GESTION_CHAMBRES),

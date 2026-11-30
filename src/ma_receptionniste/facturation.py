@@ -182,10 +182,6 @@ class PdfIndisponible(EmissionImpossible):
         super().__init__(message)
 
 
-class EnvoiIndisponible(EmissionImpossible):
-    pass
-
-
 @dataclass(frozen=True)
 class IdentiteFacturation:
     nom_commercial: str | None

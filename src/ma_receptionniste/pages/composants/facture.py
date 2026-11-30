@@ -13,7 +13,6 @@ from ma_receptionniste.facturation import (
     ApercuPerime,
     DestinataireFacture,
     EmissionImpossible,
-    EnvoiIndisponible,
     PdfIndisponible,
     destinataire_de_sejour,
     email_du_sejour,
@@ -26,9 +25,9 @@ from ma_receptionniste.facturation import (
     obtenir_facture_courante,
     preparer_apercu,
 )
-from ma_receptionniste.facturation_email import envoi_configure, envoyer_facture
-from ma_receptionniste.facturation_pdf import generer_pdf, generer_pdf_apercu, generer_pdf_devis, lire_pdf_devis
-from ma_receptionniste.models import RegimeTVA
+from ma_receptionniste.facturation_email import BrouillonIndisponible, preparer_brouillon
+from ma_receptionniste.facturation_pdf import archiver_devis, generer_pdf, generer_pdf_apercu, lire_devis
+from ma_receptionniste.models import Devis, RegimeTVA, TypeDocument
 
 
 def _pdf(facture_id: int):
@@ -51,11 +50,12 @@ def _pdf(facture_id: int):
 def _pdf_devis(devis_id: int) -> Response:
     if app.storage.user.get("user_id") is None:
         return RedirectResponse("/login", status_code=303)
-    archive = lire_pdf_devis(devis_id)
-    if archive is None:
+    devis = lire_devis(devis_id)
+    if devis is None:
         return PlainTextResponse("Devis introuvable", status_code=404)
-    nom, pdf = archive
-    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{nom}"'})
+    return Response(
+        devis.pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{devis.nom_pdf}"'}
+    )
 
 
 def enregistrer_routes_pdf() -> None:
@@ -70,20 +70,45 @@ enregistrer_routes_pdf()
 
 
 def bouton_devis(sejour_id: int | None, *, actif: bool) -> None:
-    async def telecharger() -> None:
+    async def produire() -> None:
         if sejour_id is None or not bouton.enabled:
             return
         bouton.disable()
         try:
-            nom, pdf = await run.io_bound(generer_pdf_devis, sejour_id)
+            devis = await run.io_bound(archiver_devis, sejour_id)
         except EmissionImpossible as erreur:
             ui.notify(str(erreur), type="warning")
         else:
-            ui.download.content(pdf, filename=nom, media_type="application/pdf")
+            await _contenu_devis(devis)
         finally:
             bouton.enable()
 
-    bouton = ui.button("Devis", icon="description", on_click=telecharger).props("outline").set_enabled(actif)
+    bouton = ui.button("Devis", icon="description", on_click=produire).props("outline").set_enabled(actif)
+
+
+async def afficher_devis(devis_id: int) -> None:
+    devis = await run.io_bound(lire_devis, devis_id)
+    if devis is None:
+        ui.notify("Devis introuvable", type="warning")
+        return
+    await _contenu_devis(devis)
+
+
+async def _contenu_devis(devis: Devis) -> None:
+    email = await run.io_bound(email_du_sejour, devis.reservation_id)
+    source_pdf = f"/devis/{devis.id}.pdf"
+    with context.client.layout, ui.dialog() as dialogue, ui.card().classes("w-full max-w-3xl gap-3"):
+        ui.label(f"Devis n° {devis.numero}").classes("text-lg font-semibold")
+        _afficher_pdf(ui.column().classes("w-full"), source_pdf, marker="pdf-devis")
+        _actions_document(TypeDocument.devis, devis.id, source_pdf, email)
+        with ui.row().classes("w-full justify-end"):
+            ui.button(
+                "Télécharger le PDF",
+                icon="download",
+                on_click=lambda: ui.download.from_url(source_pdf, filename=devis.nom_pdf),
+            ).props("outline").mark("telecharger-devis")
+            ui.button("Fermer", on_click=dialogue.delete).props("flat")
+    dialogue.open()
 
 
 async def carte_identite_hotel() -> None:
@@ -195,22 +220,15 @@ async def afficher_facture(facture_id: int, *, apres=None) -> None:
         erreur_pdf = str(erreur)
     historique = await run.io_bound(lister_factures, facture.sejour_id)
     email = await run.io_bound(email_du_sejour, facture.sejour_id)
-    configure = envoi_configure()
     user_id = app.storage.user.get("user_id")
     page = context.client
 
     with page.layout:
-        _contenu_facture(facture, historique, email, configure, user_id, apres, erreur_pdf)
+        _contenu_facture(facture, historique, email, user_id, apres, erreur_pdf)
 
 
-def _contenu_facture(
-    facture, historique, email: str, configure: bool, user_id: int | None, apres, erreur_pdf: str | None
-) -> None:
-    """Fenêtre d'une facture émise. Le corps est le PDF archivé, pas une liste de textes.
-
-    Le bouton d'envoi reste inactif tant que l'e-mail n'est pas configuré.
-    « Annule et remplace » n'apparaît que sur la facture courante.
-    """
+def _contenu_facture(facture, historique, email: str, user_id: int | None, apres, erreur_pdf: str | None) -> None:
+    """Fenêtre de consultation d'une facture émise."""
     with ui.dialog().props("persistent") as dialogue, ui.card().classes("w-full max-w-3xl gap-3"):
         ui.label(f"Facture n° {facture.numero}").classes("text-lg font-semibold")
         with ui.row().classes("w-full gap-2 flex-wrap"):
@@ -230,15 +248,7 @@ def _contenu_facture(
             _afficher_pdf(colonne, f"/factures/{facture.id}.pdf")
         if not facture.courante:
             ui.label("Cette version est conservée.").classes("text-sm text-ardoise")
-        with ui.row().classes("w-full items-end gap-2"):
-            ui.button("Imprimer", icon="print", on_click=lambda: _imprimer(facture.id)).mark("imprimer-facture")
-            champ = ui.input("Email", value=email).classes("flex-1").mark("email-facture")
-            bouton = ui.button("Envoyer par email", on_click=lambda: _envoyer(facture.id, champ)).mark(
-                "envoyer-facture"
-            )
-            if not configure:
-                bouton.disable()
-                ui.label("L'envoi par email n'est pas configuré").classes("text-sm text-ardoise")
+        _actions_document(TypeDocument.facture, facture.id, f"/factures/{facture.id}.pdf", email)
         with ui.row().classes("w-full justify-end"):
             if facture.courante:
                 ui.button(
@@ -375,7 +385,7 @@ def _retour(dialogue_apercu, dialogue_nom) -> None:
     dialogue_nom.open()
 
 
-def _afficher_pdf(conteneur: ui.column, source: str) -> None:
+def _afficher_pdf(conteneur: ui.column, source: str, *, marker: str = "pdf-facture") -> None:
     """Affiche le PDF dans le dialogue. ``source`` est l'URL archivée ou une URI data locale."""
     conteneur.clear()
     with conteneur:
@@ -384,7 +394,7 @@ def _afficher_pdf(conteneur: ui.column, source: str) -> None:
             .props(f'src="{source}"')
             .classes("w-full")
             .style("height: 28rem; border: 0")
-            .mark("pdf-facture")
+            .mark(marker)
         )
 
 
@@ -399,19 +409,29 @@ async def _reessayer_pdf(conteneur: ui.column, facture_id: int) -> None:
     ui.notify("PDF produit", type="positive")
 
 
-def _imprimer(facture_id: int) -> None:
-    """Ouvre le PDF archivé dans un nouvel onglet."""
-    ui.run_javascript(f"window.open('/factures/{int(facture_id)}.pdf', '_blank')")
+def _actions_document(type_document: TypeDocument, document_id: int, source_pdf: str, email: str) -> None:
+    async def creer_brouillon() -> None:
+        if not bouton.enabled:
+            return
+        bouton.disable()
+        try:
+            nom, brouillon = await run.io_bound(preparer_brouillon, type_document, document_id, champ.value or "")
+        except (BrouillonIndisponible, PdfIndisponible) as erreur:
+            ui.notify(str(erreur), type="warning")
+        else:
+            ui.download.content(brouillon, filename=nom, media_type="message/rfc822")
+            ui.notify("Ouvrez le brouillon .eml depuis les téléchargements du navigateur.", type="positive")
+        finally:
+            bouton.enable()
 
-
-async def _envoyer(facture_id: int, champ) -> None:
-    """Envoie la facture à l'adresse saisie. Un échec ne crée pas une nouvelle facture."""
-    try:
-        await envoyer_facture(facture_id, champ.value or "")
-    except EnvoiIndisponible as erreur:
-        ui.notify(str(erreur), type="warning")
-        return
-    ui.notify("Facture envoyée", type="positive")
+    suffixe = type_document.name
+    with ui.row().classes("w-full items-end gap-2"):
+        ui.button("Imprimer", icon="print", on_click=lambda: ui.navigate.to(source_pdf, new_tab=True)).mark(
+            f"imprimer-{suffixe}"
+        )
+        champ = ui.input("Email", value=email).props("type=email").classes("flex-1").mark(f"email-{suffixe}")
+        bouton = ui.button("Envoyer par email", on_click=creer_brouillon).mark(f"envoyer-{suffixe}")
+        bouton.tooltip("Préparer un brouillon avec le PDF en pièce jointe")
 
 
 async def _remplacer(dialogue, sejour_id: int, facture_id: int, user_id: int | None, apres) -> None:

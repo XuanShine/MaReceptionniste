@@ -1,7 +1,10 @@
 from nicegui import run, ui
+from nicegui.events import GenericEventArguments
 
-from ma_receptionniste.consultations import DocumentFacturation, TypeDocument, lister_documents_facturation
+from ma_receptionniste.consultations import DocumentFacturation, lister_documents_facturation
 from ma_receptionniste.facturation import format_euros
+from ma_receptionniste.models import TypeDocument
+from ma_receptionniste.pages.composants.facture import afficher_devis, afficher_facture
 from ma_receptionniste.pages.layout import CHEMIN_DEVIS_FACTURES, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte
 
@@ -41,6 +44,19 @@ async def devis_factures() -> None:
                 return
 
             lignes = [_ligne(document) for document in documents]
+            documents_par_ligne = {ligne["id"]: document for ligne, document in zip(lignes, documents, strict=True)}
+
+            async def consulter(e: GenericEventArguments) -> None:
+                if not isinstance(e.args, str):
+                    return
+                document = documents_par_ligne.get(e.args)
+                if document is None or document.id is None:
+                    return
+                if document.type is TypeDocument.devis:
+                    await afficher_devis(document.id)
+                else:
+                    await afficher_facture(document.id)
+
             with ui.row().classes("w-full items-center gap-3 px-4 py-3 border-b border-slate-200"):
                 type_document = ui.select(
                     {
@@ -84,11 +100,16 @@ async def devis_factures() -> None:
             tableau.add_slot(
                 "body-cell-pdf",
                 """<q-td :props="props">
-                    <a v-if="props.value" :href="props.value" target="_blank" rel="noopener"
-                       class="text-primary hover:underline">Ouvrir le PDF</a>
+                    <div v-if="props.value" class="flex items-center gap-2">
+                        <a :href="props.value" target="_blank" rel="noopener"
+                           class="text-primary hover:underline">Ouvrir le PDF</a>
+                        <q-btn flat dense no-caps color="primary" label="Consulter"
+                               @click="$parent.$emit('consulter', props.row.id)" />
+                    </div>
                     <span v-else class="text-ardoise">PDF non archivé</span>
                 </q-td>""",
             )
+            tableau.on("consulter", consulter)
             recherche.bind_value_to(tableau, "filter")
             type_document.on_value_change(
                 lambda e: tableau.update_rows([ligne for ligne in lignes if not e.value or ligne["type"] == e.value])

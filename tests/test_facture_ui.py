@@ -1,6 +1,8 @@
 import asyncio
 import subprocess
 from datetime import UTC, date, datetime, timedelta
+from email import policy
+from email.parser import BytesParser
 from uuid import uuid4
 
 from nicegui import ui
@@ -20,8 +22,9 @@ from ma_receptionniste.facturation import (
     lister_factures,
     preparer_apercu,
 )
-from ma_receptionniste.facturation_pdf import generer_pdf_devis
-from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA, Reservation
+from ma_receptionniste.facturation_email import enregistrer_modele_email
+from ma_receptionniste.facturation_pdf import archiver_devis
+from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA, Reservation, TypeDocument
 from ma_receptionniste.saisie import (
     ajouter_sejour,
     creer_chambre,
@@ -101,14 +104,8 @@ async def _ouvrir(user: User, email: str, reservation_id: int) -> None:
     await user.should_see("Facturer")
 
 
-async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(user: User, monkeypatch) -> None:
-    telechargement = asyncio.get_running_loop().create_future()
-
-    def capter_telechargement(src, filename, media_type):
-        telechargement.set_result((src, filename, media_type))
-
+async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(base, user: User, monkeypatch) -> None:
     monkeypatch.setattr(facturation, "datetime", _HorlogeDevis)
-    monkeypatch.setattr(user.download, "content", capter_telechargement)
     _identite()
     email = "devis-ui@hotel-panorama.fr"
     reservation_id = _sejour("MARTIN PROFORMA", email)
@@ -117,9 +114,15 @@ async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(user: User, 
 
     await _ouvrir(user, email, reservation_id)
     user.find(kind=ui.button, content="Devis").click()
-    pdf, nom, mime = await asyncio.wait_for(telechargement, timeout=20)
-    assert nom == "devis-0107260007.pdf"
-    assert mime == "application/pdf"
+    await user.should_see("Devis n° 0107260007", retries=120)
+    assert _champ(user, "email-devis").value == "client@hotel.fr"
+    await user.should_see(marker="imprimer-devis")
+    user.find(marker="telecharger-devis").click()
+    telechargement = await user.download.next(timeout=5)
+    pdf = telechargement.content
+    nom = "devis-0107260007.pdf"
+    assert telechargement.headers["content-type"] == "application/pdf"
+    assert telechargement.headers["content-disposition"] == f'inline; filename="{nom}"'
     texte = subprocess.run(
         ["pdftotext", "-layout", "-", "-"], input=pdf, capture_output=True, check=True, timeout=5
     ).stdout.decode()
@@ -129,12 +132,24 @@ async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(user: User, 
     assert "MARTIN PROFORMA" in texte
     assert "141,64" in texte
 
+    _champ(user, "email-devis").set_value("devis+test@hotel.fr")
+    user.find(marker="envoyer-devis").click()
+    brouillon = BytesParser(policy=policy.default).parsebytes((await user.download.next(timeout=5)).content)
+    assert brouillon["X-Unsent"] == "1"
+    assert brouillon["To"] == "devis+test@hotel.fr"
+    assert brouillon["Subject"] == "Votre devis n° 0107260007"
+    assert "Bonjour MARTIN PROFORMA" in brouillon.get_body().get_content()
+    [piece_jointe] = brouillon.iter_attachments()
+    assert piece_jointe.get_filename() == nom
+    assert piece_jointe.get_payload(decode=True) == pdf
+
     reservation = fiche_sejour(reservation_id)["reservation"]
     assert reservation["numero_facture"] is None
     assert reservation["date_facture"] is None
     assert lister_factures(reservation_id) == []
     with get_session() as session:
         assert session.get(CompteurFacture, 1).dernier_numero == compteur
+    user.find("Fermer", kind=ui.button).click()
     user.find("Facturer").click()
     await user.should_see("Aperçu", retries=20)
 
@@ -146,9 +161,14 @@ async def test_menu_devis_facture_regroupe_et_rouvre_les_documents(base, user: U
     emile = _sejour("ÉMILE DEVIS", email)
     with monkeypatch.context() as horloge:
         horloge.setattr(facturation, "datetime", _HorlogeDevis)
-        nom_alice, pdf_alice = generer_pdf_devis(alice)
-        nom_emile, pdf_emile = generer_pdf_devis(emile)
-    assert nom_alice == nom_emile == "devis-0107260007.pdf"
+        devis_alice = archiver_devis(alice)
+        devis_emile = archiver_devis(emile)
+    assert devis_alice.nom_pdf == devis_emile.nom_pdf == "devis-0107260007.pdf"
+    enregistrer_modele_email(
+        TypeDocument.devis,
+        "Proposition pour {{ nom_client }}",
+        "{{ nom_hotel }} vous propose un séjour à {{ total_a_payer }}.",
+    )
     enregistrer_fiche(alice, None, {"nom_occupant": "NOUVEAU NOM"})
     destinataire = destinataire_de_sejour(alice)
     facture = emettre_facture(preparer_apercu(alice, destinataire), uuid4())
@@ -168,11 +188,21 @@ async def test_menu_devis_facture_regroupe_et_rouvre_les_documents(base, user: U
     devis = {ligne["destinataire"]: ligne for ligne in tableau.rows if ligne["type"] == "Devis"}
     assert len(tableau.rows) == 5
     assert devis["ALICE DEVIS"]["pdf"] != devis["ÉMILE DEVIS"]["pdf"]
-    for client, pdf in (("ALICE DEVIS", pdf_alice), ("ÉMILE DEVIS", pdf_emile)):
+    for client, archive in (("ALICE DEVIS", devis_alice), ("ÉMILE DEVIS", devis_emile)):
         reponse = await user.http_client.get(devis[client]["pdf"])
         assert reponse.status_code == 200
-        assert reponse.content == pdf
-        assert reponse.headers["content-disposition"] == f'inline; filename="{nom_alice}"'
+        assert reponse.content == archive.pdf
+        assert reponse.headers["content-disposition"] == f'inline; filename="{archive.nom_pdf}"'
+
+    consulter = next(e for e in tableau._event_listeners.values() if e.type == "consulter")
+    tableau._handle_event({"listener_id": consulter.id, "args": devis["ALICE DEVIS"]["id"]})
+    await user.should_see(marker="envoyer-devis", retries=20)
+    user.find(marker="envoyer-devis").click()
+    brouillon = BytesParser(policy=policy.default).parsebytes((await user.download.next(timeout=5)).content)
+    assert brouillon["Subject"] == "Proposition pour ALICE DEVIS"
+    assert "Panorama SAS vous propose un séjour à 141,64" in brouillon.get_body().get_content()
+    assert next(brouillon.iter_attachments()).get_payload(decode=True) == devis_alice.pdf
+    user.find("Fermer", kind=ui.button).click()
 
     filtre = next(iter(user.find(kind=ui.select, content="Type de document").elements))
     filtre.set_value("Facture")
@@ -189,11 +219,28 @@ async def test_menu_devis_facture_regroupe_et_rouvre_les_documents(base, user: U
     assert (await user.http_client.get(devis["ALICE DEVIS"]["pdf"])).is_redirect
 
 
-async def test_apercu_puis_enregistrement(user: User) -> None:
+async def test_apercu_puis_enregistrement(base, user: User) -> None:
     _identite()
     reservation_id = _sejour("MARTIN FACTURE", "facture-ui@hotel-panorama.fr")
     enregistrer_fiche(reservation_id, None, {"nom_occupant": "MARTIN OCCUPANT"})
     await _ouvrir(user, "facture-ui@hotel-panorama.fr", reservation_id)
+    await user.open("/parametres/facturation")
+    assert "{{ nom_client }}" in _champ(user, "message-email-facture").value
+    assert "{{ nom_client }}" in _champ(user, "message-email-devis").value
+    _champ(user, "sujet-email-facture").set_value("Votre facture {{ autre_variable }}")
+    user.find(marker="enregistrer-modele-email-facture").click()
+    await user.should_see("Variable inconnue dans le modèle")
+    _champ(user, "sujet-email-facture").set_value("Facture {{ numero_document }} pour {{ nom_client }}")
+    _champ(user, "message-email-facture").set_value("Bonjour {{ nom_client }},\n\nÉmis le {{ date_document }}.")
+    user.find(marker="enregistrer-modele-email-facture").click()
+    await user.should_see("Modèle d’email enregistré pour la facture")
+    _champ(user, "sujet-email-devis").set_value("Votre offre {{ numero_document }}")
+    user.find(marker="enregistrer-modele-email-devis").click()
+    await user.should_see("Modèle d’email enregistré pour le devis")
+    await user.open("/parametres/facturation")
+    assert _champ(user, "sujet-email-devis").value == "Votre offre {{ numero_document }}"
+    assert _champ(user, "sujet-email-facture").value == "Facture {{ numero_document }} pour {{ nom_client }}"
+    await user.open(f"/reservations/{reservation_id}")
 
     user.find("Facturer").click()
     await user.should_see("Aperçu", retries=20)
@@ -221,7 +268,7 @@ async def test_apercu_puis_enregistrement(user: User) -> None:
     user.find(marker="apercu-facture").click()
     await _attendre_apercu(user)
     user.find(marker="enregistrer-facture").click()
-    await user.should_see("L'envoi par email n'est pas configuré", retries=120)
+    await user.should_see(marker="envoyer-facture", retries=120)
     await user.should_see("Imprimer")
     await user.should_see("Annule et remplace")
     assert user.find(marker="pdf-facture").elements
@@ -230,8 +277,23 @@ async def test_apercu_puis_enregistrement(user: User) -> None:
     numero = fiche["reservation"]["numero_facture"]
     assert numero is not None
     assert fiche["reservation"]["facturation"] == "Facturation Client"
-    assert len(lister_factures(reservation_id)) == 1
+    [facture] = lister_factures(reservation_id)
     await user.should_see(f"Facture n° {numero}")
+    assert _champ(user, "email-facture").value == "client@hotel.fr"
+    user.find(marker="envoyer-facture").click()
+    brouillon = BytesParser(policy=policy.default).parsebytes((await user.download.next(timeout=5)).content)
+    assert brouillon["X-Unsent"] == "1"
+    assert brouillon["To"] == "client@hotel.fr"
+    assert brouillon["Subject"] == f"Facture {numero} pour Facturation Client"
+    assert brouillon.get_body().get_content().strip() == (
+        f"Bonjour Facturation Client,\r\n\r\nÉmis le {facture.date_emission:%d/%m/%Y}."
+    )
+    [piece_jointe] = brouillon.iter_attachments()
+    assert piece_jointe.get_filename() == f"facture-{numero}.pdf"
+    assert piece_jointe.get_content_type() == "application/pdf"
+    reponse = await user.http_client.get(f"/factures/{facture.id}.pdf")
+    assert reponse.status_code == 200
+    assert piece_jointe.get_payload(decode=True) == reponse.content
 
     user.find("Fermer").click()
     user.find(marker="numero-facture").click()

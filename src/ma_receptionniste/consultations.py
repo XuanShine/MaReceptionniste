@@ -2,7 +2,6 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
-from enum import StrEnum
 from typing import NamedTuple
 
 from sqlalchemy.orm import selectinload
@@ -25,6 +24,7 @@ from ma_receptionniste.models import (
     Sejour,
     StatutReservation,
     TypeChambre,
+    TypeDocument,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 
@@ -481,11 +481,6 @@ def lister_reservations_du_jour(jour: date | None = None) -> list[dict]:
         lignes = [_ligne_liste(reservation, jour=jour) for reservation in reservations]
     lignes.sort(key=lambda ligne: (_rang_mouvement(ligne["mouvement"]), ligne["client"].casefold()))
     return lignes
-
-
-class TypeDocument(StrEnum):
-    devis = "Devis"
-    facture = "Facture"
 
 
 @dataclass(frozen=True)

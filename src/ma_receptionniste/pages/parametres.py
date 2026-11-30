@@ -8,9 +8,18 @@ from sqlalchemy.exc import IntegrityError
 from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, format_euros
+from ma_receptionniste.facturation_email import (
+    VARIABLES_EMAIL,
+    ModeleEmail,
+    ModeleEmailInvalide,
+    enregistrer_modele_email,
+    lire_modele_email,
+)
+from ma_receptionniste.models import TypeDocument
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
 from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
 from ma_receptionniste.pages.layout import (
+    CHEMIN_FACTURATION,
     CHEMIN_GESTION_CHAMBRES,
     CHEMIN_INFORMATIONS_HOTEL,
     CHEMIN_MODES_PAIEMENT,
@@ -113,6 +122,47 @@ async def informations_hotel() -> None:
 def taxe_de_sejour() -> None:
     with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour"):
         _carte_taxe()
+
+
+@ui.page(CHEMIN_FACTURATION)
+async def parametres_facturation() -> None:
+    facture = await run.io_bound(lire_modele_email, TypeDocument.facture)
+    devis = await run.io_bound(lire_modele_email, TypeDocument.devis)
+    with page(CHEMIN_FACTURATION, "Facturation"):
+        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
+            _carte_modele_email(TypeDocument.facture, facture)
+            _carte_modele_email(TypeDocument.devis, devis)
+        with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-2"):
+            ui.label("Variables disponibles").classes("text-sm font-semibold")
+            ui.label("Insérez ces variables dans l’objet ou le message.").classes("text-sm text-ardoise")
+            for variable, libelle in VARIABLES_EMAIL.items():
+                with ui.row().classes("items-center gap-2 text-sm"):
+                    ui.label(f"{{{{ {variable} }}}}").classes("font-mono")
+                    ui.label(libelle).classes("text-ardoise")
+
+
+def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> None:
+    document = "la facture" if type_document is TypeDocument.facture else "le devis"
+
+    async def enregistrer() -> None:
+        try:
+            await run.io_bound(enregistrer_modele_email, type_document, sujet.value or "", message.value or "")
+        except ModeleEmailInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            return
+        ui.notify(f"Modèle d’email enregistré pour {document}", type="positive")
+
+    suffixe = type_document.name
+    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
+        ui.label(f"Modèle d’email pour {document}").classes("text-sm font-semibold")
+        sujet = ui.input("Objet", value=modele.sujet).classes("w-full").mark(f"sujet-email-{suffixe}")
+        message = (
+            ui.textarea("Message", value=modele.message)
+            .props("rows=7")
+            .classes("w-full")
+            .mark(f"message-email-{suffixe}")
+        )
+        ui.button("Enregistrer le modèle", on_click=enregistrer).mark(f"enregistrer-modele-email-{suffixe}")
 
 
 @ui.page(CHEMIN_MODES_PAIEMENT)

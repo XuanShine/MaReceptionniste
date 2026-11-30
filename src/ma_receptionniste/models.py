@@ -63,6 +63,11 @@ class TypeDestinataire(StrEnum):
     professionnel = "professionnel"
 
 
+class TypeDocument(StrEnum):
+    devis = "Devis"
+    facture = "Facture"
+
+
 class CategorieLigne(StrEnum):
     chambre = "chambre"
     consommation = "consommation"
@@ -326,6 +331,14 @@ class CompteurFacture(SQLModel, table=True):
     dernier_numero: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
 
 
+class ModeleEmailFacturation(SQLModel, table=True):
+    __tablename__ = "modele_email_facturation"
+
+    type_document: TypeDocument = Field(primary_key=True, sa_type=AutoString)
+    sujet: str
+    message: str
+
+
 class Devis(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
@@ -334,6 +347,10 @@ class Devis(SQLModel, table=True):
     destinataire_nom: str
     total_a_payer_centimes: int
     pdf: bytes
+
+    @property
+    def nom_pdf(self) -> str:
+        return f"devis-{self.numero}.pdf"
 
 
 class Facture(SQLModel, table=True):

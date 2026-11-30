@@ -8,8 +8,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from sqlmodel import select
-
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import ApercuFacture, PdfIndisponible, lire_facture, preparer_devis
 from ma_receptionniste.facturation_odt import (
@@ -38,31 +36,27 @@ def generer_pdf_apercu(apercu: ApercuFacture) -> bytes:
     return _rendre_pdf(contexte_apercu(apercu), "apercu")
 
 
-def generer_pdf_devis(sejour_id: int) -> tuple[str, bytes]:
+def archiver_devis(sejour_id: int) -> DevisTable:
     devis = preparer_devis(sejour_id)
     nom = f"devis-{devis.numero}"
-    pdf = _rendre_pdf(contexte_devis(devis), nom, chemin_modele("devis_hotel.odt"))
+    archive = DevisTable(
+        reservation_id=sejour_id,
+        numero=devis.numero,
+        date_emission=devis.date_emission,
+        destinataire_nom=devis.destinataire.nom,
+        total_a_payer_centimes=devis.totaux.total_a_payer_centimes,
+        pdf=_rendre_pdf(contexte_devis(devis), nom, chemin_modele("devis_hotel.odt")),
+    )
     with get_session() as session:
-        session.add(
-            DevisTable(
-                reservation_id=sejour_id,
-                numero=devis.numero,
-                date_emission=devis.date_emission,
-                destinataire_nom=devis.destinataire.nom,
-                total_a_payer_centimes=devis.totaux.total_a_payer_centimes,
-                pdf=pdf,
-            )
-        )
+        session.add(archive)
         session.commit()
-    return f"{nom}.pdf", pdf
+        session.refresh(archive)
+    return archive
 
 
-def lire_pdf_devis(devis_id: int) -> tuple[str, bytes] | None:
+def lire_devis(devis_id: int) -> DevisTable | None:
     with get_session() as session:
-        devis = session.exec(select(DevisTable.numero, DevisTable.pdf).where(DevisTable.id == devis_id)).first()
-        if devis is None:
-            return None
-        return f"devis-{devis.numero}.pdf", devis.pdf
+        return session.get(DevisTable, devis_id)
 
 
 def _rendre_pdf(contexte: ContexteFactureODT, nom: str, modele: Path | None = None) -> bytes:

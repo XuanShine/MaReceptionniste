@@ -18,7 +18,6 @@ from ma_receptionniste.facturation import (
     ApercuPerime,
     DestinataireFacture,
     EmissionImpossible,
-    EnvoiIndisponible,
     IdentiteFacturation,
     MentionsManquantes,
     PdfIndisponible,
@@ -39,7 +38,7 @@ from ma_receptionniste.facturation import (
     obtenir_facture_courante,
     preparer_apercu,
 )
-from ma_receptionniste.facturation_email import envoyer_facture
+from ma_receptionniste.facturation_email import BrouillonIndisponible, preparer_brouillon
 from ma_receptionniste.facturation_odt import (
     AVERTISSEMENT_APERCU,
     chemin_modele,
@@ -59,6 +58,7 @@ from ma_receptionniste.models import (
     RegimeTVA,
     Reservation,
     TypeDestinataire,
+    TypeDocument,
     User,
 )
 from ma_receptionniste.models import (
@@ -431,53 +431,17 @@ def test_echec_pdf_puis_meme_cle(reception: int, monkeypatch) -> None:
     assert len(lister_factures(reservation_id)) == 1
 
 
-def test_email_sans_serveur_adresse_invalide_et_echec(reception: int, monkeypatch) -> None:
-    monkeypatch.delenv("SMTP_HOST", raising=False)
+def test_brouillon_refuse_adresse_invalide_et_archive_manquante(reception: int) -> None:
     reservation_id = sejour_facture(reception)
     facture = emettre_facture(preparer_apercu(reservation_id, destinataire()), uuid4())
-    with pytest.raises(EnvoiIndisponible, match="pas configuré"):
-        import asyncio
-
-        asyncio.run(envoyer_facture(facture.id, "client@hotel.fr"))
-    monkeypatch.setenv("SMTP_HOST", "smtp.exemple.fr")
-    with pytest.raises(EnvoiIndisponible, match="pas valide"):
-        asyncio.run(envoyer_facture(facture.id, "pas-un-email"))
-
-    class FauxSMTP:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def starttls(self):
-            pass
-
-        def send_message(self, message):
-            raise TimeoutError("réseau")
-
-    import ma_receptionniste.facturation_email as courrier
-
-    monkeypatch.setattr(courrier.smtplib, "SMTP", FauxSMTP)
-    with pytest.raises(EnvoiIndisponible, match="pas été confirmé"):
-        asyncio.run(envoyer_facture(facture.id, "client@hotel.fr"))
+    historique = fiche_sejour(reservation_id)["historique"]
+    with pytest.raises(BrouillonIndisponible, match="pas valide"):
+        preparer_brouillon(TypeDocument.facture, facture.id, "client@hotel.fr, autre@hotel.fr")
+    generer_pdf(facture.id).unlink()
+    with pytest.raises(PdfIndisponible, match="Restaurez"):
+        preparer_brouillon(TypeDocument.facture, facture.id, "client@hotel.fr")
     assert len(lister_factures(reservation_id)) == 1
-    descriptions = [note["description"] for note in fiche_sejour(reservation_id)["historique"]]
-    assert any("non confirmé" in description for description in descriptions)
-
-    envoyes = []
-
-    class SMTPOk(FauxSMTP):
-        def send_message(self, message):
-            envoyes.append(message)
-
-    monkeypatch.setattr(courrier.smtplib, "SMTP", SMTPOk)
-    asyncio.run(envoyer_facture(facture.id, "client@hotel.fr"))
-    assert envoyes[0]["To"] == "client@hotel.fr"
-    assert len(lister_factures(reservation_id)) == 1
+    assert fiche_sejour(reservation_id)["historique"] == historique
 
 
 def test_professionnel_et_franchise(reception: int) -> None:

@@ -12,7 +12,6 @@ from ma_receptionniste.consultations import (
     nom_planning,
     options_types_chambre,
     repartir_sous_lignes,
-    segments,
 )
 from ma_receptionniste.models import EtatChambre
 from ma_receptionniste.pages.layout import CHEMIN_GESTION_CHAMBRES, etat_vide, fermer_reservation, page
@@ -56,6 +55,24 @@ _SEUIL_BORD_JOURS = 4
 _PAS_FLECHES_JOURS = 2
 
 _CSS_PLANNING = """
+.fond-ligne-planning {
+  --planning-fond-week-end: var(--color-slate-50, #f8fafc);
+  --planning-fond-aujourdhui: var(--q-primary-pale, #f3f8f9);
+  background-image:
+    linear-gradient(to left, var(--color-slate-200, #e2e8f0) 1px, transparent 1px),
+    linear-gradient(var(--planning-fond-aujourdhui), var(--planning-fond-aujourdhui)),
+    linear-gradient(to right, var(--planning-fond-week-end) 0 calc(2 * var(--planning-largeur-jour)),
+      transparent calc(2 * var(--planning-largeur-jour)));
+  background-size:
+    var(--planning-largeur-jour) 100%, var(--planning-largeur-jour) 100%,
+    calc(7 * var(--planning-largeur-jour)) 100%;
+  background-position: left top, var(--planning-aujourdhui) top, var(--planning-samedi) top;
+  background-repeat: repeat-x, no-repeat, repeat-x;
+}
+.fond-ligne-planning.delogement-cible {
+  --planning-fond-week-end: transparent;
+  --planning-fond-aujourdhui: transparent;
+}
 .delogement-cible {
   background-color: #f7efe3 !important;
   box-shadow: inset 0 1px 0 0 var(--q-accent, #c08a3e), inset 0 -1px 0 0 var(--q-accent, #c08a3e);
@@ -356,9 +373,15 @@ def _periode_visible(debut: date, fin_incluse: date) -> str:
     )
 
 
-def _style_grille(nb_jours: int, col_px: int) -> str:
+def _style_grille(jours: list[date], aujourd_hui: date, col_px: int) -> str:
+    nb_jours = len(jours)
     largeur = _LARGEUR_CHAMBRE_PX + nb_jours * col_px
-    return f"grid-template-columns: {_LARGEUR_CHAMBRE_PX}px repeat({nb_jours}, {col_px}px); width: {largeur}px;"
+    return (
+        f"grid-template-columns: {_LARGEUR_CHAMBRE_PX}px repeat({nb_jours}, {col_px}px); width: {largeur}px; "
+        f"--planning-largeur-jour: {col_px}px; "
+        f"--planning-aujourdhui: {(aujourd_hui - jours[0]).days * col_px}px; "
+        f"--planning-samedi: {(5 - jours[0].weekday()) * col_px}px;"
+    )
 
 
 def _parser_depot(brut: object) -> tuple[int, int] | None:
@@ -776,7 +799,10 @@ def _grille(
     )
     with scroll_zone:
         grille = (
-            ui.element("div").classes("grid text-sm").style(_style_grille(len(jours), col_px)).mark("grille-planning")
+            ui.element("div")
+            .classes("grid text-sm")
+            .style(_style_grille(jours, aujourd_hui, col_px))
+            .mark("grille-planning")
         )
         if mode_delogement:
             grille.on("dragstart", handler=None, js_handler=_JS_DRAGSTART)
@@ -810,7 +836,6 @@ def _grille(
                 _ligne(
                     chambre,
                     jours,
-                    aujourd_hui,
                     sous_lignes,
                     ligne_grille=ligne_grille,
                     mode_delogement=mode_delogement,
@@ -868,7 +893,6 @@ def _pastille_etat(chambre_id: int, etat_initial: EtatChambre) -> None:
 def _ligne(
     chambre: dict,
     jours: list[date],
-    aujourd_hui: date,
     sous_lignes: list[list[dict]],
     *,
     ligne_grille: int,
@@ -893,26 +917,20 @@ def _ligne(
         if chambre["type_chambre"]:
             ui.label(chambre["type_chambre"]).classes("text-xs text-ardoise truncate")
     for rang, sejours in enumerate(sous_lignes, start=ligne_grille):
-        position = 0
-        for bloc in segments(jours, sejours):
-            jour = jours[position]
-            longueur = bloc["longueur"]
-            placement = f"grid-row: {rang}; grid-column: {position + 2} / span {longueur};"
-            position += longueur
-            sejour = bloc["sejour"]
-            if sejour is None:
-                case = (
-                    ui.element("div")
-                    .classes(f"h-10 border-b border-r border-slate-200 {_fond(jour, aujourd_hui)}")
-                    .style(placement)
-                )
-                if mode_delogement:
-                    case.props(f'data-chambre-id="{chambre["id"]}"')
-                continue
+        fond_ligne = (
+            ui.element("div")
+            .classes("fond-ligne-planning h-10 border-b border-slate-200")
+            .style(f"grid-row: {rang}; grid-column: 2 / span {len(jours)};")
+        )
+        if mode_delogement:
+            fond_ligne.props(f'data-chambre-id="{chambre["id"]}"')
+        for sejour in sejours:
+            nuits = sejour["nuits"]
+            colonne = (nuits[0] - jours[0]).days + 2
             _bloc(
                 sejour,
                 jours,
-                placement=placement,
+                placement=f"grid-row: {rang}; grid-column: {colonne} / span {len(nuits)};",
                 chambre_id=chambre["id"],
                 mode_delogement=mode_delogement,
                 couleurs=palette.get(sejour["type_chambre_id"]),
@@ -932,7 +950,7 @@ def _bloc(
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
-    cellule = ui.element("div").classes("h-10 border-b border-r border-slate-200 p-1").style(placement)
+    cellule = ui.element("div").classes("h-10 bg-white border-b border-r border-slate-200 p-1").style(placement)
     if mode_delogement:
         cellule.props(f'data-chambre-id="{chambre_id}"')
     with cellule:

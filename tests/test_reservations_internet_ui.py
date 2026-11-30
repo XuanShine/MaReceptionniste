@@ -255,14 +255,20 @@ async def test_ignorer_afficher_et_reactiver_une_reservation_internet(user: User
     )
 
 
-async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(user: User, base, monkeypatch) -> None:
+@pytest.mark.parametrize("supprimer_discount", [False, True])
+async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
+    user: User, base, monkeypatch, supprimer_discount: bool
+) -> None:
     aujourd_hui = date.today()
     with Session(base) as session:
         register_user(session, "ajout@hotel-panorama.fr", "Réception", "panorama-ajout")
         double = TypeChambre(libelle="Double", wubook_id=329039)
         session.add(double)
         session.flush()
-        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        autre_chambre = Chambre(nom="102", position=2, type_chambre_id=double.id)
+        session.add_all([Chambre(nom="101", position=1, type_chambre_id=double.id), autre_chambre])
+        session.flush()
+        autre_chambre_id = autre_chambre.id
         session.commit()
 
     payload_9101 = _payload(
@@ -312,6 +318,16 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(user: User, b
     # Revenir et Confirmer -> enregistre en base et ouvre la fiche créée
     await user.open("/reservations-internet/ajouter/9101")
     await user.should_see("Nouvelle réservation WuBook", retries=20)
+    user.find("Ajouter une nouvelle ligne").click()
+    await user.should_see(marker="chambre-ajout")
+    next(iter(user.find(marker="chambre-ajout").elements)).set_value(autre_chambre_id)
+    if supprimer_discount:
+        user.find("Consommations (1)").click()
+        user.find(marker="supprimer-consommation--1").click()
+        with user.scope(kind=ui.dialog, marker="confirmation-suppression-consommation") as dialogue:
+            assert dialogue.value
+            user.find(kind=ui.button, content="Supprimer").click()
+        await user.should_see("Consommations (0)")
     user.find("Confirmer").click()
     await user.should_see("Réservation enregistrée", retries=20)
     await user.should_see("Réservation n° 1", retries=20)
@@ -321,7 +337,9 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(user: User, b
         fiche = fiche_sejour(creee.id)
     assert fiche["client"]["nom"] == "CLIENT PASSAGE"
     assert fiche["reservation"]["nom_occupant"] == "Léa Martin"
-    assert [(c["libelle"], c["montant"]) for c in fiche["consommations"]] == [("Discount", -1500)]
+    assert {ligne["chambre_nom"] for ligne in fiche["lignes"]} == {"101", "102"}
+    attendu = [] if supprimer_discount else [("Discount", -1500)]
+    assert [(c["libelle"], c["montant"]) for c in fiche["consommations"]] == attendu
 
     await user.open("/reservations-internet")
     await user.should_see("Aucune réservation Internet en attente.", retries=20)

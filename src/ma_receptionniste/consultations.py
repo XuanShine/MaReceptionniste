@@ -405,27 +405,82 @@ def _bornes(sejours: list[Sejour]) -> tuple[date | None, date | None]:
     return min(sejour.date_debut for sejour in sejours), max(sejour.date_fin for sejour in sejours)
 
 
+def _sejours_tries(reservation: Reservation) -> list[Sejour]:
+    return sorted(reservation.sejours, key=lambda sejour: (sejour.date_debut, sejour.id))
+
+
+def _mouvement(sejours: list[Sejour], jour: date) -> str:
+    """Arrivée, nuit en cours, ou départ. Une arrivée du jour n'est pas aussi « En cours »."""
+    morceaux = []
+    if any(sejour.date_debut == jour for sejour in sejours):
+        morceaux.append("Arrivée")
+    if any(sejour.date_debut < jour < sejour.date_fin for sejour in sejours):
+        morceaux.append("En cours")
+    if any(sejour.date_fin == jour for sejour in sejours):
+        morceaux.append("Départ")
+    return " · ".join(morceaux)
+
+
+def _rang_mouvement(mouvement: str) -> int:
+    if "Arrivée" in mouvement:
+        return 0
+    if "En cours" in mouvement:
+        return 1
+    return 2
+
+
+def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
+    sejours = _sejours_tries(reservation)
+    affiches = sejours
+    if jour is not None:
+        affiches = sorted(
+            (sejour for sejour in sejours if sejour.date_debut <= jour <= sejour.date_fin),
+            key=lambda sejour: (sejour.chambre.nom, sejour.id),
+        )
+    debut, fin = _bornes(sejours)
+    noms = [sejour.chambre.nom for sejour in affiches]
+    if jour is not None:
+        noms = list(dict.fromkeys(noms))
+    ligne = {
+        "id": reservation.id,
+        "client": reservation.nom_occupant or reservation.client.nom,
+        "partenaire": reservation.partenaire,
+        "chambres": ", ".join(noms),
+        "date_debut": debut,
+        "date_fin": fin,
+        "nuits": nuits(debut, fin) if debut and fin else 0,
+        "statut": StatutReservation(str(reservation.statut)),
+        "total": totaux(sejours, reservation.consommations, reservation.reglements).total,
+    }
+    if jour is not None:
+        ligne["mouvement"] = _mouvement(affiches, jour)
+    return ligne
+
+
 def lister_reservations() -> list[dict]:
     with get_session() as session:
         reservations = session.exec(_avec_tout(select(Reservation)).order_by(Reservation.date_creation.desc())).all()
-        resultat = []
-        for reservation in reservations:
-            sejours = sorted(reservation.sejours, key=lambda sejour: (sejour.date_debut, sejour.id))
-            debut, fin = _bornes(sejours)
-            resultat.append(
-                {
-                    "id": reservation.id,
-                    "client": reservation.nom_occupant or reservation.client.nom,
-                    "partenaire": reservation.partenaire,
-                    "chambres": ", ".join(sejour.chambre.nom for sejour in sejours),
-                    "date_debut": debut,
-                    "date_fin": fin,
-                    "nuits": nuits(debut, fin) if debut and fin else 0,
-                    "statut": StatutReservation(str(reservation.statut)),
-                    "total": totaux(sejours, reservation.consommations, reservation.reglements).total,
-                }
-            )
-        return resultat
+        return [_ligne_liste(reservation) for reservation in reservations]
+
+
+def lister_reservations_du_jour(jour: date | None = None) -> list[dict]:
+    """Réservations non annulées dont un séjour touche ce jour : arrivée, nuitée ou départ."""
+    jour = jour or date.today()
+    with get_session() as session:
+        identifiants = session.exec(
+            select(Reservation.id)
+            .join(Sejour, Sejour.reservation_id == Reservation.id)
+            .where(Reservation.statut != StatutReservation.annulee)
+            .where(Sejour.date_debut <= jour)
+            .where(Sejour.date_fin >= jour)
+            .distinct()
+        ).all()
+        if not identifiants:
+            return []
+        reservations = session.exec(_avec_tout(select(Reservation)).where(Reservation.id.in_(identifiants))).all()
+        lignes = [_ligne_liste(reservation, jour=jour) for reservation in reservations]
+    lignes.sort(key=lambda ligne: (_rang_mouvement(ligne["mouvement"]), ligne["client"].casefold()))
+    return lignes
 
 
 class TypeDocument(StrEnum):

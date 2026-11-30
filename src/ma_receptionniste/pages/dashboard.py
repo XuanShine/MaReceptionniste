@@ -1,14 +1,51 @@
 from nicegui import run, ui
 
-from ma_receptionniste.consultations import ResumeJour, charger_resume
-from ma_receptionniste.pages.layout import page
+from ma_receptionniste.consultations import STATUT_SEJOUR, ResumeJour, charger_resume, lister_reservations_du_jour
+from ma_receptionniste.pages.layout import etat_vide, page
+from ma_receptionniste.pages.theme import date_courte
+
+COLONNES = [
+    {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
+    {"name": "canal", "label": "Canal", "field": "canal", "align": "left"},
+    {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left"},
+    {"name": "arrivee", "label": "Arrivée", "field": "arrivee", "align": "left"},
+    {"name": "depart", "label": "Départ", "field": "depart", "align": "left"},
+    {"name": "mouvement", "label": "Aujourd'hui", "field": "mouvement", "align": "left"},
+    {"name": "statut", "label": "Statut", "field": "statut", "align": "left"},
+]
+BADGE_STATUT = """
+<q-td :props="props">
+  <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.value"
+           class="px-2 py-1 font-medium" />
+</q-td>
+"""
+
+
+def _donnees() -> tuple[ResumeJour, list[dict]]:
+    return charger_resume(), lister_reservations_du_jour()
+
+
+def _ligne_tableau(reservation: dict) -> dict:
+    statut = STATUT_SEJOUR[reservation["statut"]]
+    return {
+        "id": reservation["id"],
+        "client": reservation["client"],
+        "canal": reservation["partenaire"] or "—",
+        "chambres": reservation["chambres"] or "—",
+        "arrivee": date_courte(reservation["date_debut"]),
+        "depart": date_courte(reservation["date_fin"]),
+        "mouvement": reservation["mouvement"],
+        "statut": statut.libelle,
+        "couleur": statut.couleur,
+    }
 
 
 @ui.page("/dashboard")
 async def dashboard() -> None:
     with page("/dashboard", "Dashboard"):
-        resume = await run.io_bound(charger_resume)
+        resume, reservations = await run.io_bound(_donnees)
         _indicateurs(resume)
+        _reservations(reservations)
 
 
 def _indicateurs(resume: ResumeJour) -> None:
@@ -26,3 +63,20 @@ def _indicateurs(resume: ResumeJour) -> None:
                 with ui.column().classes("gap-0"):
                     ui.label(str(valeur)).classes("text-2xl font-semibold leading-none tabular-nums")
                     ui.label(libelle).classes("text-xs text-ardoise mt-1")
+
+
+def _reservations(lignes: list[dict]) -> None:
+    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
+        with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+            ui.label("Réservations du jour").classes("font-medium")
+            ui.label(f"{len(lignes)} réservation{'s' if len(lignes) > 1 else ''}").classes("text-sm text-ardoise")
+        if not lignes:
+            etat_vide("book_online", "Aucune réservation aujourd'hui.")
+            return
+        tableau = (
+            ui.table(columns=COLONNES, rows=[_ligne_tableau(ligne) for ligne in lignes], row_key="id", pagination=50)
+            .props("dense flat")
+            .classes("w-full [&_tbody_tr]:cursor-pointer")
+        )
+        tableau.add_slot("body-cell-statut", BADGE_STATUT)
+        tableau.on("rowClick", lambda evenement: ui.navigate.to(f"/reservations/{evenement.args[1]['id']}"))

@@ -1,4 +1,4 @@
-"""PDF d'aperçu, non archivé, et PDF définitif écrit une seule fois par numéro."""
+"""PDF de devis et d'aperçu, et PDF de facture archivé une seule fois par numéro."""
 
 import fcntl
 import hashlib
@@ -9,8 +9,16 @@ from pathlib import Path
 from uuid import uuid4
 
 from ma_receptionniste.db import get_session
-from ma_receptionniste.facturation import ApercuFacture, PdfIndisponible, lire_facture
-from ma_receptionniste.facturation_odt import contexte_apercu, contexte_facture, convertir_pdf, rendre_odt
+from ma_receptionniste.facturation import ApercuFacture, PdfIndisponible, lire_facture, preparer_devis
+from ma_receptionniste.facturation_odt import (
+    ContexteFactureODT,
+    chemin_modele,
+    contexte_apercu,
+    contexte_devis,
+    contexte_facture,
+    convertir_pdf,
+    rendre_odt,
+)
 from ma_receptionniste.models import Facture as FactureTable
 
 
@@ -22,9 +30,19 @@ def dossier_factures() -> Path:
 
 def generer_pdf_apercu(apercu: ApercuFacture) -> bytes:
     """PDF provisoire en mémoire. Aucun fichier d'archive, aucun numéro."""
-    with tempfile.TemporaryDirectory(prefix="apercu-facture-") as dossier:
+    return _rendre_pdf(contexte_apercu(apercu), "apercu")
+
+
+def generer_pdf_devis(sejour_id: int) -> tuple[str, bytes]:
+    devis = preparer_devis(sejour_id)
+    nom = f"devis-{devis.numero}"
+    return f"{nom}.pdf", _rendre_pdf(contexte_devis(devis), nom, chemin_modele("devis_hotel.odt"))
+
+
+def _rendre_pdf(contexte: ContexteFactureODT, nom: str, modele: Path | None = None) -> bytes:
+    with tempfile.TemporaryDirectory(prefix=f"{nom}-") as dossier:
         racine = Path(dossier)
-        odt = rendre_odt(contexte_apercu(apercu), racine / "apercu.odt")
+        odt = rendre_odt(contexte, racine / f"{nom}.odt", modele)
         return convertir_pdf(odt, racine).read_bytes()
 
 
@@ -45,11 +63,7 @@ def generer_pdf(facture_id: int) -> Path:
 
 
 def _produire(facture_id: int, facture, chemin: Path) -> Path:
-    with tempfile.TemporaryDirectory(prefix="facture-pdf-") as dossier:
-        racine = Path(dossier)
-        odt = rendre_odt(contexte_facture(facture), racine / f"facture-{facture.numero}.odt")
-        produit = convertir_pdf(odt, racine)
-        data = produit.read_bytes()
+    data = _rendre_pdf(contexte_facture(facture), chemin.stem)
     temporaire = chemin.with_name(f".{chemin.stem}.{uuid4().hex}.pdf")
     temporaire.write_bytes(data)
     os.replace(temporaire, chemin)

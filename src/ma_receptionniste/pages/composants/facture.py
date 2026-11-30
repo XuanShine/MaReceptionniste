@@ -27,7 +27,7 @@ from ma_receptionniste.facturation import (
     preparer_apercu,
 )
 from ma_receptionniste.facturation_email import envoi_configure, envoyer_facture
-from ma_receptionniste.facturation_pdf import generer_pdf, generer_pdf_apercu
+from ma_receptionniste.facturation_pdf import generer_pdf, generer_pdf_apercu, generer_pdf_devis
 from ma_receptionniste.models import RegimeTVA
 
 _CHEMIN_PDF = "/factures/{facture_id}.pdf"
@@ -62,6 +62,23 @@ def enregistrer_route_pdf() -> None:
 
 
 enregistrer_route_pdf()
+
+
+def bouton_devis(sejour_id: int | None, *, actif: bool) -> None:
+    async def telecharger() -> None:
+        if sejour_id is None or not bouton.enabled:
+            return
+        bouton.disable()
+        try:
+            nom, pdf = await run.io_bound(generer_pdf_devis, sejour_id)
+        except EmissionImpossible as erreur:
+            ui.notify(str(erreur), type="warning")
+        else:
+            ui.download.content(pdf, filename=nom, media_type="application/pdf")
+        finally:
+            bouton.enable()
+
+    bouton = ui.button("Devis", icon="description", on_click=telecharger).props("outline").set_enabled(actif)
 
 
 async def carte_identite_hotel() -> None:

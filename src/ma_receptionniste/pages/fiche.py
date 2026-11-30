@@ -31,7 +31,7 @@ from ma_receptionniste.consultations import (
 from ma_receptionniste.facturation import Totaux, centimes, format_euros, montant_ligne, nuits, taxe_sejour
 from ma_receptionniste.models import Client, ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.pages.clients import PAYS_COURANTS
-from ma_receptionniste.pages.composants.facture import enregistrer_route_pdf, ouvrir_facturation
+from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_route_pdf, ouvrir_facturation
 from ma_receptionniste.pages.layout import (
     ACTIF_DETAIL,
     CHEMIN_RESERVATIONS_INTERNET,
@@ -648,12 +648,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     @ui.refreshable
     def actions() -> None:
         annulee = donnees["reservation"]["statut"] == StatutReservation.annulee
+        facturation_active = not est_brouillon and not annulee
         ui.button("Facturer", icon="receipt_long", on_click=consulter_facture).props("outline").set_enabled(
-            not est_brouillon and not annulee
+            facturation_active
         )
+        bouton_devis(reservation_id, actif=facturation_active)
         ui.button("Annuler la réservation", icon="event_busy", on_click=confirmation_annulation.open).props(
             "outline color=negative"
-        ).set_enabled(not est_brouillon and not annulee)
+        ).set_enabled(facturation_active)
         ui.button("Reprendre", icon="event_available", on_click=reprendre).props("outline").set_enabled(
             not est_brouillon and annulee
         )
@@ -1207,7 +1209,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         historique()
             with ui.row().classes(
                 "w-full items-center gap-2 px-6 py-3 bg-white border-t border-slate-200 rounded-b-lg "
-                "sticky bottom-0 z-10 no-wrap"
+                "sticky bottom-0 z-10"
             ):
                 actions()
                 ui.space()

@@ -14,7 +14,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY src/ src/
-COPY templates/factures/facture_hotel.odt templates/factures/
+COPY templates/factures/facture_hotel.odt templates/factures/devis_hotel.odt templates/factures/
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.12-slim-trixie

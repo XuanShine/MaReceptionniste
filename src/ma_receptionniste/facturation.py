@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -316,6 +317,18 @@ class ApercuFacture:
 
 
 @dataclass(frozen=True)
+class Devis:
+    numero: str
+    date_emission: date
+    destinataire: DestinataireFacture
+    identite: IdentiteFacturation
+    lignes: tuple[LigneFacture, ...]
+    reglements: tuple[ReglementConstate, ...]
+    totaux: TotauxFacture
+    date_prestation: date | None
+
+
+@dataclass(frozen=True)
 class Facture:
     id: int
     sejour_id: int
@@ -527,16 +540,20 @@ def destinataire_de_sejour(sejour_id: int) -> DestinataireFacture:
         reservation = session.get(Reservation, sejour_id)
         if reservation is None:
             raise EmissionImpossible("Réservation introuvable")
-        nom = (reservation.facturation or "").strip() or (reservation.nom_occupant or "").strip()
-        return DestinataireFacture(
-            type=TypeDestinataire.particulier,
-            nom=(nom or "").strip(),
-            adresse=(reservation.client.adresse or "").strip(),
-            adresse_facturation=None,
-            siren=None,
-            numero_tva=None,
-            reference_commande=None,
-        )
+        return _destinataire_reservation(reservation)
+
+
+def _destinataire_reservation(reservation: Reservation, *, nom_par_defaut: str = "") -> DestinataireFacture:
+    nom = (reservation.facturation or "").strip() or (reservation.nom_occupant or "").strip() or nom_par_defaut.strip()
+    return DestinataireFacture(
+        type=TypeDestinataire.particulier,
+        nom=nom,
+        adresse=(reservation.client.adresse or "").strip(),
+        adresse_facturation=None,
+        siren=None,
+        numero_tva=None,
+        reference_commande=None,
+    )
 
 
 def preparer_apercu(
@@ -550,6 +567,32 @@ def preparer_apercu(
         if reservation is None:
             raise EmissionImpossible("Réservation introuvable")
         return _composer(session, reservation, destinataire, remplace_id)
+
+
+def preparer_devis(sejour_id: int) -> Devis:
+    with get_session() as session:
+        reservation = _charger(session, sejour_id)
+        if reservation is None:
+            raise EmissionImpossible("Réservation introuvable")
+        if reservation.statut == StatutReservation.annulee:
+            raise EmissionImpossible("Une réservation annulée ne peut pas faire l'objet d'un devis")
+        identite = _identite_de_session(session)
+        valider_identite_facturation(identite)
+        destinataire = _destinataire_reservation(reservation, nom_par_defaut=reservation.client.nom)
+        lignes, reglements, totaux, prestation = _prestations_de_sejour(
+            reservation, identite.taux_hebergement_pour_mille
+        )
+    emission = datetime.now(ZoneInfo("Europe/Paris"))
+    return Devis(
+        numero=f"{emission:%d%m%y%H%M}",
+        date_emission=emission.date(),
+        destinataire=destinataire,
+        identite=identite,
+        lignes=lignes,
+        reglements=reglements,
+        totaux=totaux,
+        date_prestation=prestation,
+    )
 
 
 def emettre_facture(apercu: ApercuFacture, cle_idempotence: UUID, *, user_id: int | None = None) -> Facture:
@@ -799,14 +842,9 @@ def _composer(
         ancienne = session.get(FactureTable, remplace_id)
         remplace_numero = ancienne.numero
         remplace_date = ancienne.date_emission
-    lignes = tuple(_lignes_sejour(reservation, identite.taux_hebergement_pour_mille))
-    reglements = tuple(_reglements_sejour(reservation))
-    taxe = sum(taxe_du_sejour(sejour) for sejour in reservation.sejours)
-    totaux_lignes = calculer_totaux(lignes)
-    if totaux_lignes.total_prestations_ttc_centimes < 0:
-        raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
-    totaux_facture = appliquer_taxe_et_reglements(totaux_lignes, taxe, reglements)
-    dates = [sejour.date_debut for sejour in reservation.sejours]
+    lignes, reglements, totaux_facture, prestation = _prestations_de_sejour(
+        reservation, identite.taux_hebergement_pour_mille
+    )
     apercu = ApercuFacture(
         sejour_id=reservation.id,
         destinataire=destinataire,
@@ -814,13 +852,27 @@ def _composer(
         lignes=lignes,
         reglements=reglements,
         totaux=totaux_facture,
-        date_prestation=min(dates) if dates else None,
+        date_prestation=prestation,
         remplace_id=remplace_id,
         remplace_numero=remplace_numero,
         remplace_date=remplace_date,
         empreinte="",
     )
     return replace(apercu, empreinte=_empreinte(apercu))
+
+
+def _prestations_de_sejour(
+    reservation: Reservation, taux_hebergement: int
+) -> tuple[tuple[LigneFacture, ...], tuple[ReglementConstate, ...], TotauxFacture, date | None]:
+    lignes = tuple(_lignes_sejour(reservation, taux_hebergement))
+    reglements = tuple(_reglements_sejour(reservation))
+    taxe = sum(taxe_du_sejour(sejour) for sejour in reservation.sejours)
+    totaux_lignes = calculer_totaux(lignes)
+    if totaux_lignes.total_prestations_ttc_centimes < 0:
+        raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
+    totaux = appliquer_taxe_et_reglements(totaux_lignes, taxe, reglements)
+    prestation = min((sejour.date_debut for sejour in reservation.sejours), default=None)
+    return lignes, reglements, totaux, prestation
 
 
 def _inserer(apercu: ApercuFacture, cle: UUID, user_id: int | None) -> int:

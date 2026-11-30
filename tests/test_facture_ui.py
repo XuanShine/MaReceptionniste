@@ -1,8 +1,10 @@
 import asyncio
-from datetime import date, timedelta
+import subprocess
+from datetime import UTC, date, datetime, timedelta
 
 from nicegui.testing import User
 
+from ma_receptionniste import facturation
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
@@ -13,7 +15,7 @@ from ma_receptionniste.facturation import (
     lire_identite,
     lister_factures,
 )
-from ma_receptionniste.models import FormeJuridique, RegimeTVA
+from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA
 from ma_receptionniste.saisie import (
     ajouter_sejour,
     creer_chambre,
@@ -85,6 +87,49 @@ async def _ouvrir(user: User, email: str, reservation_id: int) -> None:
     await user.should_see("Aujourd'hui", retries=30)
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("Facturer")
+
+
+async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(user: User, monkeypatch) -> None:
+    class HorlogeFixe(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 6, 30, 22, 7, tzinfo=UTC).astimezone(tz)
+
+    telechargement = asyncio.get_running_loop().create_future()
+
+    def capter_telechargement(src, filename, media_type):
+        telechargement.set_result((src, filename, media_type))
+
+    monkeypatch.setattr(facturation, "datetime", HorlogeFixe)
+    monkeypatch.setattr(user.download, "content", capter_telechargement)
+    _identite()
+    email = "devis-ui@hotel-panorama.fr"
+    reservation_id = _sejour("MARTIN PROFORMA", email)
+    with get_session() as session:
+        compteur = session.get(CompteurFacture, 1).dernier_numero
+
+    await _ouvrir(user, email, reservation_id)
+    user.find("Devis").click()
+    pdf, nom, mime = await asyncio.wait_for(telechargement, timeout=20)
+    assert nom == "devis-0107260007.pdf"
+    assert mime == "application/pdf"
+    texte = subprocess.run(
+        ["pdftotext", "-layout", "-", "-"], input=pdf, capture_output=True, check=True, timeout=5
+    ).stdout.decode()
+    assert "DEVIS PROFORMA" in texte
+    assert "FACTURE" not in texte
+    assert "0107260007" in texte
+    assert "MARTIN PROFORMA" in texte
+    assert "141,64" in texte
+
+    reservation = fiche_sejour(reservation_id)["reservation"]
+    assert reservation["numero_facture"] is None
+    assert reservation["date_facture"] is None
+    assert lister_factures(reservation_id) == []
+    with get_session() as session:
+        assert session.get(CompteurFacture, 1).dernier_numero == compteur
+    user.find("Facturer").click()
+    await user.should_see("Aperçu", retries=20)
 
 
 async def test_apercu_puis_enregistrement(user: User) -> None:

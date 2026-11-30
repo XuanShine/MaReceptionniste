@@ -5,11 +5,12 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
-    from ma_receptionniste.facturation import ApercuFacture, Facture
+    from ma_receptionniste.facturation import ApercuFacture, Devis, Facture
 
 AVERTISSEMENT_APERCU = "Aperçu — facture non émise"
 ACOMPTES = "Acomptes déjà facturés : aucun."
@@ -54,12 +55,12 @@ class ContexteFactureODT(TypedDict):
     message_remerciement: str
 
 
-def chemin_modele() -> Path:
+def chemin_modele(nom: str = "facture_hotel.odt") -> Path:
     """Modèle livré avec le paquet, sinon celui du dépôt. Indépendant du répertoire courant."""
-    voisin = Path(__file__).resolve().parent / "facture_hotel.odt"
+    voisin = Path(__file__).resolve().parent / nom
     if voisin.is_file():
         return voisin
-    return Path(__file__).resolve().parents[2] / "templates" / "factures" / "facture_hotel.odt"
+    return Path(__file__).resolve().parents[2] / "templates" / "factures" / nom
 
 
 def contexte_apercu(apercu: ApercuFacture) -> ContexteFactureODT:
@@ -96,6 +97,25 @@ def contexte_facture(facture: Facture) -> ContexteFactureODT:
     )
 
 
+def contexte_devis(devis: Devis) -> ContexteFactureODT:
+    contexte = _contexte(
+        devis.identite,
+        devis.destinataire,
+        devis.lignes,
+        devis.reglements,
+        devis.totaux,
+        devis.date_prestation,
+        None,
+        None,
+        numero=devis.numero,
+        emission=f"{devis.date_emission:%d/%m/%Y}",
+        echeance=devis.date_emission + timedelta(days=devis.identite.delai_paiement_jours),
+        avertissement="",
+    )
+    contexte["message_remerciement"] = f"Au plaisir de vous accueillir à {devis.identite.nom}."
+    return contexte
+
+
 def rendre_odt(contexte: ContexteFactureODT, destination: Path, modele: Path | None = None) -> Path:
     """Remplit le modèle. Les montants sont déjà formatés. Un champ omis est une erreur."""
     from ma_receptionniste.facturation import PdfIndisponible
@@ -108,7 +128,7 @@ def rendre_odt(contexte: ContexteFactureODT, destination: Path, modele: Path | N
         raise PdfIndisponible("Le moteur de modèle ODT n'est pas installé.") from erreur
     source = modele or chemin_modele()
     if not source.is_file():
-        raise PdfIndisponible("Le modèle de facture est introuvable.")
+        raise PdfIndisponible(f"Le modèle {source.name} est introuvable.")
     try:
         environnement = Environment(undefined=StrictUndefined, autoescape=True, finalize=finalize_value)
         moteur = get_odt_renderer(media_path=source.parent, env=environnement)
@@ -119,7 +139,7 @@ def rendre_odt(contexte: ContexteFactureODT, destination: Path, modele: Path | N
     except PdfIndisponible:
         raise
     except Exception as erreur:
-        raise PdfIndisponible("Le modèle de facture n'a pas pu être rempli.") from erreur
+        raise PdfIndisponible(f"Le modèle {source.name} n'a pas pu être rempli.") from erreur
     return destination
 
 

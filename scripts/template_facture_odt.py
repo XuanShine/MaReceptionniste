@@ -13,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 DOSSIER = ROOT / "templates" / "factures"
 MODELE = DOSSIER / "facture_hotel.odt"
+MODELE_DEVIS = DOSSIER / "devis_hotel.odt"
 NS = (
     'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
     'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
@@ -97,7 +98,7 @@ def styles_automatiques() -> str:
     )
 
 
-def styles_document() -> str:
+def styles_document(*, taille_titre: str = "29pt") -> str:
     def paragraphe(
         nom: str,
         taille: str = "9pt",
@@ -125,7 +126,7 @@ def styles_document() -> str:
             paragraphe("Petit", "8pt"),
             paragraphe("Discret", "7.5pt", "#76756D"),
             paragraphe("Hotel", "24pt", police="Liberation Serif", apres="0.16cm"),
-            paragraphe("Titre", "29pt", VIOLET, police="Liberation Serif", align="end", apres="0.2cm"),
+            paragraphe("Titre", taille_titre, VIOLET, police="Liberation Serif", align="end", apres="0.2cm"),
             paragraphe("Droite", align="end"),
             paragraphe("Chiffre", "8.5pt", align="end"),
             paragraphe("Libelle", "7.5pt", VIOLET, gras=True, apres="0.13cm"),
@@ -196,7 +197,7 @@ def tableau_prestations(collection: str, nom: str, vide: str) -> str:
     )
 
 
-def contenu_document() -> str:
+def contenu_document(*, devis: bool = False) -> str:
     logo = (
         '<draw:frame draw:name="Paysage" text:anchor-type="as-char" svg:width="5.3cm" svg:height="1.45cm">'
         '<draw:image xlink:href="Pictures/paysage.svg" xlink:type="simple" '
@@ -210,15 +211,15 @@ def contenu_document() -> str:
         + p_optionnel("hotel.regime_tva", "Petit")
         + p_optionnel("hotel.informations_supplementaires", "Petit")
     )
-    facture = (
-        p("FACTURE", "Titre")
+    en_tete = (
+        p("DEVIS PROFORMA" if devis else "FACTURE", "Titre")
         + p("N° " + variable("facture.numero"), "Droite")
-        + p("Émise le " + variable("facture.date_emission"), "Droite")
+        + p(("Émis le " if devis else "Émise le ") + variable("facture.date_emission"), "Droite")
         + p("Prestation du " + variable("facture.date_prestation"), "Droite")
         + p_optionnel("facture.remplacement", "Alerte")
     )
     client = (
-        p("FACTURÉ À", "Libelle")
+        p("DESTINATAIRE" if devis else "FACTURÉ À", "Libelle")
         + p(variable("client.nom"))
         + p(variable("client.adresse"), "Petit")
         + p_optionnel("client.complements", "Petit")
@@ -268,7 +269,7 @@ def contenu_document() -> str:
     totaux += p("SOLDE À PAYER", "SoldeLibelle") + p(variable("totaux.solde"), "Solde")
     corps = (
         p_optionnel("facture.avertissement", "Alerte")
-        + tableau("Identite", (10.4, 7), ligne(cellule(hotel), cellule(facture)))
+        + tableau("Identite", (10.4, 7), ligne(cellule(hotel), cellule(en_tete)))
         + tableau("Sejour", (10.4, 7), ligne(cellule(client, "Carte"), cellule(sejour, "Carte")))
         + p("01  /  CHAMBRES", "Section")
         + tableau_prestations("chambres", "Chambres", "Aucune chambre.")
@@ -276,7 +277,7 @@ def contenu_document() -> str:
         + tableau_prestations("consommations", "Consommations", "Aucune consommation.")
         + p("03  /  RÈGLEMENTS", "Section")
         + tableau("Reglements", (2.3, 7.4, 7.7), reglements)
-        + p(variable("acomptes"), "Discret")
+        + ("" if devis else p(variable("acomptes"), "Discret"))
         + p("", "Trait")
         + tableau("Recapitulatif", (10.4, 7), ligne(cellule(tva), cellule(totaux, "Total")))
         + p("CONDITIONS DE RÈGLEMENT", "Libelle")
@@ -294,7 +295,7 @@ def contenu_document() -> str:
     )
 
 
-def construire_modele(destination: Path = MODELE) -> Path:
+def construire_modele(destination: Path = MODELE, *, devis: bool = False) -> Path:
     """Produit un ODT A4 éditable dans Writer, avec des boucles sur lignes de tableau."""
     paysage = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 530 145">
       <g fill="none" stroke="{VIOLET}" stroke-width="1.8" stroke-linecap="round">
@@ -325,9 +326,10 @@ def construire_modele(destination: Path = MODELE) -> Path:
         )
         + "</manifest:manifest>"
     )
+    titre = "Devis proforma" if devis else "Facture hôtel"
     meta = (
         XML + f'<office:document-meta {NS} office:version="1.2"><office:meta>'
-        "<dc:title>Facture hôtel — modèle violet et olive</dc:title>"
+        f"<dc:title>{titre} — modèle violet et olive</dc:title>"
         "<dc:description>Template python-odt-template ; montants fournis par le moteur métier.</dc:description>"
         "</office:meta></office:document-meta>"
     )
@@ -335,8 +337,8 @@ def construire_modele(destination: Path = MODELE) -> Path:
     with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("mimetype", "application/vnd.oasis.opendocument.text", compress_type=ZIP_STORED)
         for nom, contenu in (
-            ("content.xml", contenu_document()),
-            ("styles.xml", styles_document()),
+            ("content.xml", contenu_document(devis=devis)),
+            ("styles.xml", styles_document(taille_titre="20pt" if devis else "29pt")),
             ("meta.xml", meta),
             ("META-INF/manifest.xml", manifest),
             ("Pictures/paysage.svg", paysage),
@@ -361,15 +363,18 @@ def rendre_modele(contexte: dict, destination: Path, modele: Path = MODELE) -> P
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--construire", action="store_true", help="Reconstruire le template ODT.")
+    parser.add_argument("--construire-devis", action="store_true", help="Reconstruire le modèle ODT de devis.")
     parser.add_argument("--contexte", type=Path, help="JSON contenant toutes les valeurs à afficher.")
     parser.add_argument("--sortie", type=Path, default=DOSSIER / "exemple_facture.odt")
     args = parser.parse_args()
     if args.construire:
         print(construire_modele())
+    if args.construire_devis:
+        print(construire_modele(MODELE_DEVIS, devis=True))
     if args.contexte:
         contexte = json.loads(args.contexte.read_text(encoding="utf-8"))
         print(rendre_modele(contexte, args.sortie))
-    if not args.construire and not args.contexte:
+    if not args.construire and not args.construire_devis and not args.contexte:
         parser.print_help()
 
 

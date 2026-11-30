@@ -96,25 +96,6 @@ def repartir_sous_lignes(sejours: list[dict]) -> list[list[dict]]:
     return sous_lignes or [[]]
 
 
-def segments(jours: list[date], sejours: list[dict]) -> list[dict]:
-    """Découpe une sous-ligne sans chevauchement en blocs de séjour et en nuits libres."""
-    par_nuit: dict[date, dict] = {}
-    for sejour in sejours:
-        for nuit in sejour["nuits"]:
-            par_nuit[nuit] = sejour
-    resultat: list[dict] = []
-    index = 0
-    while index < len(jours):
-        sejour = par_nuit.get(jours[index])
-        longueur = 1
-        if sejour is not None:
-            while index + longueur < len(jours) and par_nuit.get(jours[index + longueur]) is sejour:
-                longueur += 1
-        resultat.append({"sejour": sejour, "longueur": longueur})
-        index += longueur
-    return resultat
-
-
 def _etat(valeur: EtatChambre | str) -> str:
     return valeur.value if isinstance(valeur, EtatChambre) else str(valeur)
 

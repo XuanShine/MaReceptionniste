@@ -530,13 +530,8 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
     monkeypatch.setenv("WUBOOK_LCODE", "123456")
     monkeypatch.setattr(
         FetchingReservations,
-        "fetch_bookings",
-        lambda self, dfrom, dto, axis="created": DatedBatch(
-            reservations=(
-                _reservation("fetch_bookings", payload_direct),
-                _reservation("fetch_bookings", payload_booking),
-            )
-        ),
+        "_call",
+        lambda self, method, args: [payload_direct, payload_booking],
     )
     telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=30)
 
@@ -551,8 +546,10 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
     assert "Arrivée prévue : 15:30" in brouillon_direct["reservation"]["notes"]
     assert "jean@example.com" in brouillon_direct["reservation"]["notes"]
     assert "Chambre calme svp" in brouillon_direct["reservation"]["notes"]
+    assert "Petit-déjeuner inclus" in brouillon_direct["reservation"]["notes"]
     assert "Montant WuBook (hors taxe de séjour)" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "Discount" in brouillon_direct["reservation"]["notes_informatiques"]
+    assert "board=bb,nb" in brouillon_direct["reservation"]["notes_informatiques"]
 
     assert [
         (ligne["chambre_nom"], ligne["nuits"], ligne["prix_nuit_centimes"]) for ligne in brouillon_direct["lignes"]
@@ -591,6 +588,8 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
     ]
     assert brouillon_booking["consommations"] == []
     assert "Booking.com : 5052128670" in brouillon_booking["reservation"]["notes"]
+    assert "Double Petit-déjeuner inclus" in brouillon_booking["reservation"]["notes"].splitlines()
+    assert brouillon_booking["reservation"]["notes_informatiques"].count("board=") == 1
 
 
 def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypatch) -> None:

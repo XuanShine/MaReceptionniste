@@ -8,6 +8,7 @@ from enum import StrEnum
 from xmlrpc.client import Error as XmlRpcError
 
 from fetching_reservations import (
+    BookedDay,
     BookedRoom,
     DeletedFrom,
     FetchingReservations,
@@ -192,6 +193,22 @@ def _assainir_vcc(brut_vcc: dict) -> dict:
     return vcc
 
 
+def _assainir_jour_wubook(jour: object) -> object:
+    if not isinstance(jour, dict):
+        return jour
+    code = jour.get("board_code")
+    if not isinstance(code, str) or not code.strip():
+        return jour
+
+    # Les versions de BookedDay sans champ board_code conservent ancillary.
+    ancillary = jour.get("ancillary")
+    if ancillary is None or ancillary == "":
+        ancillary = {}
+    if not isinstance(ancillary, dict):
+        return jour
+    return {**jour, "ancillary": {**ancillary, "board_code": code}}
+
+
 def _assainir_payload_wubook(item: object) -> object:
     if not isinstance(item, dict):
         return item
@@ -206,6 +223,14 @@ def _assainir_payload_wubook(item: object) -> object:
         nettoye_canal = dict(canal)
         nettoye_canal["vcc_additional_info"] = _assainir_vcc(canal["vcc_additional_info"])
         nettoye["channel_data"] = nettoye_canal
+    chambres = nettoye.get("booked_rooms")
+    if isinstance(chambres, list):
+        nettoye["booked_rooms"] = [
+            {**chambre, "roomdays": [_assainir_jour_wubook(jour) for jour in chambre["roomdays"]]}
+            if isinstance(chambre, dict) and isinstance(chambre.get("roomdays"), list)
+            else chambre
+            for chambre in chambres
+        ]
     return nettoye
 
 
@@ -827,6 +852,11 @@ def _resoudre_addon(addon: dict, produits_par_nom: dict[str, Produit]) -> tuple[
     return nom_brut, TAUX_TVA_DEFAUT
 
 
+def _code_pension(jour: BookedDay) -> str:
+    code = getattr(jour, "board_code", None) or jour.ancillary.get("board_code")
+    return code.strip() if isinstance(code, str) else ""
+
+
 def _construire_notes(reservation: WubookReservation, partenaire: str) -> str | None:
     lignes: list[str] = []
     if reservation.channel_reservation_code:
@@ -871,7 +901,7 @@ def _construire_notes(reservation: WubookReservation, partenaire: str) -> str | 
             if detail_ages:
                 infos_tarif.append(f"Enfants : {detail_ages}")
         for day in booked_room.days:
-            if day.board_code.strip().lower() == "bb":
+            if _code_pension(day).lower() == "bb":
                 pdj_inclus = True
             rate_name = str(day.ancillary.get("channel_rate_name") or "").strip()
             if rate_name:
@@ -935,7 +965,7 @@ def _construire_notes_informatiques(
         rate_ids = sorted({day.rate_id for day in booked_room.days})
         if rate_ids:
             morceaux.append(f"rate_id={','.join(map(str, rate_ids))}")
-        boards = sorted({day.board_code for day in booked_room.days if day.board_code})
+        boards = sorted({code for day in booked_room.days if (code := _code_pension(day))})
         if boards:
             morceaux.append(f"board={','.join(boards)}")
         anc = booked_room.ancillary

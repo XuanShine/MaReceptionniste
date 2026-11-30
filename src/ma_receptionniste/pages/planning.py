@@ -1,3 +1,4 @@
+from asyncio import Lock
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from datetime import date, timedelta
@@ -5,6 +6,7 @@ from datetime import date, timedelta
 from nicegui import app, events, run, ui
 
 from ma_receptionniste.consultations import (
+    ETAT_LABEL,
     STATUT_SEJOUR,
     charger_planning,
     nom_planning,
@@ -12,6 +14,7 @@ from ma_receptionniste.consultations import (
     repartir_sous_lignes,
     segments,
 )
+from ma_receptionniste.models import EtatChambre
 from ma_receptionniste.pages.layout import CHEMIN_GESTION_CHAMBRES, etat_vide, fermer_reservation, page
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
@@ -46,8 +49,8 @@ ZOOMS: dict[str, tuple[str, int]] = {
     "compact": ("30j", 48),
 }
 
-_MARGE_GAUCHE_INITIALE = 7
-_MARGE_DROITE_INITIALE = 45
+_MARGE_GAUCHE_RECENTRAGE = 7
+_MARGE_DROITE_RECENTRAGE = 45
 _PAS_EXTENSION = 30
 _SEUIL_BORD_JOURS = 4
 _PAS_FLECHES_JOURS = 2
@@ -317,10 +320,10 @@ def _lundi(jour: date) -> date:
 
 
 def _fenetre_autour(centre: date, *, inclure_lundi_de: date | None = None) -> tuple[date, date]:
-    debut = centre - timedelta(days=_MARGE_GAUCHE_INITIALE)
+    debut = centre - timedelta(days=_MARGE_GAUCHE_RECENTRAGE)
     if inclure_lundi_de is not None:
         debut = min(debut, _lundi(inclure_lundi_de))
-    return debut, centre + timedelta(days=_MARGE_DROITE_INITIALE)
+    return debut, centre + timedelta(days=_MARGE_DROITE_RECENTRAGE)
 
 
 def _groupes_mois(jours: list[date]) -> list[tuple[str, int]]:
@@ -403,8 +406,8 @@ def _parser_position_memorisee(brut: object) -> tuple[date, int | float, int | f
         jour = date.fromisoformat(jour_iso)
     except ValueError:
         return None
-    premier_jour = date.min + timedelta(days=_MARGE_GAUCHE_INITIALE)
-    dernier_jour = date.max - timedelta(days=_MARGE_DROITE_INITIALE)
+    premier_jour = date.min + timedelta(days=_MARGE_GAUCHE_RECENTRAGE)
+    dernier_jour = date.max - timedelta(days=_MARGE_DROITE_RECENTRAGE)
     if not premier_jour <= jour <= dernier_jour:
         return None
     return jour, fraction, haut
@@ -419,8 +422,9 @@ async def planning() -> None:
     ui.add_css(_CSS_PLANNING, shared=False)
     ui.add_body_html(f"<script>{_JS_PLANNING}</script>")
     aujourd_hui = date.today()
-    debut_fenetre, fin_fenetre = _fenetre_autour(aujourd_hui, inclure_lundi_de=aujourd_hui)
-    jour_ancre = aujourd_hui - timedelta(days=1)
+    debut_fenetre = aujourd_hui - timedelta(days=30)
+    fin_fenetre = aujourd_hui + timedelta(days=91)  # Borne exclue, pour afficher J+90.
+    jour_ancre = aujourd_hui - timedelta(days=3)
     offset_px = 0
     scroll_top: int | float = 0
     zoom = "normal"
@@ -530,10 +534,6 @@ async def planning() -> None:
                 await contenu.refresh()
             finally:
                 extension_en_cours = False
-
-    async def basculer(chambre_id: int) -> None:
-        await run.io_bound(basculer_etat, chambre_id)
-        await contenu.refresh()
 
     async def basculer_delogement() -> None:
         nonlocal brouillon, sauvegarde_en_cours
@@ -707,7 +707,6 @@ async def planning() -> None:
                 aujourd_hui,
                 data["chambres"],
                 sejours_affiches,
-                basculer,
                 col_px=col_px,
                 ancre_index=ancre_index,
                 offset_px=offset_px,
@@ -739,7 +738,6 @@ def _grille(
     aujourd_hui: date,
     chambres: list[dict],
     sejours: list[dict],
-    basculer: Callable[[int], object],
     *,
     col_px: int,
     ancre_index: int,
@@ -814,7 +812,6 @@ def _grille(
                     jours,
                     aujourd_hui,
                     sous_lignes,
-                    basculer,
                     ligne_grille=ligne_grille,
                     mode_delogement=mode_delogement,
                     palette=palette,
@@ -841,18 +838,43 @@ def _entete_jour(jour: date, aujourd_hui: date) -> None:
         ui.label(str(jour.day)).classes(f"text-base font-semibold tabular-nums leading-tight {couleur}")
 
 
+def _pastille_etat(chambre_id: int, etat_initial: EtatChambre) -> None:
+    with (
+        ui.element("button")
+        .props("type=button")
+        .classes("w-5 h-5 flex items-center justify-center rounded-full hover:bg-slate-100 cursor-pointer")
+        .mark("pastille-etat-chambre") as bouton
+    ):
+        pastille = ui.element("div").classes("w-2.5 h-2.5 rounded-full")
+        infobulle = ui.tooltip()
+
+    def afficher(etat: EtatChambre) -> None:
+        couleur = "bg-positive" if etat == EtatChambre.pret else "bg-warning"
+        pastille.classes(add=couleur, remove="bg-positive bg-warning")
+        infobulle.set_text(f"{ETAT_LABEL[etat]} · cliquer pour basculer")
+
+    verrou = Lock()
+
+    async def basculer() -> None:
+        async with verrou:
+            etat = await run.io_bound(basculer_etat, chambre_id)
+            if etat is not None and not bouton.is_deleted:
+                afficher(etat)
+
+    afficher(etat_initial)
+    bouton.on("click", basculer)
+
+
 def _ligne(
     chambre: dict,
     jours: list[date],
     aujourd_hui: date,
     sous_lignes: list[list[dict]],
-    basculer: Callable[[int], object],
     *,
     ligne_grille: int,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
 ) -> None:
-    prete = chambre["etat"] == "pret"
     couleurs_chambre = palette.get(chambre["type_chambre_id"])
     entete = (
         ui.row()
@@ -866,13 +888,7 @@ def _ligne(
         fond, texte = couleurs_chambre
         entete.style(f"background-color: {fond}; color: {texte};")
     with entete:
-        with (
-            ui.element("button")
-            .classes("w-5 h-5 flex items-center justify-center rounded-full hover:bg-slate-100 cursor-pointer")
-            .on("click", lambda chambre_id=chambre["id"]: basculer(chambre_id))
-        ):
-            ui.element("div").classes("w-2.5 h-2.5 rounded-full " + ("bg-positive" if prete else "bg-warning"))
-            ui.tooltip(f"{chambre['etat_label']} · cliquer pour basculer")
+        _pastille_etat(chambre["id"], EtatChambre(chambre["etat"]))
         ui.label(chambre["nom"]).classes("font-semibold tabular-nums")
         if chambre["type_chambre"]:
             ui.label(chambre["type_chambre"]).classes("text-xs text-ardoise truncate")

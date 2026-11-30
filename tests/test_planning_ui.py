@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Sejour, StatutReservation
+from ma_receptionniste.models import Chambre, EtatChambre, Sejour, StatutReservation
 from ma_receptionniste.models import User as Compte
 from ma_receptionniste.saisie import (
     ajouter_sejour,
@@ -105,6 +105,27 @@ async def test_le_planning_place_le_symbole_devant_le_nom(user: User) -> None:
     await user.should_see("📁 Durand Confirme")
     await user.should_see("▶️ Bernard Encours")
     await user.should_see("👋 Leroy Parti")
+
+
+async def test_pastille_change_etat_sans_reconstruire_le_planning(user: User, base) -> None:
+    chambre_id = creer_chambre("101", 1)
+    await _connecter(user, base)
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    bouton = next(iter(user.find(marker="pastille-etat-chambre").elements))
+    pastille = next(element for element in bouton.default_slot.children if element.tag == "div")
+    couleurs_etat = {"bg-positive", "bg-warning"}
+    assert couleurs_etat.intersection(pastille.classes) == {"bg-warning"}
+
+    for etat, libelle, couleur in (
+        (EtatChambre.pret, "Prête", "bg-positive"),
+        (EtatChambre.non_pret, "Non prête", "bg-warning"),
+    ):
+        user.find(marker="pastille-etat-chambre").click()
+        await user.should_see(kind=ui.tooltip, content=f"{libelle} · cliquer pour basculer")
+        assert user.find(marker="conteneur-planning").elements == {conteneur}
+        assert couleurs_etat.intersection(pastille.classes) == {couleur}
+        with get_session() as session:
+            assert session.get(Chambre, chambre_id).etat == etat
 
 
 async def test_delogement_est_off_par_defaut_et_ferme_le_detail_a_l_activation(user: User, base) -> None:
@@ -303,7 +324,10 @@ async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base
 
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     assert conteneur.props["data-col-px"] == "88"
-    assert int(conteneur.props["data-nb-jours"]) >= 52
+    debut = date.fromisoformat(conteneur.props["data-debut"])
+    assert debut == aujourd_hui - timedelta(days=30)
+    assert debut + timedelta(days=int(conteneur.props["data-nb-jours"]) - 1) == aujourd_hui + timedelta(days=90)
+    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == aujourd_hui - timedelta(days=3)
     cellule = _cellule_sejour(user, sejour_id)
     assert cellule.style["grid-column"].endswith(" / span 15")
 
@@ -333,14 +357,14 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
     ajouter_sejour(
         creer_reservation(creer_client("FuturLoin")),
         c101,
-        aujourd_hui + timedelta(days=60),
-        aujourd_hui + timedelta(days=62),
+        aujourd_hui + timedelta(days=100),
+        aujourd_hui + timedelta(days=102),
     )
     ajouter_sejour(
         creer_reservation(creer_client("PasseLoin")),
         c101,
-        aujourd_hui - timedelta(days=20),
-        aujourd_hui - timedelta(days=18),
+        aujourd_hui - timedelta(days=40),
+        aujourd_hui - timedelta(days=38),
     )
     ajouter_sejour(
         creer_reservation(creer_client("SautCible")),
@@ -377,7 +401,7 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
 
     user.find(marker="conteneur-planning").trigger(
         "planningposition",
-        args={"ancre_index": nb_jours_initial - 3, "offset_px": 0, "nb_visibles": 14},
+        args={"ancre_index": nb_jours_initial - 14, "offset_px": 0, "nb_visibles": 14},
     )
     await user.should_see("FuturLoin")
 
@@ -524,6 +548,6 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
     await user.should_see(marker="conteneur-planning")
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     debut = date.fromisoformat(conteneur.props["data-debut"])
-    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=1)
+    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=3)
     assert conteneur.props["data-ancre-offset"] == "0"
     assert conteneur.props["data-scroll-top"] == "0"

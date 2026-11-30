@@ -397,14 +397,16 @@ def attribuer_occupation_chambre(chambre_id: int, occupation_chambre_id: int | N
         return True
 
 
-def basculer_etat(chambre_id: int) -> None:
+def basculer_etat(chambre_id: int) -> EtatChambre | None:
     with get_session() as session:
         chambre = session.get(Chambre, chambre_id)
         if chambre is None:
-            return
-        chambre.etat = EtatChambre.pret if str(chambre.etat) == EtatChambre.non_pret else EtatChambre.non_pret
+            return None
+        etat = EtatChambre.pret if str(chambre.etat) == EtatChambre.non_pret else EtatChambre.non_pret
+        chambre.etat = etat
         session.add(chambre)
         session.commit()
+        return etat
 
 
 def creer_client(

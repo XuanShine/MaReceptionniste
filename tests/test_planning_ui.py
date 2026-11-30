@@ -195,6 +195,14 @@ async def test_delogement_glisser_deposer_puis_annuler_ne_modifie_pas_la_base(us
     await user.should_see("Délogement : ON")
     assert _chambre_affichee(user, sejour_id) == c101
 
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    fonds_cibles = [
+        element
+        for element in grille.default_slot.children
+        if "fond-ligne-planning" in element.classes and element.props.get("data-chambre-id") == str(c102)
+    ]
+    assert len(fonds_cibles) == 1
+
     user.find(marker="grille-planning").trigger("drop", args={"sejour_id": sejour_id, "chambre_id": c102})
     await _attendre_chambre(user, sejour_id, c102)
     assert _sejour_en_base(sejour_id).chambre_id == c101
@@ -299,6 +307,14 @@ async def test_planning_empile_trois_sejours_et_reutilise_la_premiere_sous_ligne
         entete_102 = next(iter(user.find(kind=ui.label, content="102").elements)).parent_slot.parent
     assert entete_101.style["grid-row"] == "3 / span 3"
     assert entete_102.style["grid-row"] == "6 / span 1"
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    fonds = [
+        cellule
+        for cellule in grille.default_slot.children
+        if int(cellule.style["grid-row"].split()[0]) >= 3 and cellule not in (entete_101, entete_102, *cellules)
+    ]
+    assert [fond.style["grid-row"] for fond in fonds] == ["3", "4", "5", "6"]
+    assert {fond.style["grid-column"] for fond in fonds} == {f'2 / span {conteneur.props["data-nb-jours"]}'}
 
 
 async def test_delogement_echange_deux_chambres_via_chambre_libre_atomiquement(user: User, base) -> None:

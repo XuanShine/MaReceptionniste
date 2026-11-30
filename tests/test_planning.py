@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
-from ma_receptionniste.consultations import nom_planning, nuits_entre, planning, segments
+from ma_receptionniste.consultations import nom_planning, nuits_entre, planning
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
 from ma_receptionniste.models import (
     Chambre,
@@ -75,12 +75,6 @@ def test_planning_compte_les_nuits_et_ignore_les_annulees(session: Session) -> N
     assert sejour["nuits"] == [NUIT_10, NUIT_11]
     assert DEPART_12 not in sejour["nuits"]
     assert nuits_entre(NUIT_10, DEPART_12, NUIT_10, date(2026, 10, 13)) == [NUIT_10, NUIT_11]
-
-    jours = [NUIT_10, NUIT_11, DEPART_12]
-    blocs = segments(jours, [sejour])
-    assert [bloc["longueur"] for bloc in blocs] == [2, 1]
-    assert blocs[0]["sejour"]["reservation_id"] == confirmee.id
-    assert blocs[1]["sejour"] is None
 
 
 def test_le_planning_affiche_l_occupant_plutot_que_le_compte(session: Session) -> None:

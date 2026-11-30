@@ -31,7 +31,7 @@ from ma_receptionniste.consultations import (
 from ma_receptionniste.facturation import Totaux, centimes, format_euros, montant_ligne, nuits, taxe_sejour
 from ma_receptionniste.models import Client, ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.pages.clients import PAYS_COURANTS
-from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_route_pdf, ouvrir_facturation
+from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_routes_pdf, ouvrir_facturation
 from ma_receptionniste.pages.layout import (
     ACTIF_DETAIL,
     CHEMIN_RESERVATIONS_INTERNET,
@@ -74,7 +74,7 @@ from ma_receptionniste.saisie import (
 )
 from ma_receptionniste.sejours import ChambreOccupee, SejourInvalide
 
-enregistrer_route_pdf()
+enregistrer_routes_pdf()
 
 logger = logging.getLogger(__name__)
 

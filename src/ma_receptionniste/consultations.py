@@ -2,6 +2,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
+from enum import StrEnum
 from typing import NamedTuple
 
 from sqlalchemy.orm import selectinload
@@ -14,7 +15,9 @@ from ma_receptionniste.models import (
     ChambreChambreVirtuelle,
     ChambreVirtuelle,
     Client,
+    Devis,
     EtatChambre,
+    Facture,
     Historique,
     ModeReglement,
     OccupationChambre,
@@ -422,6 +425,84 @@ def lister_reservations() -> list[dict]:
                 }
             )
         return resultat
+
+
+class TypeDocument(StrEnum):
+    devis = "Devis"
+    facture = "Facture"
+
+
+@dataclass(frozen=True)
+class DocumentFacturation:
+    type: TypeDocument
+    id: int | None
+    reservation_id: int
+    numero: str
+    date_emission: date | None
+    destinataire: str
+    total_centimes: int | None
+    remplacee: bool = False
+
+
+def lister_documents_facturation() -> list[DocumentFacturation]:
+    with get_session() as session:
+        devis = session.exec(
+            select(
+                Devis.id,
+                Devis.reservation_id,
+                Devis.numero,
+                Devis.date_emission,
+                Devis.destinataire_nom,
+                Devis.total_a_payer_centimes,
+            )
+        )
+        documents = [DocumentFacturation(TypeDocument.devis, *ligne) for ligne in devis]
+        factures = session.exec(
+            select(
+                Facture.id,
+                Facture.reservation_id,
+                Facture.numero,
+                Facture.date_emission,
+                Facture.destinataire_nom,
+                Facture.total_a_payer_centimes,
+                Facture.courante,
+            )
+        )
+        documents.extend(
+            DocumentFacturation(
+                TypeDocument.facture,
+                identifiant,
+                reservation,
+                str(numero),
+                emission,
+                nom,
+                total,
+                remplacee=not courante,
+            )
+            for identifiant, reservation, numero, emission, nom, total, courante in factures
+        )
+        anciens = session.exec(
+            select(
+                Reservation.id,
+                Reservation.numero_facture,
+                Reservation.date_facture,
+                Reservation.facturation,
+                Reservation.nom_occupant,
+                Client.nom,
+            )
+            .join(Client, Client.id == Reservation.client_id)
+            .where(
+                Reservation.numero_facture.is_not(None),
+                ~select(Facture.id).where(Facture.reservation_id == Reservation.id).exists(),
+            )
+        )
+        documents.extend(
+            DocumentFacturation(
+                TypeDocument.facture, None, reservation, str(numero), emission, facturation or occupant or client, None
+            )
+            for reservation, numero, emission, facturation, occupant, client in anciens
+        )
+    return sorted(documents, key=lambda doc: (doc.date_emission or date.min, doc.id or 0), reverse=True)
 
 
 def fiche_sejour(reservation_id: int) -> dict | None:

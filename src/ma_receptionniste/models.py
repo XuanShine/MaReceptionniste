@@ -299,6 +299,16 @@ class CompteurFacture(SQLModel, table=True):
     dernier_numero: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
 
 
+class Devis(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
+    numero: str
+    date_emission: date
+    destinataire_nom: str
+    total_a_payer_centimes: int
+    pdf: bytes
+
+
 class Facture(SQLModel, table=True):
     __tablename__ = "facture"
 

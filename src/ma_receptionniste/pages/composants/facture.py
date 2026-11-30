@@ -5,7 +5,7 @@ from dataclasses import replace
 from functools import partial
 from uuid import uuid4
 
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from nicegui import app, context, run, ui
 
 from ma_receptionniste.facturation import (
@@ -27,10 +27,8 @@ from ma_receptionniste.facturation import (
     preparer_apercu,
 )
 from ma_receptionniste.facturation_email import envoi_configure, envoyer_facture
-from ma_receptionniste.facturation_pdf import generer_pdf, generer_pdf_apercu, generer_pdf_devis
+from ma_receptionniste.facturation_pdf import generer_pdf, generer_pdf_apercu, generer_pdf_devis, lire_pdf_devis
 from ma_receptionniste.models import RegimeTVA
-
-_CHEMIN_PDF = "/factures/{facture_id}.pdf"
 
 
 def _pdf(facture_id: int):
@@ -50,18 +48,25 @@ def _pdf(facture_id: int):
     )
 
 
-def enregistrer_route_pdf() -> None:
-    """Enregistre GET /factures/{id}.pdf une seule fois.
+def _pdf_devis(devis_id: int) -> Response:
+    if app.storage.user.get("user_id") is None:
+        return RedirectResponse("/login", status_code=303)
+    archive = lire_pdf_devis(devis_id)
+    if archive is None:
+        return PlainTextResponse("Devis introuvable", status_code=404)
+    nom, pdf = archive
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{nom}"'})
 
-    Appelée à l'import et depuis la fiche. Les tests NiceGUI vident les routes
-    sans réimporter ce module, le second appel les remet en place.
-    """
-    if any(getattr(route, "path", None) == _CHEMIN_PDF for route in app.routes):
-        return
-    app.add_api_route(_CHEMIN_PDF, _pdf, methods=["GET"])
+
+def enregistrer_routes_pdf() -> None:
+    """Rétablit aussi les routes si NiceGUI les a vidées entre deux tests."""
+    chemins = {getattr(route, "path", None) for route in app.routes}
+    for chemin, obtenir_pdf in (("/factures/{facture_id}.pdf", _pdf), ("/devis/{devis_id}.pdf", _pdf_devis)):
+        if chemin not in chemins:
+            app.add_api_route(chemin, obtenir_pdf, methods=["GET"])
 
 
-enregistrer_route_pdf()
+enregistrer_routes_pdf()
 
 
 def bouton_devis(sejour_id: int | None, *, actif: bool) -> None:

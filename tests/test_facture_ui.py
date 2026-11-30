@@ -1,7 +1,9 @@
 import asyncio
 import subprocess
 from datetime import UTC, date, datetime, timedelta
+from uuid import uuid4
 
+from nicegui import ui
 from nicegui.testing import User
 
 from ma_receptionniste import facturation
@@ -10,12 +12,16 @@ from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
     IdentiteFacturation,
+    destinataire_de_sejour,
+    emettre_facture,
     enregistrer_identite,
     identite_vide,
     lire_identite,
     lister_factures,
+    preparer_apercu,
 )
-from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA
+from ma_receptionniste.facturation_pdf import generer_pdf_devis
+from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA, Reservation
 from ma_receptionniste.saisie import (
     ajouter_sejour,
     creer_chambre,
@@ -26,6 +32,12 @@ from ma_receptionniste.saisie import (
 )
 
 MOT_DE_PASSE = "panorama-facture"
+
+
+class _HorlogeDevis(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 6, 30, 22, 7, tzinfo=UTC).astimezone(tz)
 
 
 def _champ(user: User, marker: str):
@@ -90,17 +102,12 @@ async def _ouvrir(user: User, email: str, reservation_id: int) -> None:
 
 
 async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(user: User, monkeypatch) -> None:
-    class HorlogeFixe(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return datetime(2026, 6, 30, 22, 7, tzinfo=UTC).astimezone(tz)
-
     telechargement = asyncio.get_running_loop().create_future()
 
     def capter_telechargement(src, filename, media_type):
         telechargement.set_result((src, filename, media_type))
 
-    monkeypatch.setattr(facturation, "datetime", HorlogeFixe)
+    monkeypatch.setattr(facturation, "datetime", _HorlogeDevis)
     monkeypatch.setattr(user.download, "content", capter_telechargement)
     _identite()
     email = "devis-ui@hotel-panorama.fr"
@@ -109,7 +116,7 @@ async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(user: User, 
         compteur = session.get(CompteurFacture, 1).dernier_numero
 
     await _ouvrir(user, email, reservation_id)
-    user.find("Devis").click()
+    user.find(kind=ui.button, content="Devis").click()
     pdf, nom, mime = await asyncio.wait_for(telechargement, timeout=20)
     assert nom == "devis-0107260007.pdf"
     assert mime == "application/pdf"
@@ -130,6 +137,56 @@ async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(user: User, 
         assert session.get(CompteurFacture, 1).dernier_numero == compteur
     user.find("Facturer").click()
     await user.should_see("Aperçu", retries=20)
+
+
+async def test_menu_devis_facture_regroupe_et_rouvre_les_documents(base, user: User, monkeypatch) -> None:
+    _identite()
+    email = "documents-ui@hotel-panorama.fr"
+    alice = _sejour("ALICE DEVIS", email)
+    emile = _sejour("ÉMILE DEVIS", email)
+    with monkeypatch.context() as horloge:
+        horloge.setattr(facturation, "datetime", _HorlogeDevis)
+        nom_alice, pdf_alice = generer_pdf_devis(alice)
+        nom_emile, pdf_emile = generer_pdf_devis(emile)
+    assert nom_alice == nom_emile == "devis-0107260007.pdf"
+    enregistrer_fiche(alice, None, {"nom_occupant": "NOUVEAU NOM"})
+    destinataire = destinataire_de_sejour(alice)
+    facture = emettre_facture(preparer_apercu(alice, destinataire), uuid4())
+    remplacement = emettre_facture(preparer_apercu(alice, destinataire, remplace_id=facture.id), uuid4())
+    ancien = _sejour("ANCIEN CLIENT", email)
+    with get_session() as session:
+        reservation = session.get(Reservation, ancien)
+        reservation.numero_facture = 42
+        reservation.date_facture = date(2025, 1, 1)
+        session.commit()
+
+    await _ouvrir(user, email, alice)
+    await user.should_see("Devis/Facture")
+    assert any(lien.props.get("href") == "/devis-factures" for lien in user.find(ui.link).elements)
+    await user.open("/devis-factures")
+    tableau = _champ(user, "documents-facturation")
+    devis = {ligne["destinataire"]: ligne for ligne in tableau.rows if ligne["type"] == "Devis"}
+    assert len(tableau.rows) == 5
+    assert devis["ALICE DEVIS"]["pdf"] != devis["ÉMILE DEVIS"]["pdf"]
+    for client, pdf in (("ALICE DEVIS", pdf_alice), ("ÉMILE DEVIS", pdf_emile)):
+        reponse = await user.http_client.get(devis[client]["pdf"])
+        assert reponse.status_code == 200
+        assert reponse.content == pdf
+        assert reponse.headers["content-disposition"] == f'inline; filename="{nom_alice}"'
+
+    filtre = next(iter(user.find(kind=ui.select, content="Type de document").elements))
+    filtre.set_value("Facture")
+    assert [ligne["numero"] for ligne in tableau.rows] == [str(remplacement.numero), str(facture.numero), "42"]
+    assert [ligne["remplacee"] for ligne in tableau.rows] == [False, True, False]
+    assert tableau.rows[-1]["pdf"] is None
+    assert tableau.rows[-1]["reservation"] == ancien
+    for ligne in tableau.rows[:2]:
+        reponse = await user.http_client.get(ligne["pdf"])
+        assert reponse.status_code == 200
+        assert reponse.content.startswith(b"%PDF")
+
+    user.http_client.cookies.clear()
+    assert (await user.http_client.get(devis["ALICE DEVIS"]["pdf"])).is_redirect
 
 
 async def test_apercu_puis_enregistrement(user: User) -> None:

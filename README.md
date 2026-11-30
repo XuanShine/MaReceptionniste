@@ -108,7 +108,7 @@ Les montants sont stockés en centimes entiers et affichés par `format_euros` (
 ## Import des types de chambres Wubook
 
 Définissez `WUBOOK_TOKEN` et `WUBOOK_LCODE` dans l'environnement (ou dans un fichier `.env`, chargé par le
-client Wubook), puis ouvrez **Paramètres → Types de chambre → Mettre à jour les types de chambres de Wubook**.
+client Wubook), puis ouvrez **Paramètres → Gestions Chambre → Mettre à jour les types de chambres de Wubook**.
 
 Après confirmation, le catalogue local est remplacé par `HandlingRooms.fetch_rooms()` :
 les chambres standard deviennent des types de chambres, et les chambres virtuelles sont rattachées via `subroom`

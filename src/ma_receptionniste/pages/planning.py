@@ -12,7 +12,7 @@ from ma_receptionniste.consultations import (
     repartir_sous_lignes,
     segments,
 )
-from ma_receptionniste.pages.layout import CHEMIN_PARAMETRES, etat_vide, fermer_reservation, page
+from ma_receptionniste.pages.layout import CHEMIN_GESTION_CHAMBRES, etat_vide, fermer_reservation, page
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
@@ -695,7 +695,12 @@ async def planning() -> None:
         with ui.card().props("flat bordered").classes("w-full p-0 overflow-hidden rounded-lg"):
             if not data["chambres"]:
                 scroll_zone = None
-                etat_vide("bed", "Aucune chambre n'est encore configurée.", "Ajouter une chambre", CHEMIN_PARAMETRES)
+                etat_vide(
+                    "bed",
+                    "Aucune chambre n'est encore configurée.",
+                    "Ajouter une chambre",
+                    CHEMIN_GESTION_CHAMBRES,
+                )
                 return
             scroll_zone = _grille(
                 jours,

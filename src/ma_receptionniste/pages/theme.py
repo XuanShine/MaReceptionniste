@@ -30,6 +30,24 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 .sans-fleches input[type="number"]::-webkit-inner-spin-button,
 .sans-fleches input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
 .sans-fleches input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.menu-groupe .q-expansion-item__container > .q-item {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  color: #475569;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.menu-groupe .q-item__section--avatar { min-width: 0; padding-right: 12px; color: inherit; }
+.menu-groupe .q-item__section--main { color: inherit; }
+.menu-groupe .q-item__section--side { padding-right: 0; color: #94a3b8; }
+.menu-groupe .q-expansion-item__content { padding: 0; }
+.menu-groupe .q-focus-helper { border-radius: 6px; }
+.menu-groupe-actif > .q-expansion-item__container > .q-item {
+  background: #e4eef1;
+  color: #1f4e5f;
+  font-weight: 600;
+}
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

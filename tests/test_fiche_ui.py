@@ -574,10 +574,14 @@ async def test_parametres_affiche_la_taxe_et_reprend_l_ancienne_adresse(user: Us
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
 
-    await user.open("/parametres")
-    await user.should_see("Paramètres")
+    await user.open("/parametres/taxe-sejour")
+    await user.should_see("Taxe de séjour")
     await user.should_see("par adulte et par nuit")
 
     await user.open("/chambres")
-    await user.should_see("Paramètres")
-    await user.should_see("par adulte et par nuit")
+    await user.should_see("Gestions Chambre")
+    await user.should_see("Types de chambre")
+
+    await user.open("/parametres")
+    await user.should_see("Gestions Chambre")
+    await user.should_see("Chambres")

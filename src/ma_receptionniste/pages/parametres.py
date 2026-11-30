@@ -10,7 +10,17 @@ from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_di
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, format_euros
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
 from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
-from ma_receptionniste.pages.layout import CHEMIN_PARAMETRES, NOM_ETABLISSEMENT, badge, etat_vide, page
+from ma_receptionniste.pages.layout import (
+    CHEMIN_GESTION_CHAMBRES,
+    CHEMIN_INFORMATIONS_HOTEL,
+    CHEMIN_MODES_PAIEMENT,
+    CHEMIN_PARAMETRES,
+    CHEMIN_TAXE_SEJOUR,
+    NOM_ETABLISSEMENT,
+    badge,
+    etat_vide,
+    page,
+)
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
     attribuer_chambres_virtuelles,
@@ -87,11 +97,31 @@ def _avec_choix(options: dict[int | None, str], identifiant: int | None, libelle
 
 
 @app.get("/chambres")
-def anciennes_chambres() -> RedirectResponse:
-    return RedirectResponse(CHEMIN_PARAMETRES)
+@app.get(CHEMIN_PARAMETRES)
+def anciennes_adresses_parametres() -> RedirectResponse:
+    return RedirectResponse(CHEMIN_GESTION_CHAMBRES)
 
 
-@ui.page(CHEMIN_PARAMETRES)
+@ui.page(CHEMIN_INFORMATIONS_HOTEL)
+async def informations_hotel() -> None:
+    with page(CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel"):
+        _faits_etablissement()
+        await carte_identite_hotel()
+
+
+@ui.page(CHEMIN_TAXE_SEJOUR)
+def taxe_de_sejour() -> None:
+    with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour"):
+        _carte_taxe()
+
+
+@ui.page(CHEMIN_MODES_PAIEMENT)
+async def modes_de_paiement() -> None:
+    with page(CHEMIN_MODES_PAIEMENT, "Modes de paiements"):
+        await carte_modes_paiement()
+
+
+@ui.page(CHEMIN_GESTION_CHAMBRES)
 async def parametres() -> None:
     disponibilites: dict[int, ui.label] = {}
     verrou_disponibilites = Lock()
@@ -547,10 +577,7 @@ async def parametres() -> None:
         await corps.refresh()
         ui.notify("Chambre ajoutée", type="positive")
 
-    with page(CHEMIN_PARAMETRES, "Paramètres"):
-        _bandeau()
-        await carte_identite_hotel()
-        await carte_modes_paiement()
+    with page(CHEMIN_GESTION_CHAMBRES, "Gestions Chambre"):
         with ui.column().classes("w-full gap-3"):
             with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
                 ui.label("Types de chambre").classes("text-sm font-semibold")
@@ -670,15 +697,19 @@ def _type_inchange(
     )
 
 
-def _bandeau() -> None:
+def _faits_etablissement() -> None:
     with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):
         with ui.row().classes("w-full items-start gap-10"):
             _fait("Établissement", NOM_ETABLISSEMENT)
-            with ui.column().classes("gap-0"):
-                ui.label("Taxe de séjour").classes("text-xs text-ardoise")
-                ui.label(format_euros(TAXE_SEJOUR_CENTIMES)).classes("text-sm font-semibold")
-                ui.label("par adulte et par nuit").classes("text-xs text-ardoise")
             _fait("Devise", "EUR")
+
+
+def _carte_taxe() -> None:
+    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-1"):
+        ui.label("Taxe de séjour").classes("text-sm font-semibold")
+        ui.label(format_euros(TAXE_SEJOUR_CENTIMES)).classes("text-sm font-semibold")
+        ui.label("par adulte et par nuit").classes("text-xs text-ardoise")
+        ui.label("Les enfants en sont exonérés.").classes("text-sm text-ardoise")
 
 
 def _fait(titre: str, valeur: str) -> None:

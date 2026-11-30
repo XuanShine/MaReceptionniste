@@ -13,6 +13,12 @@ from ma_receptionniste.modes_paiement import lister_modes_paiement
 from ma_receptionniste.saisie import creer_reservation
 from ma_receptionniste.wubook import ImportWubookImpossible
 
+CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
+CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
+CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
+CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
+CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
+
 
 async def test_les_parametres_affichent_le_wubook_id(user: User, base) -> None:
     with Session(base) as session:
@@ -50,7 +56,7 @@ async def test_les_parametres_affichent_le_wubook_id(user: User, base) -> None:
         await user.should_see("—")
 
 
-async def _ouvrir_parametres(user: User, base) -> None:
+async def _ouvrir_parametres(user: User, base, chemin: str = CHEMIN_GESTION_CHAMBRES) -> None:
     with Session(base) as session:
         register_user(session, "import@hotel-panorama.fr", "Réception", "panorama-import")
     await user.open("/login")
@@ -58,11 +64,39 @@ async def _ouvrir_parametres(user: User, base) -> None:
     user.find("Mot de passe").type("panorama-import")
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
-    await user.open("/parametres")
+    await user.open(chemin)
+
+
+async def test_le_menu_regroupe_donnees_et_parametres(user: User, base) -> None:
+    await _ouvrir_parametres(user, base)
+    groupes = {groupe.text: groupe for groupe in user.find(ui.expansion).elements}
+    assert groupes["Données"].value is False
+    assert groupes["Paramètres"].value is False
+    hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}
+    assert {
+        "/dashboard",
+        "/",
+        "/devis-factures",
+        "/disponibilites",
+        "/reservations",
+        "/clients",
+        CHEMIN_RESERVATIONS_INTERNET,
+        "/produits",
+        CHEMIN_INFORMATIONS_HOTEL,
+        CHEMIN_TAXE_SEJOUR,
+        CHEMIN_MODES_PAIEMENT,
+        CHEMIN_GESTION_CHAMBRES,
+    } <= hrefs
+    await user.should_see("Détails Réservation")
+    await user.should_see("Données")
+    await user.should_see("Informations de l'hôtel")
+    await user.should_see("Modes de paiements")
+    await user.should_see("Gestions Chambre")
+    await user.should_not_see("Détail Réservation")
 
 
 async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, base) -> None:
-    await _ouvrir_parametres(user, base)
+    await _ouvrir_parametres(user, base, CHEMIN_MODES_PAIEMENT)
     await user.should_see("Carte bancaire")
     user.find("Ajouter un mode de paiement", kind=ui.button).click()
     user.find("Libellé", kind=ui.input).type("carte bancaire")
@@ -86,7 +120,7 @@ async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, bas
     assert reglement["mode"] == code
     reglement_id = reglement["id"]
 
-    await user.open("/parametres")
+    await user.open(CHEMIN_MODES_PAIEMENT)
     with user.scope(marker=f"mode-paiement-{code}"):
         user.find("Renommer").click()
     user.find("Libellé", kind=ui.input).clear().type("Chèques vacances ANCV")
@@ -108,7 +142,7 @@ async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, bas
     await user.should_see("Règlement modifié")
     assert fiche_sejour(reservation_id)["reglements"][0]["montant_centimes"] == 3500
 
-    await user.open("/parametres")
+    await user.open(CHEMIN_MODES_PAIEMENT)
     with user.scope(marker=f"mode-paiement-{code}"):
         user.find("Réactiver").click()
     await user.should_see("Mode de paiement réactivé")

@@ -14,7 +14,13 @@ ACTIF_DETAIL = "detail"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
 CHEMIN_PARAMETRES = "/parametres"
+CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
+CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
+CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
+CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 NOM_ETABLISSEMENT = "Hôtel Panorama"
+
+_Entree = tuple[str | None, str, str, str]
 
 _MENUS_PAR_CLIENT: WeakKeyDictionary[Client, Callable[[], None]] = WeakKeyDictionary()
 
@@ -39,29 +45,42 @@ def fermer_reservation() -> None:
     _rafraichir_menu_courant()
 
 
-def _entrees() -> tuple[tuple[str | None, str, str, str], ...]:
+def _entrees_principales() -> tuple[_Entree, ...]:
     ouverte = app.storage.user.get(RESERVATION_OUVERTE)
     return (
         ("/dashboard", "Dashboard", "dashboard", "/dashboard"),
         ("/", "Planning", "calendar_month", "/"),
+        (
+            f"/reservations/{ouverte}" if ouverte else None,
+            "Détails Réservation",
+            "description",
+            ACTIF_DETAIL,
+        ),
+        (CHEMIN_DEVIS_FACTURES, "Devis/Facture", "receipt_long", CHEMIN_DEVIS_FACTURES),
+    )
+
+
+def _entrees_donnees() -> tuple[_Entree, ...]:
+    return (
         ("/disponibilites", "Disponibilités", "event_available", "/disponibilites"),
         ("/reservations", "Réservations", "book_online", "/reservations"),
+        ("/clients", "Clients", "people", "/clients"),
         (
             CHEMIN_RESERVATIONS_INTERNET,
             "Réservations Internet",
             "cloud_download",
             CHEMIN_RESERVATIONS_INTERNET,
         ),
-        (
-            f"/reservations/{ouverte}" if ouverte else None,
-            "Détail Réservation",
-            "description",
-            ACTIF_DETAIL,
-        ),
-        (CHEMIN_DEVIS_FACTURES, "Devis/Facture", "receipt_long", CHEMIN_DEVIS_FACTURES),
-        ("/clients", "Clients", "people", "/clients"),
+    )
+
+
+def _entrees_parametres() -> tuple[_Entree, ...]:
+    return (
         ("/produits", "Produits", "inventory_2", "/produits"),
-        (CHEMIN_PARAMETRES, "Paramètres", "settings", CHEMIN_PARAMETRES),
+        (CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel", "apartment", CHEMIN_INFORMATIONS_HOTEL),
+        (CHEMIN_TAXE_SEJOUR, "Taxe de séjour", "account_balance", CHEMIN_TAXE_SEJOUR),
+        (CHEMIN_MODES_PAIEMENT, "Modes de paiements", "payments", CHEMIN_MODES_PAIEMENT),
+        (CHEMIN_GESTION_CHAMBRES, "Gestions Chambre", "bed", CHEMIN_GESTION_CHAMBRES),
     )
 
 
@@ -101,21 +120,23 @@ def _menu(actif: str) -> None:
 
     with (
         ui.left_drawer(value=True, fixed=True, bordered=True)
-        .props("width=220 behavior=desktop")
+        .props("width=272 behavior=desktop")
         .classes("bg-white p-0 column no-wrap")
     ):
         with ui.column().classes("gap-0 px-5 pt-5 pb-6"):
             ui.label(NOM_ETABLISSEMENT).classes("text-lg font-semibold text-primary leading-tight")
             ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
-        conteneur_entrees = ui.column().classes("w-full gap-1 px-3")
+        conteneur_entrees = ui.column().classes("w-full gap-1 px-3 min-h-0 overflow-y-auto")
 
         def remplir_entrees() -> None:
             if conteneur_entrees.is_deleted:
                 return
             conteneur_entrees.clear()
             with conteneur_entrees:
-                for cible, libelle, icone, cle in _entrees():
+                for cible, libelle, icone, cle in _entrees_principales():
                     _entree_menu(cible, libelle, icone, courant=cle == actif)
+                _groupe("Données", "folder", _entrees_donnees(), actif, ecart=True)
+                _groupe("Paramètres", "settings", _entrees_parametres(), actif)
 
         remplir_entrees()
         _MENUS_PAR_CLIENT[ui.context.client] = remplir_entrees
@@ -128,14 +149,27 @@ def _menu(actif: str) -> None:
             )
 
 
-def _entree_menu(cible: str | None, libelle: str, icone: str, *, courant: bool) -> None:
+def _groupe(libelle: str, icone: str, entrees: tuple[_Entree, ...], actif: str, *, ecart: bool = False) -> None:
+    classes = "w-full menu-groupe"
+    if ecart:
+        classes += " mt-3"
+    if any(cle == actif for _, _, _, cle in entrees):
+        classes += " menu-groupe-actif"
+    with ui.expansion(libelle, icon=icone, value=False).classes(classes).props("dense expand-icon=expand_more"):
+        with ui.column().classes("w-full gap-0.5 pb-1"):
+            for cible, nom, icone_entree, cle in entrees:
+                _entree_menu(cible, nom, icone_entree, courant=cle == actif, sous_menu=True)
+
+
+def _entree_menu(cible: str | None, libelle: str, icone: str, *, courant: bool, sous_menu: bool = False) -> None:
     if cible is None:
         style = "text-slate-300 cursor-default"
     elif courant:
         style = "bg-primary-soft text-primary font-semibold"
     else:
         style = "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-    classes = f"w-full flex items-center gap-3 rounded-md px-3 py-2 text-sm no-underline transition-colors {style}"
+    retrait = "pl-8 pr-3" if sous_menu else "px-3"
+    classes = f"w-full flex items-center gap-3 rounded-md {retrait} py-2 text-sm no-underline transition-colors {style}"
     conteneur = ui.element("div").classes(classes) if cible is None else ui.link(target=cible).classes(classes)
     with conteneur:
         ui.element("div").classes("w-[3px] h-4 -ml-3 rounded-r " + ("bg-primary" if courant else ""))

@@ -269,7 +269,7 @@ async def test_parametres_enregistrent_l_identite_incomplete(user: User) -> None
     user.find("Mot de passe").type(MOT_DE_PASSE)
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
-    await user.open("/parametres")
+    await user.open("/parametres/informations-hotel")
     await user.should_see("Informations de facturation de l'hôtel", retries=20)
     await user.should_not_see("Dénomination sociale")
     await user.should_not_see("TVA hébergement")
@@ -292,7 +292,7 @@ async def test_parametres_enregistrent_l_identite_incomplete(user: User) -> None
     assert identite.siret == "98765432100012"
     assert identite.regime_tva is RegimeTVA.franchise
     assert identite.informations_supplementaires == ""
-    await user.open("/parametres")
+    await user.open("/parametres/informations-hotel")
     await user.should_see("Informations de facturation de l'hôtel", retries=20)
     assert _champ(user, "nom-hotel").value == "Panorama Brest"
     assert _champ(user, "informations-supplementaires-hotel").value == ""

@@ -7,7 +7,17 @@ from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 from ma_receptionniste.consultations import nom_planning, nuits_entre, planning
-from ma_receptionniste.models import Chambre, Client, Reservation, Sejour, StatutReservation
+from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
+from ma_receptionniste.models import (
+    Chambre,
+    Client,
+    Consommation,
+    ModeReglement,
+    Reglement,
+    Reservation,
+    Sejour,
+    StatutReservation,
+)
 
 NUIT_10 = date(2026, 10, 10)
 NUIT_11 = date(2026, 10, 11)
@@ -82,6 +92,44 @@ def test_le_planning_affiche_l_occupant_plutot_que_le_compte(session: Session) -
     data = planning(session, NUIT_10, date(2026, 10, 13))
 
     assert data["sejours"][0]["nom"] == "LE CLOEREC Benedicte"
+
+
+@pytest.mark.parametrize("solde", [7600 + 3 * TAXE_SEJOUR_CENTIMES, 1, 0, -1])
+def test_le_planning_tient_compte_du_solde_de_toute_la_reservation(session: Session, solde: int) -> None:
+    chambre = Chambre(nom="101", position=1)
+    reservation = Reservation(client=Client(nom="Dupont"))
+    session.add_all([chambre, reservation])
+    session.flush()
+    session.add_all(
+        [
+            Sejour(
+                reservation_id=reservation.id,
+                chambre_id=chambre.id,
+                date_debut=NUIT_10,
+                date_fin=NUIT_11,
+                prix_nuit_centimes=3000,
+                adultes=2,
+            ),
+            Sejour(
+                reservation_id=reservation.id,
+                chambre_id=chambre.id,
+                date_debut=NUIT_11,
+                date_fin=DEPART_12,
+                prix_nuit_centimes=4000,
+            ),
+            Consommation(reservation_id=reservation.id, libelle="Café", quantite=2, prix_unitaire_centimes=300),
+        ]
+    )
+    regle = 7600 + 3 * TAXE_SEJOUR_CENTIMES - solde
+    if regle:
+        session.add(Reglement(reservation_id=reservation.id, mode=ModeReglement.especes.value, montant_centimes=regle))
+    session.commit()
+
+    visibles = planning(session, NUIT_10, NUIT_11, aujourd_hui=NUIT_10)["sejours"]
+    assert [sejour["reservation_reglee"] for sejour in visibles] == [solde <= 0]
+
+    visibles = planning(session, NUIT_10, DEPART_12, aujourd_hui=NUIT_10)["sejours"]
+    assert [sejour["reservation_reglee"] for sejour in visibles] == [solde <= 0, solde <= 0]
 
 
 def test_le_nom_du_bloc_porte_le_symbole_du_statut() -> None:

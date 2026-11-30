@@ -18,10 +18,11 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
-from sqlmodel import func, select
+from sqlmodel import Session, func, select
 
 from ma_receptionniste.db import get_session
 from ma_receptionniste.models import (
+    LIBELLES_MODES_PAR_DEFAUT,
     CategorieLigne,
     Chambre,
     Consommation,
@@ -50,6 +51,7 @@ from ma_receptionniste.models import (
 from ma_receptionniste.models import (
     VentilationTVA as VentilationTable,
 )
+from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 
 # Taux français, en millièmes. 100 = 10 %.
 TAUX_TVA_POUR_MILLE = (0, 21, 55, 100, 200)
@@ -72,13 +74,6 @@ LIBELLES_REGIME_TVA = {
     RegimeTVA.assujetti: "Assujetti à la TVA",
     RegimeTVA.franchise: "Franchise en base",
     RegimeTVA.exonere: "Exonéré",
-}
-LIBELLES_MODE = {
-    "especes": "Espèces",
-    "carte": "Carte bancaire",
-    "virement": "Virement",
-    "cheque": "Chèque",
-    "ota": "OTA (prépayé)",
 }
 LIBELLE_NATURE = {
     NatureReglement.paiement: "Paiement",
@@ -287,6 +282,11 @@ class ReglementConstate:
     mode: str
     montant_centimes: int
     nature: NatureReglement
+    libelle_mode: str | None = None
+
+    @property
+    def libelle(self) -> str:
+        return self.libelle_mode or LIBELLES_MODES_PAR_DEFAUT.get(self.mode, self.mode)
 
 
 @dataclass(frozen=True)
@@ -580,7 +580,7 @@ def preparer_devis(sejour_id: int) -> Devis:
         valider_identite_facturation(identite)
         destinataire = _destinataire_reservation(reservation, nom_par_defaut=reservation.client.nom)
         lignes, reglements, totaux, prestation = _prestations_de_sejour(
-            reservation, identite.taux_hebergement_pour_mille
+            session, reservation, identite.taux_hebergement_pour_mille
         )
     emission = datetime.now(ZoneInfo("Europe/Paris"))
     return Devis(
@@ -738,7 +738,7 @@ def _contenu(
     texte.append("Acomptes déjà facturés : aucun.")
     if reglements:
         texte.extend(
-            f"{reglement.date:%d/%m/%Y} — {LIBELLES_MODE.get(reglement.mode, reglement.mode)} — "
+            f"{reglement.date:%d/%m/%Y} — {reglement.libelle} — "
             f"{LIBELLE_NATURE[reglement.nature]} — {format_euros(reglement.montant_centimes)}"
             for reglement in reglements
         )
@@ -843,7 +843,7 @@ def _composer(
         remplace_numero = ancienne.numero
         remplace_date = ancienne.date_emission
     lignes, reglements, totaux_facture, prestation = _prestations_de_sejour(
-        reservation, identite.taux_hebergement_pour_mille
+        session, reservation, identite.taux_hebergement_pour_mille
     )
     apercu = ApercuFacture(
         sejour_id=reservation.id,
@@ -862,10 +862,10 @@ def _composer(
 
 
 def _prestations_de_sejour(
-    reservation: Reservation, taux_hebergement: int
+    session: Session, reservation: Reservation, taux_hebergement: int
 ) -> tuple[tuple[LigneFacture, ...], tuple[ReglementConstate, ...], TotauxFacture, date | None]:
     lignes = tuple(_lignes_sejour(reservation, taux_hebergement))
-    reglements = tuple(_reglements_sejour(reservation))
+    reglements = tuple(_reglements_sejour(session, reservation))
     taxe = sum(taxe_du_sejour(sejour) for sejour in reservation.sejours)
     totaux_lignes = calculer_totaux(lignes)
     if totaux_lignes.total_prestations_ttc_centimes < 0:
@@ -1028,16 +1028,20 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
     return lignes
 
 
-def _reglements_sejour(reservation: Reservation) -> list[ReglementConstate]:
+def _reglements_sejour(session: Session, reservation: Reservation) -> list[ReglementConstate]:
+    if not reservation.reglements:
+        return []
+    libelles = libelles_modes(modes_en_session(session))
     constates = []
     for reglement in sorted(reservation.reglements, key=lambda item: (item.date, item.id or 0)):
         nature = NatureReglement.remboursement if reglement.montant_centimes < 0 else NatureReglement.paiement
         constates.append(
             ReglementConstate(
                 date=_jour(reglement.date),
-                mode=str(reglement.mode),
+                mode=reglement.mode,
                 montant_centimes=reglement.montant_centimes,
                 nature=nature,
+                libelle_mode=libelles.get(reglement.mode, reglement.mode),
             )
         )
     return constates
@@ -1128,6 +1132,7 @@ def _ajouter_details(session, facture_id: int, apercu: ApercuFacture) -> None:
                 facture_id=facture_id,
                 date_reglement=reglement.date,
                 mode=reglement.mode,
+                libelle_mode=reglement.libelle,
                 montant_centimes=reglement.montant_centimes,
                 nature=reglement.nature,
             )
@@ -1186,6 +1191,7 @@ def _vue(ligne: FactureTable) -> Facture:
         ReglementConstate(
             date=item.date_reglement,
             mode=item.mode,
+            libelle_mode=item.libelle_mode,
             montant_centimes=item.montant_centimes,
             nature=NatureReglement(str(item.nature)),
         )

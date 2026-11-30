@@ -9,6 +9,7 @@ from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, format_euros
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
+from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
 from ma_receptionniste.pages.layout import CHEMIN_PARAMETRES, NOM_ETABLISSEMENT, badge, etat_vide, page
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
@@ -549,6 +550,7 @@ async def parametres() -> None:
     with page(CHEMIN_PARAMETRES, "Paramètres"):
         _bandeau()
         await carte_identite_hotel()
+        await carte_modes_paiement()
         with ui.column().classes("w-full gap-3"):
             with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
                 ui.label("Types de chambre").classes("text-sm font-semibold")

@@ -9,7 +9,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_ponctuelle import basculer, ecrire, lire, tout_cocher, tout_retirer
-from ma_receptionniste.consultations import MODE_REGLEMENT_LABEL
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
@@ -22,13 +21,14 @@ from ma_receptionniste.facturation import (
     preparer_apercu,
 )
 from ma_receptionniste.models import (
+    LIBELLES_MODES_PAR_DEFAUT,
     Chambre,
     ChambreVirtuelle,
     Client,
     Consommation,
     EtatChambre,
     Historique,
-    ModeReglement,
+    ModePaiement,
     OccupationChambre,
     Produit,
     Reglement,
@@ -776,17 +776,16 @@ def modifier_consommation(
         return True
 
 
-def ajouter_reglement(
-    reservation_id: int, mode: ModeReglement, montant_centimes: int, user_id: int | None = None
-) -> int:
+def ajouter_reglement(reservation_id: int, mode: str, montant_centimes: int, user_id: int | None = None) -> int:
     with get_session() as session:
+        libelle = _libelle_reglement(session, mode)
         reglement = Reglement(reservation_id=reservation_id, mode=mode, montant_centimes=montant_centimes)
         session.add(reglement)
         _journaliser(
             session,
             reservation_id,
             user_id,
-            f"Règlement {MODE_REGLEMENT_LABEL[ModeReglement(mode)]} : {format_euros(montant_centimes)}",
+            f"Règlement {libelle} : {format_euros(montant_centimes)}",
         )
         session.commit()
         return reglement.id
@@ -794,26 +793,23 @@ def ajouter_reglement(
 
 def modifier_reglement(
     reglement_id: int,
-    mode: ModeReglement | str,
+    mode: str,
     montant_centimes: int,
     jour: date,
     user_id: int | None = None,
 ) -> bool:
     """Met à jour un règlement existant (date, mode, montant) et journalise le changement."""
-    mode_valide = _exiger_mode_reglement(mode)
     montant = _exiger_montant_reglement(montant_centimes)
     jour = _exiger_jour_reglement(jour)
     with get_session() as session:
         reglement = session.get(Reglement, reglement_id)
         if reglement is None:
             raise ReglementInvalide("Ce règlement est introuvable")
-        if (
-            ModeReglement(str(reglement.mode)) == mode_valide
-            and reglement.montant_centimes == montant
-            and _en_local(reglement.date).date() == jour
-        ):
+        meme_mode = reglement.mode == mode
+        if meme_mode and reglement.montant_centimes == montant and _en_local(reglement.date).date() == jour:
             return False
-        reglement.mode = mode_valide
+        libelle = _libelle_reglement(session, mode, conserver=meme_mode)
+        reglement.mode = mode
         reglement.montant_centimes = montant
         reglement.date = _poser_jour(reglement.date, jour)
         session.add(reglement)
@@ -821,7 +817,7 @@ def modifier_reglement(
             session,
             reglement.reservation_id,
             user_id,
-            f"Règlement modifié : {MODE_REGLEMENT_LABEL[mode_valide]} ({format_euros(montant)}) le {jour:%d/%m/%Y}",
+            f"Règlement modifié : {libelle} ({format_euros(montant)}) le {jour:%d/%m/%Y}",
         )
         session.commit()
         return True
@@ -1014,15 +1010,17 @@ def _exiger_jour(jour: date) -> date:
     return jour
 
 
-def _exiger_mode_reglement(mode: ModeReglement | str) -> ModeReglement:
-    if isinstance(mode, ModeReglement):
-        return mode
-    if not isinstance(mode, str):
+def _libelle_reglement(session: Session, code: str, *, conserver: bool = False) -> str:
+    if not isinstance(code, str) or not code:
         raise ReglementInvalide("Ce mode de règlement n'est pas reconnu")
-    try:
-        return ModeReglement(mode)
-    except ValueError as erreur:
-        raise ReglementInvalide("Ce mode de règlement n'est pas reconnu") from erreur
+    mode = session.get(ModePaiement, code)
+    if mode is None:
+        if conserver:
+            return LIBELLES_MODES_PAR_DEFAUT.get(code, code)
+        raise ReglementInvalide("Ce mode de règlement n'est pas reconnu")
+    if not mode.actif and not conserver:
+        raise ReglementInvalide("Ce mode de paiement est désactivé")
+    return mode.libelle
 
 
 def _exiger_montant_reglement(montant: int) -> int:

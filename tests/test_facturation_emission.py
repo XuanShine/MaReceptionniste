@@ -64,7 +64,9 @@ from ma_receptionniste.models import (
 from ma_receptionniste.models import (
     Facture as FactureTable,
 )
+from ma_receptionniste.modes_paiement import definir_mode_paiement_actif, enregistrer_mode_paiement
 from ma_receptionniste.saisie import (
+    ReglementInvalide,
     ajouter_reglement,
     ajouter_sejour,
     creer_chambre,
@@ -523,6 +525,29 @@ def test_remboursement_negatif(reception: int) -> None:
     apercu = preparer_apercu(reservation_id, destinataire())
     assert apercu.reglements[0].nature is NatureReglement.remboursement
     assert "Remboursement" in "\n".join(contenu_apercu(apercu))
+
+
+def test_le_libelle_du_mode_de_paiement_est_fige_a_l_emission(reception: int) -> None:
+    reservation_id = sejour_facture(reception)
+    mode = ModeReglement.carte.value
+    ajouter_reglement(reservation_id, mode, 300, reception)
+    premier_apercu = preparer_apercu(reservation_id, destinataire())
+    enregistrer_mode_paiement("Carte au terminal", code=mode)
+    with pytest.raises(ApercuPerime):
+        emettre_facture(premier_apercu, uuid4())
+
+    apercu = preparer_apercu(reservation_id, destinataire())
+    assert contexte_apercu(apercu)["reglements"][0]["libelle"] == "Carte au terminal · Paiement"
+    facture = emettre_facture(apercu, uuid4())
+    enregistrer_mode_paiement("Carte à la réception", code=mode)
+    definir_mode_paiement_actif(mode, False)
+    with pytest.raises(ReglementInvalide, match="désactivé"):
+        ajouter_reglement(reservation_id, mode, 300, reception)
+
+    [reglement] = lire_facture(facture.id).reglements
+    assert reglement.libelle == "Carte au terminal"
+    assert contexte_facture(lire_facture(facture.id))["reglements"][0]["libelle"] == "Carte au terminal · Paiement"
+    assert fiche_sejour(reservation_id)["reglements"][0]["libelle_mode"] == "Carte à la réception"
 
 
 def test_facturation_client_accepte_nimporte_quel_texte(reception: int) -> None:

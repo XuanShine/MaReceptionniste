@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from sqlalchemy import Column, Engine, event, inspect
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.schema import CreateColumn
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -39,12 +40,20 @@ _TABLES_CATALOGUE = frozenset({"type_chambre", "occupation_chambre"})
 
 
 def create_db_and_tables(engine: Engine = engine) -> None:
-    from ma_receptionniste import models  # noqa: F401
+    from ma_receptionniste.models import LIBELLES_MODES_PAR_DEFAUT, ModePaiement
 
     SQLModel.metadata.create_all(engine)
     for colonne in ajouter_colonnes_manquantes(engine):
         logger.info("Colonne ajoutée : %s", colonne)
     _preparer_facturation(engine)
+    with engine.begin() as connexion:
+        connexion.execute(
+            insert(ModePaiement.__table__).on_conflict_do_nothing(),
+            [
+                {"code": code, "libelle": libelle, "cle_libelle": libelle.casefold(), "actif": True}
+                for code, libelle in LIBELLES_MODES_PAR_DEFAUT.items()
+            ],
+        )
 
 
 def ajouter_colonnes_manquantes(engine: Engine) -> list[str]:

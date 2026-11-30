@@ -7,8 +7,10 @@ from nicegui.testing import User
 from sqlmodel import Session
 
 from ma_receptionniste.auth import register_user
-from ma_receptionniste.consultations import ecran_parametres
+from ma_receptionniste.consultations import ecran_parametres, fiche_sejour
 from ma_receptionniste.models import Chambre, ChambreVirtuelle, Client, Reservation, Sejour, TypeChambre
+from ma_receptionniste.modes_paiement import lister_modes_paiement
+from ma_receptionniste.saisie import creer_reservation
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 
@@ -57,6 +59,61 @@ async def _ouvrir_parametres(user: User, base) -> None:
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
     await user.open("/parametres")
+
+
+async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, base) -> None:
+    await _ouvrir_parametres(user, base)
+    await user.should_see("Carte bancaire")
+    user.find("Ajouter un mode de paiement", kind=ui.button).click()
+    user.find("Libellé", kind=ui.input).type("carte bancaire")
+    user.find(marker="enregistrer-mode-paiement").click()
+    await user.should_see("Ce mode de paiement existe déjà")
+    user.find("Libellé", kind=ui.input).clear().type("Chèques vacances")
+    user.find(marker="enregistrer-mode-paiement").click()
+    await user.should_see("Mode de paiement ajouté")
+    code = next(mode.code for mode in lister_modes_paiement() if mode.libelle == "Chèques vacances")
+
+    reservation_id = creer_reservation()
+    chemin = f"/reservations/{reservation_id}"
+    await user.open(chemin)
+    mode = next(iter(user.find(marker="mode-reglement").elements))
+    assert mode.options[code] == "Chèques vacances"
+    mode.set_value(code)
+    next(iter(user.find(marker="montant-reglement").elements)).set_value(30)
+    user.find(marker="ajouter-reglement").click()
+    await user.should_see("Règlement enregistré")
+    [reglement] = fiche_sejour(reservation_id)["reglements"]
+    assert reglement["mode"] == code
+    reglement_id = reglement["id"]
+
+    await user.open("/parametres")
+    with user.scope(marker=f"mode-paiement-{code}"):
+        user.find("Renommer").click()
+    user.find("Libellé", kind=ui.input).clear().type("Chèques vacances ANCV")
+    user.find(marker="enregistrer-mode-paiement").click()
+    await user.should_see("Mode de paiement renommé")
+    with user.scope(marker=f"mode-paiement-{code}"):
+        user.find("Désactiver").click()
+    await user.should_see("Mode de paiement désactivé")
+
+    await user.open(chemin)
+    mode = next(iter(user.find(marker="mode-reglement").elements))
+    assert code not in mode.options
+    mode_historique = next(iter(user.find(marker=f"mode-reglement-{reglement_id}").elements))
+    assert mode_historique.value == code
+    assert mode_historique.options[code] == "Chèques vacances ANCV"
+    montant = f"montant-reglement-{reglement_id}"
+    next(iter(user.find(marker=montant).elements)).set_value(35)
+    user.find(marker=montant).trigger("blur")
+    await user.should_see("Règlement modifié")
+    assert fiche_sejour(reservation_id)["reglements"][0]["montant_centimes"] == 3500
+
+    await user.open("/parametres")
+    with user.scope(marker=f"mode-paiement-{code}"):
+        user.find("Réactiver").click()
+    await user.should_see("Mode de paiement réactivé")
+    await user.open(chemin)
+    assert next(iter(user.find(marker="mode-reglement").elements)).options[code] == "Chèques vacances ANCV"
 
 
 async def test_import_demande_confirmation_et_rafraichit_la_page(user: User, base, monkeypatch) -> None:

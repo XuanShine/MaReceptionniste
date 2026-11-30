@@ -19,7 +19,6 @@ from ma_receptionniste.models import (
     EtatChambre,
     Facture,
     Historique,
-    ModeReglement,
     OccupationChambre,
     Produit,
     Reservation,
@@ -27,17 +26,11 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
 )
+from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 
 ETAT_LABEL = {
     EtatChambre.pret: "Prête",
     EtatChambre.non_pret: "Non prête",
-}
-MODE_REGLEMENT_LABEL = {
-    ModeReglement.especes: "Espèces",
-    ModeReglement.carte: "Carte bancaire",
-    ModeReglement.virement: "Virement",
-    ModeReglement.cheque: "Chèque",
-    ModeReglement.ota: "OTA (prépayé)",
 }
 
 
@@ -531,6 +524,8 @@ def fiche_sejour(reservation_id: int) -> dict | None:
         sejours = sorted(reservation.sejours, key=lambda sejour: (sejour.date_debut, sejour.id))
         consommations = sorted(reservation.consommations, key=lambda consommation: consommation.date)
         reglements = sorted(reservation.reglements, key=lambda reglement: reglement.date)
+        modes = modes_en_session(session)
+        libelles = libelles_modes(modes)
         historique = sorted(reservation.historiques, key=lambda note: (note.date, note.id), reverse=True)
         debut, fin = _bornes(sejours)
         return {
@@ -591,11 +586,13 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 }
                 for consommation in consommations
             ],
+            "modes_reglement": {mode.code: mode.libelle for mode in modes if mode.actif},
             "reglements": [
                 {
                     "id": reglement.id,
                     "date": reglement.date,
-                    "mode": ModeReglement(str(reglement.mode)),
+                    "mode": reglement.mode,
+                    "libelle_mode": libelles.get(reglement.mode, reglement.mode),
                     "montant_centimes": reglement.montant_centimes,
                 }
                 for reglement in reglements

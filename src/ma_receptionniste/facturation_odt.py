@@ -197,7 +197,6 @@ def _contexte(
 ) -> ContexteFactureODT:
     from ma_receptionniste.facturation import (
         LIBELLE_NATURE,
-        LIBELLES_MODE,
         LIBELLES_REGIME_TVA,
         MENTION_40,
         CategorieLigne,
@@ -249,9 +248,7 @@ def _contexte(
         "reglements": [
             {
                 "date": f"{reglement.date:%d/%m/%Y}",
-                "libelle": (
-                    f"{LIBELLES_MODE.get(reglement.mode, reglement.mode)} · {LIBELLE_NATURE[reglement.nature]}"
-                ),
+                "libelle": f"{reglement.libelle} · {LIBELLE_NATURE[reglement.nature]}",
                 "montant": format_euros(reglement.montant_centimes),
             }
             for reglement in reglements

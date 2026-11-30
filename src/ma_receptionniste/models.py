@@ -22,11 +22,22 @@ class StatutReservation(StrEnum):
 
 
 class ModeReglement(StrEnum):
+    """Codes des modes de paiement fournis par défaut."""
+
     especes = "especes"
     carte = "carte"
     virement = "virement"
     cheque = "cheque"
     ota = "ota"
+
+
+LIBELLES_MODES_PAR_DEFAUT = {
+    ModeReglement.especes.value: "Espèces",
+    ModeReglement.carte.value: "Carte bancaire",
+    ModeReglement.virement.value: "Virement",
+    ModeReglement.cheque.value: "Chèque",
+    ModeReglement.ota.value: "OTA (prépayé)",
+}
 
 
 class FormeJuridique(StrEnum):
@@ -243,10 +254,19 @@ class Consommation(SQLModel, table=True):
     reservation: Reservation = Relationship(back_populates="consommations")
 
 
+class ModePaiement(SQLModel, table=True):
+    __tablename__ = "mode_paiement"
+
+    code: str = Field(primary_key=True)
+    libelle: str
+    cle_libelle: str = Field(unique=True)
+    actif: bool = True
+
+
 class Reglement(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
-    mode: ModeReglement = Field(sa_type=AutoString)
+    mode: str
     montant_centimes: int = Field(sa_column_kwargs={"server_default": "0"})
     date: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
@@ -413,6 +433,7 @@ class ReglementFacture(SQLModel, table=True):
     facture_id: int = Field(foreign_key="facture.id", ondelete="RESTRICT", index=True)
     date_reglement: date
     mode: str
+    libelle_mode: str | None = None
     montant_centimes: int
     nature: NatureReglement = Field(sa_type=AutoString)
 

@@ -17,7 +17,6 @@ from ma_receptionniste.consommation_ponctuelle import (
     totaux as totaux_note,
 )
 from ma_receptionniste.consultations import (
-    MODE_REGLEMENT_LABEL,
     STATUT_SEJOUR,
     fiche_sejour,
     libelle_client,
@@ -128,8 +127,6 @@ COLONNES_HISTORIQUE = (
     ("Auteur", A_GAUCHE),
     ("Description", f"{A_GAUCHE} w-full whitespace-pre-line!"),
 )
-OPTIONS_MODES = {mode.value: libelle for mode, libelle in MODE_REGLEMENT_LABEL.items()}
-
 TH = "px-3 py-1.5 text-xs font-semibold text-ardoise bg-slate-50 border-b border-slate-200 whitespace-nowrap"
 TD = "px-3 h-9 border-b border-slate-100 whitespace-nowrap tabular-nums"
 PROPS_SAISIE = "dense borderless hide-bottom-space"
@@ -284,6 +281,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             _recalculer_brouillon()
         else:
             donnees = await run.io_bound(fiche_sejour, reservation_id)
+        synchroniser_modes_reglement()
         for section in (entete, infos, consommations, ponctuelle, reglements, historique, totaux, actions):
             await section.refresh()
         verrouiller_client()
@@ -481,6 +479,17 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             vente_en_cours = False
             bouton_consommation.enable()
 
+    def synchroniser_modes_reglement() -> None:
+        options = donnees.get("modes_reglement", {})
+        selection = mode.value
+        if selection not in options:
+            carte = ModeReglement.carte.value
+            selection = carte if carte in options else next(iter(options), None)
+        mode.set_options(options, value=selection)
+        mode.set_enabled(bool(options) and not est_brouillon)
+        aucun_mode_reglement.set_visibility(not options and not est_brouillon)
+        bouton_reglement.set_enabled(bool(options) and not est_brouillon and not reglement_en_cours)
+
     async def ajouter_un_reglement() -> None:
         nonlocal reglement_en_cours
         if est_brouillon:
@@ -488,24 +497,34 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             return
         if reglement_en_cours:
             return
-        if not montant_reglement.value or montant_reglement.value <= 0:
+        if not mode.value:
+            ui.notify("Choisissez un mode de paiement", type="warning")
+            return
+        montant_saisi = montant_reglement.value
+        if not montant_saisi or montant_saisi <= 0:
             ui.notify("Indiquez un montant", type="warning")
             return
         reglement_en_cours = True
         bouton_reglement.disable()
         try:
-            await run.io_bound(
-                ajouter_reglement,
-                reservation_id,
-                ModeReglement(mode.value),
-                centimes(montant_reglement.value),
-                user_id,
-            )
-            ui.notify("Règlement enregistré", type="positive")
-            await recharger()
+            try:
+                await run.io_bound(
+                    ajouter_reglement,
+                    reservation_id,
+                    mode.value,
+                    centimes(montant_saisi),
+                    user_id,
+                )
+            except ReglementInvalide as erreur:
+                ui.notify(str(erreur), type="warning")
+                await recharger()
+                montant_reglement.value = montant_saisi
+            else:
+                ui.notify("Règlement enregistré", type="positive")
+                await recharger()
         finally:
             reglement_en_cours = False
-            bouton_reglement.enable()
+            bouton_reglement.set_enabled(bool(donnees.get("modes_reglement")))
 
     async def noter() -> None:
         if est_brouillon:
@@ -594,9 +613,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     def consommations() -> None:
         _tableau_consommations(donnees["consommations"], enregistrer_consommation, lambda: vente_en_cours)
 
-    async def enregistrer_reglement(
-        ligne: dict, mode_choisi: ModeReglement, montant_accepte: int, jour: date
-    ) -> bool:
+    async def enregistrer_reglement(ligne: dict, mode_choisi: str, montant_accepte: int, jour: date) -> bool:
         nonlocal reglement_en_cours
         if reglement_en_cours:
             return False
@@ -604,9 +621,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         bouton_reglement.disable()
         rechargee = False
         try:
-            modifie = await run.io_bound(
-                modifier_reglement, ligne["id"], mode_choisi, montant_accepte, jour, user_id
-            )
+            modifie = await run.io_bound(modifier_reglement, ligne["id"], mode_choisi, montant_accepte, jour, user_id)
         except ReglementInvalide as erreur:
             ui.notify(str(erreur), type="warning")
             await recharger()
@@ -618,12 +633,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 rechargee = True
         finally:
             reglement_en_cours = False
-            bouton_reglement.enable()
+            bouton_reglement.set_enabled(bool(donnees.get("modes_reglement")))
         return rechargee
 
     @ui.refreshable
     def reglements() -> None:
-        _tableau_reglements(donnees["reglements"], enregistrer_reglement, lambda: reglement_en_cours)
+        _tableau_reglements(
+            donnees["reglements"], donnees.get("modes_reglement", {}), enregistrer_reglement, lambda: reglement_en_cours
+        )
 
     @ui.refreshable
     def historique() -> None:
@@ -1168,7 +1185,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         reglements()
                         with _barre_saisie():
                             mode = (
-                                ui.select(OPTIONS_MODES, label="Mode", value=ModeReglement.carte.value)
+                                ui.select({}, label="Mode")
                                 .classes("w-56")
                                 .mark("mode-reglement")
                             )
@@ -1180,7 +1197,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             bouton_reglement = ui.button(
                                 "Enregistrer le règlement", icon="add", on_click=ajouter_un_reglement
                             ).mark("ajouter-reglement")
-                            bouton_reglement.set_enabled(not est_brouillon)
+                            aucun_mode_reglement = ui.label("Aucun mode de paiement actif.").classes(
+                                "text-sm text-ardoise"
+                            )
+                            synchroniser_modes_reglement()
                     with ui.tab_panel("modifications").classes("p-0"):
                         with _barre_saisie(haut=True):
                             note = ui.input("Ajouter une note au journal").classes("flex-1").on("keydown.enter", noter)
@@ -1626,7 +1646,8 @@ def _rangee_consommation(
 
 def _tableau_reglements(
     lignes: list[dict],
-    enregistrer: Callable[[dict, ModeReglement, int, date], Awaitable[bool]],
+    modes: dict[str, str],
+    enregistrer: Callable[[dict, str, int, date], Awaitable[bool]],
     occupee: Callable[[], bool],
 ) -> None:
     with ui.element("table").classes("w-full text-sm border-collapse"):
@@ -1637,21 +1658,23 @@ def _tableau_reglements(
             if not lignes:
                 _rangee_vide("Aucun règlement.", len(COLONNES_REGLEMENTS))
             for ligne in lignes:
-                _rangee_reglement(ligne, enregistrer, occupee)
+                _rangee_reglement(ligne, modes, enregistrer, occupee)
 
 
 def _rangee_reglement(
     ligne: dict,
-    enregistrer: Callable[[dict, ModeReglement, int, date], Awaitable[bool]],
+    modes: dict[str, str],
+    enregistrer: Callable[[dict, str, int, date], Awaitable[bool]],
     occupee: Callable[[], bool],
 ) -> None:
     identifiant = ligne["id"]
+    options = {**modes, ligne["mode"]: ligne["libelle_mode"]}
     with ui.element("tr").mark(f"ligne-reglement-{identifiant}"):
         with _cellule_saisie():
             date_ligne = _champ_date_sans_icone(date_courte(heure_locale(ligne["date"])), "reglement", identifiant)
         with _cellule_saisie():
             mode_ligne = (
-                ui.select(OPTIONS_MODES, value=ligne["mode"].value)
+                ui.select(options, value=ligne["mode"])
                 .props(PROPS_SAISIE)
                 .classes("w-48")
                 .mark(f"mode-reglement-{identifiant}")
@@ -1667,10 +1690,10 @@ def _rangee_reglement(
     async def memoriser(ignorer_date_incomplete: bool) -> None:
         if occupee() or date_ligne.is_deleted:
             return
-        if mode_ligne.value not in OPTIONS_MODES:
+        mode_choisi = mode_ligne.value
+        if mode_choisi not in options:
             ui.notify("Choisissez un mode de règlement", type="warning")
             return
-        mode_choisi = ModeReglement(mode_ligne.value)
         montant_accepte = _prix_saisi(montant.value)
         if montant_accepte is None or montant_accepte <= 0:
             ui.notify("Indiquez un montant", type="warning")

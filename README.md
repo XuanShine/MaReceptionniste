@@ -2,7 +2,7 @@
 
 Application web construite avec [NiceGUI](https://nicegui.io) et [SQLModel](https://sqlmodel.tiangolo.com).
 
-## Prérequis
+## Prérequis pour une installation locale
 
 - [uv](https://docs.astral.sh/uv/)
 - LibreOffice, pour convertir le modèle de facture en PDF
@@ -12,6 +12,30 @@ Application web construite avec [NiceGUI](https://nicegui.io) et [SQLModel](http
 ```bash
 uv sync
 ```
+
+## Démarrer avec Docker Compose
+
+L'image inclut LibreOffice Writer et les polices utilisées pour les factures.
+Depuis la racine du projet sur le serveur de l'hôtel, préparez le dossier de données avec `mkdir -p data`.
+Le conteneur utilise l'UID et le GID `1000`. Donnez à cet utilisateur accès au dossier et à son contenu
+en lecture et en écriture.
+
+Pour reprendre une installation, arrêtez l'ancienne instance. Sauvegardez ensemble `ma_receptionniste.db`
+et `data/factures/`. Si `data/ma_receptionniste.db` est absent, copiez-y la base sauvegardée.
+Si vous changez de serveur, copiez aussi le dossier `data/factures/`.
+
+Ajoutez ces variables au fichier `.env` existant ou définissez-les dans votre environnement.
+
+- `APP_BIND_IP` indique l'adresse IPv4 du serveur sur le réseau de l'hôtel.
+- `STORAGE_SECRET` signe les cookies de session. Générez une valeur avec `openssl rand -hex 32` et conservez-la entre les démarrages.
+
+```bash
+docker compose up -d --build
+```
+
+Ouvrez `http://<adresse-du-serveur>:8080` depuis un poste du réseau de l'hôtel.
+Pour changer le port publié, définissez `APP_PORT`. La base SQLite, les PDF archivés et les sessions
+persistent dans `data/`. Pour utiliser un autre dossier, définissez `APP_DATA_DIR`.
 
 ## Développement
 

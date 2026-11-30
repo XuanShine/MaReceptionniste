@@ -1,0 +1,9 @@
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!src/**
+!templates/factures/facture_hotel.odt
+**/__pycache__/
+**/*.py[oc]

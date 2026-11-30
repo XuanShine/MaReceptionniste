@@ -1,0 +1,25 @@
+services:
+  receptionniste:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${APP_BIND_IP:?Indiquez l'adresse IPv4 locale du serveur dans APP_BIND_IP}:${APP_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${APP_DATA_DIR:-./data}
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      - STORAGE_SECRET=${STORAGE_SECRET:?Définissez un secret de session dans STORAGE_SECRET}
+      - SQL_ECHO
+      - TAXE_SEJOUR_CENTIMES
+      - WUBOOK_TOKEN
+      - WUBOOK_LCODE
+      - SMTP_HOST
+      - SMTP_PORT
+      - SMTP_TLS
+      - SMTP_USER
+      - SMTP_PASSWORD
+      - SMTP_FROM

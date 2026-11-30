@@ -46,7 +46,6 @@ from ma_receptionniste.reservations_internet import (
     ErreurImportInternet,
     enregistrer_reservation_internet,
     preparer_brouillon_internet,
-    verifier_disponibilite_brouillon,
 )
 from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
@@ -72,7 +71,7 @@ from ma_receptionniste.saisie import (
     reprendre_reservation,
     supprimer_sejour,
 )
-from ma_receptionniste.sejours import ChambreOccupee, SejourInvalide
+from ma_receptionniste.sejours import SejourInvalide, verifier_dates_sejour
 
 enregistrer_routes_pdf()
 
@@ -315,7 +314,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 list(donnees["lignes"]),
                 list(donnees["consommations"]),
             )
-        except (ErreurImportInternet, FicheInvalide, ChambreOccupee, SejourInvalide) as erreur:
+        except (ErreurImportInternet, FicheInvalide, SejourInvalide) as erreur:
             ui.notify(str(erreur), type="warning")
             return None
 
@@ -378,11 +377,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         ui.notify("Réservation annulée", type="warning")
 
     async def reprendre() -> None:
-        try:
-            await run.io_bound(reprendre_reservation, reservation_id, user_id)
-        except ChambreOccupee as erreur:
-            ui.notify(str(erreur), type="warning")
-            return
+        await run.io_bound(reprendre_reservation, reservation_id, user_id)
         await recharger()
         ui.notify("Réservation reprise", type="positive")
 
@@ -936,14 +931,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_id), None)
         if ligne is None:
             raise SejourInvalide("Séjour introuvable")
-        await run.io_bound(
-            verifier_disponibilite_brouillon,
-            champs_ligne["chambre_id"],
-            champs_ligne["date_debut"],
-            champs_ligne["date_fin"],
-            donnees["lignes"],
-            sejour_id,
-        )
+        verifier_dates_sejour(champs_ligne["date_debut"], champs_ligne["date_fin"])
         catalogue = await run.io_bound(lister_chambres)
         chambre_info = next((c for c in catalogue if c["id"] == champs_ligne["chambre_id"]), None)
         types = await run.io_bound(options_types_chambre)
@@ -1096,13 +1084,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             enregistrement_en_cours = True
                             try:
                                 if est_brouillon:
-                                    await run.io_bound(
-                                        verifier_disponibilite_brouillon,
-                                        chambre_id,
-                                        debut,
-                                        fin,
-                                        donnees["lignes"],
-                                    )
+                                    verifier_dates_sejour(debut, fin)
                                     catalogue = await run.io_bound(lister_chambres)
                                     chambre_info = next((c for c in catalogue if c["id"] == chambre_id), None)
                                     prochain_id = min((ligne["id"] for ligne in donnees["lignes"]), default=0) - 1
@@ -1143,8 +1125,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                         user_id,
                                         type_chambre_id=type_chambre_id,
                                     )
-                            except ChambreOccupee as erreur:
-                                ui.notify(str(erreur), type="negative")
                             except SejourInvalide as erreur:
                                 ui.notify(str(erreur), type="warning")
                             else:
@@ -2117,9 +2097,6 @@ def _dialogue_ligne(
                 await sur_enregistrer(sejour_id, champs)
             else:
                 await run.io_bound(modifier_sejour, sejour_id, **champs)
-        except ChambreOccupee as erreur:
-            ui.notify(str(erreur), type="negative")
-            return
         except SejourInvalide as erreur:
             ui.notify(str(erreur), type="warning")
             return

@@ -51,7 +51,6 @@ from ma_receptionniste.saisie import (
     supprimer_sejour,
     supprimer_type_chambre,
 )
-from ma_receptionniste.sejours import ChambreOccupee
 
 ARRIVEE = date(2026, 10, 18)
 DEPART = date(2026, 10, 20)
@@ -392,11 +391,9 @@ def test_modifier_puis_supprimer_une_ligne(reception: int) -> None:
     sejour_id = ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, user_id=reception)
     ajouter_sejour(nouvelle_reservation(), autre_id, ARRIVEE, DEPART)
 
-    with pytest.raises(ChambreOccupee):
-        modifier_sejour(sejour_id, autre_id, ARRIVEE, DEPART, 1, 0, 6882, None, reception)
-
-    modifier_sejour(sejour_id, chambre_id, ARRIVEE, date(2026, 10, 21), 2, 1, 6882, "M. Martin", reception)
+    modifier_sejour(sejour_id, autre_id, ARRIVEE, date(2026, 10, 21), 2, 1, 6882, "M. Martin", reception)
     [ligne] = fiche_sejour(reservation_id)["lignes"]
+    assert ligne["chambre_id"] == autre_id
     assert (ligne["nuits"], ligne["adultes"], ligne["enfants"]) == (3, 2, 1)
     assert ligne["nom_client"] == "M. Martin"
     assert ligne["montant"] == 20646  # 3 × 68,82 €
@@ -406,8 +403,8 @@ def test_modifier_puis_supprimer_une_ligne(reception: int) -> None:
     fiche = fiche_sejour(reservation_id)
     assert fiche["lignes"] == []
     assert descriptions(reservation_id)[:2] == [
-        "Séjour supprimé : chambre 406 du 18/10/2026 au 21/10/2026",
-        "Séjour modifié : chambre 406 du 18/10/2026 au 21/10/2026",
+        "Séjour supprimé : chambre 407 du 18/10/2026 au 21/10/2026",
+        "Séjour modifié : chambre 407 du 18/10/2026 au 21/10/2026",
     ]
 
 
@@ -452,7 +449,7 @@ def test_l_occupant_se_relit(reception: int) -> None:
     assert lister_reservations()[0]["client"] == "LE CLOEREC Benedicte"
 
 
-def test_reprendre_refuse_une_chambre_deja_reprise(reception: int) -> None:
+def test_reprendre_accepte_une_chambre_occupee(reception: int) -> None:
     reservation_id = nouvelle_reservation()
     chambre_id = creer_chambre("406", 406)
     ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, user_id=reception)
@@ -460,10 +457,12 @@ def test_reprendre_refuse_une_chambre_deja_reprise(reception: int) -> None:
     autre = nouvelle_reservation()
     ajouter_sejour(autre, chambre_id, ARRIVEE, DEPART, user_id=reception)
 
-    with pytest.raises(ChambreOccupee):
-        reprendre_reservation(reservation_id, reception)
+    reprendre_reservation(reservation_id, reception)
+    reprendre_reservation(reservation_id, reception)
 
-    assert fiche_sejour(reservation_id)["statut_sejour"] == StatutReservation.annulee
+    assert fiche_sejour(reservation_id)["statut_sejour"] == StatutReservation.confirmee
+    assert fiche_sejour(autre)["statut_sejour"] == StatutReservation.confirmee
+    assert descriptions(reservation_id).count("Réservation reprise") == 1
 
 
 def test_renommer_un_type_change_le_libelle_relu_par_la_fiche(reception: int) -> None:

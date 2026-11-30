@@ -90,8 +90,21 @@ def nuits_entre(debut_sejour: date, fin_sejour: date, debut_fenetre: date, fin_f
     return nuits
 
 
+def repartir_sous_lignes(sejours: list[dict]) -> list[list[dict]]:
+    """Répartit les séjours d'une chambre en sous-lignes sans chevauchement."""
+    sous_lignes: list[list[dict]] = []
+    for sejour in sorted(sejours, key=lambda s: (s["date_debut"], s["date_fin"], s["id"])):
+        for sous_ligne in sous_lignes:
+            if sous_ligne[-1]["date_fin"] <= sejour["date_debut"]:
+                sous_ligne.append(sejour)
+                break
+        else:
+            sous_lignes.append([sejour])
+    return sous_lignes or [[]]
+
+
 def segments(jours: list[date], sejours: list[dict]) -> list[dict]:
-    """Découpe une ligne de planning : un bloc par séjour continu, une case par nuit libre."""
+    """Découpe une sous-ligne sans chevauchement en blocs de séjour et en nuits libres."""
     par_nuit: dict[date, dict] = {}
     for sejour in sejours:
         for nuit in sejour["nuits"]:

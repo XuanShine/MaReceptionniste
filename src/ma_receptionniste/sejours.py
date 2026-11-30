@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from types import MappingProxyType
@@ -12,11 +12,7 @@ INCHANGE = object()
 
 
 class SejourInvalide(ValueError):
-    """date_fin n'est pas strictement après date_debut."""
-
-
-class ChambreOccupee(ValueError):
-    """Un séjour non annulé occupe déjà cette chambre sur ces nuits."""
+    """La saisie ou le délogement d'un séjour est invalide."""
 
 
 @dataclass(frozen=True)
@@ -90,35 +86,22 @@ def periodes_se_chevauchent(debut_a: date, fin_a: date, debut_b: date, fin_b: da
     return debut_a < fin_b and debut_b < fin_a
 
 
-def _requete_occupations(
-    chambre_id: int,
-    date_debut: date,
-    date_fin: date,
-    ignorer_sejour_ids: Iterable[int] = (),
-):
-    statement = (
-        select(Sejour)
-        .join(Reservation, Reservation.id == Sejour.reservation_id)
-        .where(Sejour.chambre_id == chambre_id)
-        .where(Reservation.statut != StatutReservation.annulee)
-        .where(Sejour.date_debut < date_fin)
-        .where(Sejour.date_fin > date_debut)
-    )
-    ids = tuple(ignorer_sejour_ids)
-    if ids:
-        statement = statement.where(Sejour.id.notin_(ids))
-    return statement
-
-
 def chambre_libre(
     session: Session,
     chambre_id: int,
     date_debut: date,
     date_fin: date,
-    ignorer_sejour_id: int | None = None,
 ) -> bool:
-    ignores = (ignorer_sejour_id,) if ignorer_sejour_id is not None else ()
-    return session.exec(_requete_occupations(chambre_id, date_debut, date_fin, ignores)).first() is None
+    occupation = session.exec(
+        select(Sejour.id)
+        .join(Reservation, Reservation.id == Sejour.reservation_id)
+        .where(Sejour.chambre_id == chambre_id)
+        .where(Reservation.statut != StatutReservation.annulee)
+        .where(Sejour.date_debut < date_fin)
+        .where(Sejour.date_fin > date_debut)
+        .limit(1)
+    ).first()
+    return occupation is None
 
 
 def _resoudre_delogements(
@@ -151,37 +134,6 @@ def _resoudre_delogements(
         for sejour, _ in lignes
         if sejour.chambre_id != deplacements[sejour.id]
     ]
-    if not effectifs:
-        return ()
-
-    ids_sejours_sortants = {sejour.id for sejour, _, _ in effectifs}
-    par_cible: dict[int, list[tuple[Sejour, Chambre, Chambre]]] = {}
-    for item in effectifs:
-        par_cible.setdefault(item[2].id, []).append(item)
-
-    for cible_id, groupe in par_cible.items():
-        nom_cible = groupe[0][2].nom
-        entrants = sorted((sejour for sejour, _, _ in groupe), key=lambda s: (s.date_debut, s.date_fin, s.id))
-        for index, premier in enumerate(entrants):
-            for suivant in entrants[index + 1 :]:
-                if periodes_se_chevauchent(premier.date_debut, premier.date_fin, suivant.date_debut, suivant.date_fin):
-                    raise ChambreOccupee(f"La chambre {nom_cible} est déjà occupée sur cette période")
-
-        existants = session.exec(
-            _requete_occupations(
-                cible_id,
-                min(s.date_debut for s in entrants),
-                max(s.date_fin for s in entrants),
-                ignorer_sejour_ids=ids_sejours_sortants,
-            )
-        ).all()
-        for entrant in entrants:
-            for existant in existants:
-                if periodes_se_chevauchent(
-                    entrant.date_debut, entrant.date_fin, existant.date_debut, existant.date_fin
-                ):
-                    raise ChambreOccupee(f"La chambre {nom_cible} est déjà occupée sur cette période")
-
     effectifs.sort(key=lambda item: (item[0].date_debut, item[0].id))
     return tuple(effectifs)
 
@@ -215,6 +167,11 @@ def appliquer_delogements(
     return tuple(_en_changement(*item) for item in resolus)
 
 
+def verifier_dates_sejour(date_debut: date, date_fin: date) -> None:
+    if date_fin <= date_debut:
+        raise SejourInvalide("Le départ doit être après l'arrivée")
+
+
 def enregistrer_sejour(
     session: Session,
     *,
@@ -227,19 +184,16 @@ def enregistrer_sejour(
     enfants: Any = INCHANGE,
     prix_nuit_centimes: Any = INCHANGE,
     type_chambre_id: Any = INCHANGE,
-    ignorer_sejour_id: int | None = None,
+    sejour_id: int | None = None,
 ) -> Sejour:
-    if date_fin <= date_debut:
-        raise SejourInvalide("Le départ doit être après l'arrivée")
+    verifier_dates_sejour(date_debut, date_fin)
     if any(valeur is not INCHANGE and valeur < 0 for valeur in (adultes, enfants, prix_nuit_centimes)):
         raise SejourInvalide("Les occupants et le prix ne peuvent pas être négatifs")
-    if not chambre_libre(session, chambre_id, date_debut, date_fin, ignorer_sejour_id):
-        raise ChambreOccupee("La chambre est déjà occupée sur cette période")
 
-    if type_chambre_id is INCHANGE and ignorer_sejour_id is None:
-        chambre = session.get(Chambre, chambre_id)
-        if chambre is None:
-            raise SejourInvalide("Chambre introuvable")
+    chambre = session.get(Chambre, chambre_id)
+    if chambre is None:
+        raise SejourInvalide("Chambre introuvable")
+    if type_chambre_id is INCHANGE and sejour_id is None:
         type_chambre_id = chambre.type_chambre_id
     elif type_chambre_id is not INCHANGE and type_chambre_id is not None:
         if session.get(TypeChambre, type_chambre_id) is None:
@@ -260,12 +214,12 @@ def enregistrer_sejour(
         **{nom: valeur for nom, valeur in facultatifs.items() if valeur is not INCHANGE},
     }
 
-    if ignorer_sejour_id is None:
+    if sejour_id is None:
         sejour = Sejour(**champs)
         session.add(sejour)
         return sejour
 
-    sejour = session.get(Sejour, ignorer_sejour_id)
+    sejour = session.get(Sejour, sejour_id)
     if sejour is None:
         raise SejourInvalide("Séjour introuvable")
     for nom, valeur in champs.items():

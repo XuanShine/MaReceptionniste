@@ -17,7 +17,6 @@ from ma_receptionniste.saisie import (
 )
 from ma_receptionniste.sejours import (
     BrouillonDelogement,
-    ChambreOccupee,
     DeplacementEnAttente,
     SejourInvalide,
 )
@@ -26,8 +25,6 @@ J10 = date(2026, 10, 10)
 J12 = date(2026, 10, 12)
 J14 = date(2026, 10, 14)
 J15 = date(2026, 10, 15)
-J20 = date(2026, 10, 20)
-J22 = date(2026, 10, 22)
 
 
 @pytest.fixture
@@ -135,19 +132,17 @@ def test_echange_deux_chambres_et_cycle_trois_chambres(reception: int) -> None:
     )
 
 
-def test_conflit_annule_tout_le_lot_atomiquement(reception: int) -> None:
+def test_chambre_introuvable_annule_tout_le_lot_atomiquement(reception: int) -> None:
     c101 = creer_chambre("101", 1)
     c102 = creer_chambre("102", 2)
-    c103 = creer_chambre("103", 3)
     s1 = ajouter_sejour(_nouvelle_res("Alice"), c101, J10, J12)
     s2 = ajouter_sejour(_nouvelle_res("Bob"), c102, J10, J12)
-    ajouter_sejour(_nouvelle_res("Occupant"), c103, J10, J12)
 
     with get_session() as session:
         historique_avant = len(session.exec(select(Historique)).all())
 
-    with pytest.raises(ChambreOccupee):
-        deloger_sejours({s1: c102, s2: c103}, user_id=reception)
+    with pytest.raises(SejourInvalide, match="Chambre introuvable"):
+        deloger_sejours({s1: c102, s2: 999999}, user_id=reception)
 
     assert _lire_sejour(s1).chambre_id == c101
     assert _lire_sejour(s2).chambre_id == c102
@@ -155,31 +150,19 @@ def test_conflit_annule_tout_le_lot_atomiquement(reception: int) -> None:
         assert len(session.exec(select(Historique)).all()) == historique_avant
 
 
-def test_conflit_hors_semaine_visible_est_refuse(reception: int) -> None:
-    c101 = creer_chambre("101", 1)
-    c102 = creer_chambre("102", 2)
-    long_sejour = ajouter_sejour(_nouvelle_res("Long"), c101, J10, J22)
-    ajouter_sejour(_nouvelle_res("Tardif"), c102, J20, J22)
-
-    with pytest.raises(ChambreOccupee):
-        verifier_delogements({long_sejour: c102})
-    with pytest.raises(ChambreOccupee):
-        deloger_sejours({long_sejour: c102}, user_id=reception)
-
-    assert _lire_sejour(long_sejour).chambre_id == c101
-
-
-def test_conflit_entre_deux_entrants_vers_la_meme_chambre(reception: int) -> None:
+def test_deux_entrants_peuvent_rejoindre_une_chambre_occupee(reception: int) -> None:
     c101 = creer_chambre("101", 1)
     c102 = creer_chambre("102", 2)
     c103 = creer_chambre("103", 3)
     s1 = ajouter_sejour(_nouvelle_res("Alice"), c101, J10, J14)
     s2 = ajouter_sejour(_nouvelle_res("Bob"), c102, J12, J15)
 
-    with pytest.raises(ChambreOccupee):
-        verifier_delogements({s1: c103, s2: c103})
-    with pytest.raises(ChambreOccupee):
-        deloger_sejours({s1: c103, s2: c103}, user_id=reception)
+    occupant = ajouter_sejour(_nouvelle_res("Occupant"), c103, J10, J14)
+
+    deplacements = {s1: c103, s2: c103}
+    verifier_delogements(deplacements)
+    assert deloger_sejours(deplacements, user_id=reception) == 2
+    assert [_lire_sejour(identifiant).chambre_id for identifiant in (s1, s2, occupant)] == [c103, c103, c103]
 
 
 def test_sejours_adjacents_ne_se_chevauchent_pas(reception: int) -> None:
@@ -235,7 +218,7 @@ def test_delogement_est_idempotent_sans_doublonner_le_journal(reception: int) ->
     assert fiche_sejour(res_id)["historique"] == historique_apres_premier
 
 
-def test_retour_a_l_origine_est_refuse_si_un_autre_sejour_occupe_la_chambre_liberee(base) -> None:
+def test_retour_a_l_origine_est_possible_si_un_autre_sejour_a_ete_deplace_dans_la_chambre(base) -> None:
     c101 = creer_chambre("101", 1)
     c102 = creer_chambre("102", 2)
     c103 = creer_chambre("103", 3)
@@ -247,6 +230,6 @@ def test_retour_a_l_origine_est_refuse_si_un_autre_sejour_occupe_la_chambre_libe
     brouillon = brouillon.deplacer(sejour_id=s_b, chambre_cible_id=c101, chambre_origine_id=c102)
     verifier_delogements(brouillon.deplacements)
 
-    retour_conflit = brouillon.deplacer(sejour_id=s_a, chambre_cible_id=c101, chambre_origine_id=c101)
-    with pytest.raises(ChambreOccupee):
-        verifier_delogements(retour_conflit.deplacements)
+    retour = brouillon.deplacer(sejour_id=s_a, chambre_cible_id=c101, chambre_origine_id=c101)
+    assert retour.deplacements == {s_b: c101}
+    verifier_delogements(retour.deplacements)

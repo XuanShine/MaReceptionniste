@@ -39,9 +39,7 @@ from ma_receptionniste.models import (
 )
 from ma_receptionniste.sejours import (
     INCHANGE,
-    ChambreOccupee,
     appliquer_delogements,
-    chambre_libre,
     enregistrer_sejour,
     verifier_delogements_en_session,
 )
@@ -513,7 +511,7 @@ def modifier_sejour(
             enfants=enfants,
             prix_nuit_centimes=prix_nuit_centimes,
             type_chambre_id=type_chambre_id,
-            ignorer_sejour_id=sejour_id,
+            sejour_id=sejour_id,
         )
         _journaliser(session, reservation_id, user_id, f"Séjour modifié : {_decrire(session, sejour)}")
         session.commit()
@@ -841,15 +839,10 @@ def annuler_reservation(reservation_id: int, user_id: int | None = None) -> None
 
 
 def reprendre_reservation(reservation_id: int, user_id: int | None) -> None:
-    """Une annulation libère les chambres : les reprendre échoue si une autre réservation les a prises."""
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)
         if reservation is None or reservation.statut != StatutReservation.annulee:
             return
-        sejours = session.exec(select(Sejour).where(Sejour.reservation_id == reservation_id)).all()
-        for sejour in sejours:
-            if not chambre_libre(session, sejour.chambre_id, sejour.date_debut, sejour.date_fin, sejour.id):
-                raise ChambreOccupee("La chambre est déjà occupée sur cette période")
         reservation.statut = StatutReservation.confirmee
         session.add(reservation)
         _journaliser(session, reservation_id, user_id, "Réservation reprise")

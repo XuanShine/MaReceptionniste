@@ -23,7 +23,6 @@ from ma_receptionniste.models import (
     User,
 )
 from ma_receptionniste.sejours import (
-    ChambreOccupee,
     SejourInvalide,
     chambre_libre,
     enregistrer_sejour,
@@ -150,8 +149,8 @@ def test_sejour_adjacent_accepte(session: Session) -> None:
     assert suivant.date_debut == DEPART_12
 
 
-def test_chevauchement_refuse(session: Session) -> None:
-    _, chambre, reservation = dossier(session)
+def test_chevauchements_acceptes_sur_la_meme_chambre(session: Session) -> None:
+    client, chambre, reservation = dossier(session)
     enregistrer_sejour(
         session,
         reservation_id=reservation.id,
@@ -159,16 +158,27 @@ def test_chevauchement_refuse(session: Session) -> None:
         date_debut=NUIT_10,
         date_fin=DEPART_12,
     )
+    enregistrer_sejour(
+        session,
+        reservation_id=reservation.id,
+        chambre_id=chambre.id,
+        date_debut=NUIT_11,
+        date_fin=DEPART_14,
+    )
+    autre = Reservation(client_id=client.id)
+    session.add(autre)
+    session.flush()
+    enregistrer_sejour(
+        session,
+        reservation_id=autre.id,
+        chambre_id=chambre.id,
+        date_debut=NUIT_11,
+        date_fin=DEPART_14,
+    )
     session.commit()
 
-    with pytest.raises(ChambreOccupee):
-        enregistrer_sejour(
-            session,
-            reservation_id=reservation.id,
-            chambre_id=chambre.id,
-            date_debut=NUIT_11,
-            date_fin=date(2026, 10, 13),
-        )
+    assert sorted(sejour.reservation_id for sejour in chambre.sejours) == [reservation.id, reservation.id, autre.id]
+    assert not chambre_libre(session, chambre.id, NUIT_11, DEPART_12)
 
 
 def test_autre_chambre_peut_chevaucher(session: Session) -> None:
@@ -250,9 +260,7 @@ def test_dates_de_sejour_invalides(session: Session, debut: date, fin: date) -> 
         )
 
 
-def test_modifier_un_sejour_ne_se_chevauche_pas_lui_meme(session: Session) -> None:
-    # ignorer_sejour_id retire ce séjour du calcul, sinon le rallonger
-    # serait refusé à cause de ses propres nuits.
+def test_modifier_un_sejour_conserve_son_identifiant(session: Session) -> None:
     _, chambre, reservation = dossier(session)
     sejour = enregistrer_sejour(
         session,
@@ -269,12 +277,13 @@ def test_modifier_un_sejour_ne_se_chevauche_pas_lui_meme(session: Session) -> No
         chambre_id=chambre.id,
         date_debut=NUIT_10,
         date_fin=DEPART_14,
-        ignorer_sejour_id=sejour.id,
+        sejour_id=sejour.id,
     )
     session.commit()
 
     assert modifie.id == sejour.id
     assert modifie.date_fin == DEPART_14
+    assert len(chambre.sejours) == 1
 
 
 # --- Modèles : valeurs par défaut et liens ---

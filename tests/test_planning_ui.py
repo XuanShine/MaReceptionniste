@@ -12,6 +12,7 @@ from ma_receptionniste.models import Sejour, StatutReservation
 from ma_receptionniste.models import User as Compte
 from ma_receptionniste.saisie import (
     ajouter_sejour,
+    annuler_reservation,
     creer_chambre,
     creer_client,
     creer_reservation,
@@ -51,13 +52,16 @@ async def _connecter(user: User, base) -> int:
     return user_id
 
 
-def _chambre_affichee(user: User, sejour_id: int) -> int:
+def _cellule_sejour(user: User, sejour_id: int) -> ui.element:
     assert user.client is not None
     for element in user.client.elements.values():
         if element.props.get("data-sejour-id") == str(sejour_id):
-            parent = element.parent_slot.parent
-            return int(parent.props["data-chambre-id"])
+            return element.parent_slot.parent
     raise AssertionError(f"Séjour {sejour_id} introuvable dans la grille")
+
+
+def _chambre_affichee(user: User, sejour_id: int) -> int:
+    return int(_cellule_sejour(user, sejour_id).props["data-chambre-id"])
 
 
 async def _attendre_chambre(user: User, sejour_id: int, chambre_id: int, retries: int = 40) -> None:
@@ -181,13 +185,13 @@ async def test_delogement_valide_enregistre_en_base_sans_changer_les_dates(user:
     assert fiche_sejour(res_id)["historique"][0]["description"].startswith("Délogement : chambre 101 → chambre 102")
 
 
-async def test_delogement_refuse_une_chambre_occupee_meme_hors_semaine_visible(user: User, base) -> None:
+async def test_delogement_empile_les_sejours_dans_la_chambre_cible(user: User, base) -> None:
     await _connecter(user, base)
     lundi = date.today() - timedelta(days=date.today().weekday())
     c101 = creer_chambre("101", 1)
     c102 = creer_chambre("102", 2)
     sejour_id = ajouter_sejour(creer_reservation(creer_client("Long")), c101, lundi, lundi + timedelta(days=12))
-    ajouter_sejour(
+    occupant_id = ajouter_sejour(
         creer_reservation(creer_client("Tardif")),
         c102,
         lundi + timedelta(days=9),
@@ -200,9 +204,54 @@ async def test_delogement_refuse_une_chambre_occupee_meme_hors_semaine_visible(u
     await user.should_see("Délogement : ON")
 
     user.find(marker="grille-planning").trigger("drop", args={"sejour_id": sejour_id, "chambre_id": c102})
-    await user.should_see("La chambre 102 est déjà occupée sur cette période")
-    assert _chambre_affichee(user, sejour_id) == c101
+    await _attendre_chambre(user, sejour_id, c102)
+    assert _chambre_affichee(user, occupant_id) == c102
+    assert _cellule_sejour(user, sejour_id).style["grid-row"] == "4"
+    assert _cellule_sejour(user, occupant_id).style["grid-row"] == "5"
     assert _sejour_en_base(sejour_id).chambre_id == c101
+
+    user.find("Délogement : ON").click()
+    await user.should_see("Délogement : OFF")
+    assert _sejour_en_base(sejour_id).chambre_id == c102
+    assert _cellule_sejour(user, occupant_id).style["grid-row"] == "5"
+
+
+async def test_planning_empile_trois_sejours_et_reutilise_la_premiere_sous_ligne(user: User, base) -> None:
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    demain = aujourd_hui + timedelta(days=1)
+    apres_demain = demain + timedelta(days=1)
+    chambre = creer_chambre("101", 1)
+    creer_chambre("102", 2)
+    premiere = creer_reservation(creer_client("Premier"))
+    seconde = creer_reservation(creer_client("Second"))
+    long = ajouter_sejour(premiere, chambre, aujourd_hui - timedelta(days=90), demain)
+    court = ajouter_sejour(premiere, chambre, aujourd_hui, apres_demain, nom_client="Court")
+    troisieme = ajouter_sejour(seconde, chambre, aujourd_hui, apres_demain)
+    suivant = ajouter_sejour(seconde, chambre, demain, apres_demain, nom_client="Suivant")
+    annulee = creer_reservation(creer_client("Annulé"))
+    ajouter_sejour(annulee, chambre, aujourd_hui, demain)
+    annuler_reservation(annulee)
+
+    await user.open("/")
+    await user.should_see("Suivant")
+    await user.should_not_see("Annulé")
+    cellules = [_cellule_sejour(user, sejour_id) for sejour_id in (long, court, troisieme, suivant)]
+    assert [cellule.style["grid-row"] for cellule in cellules] == ["3", "4", "5", "3"]
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    debut_fenetre = date.fromisoformat(conteneur.props["data-debut"])
+    nuits_visibles = (demain - debut_fenetre).days
+    assert [cellule.style["grid-column"] for cellule in cellules] == [
+        f"2 / span {nuits_visibles}",
+        f"{nuits_visibles + 1} / span 2",
+        f"{nuits_visibles + 1} / span 2",
+        f"{nuits_visibles + 2} / span 1",
+    ]
+    with user.scope(marker="grille-planning"):
+        entete_101 = next(iter(user.find(kind=ui.label, content="101").elements)).parent_slot.parent
+        entete_102 = next(iter(user.find(kind=ui.label, content="102").elements)).parent_slot.parent
+    assert entete_101.style["grid-row"] == "3 / span 3"
+    assert entete_102.style["grid-row"] == "6 / span 1"
 
 
 async def test_delogement_echange_deux_chambres_via_chambre_libre_atomiquement(user: User, base) -> None:
@@ -240,7 +289,7 @@ async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base
     await _connecter(user, base)
     aujourd_hui = date.today()
     c101 = creer_chambre("101", 1)
-    ajouter_sejour(
+    sejour_id = ajouter_sejour(
         creer_reservation(creer_client("LongSejour")),
         c101,
         aujourd_hui,
@@ -255,7 +304,8 @@ async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     assert conteneur.props["data-col-px"] == "88"
     assert int(conteneur.props["data-nb-jours"]) >= 52
-    assert any(el.style.get("grid-column") == "span 15 / span 15" for el in user.client.elements.values())
+    cellule = _cellule_sejour(user, sejour_id)
+    assert cellule.style["grid-column"].endswith(" / span 15")
 
     zoom = next(iter(user.find(marker="zoom-planning").elements))
     zoom.set_value("compact")

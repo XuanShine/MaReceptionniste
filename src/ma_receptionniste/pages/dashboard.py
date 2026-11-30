@@ -15,7 +15,7 @@ def _indicateurs(resume: ResumeJour) -> None:
     cartes = (
         ("Arrivées", resume.arrivees, "login", "primary"),
         ("Départs", resume.departs, "logout", "accent"),
-        ("En maison", resume.en_maison, "hotel", "secondary"),
+        ("En cours", resume.en_maison, "hotel", "secondary"),
         ("Chambres non prêtes", resume.chambres_non_pretes, "cleaning_services", "warning"),
     )
     with ui.grid(columns=4).classes("w-full gap-3"):

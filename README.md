@@ -85,7 +85,7 @@ src/ma_receptionniste/
   auth.py                     hash des mots de passe, inscription, login, middleware
   db.py                       engine, création des tables, ajout des colonnes manquantes, sessions
   models.py                   modèles SQLModel
-  sejours.py                  enregistrer_sejour : seule écriture d'un séjour, contrôle des chevauchements
+  sejours.py                  saisie, occupation des chambres et délogement des séjours
   facturation.py              nuits, montants, taxe de séjour, totaux, format_euros
   consultations.py            lectures prêtes à afficher : planning, listes, fiche_sejour, statut affiché
   saisie.py                   écritures journalisées : fiche, occupant, lignes, facture

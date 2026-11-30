@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 from datetime import date, timedelta
 
@@ -8,12 +9,13 @@ from ma_receptionniste.consultations import (
     charger_planning,
     nom_planning,
     options_types_chambre,
+    repartir_sous_lignes,
     segments,
 )
 from ma_receptionniste.pages.layout import CHEMIN_PARAMETRES, etat_vide, fermer_reservation, page
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
-from ma_receptionniste.sejours import BrouillonDelogement, ChambreOccupee, SejourInvalide
+from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
 
 _LARGEUR_CHAMBRE_PX = 208
 
@@ -549,7 +551,7 @@ async def planning() -> None:
         sauvegarde_en_cours = True
         try:
             deplaces = await run.io_bound(deloger_sejours, brouillon.deplacements, app.storage.user.get("user_id"))
-        except (ChambreOccupee, SejourInvalide) as erreur:
+        except SejourInvalide as erreur:
             ui.notify(str(erreur), type="negative")
             return
         finally:
@@ -589,7 +591,7 @@ async def planning() -> None:
         if not candidat.est_vide:
             try:
                 await run.io_bound(verifier_delogements, candidat.deplacements)
-            except (ChambreOccupee, SejourInvalide) as erreur:
+            except SejourInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
                 return
         if brouillon is not brouillon_initial or sauvegarde_en_cours:
@@ -743,6 +745,11 @@ def _grille(
     sur_position: Callable[[events.GenericEventArguments], object],
     palette: Mapping[int, tuple[str, str]],
 ) -> ui.element:
+    sejours_par_chambre: dict[int, list[dict]] = defaultdict(list)
+    for sejour in sejours:
+        if sejour["nuits"]:
+            sejours_par_chambre[sejour["chambre_id"]].append(sejour)
+
     scroll_zone = (
         ui.element("div")
         .classes("w-full overflow-x-auto overflow-y-auto max-h-[calc(100vh-12rem)]")
@@ -794,16 +801,20 @@ def _grille(
                     )
             for jour in jours:
                 _entete_jour(jour, aujourd_hui)
+            ligne_grille = 3
             for chambre in chambres:
+                sous_lignes = repartir_sous_lignes(sejours_par_chambre[chambre["id"]])
                 _ligne(
                     chambre,
                     jours,
                     aujourd_hui,
-                    sejours,
+                    sous_lignes,
                     basculer,
+                    ligne_grille=ligne_grille,
                     mode_delogement=mode_delogement,
                     palette=palette,
                 )
+                ligne_grille += len(sous_lignes)
     return scroll_zone
 
 
@@ -829,24 +840,26 @@ def _ligne(
     chambre: dict,
     jours: list[date],
     aujourd_hui: date,
-    sejours: list[dict],
+    sous_lignes: list[list[dict]],
     basculer: Callable[[int], object],
     *,
+    ligne_grille: int,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
 ) -> None:
     prete = chambre["etat"] == "pret"
     couleurs_chambre = palette.get(chambre["type_chambre_id"])
-    entete = ui.row().classes(
-        "sticky left-0 z-10 border-b border-r border-slate-200 px-3 h-10 items-center gap-2 no-wrap"
+    entete = (
+        ui.row()
+        .classes("sticky left-0 z-10 border-b border-r border-slate-200 px-3 items-center gap-2 no-wrap")
+        .style(f"grid-column: 1; grid-row: {ligne_grille} / span {len(sous_lignes)};")
+        .props(f'data-chambre-id="{chambre["id"]}"')
     )
     if couleurs_chambre is None:
         entete.classes("bg-white")
     else:
         fond, texte = couleurs_chambre
         entete.style(f"background-color: {fond}; color: {texte};")
-    if mode_delogement:
-        entete.props(f'data-chambre-id="{chambre["id"]}"')
     with entete:
         with (
             ui.element("button")
@@ -858,32 +871,38 @@ def _ligne(
         ui.label(chambre["nom"]).classes("font-semibold tabular-nums")
         if chambre["type_chambre"]:
             ui.label(chambre["type_chambre"]).classes("text-xs text-ardoise truncate")
-    lignes = [sejour for sejour in sejours if sejour["chambre_id"] == chambre["id"]]
-    position = 0
-    for bloc in segments(jours, lignes):
-        jour = jours[position]
-        position += bloc["longueur"]
-        sejour = bloc["sejour"]
-        if sejour is None:
-            case = ui.element("div").classes(f"h-10 border-b border-r border-slate-200 {_fond(jour, aujourd_hui)}")
-            if mode_delogement:
-                case.props(f'data-chambre-id="{chambre["id"]}"')
-            continue
-        _bloc(
-            sejour,
-            bloc["longueur"],
-            jours,
-            chambre_id=chambre["id"],
-            mode_delogement=mode_delogement,
-            couleurs=palette.get(sejour["type_chambre_id"]),
-        )
+    for rang, sejours in enumerate(sous_lignes, start=ligne_grille):
+        position = 0
+        for bloc in segments(jours, sejours):
+            jour = jours[position]
+            longueur = bloc["longueur"]
+            placement = f"grid-row: {rang}; grid-column: {position + 2} / span {longueur};"
+            position += longueur
+            sejour = bloc["sejour"]
+            if sejour is None:
+                case = (
+                    ui.element("div")
+                    .classes(f"h-10 border-b border-r border-slate-200 {_fond(jour, aujourd_hui)}")
+                    .style(placement)
+                )
+                if mode_delogement:
+                    case.props(f'data-chambre-id="{chambre["id"]}"')
+                continue
+            _bloc(
+                sejour,
+                jours,
+                placement=placement,
+                chambre_id=chambre["id"],
+                mode_delogement=mode_delogement,
+                couleurs=palette.get(sejour["type_chambre_id"]),
+            )
 
 
 def _bloc(
     sejour: dict,
-    longueur: int,
     jours: list[date],
     *,
+    placement: str,
     chambre_id: int,
     mode_delogement: bool,
     couleurs: tuple[str, str] | None = None,
@@ -892,11 +911,7 @@ def _bloc(
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
-    cellule = (
-        ui.element("div")
-        .classes("h-10 border-b border-r border-slate-200 p-1")
-        .style(f"grid-column: span {longueur} / span {longueur};")
-    )
+    cellule = ui.element("div").classes("h-10 border-b border-r border-slate-200 p-1").style(placement)
     if mode_delogement:
         cellule.props(f'data-chambre-id="{chambre_id}"')
     with cellule:

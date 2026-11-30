@@ -53,8 +53,6 @@ from ma_receptionniste.saisie import (
 )
 from ma_receptionniste.sejours import (
     INCHANGE,
-    ChambreOccupee,
-    SejourInvalide,
     chambre_libre,
     enregistrer_sejour,
     periodes_se_chevauchent,
@@ -425,27 +423,6 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
             solde=total,
         ),
     }
-
-
-def verifier_disponibilite_brouillon(
-    chambre_id: int,
-    date_debut: date,
-    date_fin: date,
-    autres_lignes: list[dict],
-    ignorer_id: int | None = None,
-) -> None:
-    if date_fin <= date_debut:
-        raise SejourInvalide("Le départ doit être après l'arrivée")
-    with get_session() as session:
-        if not chambre_libre(session, chambre_id, date_debut, date_fin):
-            raise ChambreOccupee("La chambre est déjà occupée sur cette période")
-    for ligne in autres_lignes:
-        if ignorer_id is not None and ligne["id"] == ignorer_id:
-            continue
-        if ligne.get("chambre_id") != chambre_id:
-            continue
-        if periodes_se_chevauchent(date_debut, date_fin, ligne["date_debut"], ligne["date_fin"]):
-            raise ChambreOccupee("La chambre est déjà utilisée sur une autre ligne de cette réservation")
 
 
 def enregistrer_reservation_internet(

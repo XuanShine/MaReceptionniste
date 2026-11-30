@@ -26,7 +26,7 @@ async def test_le_tableau_de_bord_porte_les_compteurs_et_le_planning_la_grille(u
     await user.open("/dashboard")
     await user.should_see("Arrivées")
     await user.should_see("Départs")
-    await user.should_see("En maison")
+    await user.should_see("En cours")
     await user.should_see("Chambres non prêtes")
 
     await user.open("/")

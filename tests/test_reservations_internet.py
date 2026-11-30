@@ -45,7 +45,6 @@ from ma_receptionniste.reservations_internet import (
     telecharger_reservations_wubook,
     vider_cache_reservations_internet,
 )
-from ma_receptionniste.sejours import ChambreOccupee
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 
@@ -640,7 +639,7 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
     with pytest.raises(ErreurImportInternet, match="déjà dans le planning"):
         enregistrer_reservation_internet(8201, user_id, valeurs, None, brouillon["lignes"], brouillon["consommations"])
 
-    # Sans chambre libre : chambre_manquante=True dans le brouillon, et enregistrement refusé si chambre occupée
+    # Sans chambre libre, le brouillon attend une affectation manuelle.
     payload_conflit = _payload_wubook(
         code=8202, status=1, arrival=aujourd_hui, departure=aujourd_hui + timedelta(days=2)
     )
@@ -661,14 +660,13 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
             8202, user_id, valeurs, None, brouillon_sans_chambre["lignes"], brouillon_sans_chambre["consommations"]
         )
 
-    # Si l'appelant force la chambre déjà occupée, rollback atomique sans créer la réservation
-    brouillon_sans_chambre["lignes"][0]["chambre_id"] = chambre_id
-    with pytest.raises(ChambreOccupee):
-        enregistrer_reservation_internet(
-            8202, user_id, valeurs, None, brouillon_sans_chambre["lignes"], brouillon_sans_chambre["consommations"]
-        )
-    with Session(base) as session:
-        assert session.exec(select(Reservation).where(Reservation.rcode == 8202)).first() is None
+    ligne = {**brouillon_sans_chambre["lignes"][0], "chambre_id": chambre_id}
+    second_id = enregistrer_reservation_internet(
+        8202, user_id, valeurs, None, [ligne, {**ligne, "nom_client": "Autre occupant"}], []
+    )
+    seconde_fiche = fiche_sejour(second_id)
+    assert seconde_fiche["reservation"]["rcode"] == 8202
+    assert [sejour["chambre_id"] for sejour in seconde_fiche["lignes"]] == [chambre_id, chambre_id]
 
 
 def test_chambre_virtuelle_resout_chambres_liees(base, monkeypatch) -> None:

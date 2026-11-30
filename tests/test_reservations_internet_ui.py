@@ -273,8 +273,9 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(user: User, b
     await user.should_see("Aucune réservation Internet en attente.", retries=20)
 
 
-async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_du_meme_type(
-    user: User, base, monkeypatch
+@pytest.mark.parametrize("numero", ["101", "301"])
+async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_type(
+    user: User, base, monkeypatch, numero: str
 ) -> None:
     aujourd_hui = date.today()
     with Session(base) as session:
@@ -300,7 +301,7 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_du_meme_type(
             )
         )
         session.commit()
-        suite_id = chambre_suite.id
+        chambre_id = chambre_double.id if numero == "101" else chambre_suite.id
 
     resa = _reservation(
         "fetch_bookings",
@@ -329,7 +330,7 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_du_meme_type(
     await user.should_see("Aucune chambre libre du même type")
 
     chambre_select = next(iter(user.find(marker="chambre-dialogue-ligne").elements))
-    chambre_select.set_value(suite_id)
+    chambre_select.set_value(chambre_id)
     user.find(marker="enregistrer-ligne").click()
     await user.should_see("Ligne modifiée", retries=20)
 
@@ -339,7 +340,7 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_du_meme_type(
     with Session(base) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9201)).one()
         fiche = fiche_sejour(creee.id)
-    assert fiche["lignes"][0]["chambre_id"] == suite_id
-    assert fiche["lignes"][0]["chambre_nom"] == "301"
+    assert fiche["lignes"][0]["chambre_id"] == chambre_id
+    assert fiche["lignes"][0]["chambre_nom"] == numero
     assert fiche["lignes"][0]["type_chambre"] == "Double"
 

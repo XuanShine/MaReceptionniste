@@ -57,6 +57,12 @@ def _entrees_principales() -> tuple[_Entree, ...]:
             ACTIF_DETAIL,
         ),
         (CHEMIN_DEVIS_FACTURES, "Devis/Facture", "receipt_long", CHEMIN_DEVIS_FACTURES),
+        (
+            CHEMIN_RESERVATIONS_INTERNET,
+            "Réservations Internet",
+            "cloud_download",
+            CHEMIN_RESERVATIONS_INTERNET,
+        ),
     )
 
 
@@ -65,12 +71,6 @@ def _entrees_donnees() -> tuple[_Entree, ...]:
         ("/disponibilites", "Disponibilités", "event_available", "/disponibilites"),
         ("/reservations", "Réservations", "book_online", "/reservations"),
         ("/clients", "Clients", "people", "/clients"),
-        (
-            CHEMIN_RESERVATIONS_INTERNET,
-            "Réservations Internet",
-            "cloud_download",
-            CHEMIN_RESERVATIONS_INTERNET,
-        ),
     )
 
 

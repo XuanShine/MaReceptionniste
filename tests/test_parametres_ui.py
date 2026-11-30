@@ -72,6 +72,10 @@ async def test_le_menu_regroupe_donnees_et_parametres(user: User, base) -> None:
     groupes = {groupe.text: groupe for groupe in user.find(ui.expansion).elements}
     assert groupes["Données"].value is False
     assert groupes["Paramètres"].value is False
+    [lien_internet] = [
+        lien for lien in user.find(ui.link).elements if lien.props.get("href") == CHEMIN_RESERVATIONS_INTERNET
+    ]
+    assert not any(isinstance(parent, ui.expansion) for parent in lien_internet.ancestors())
     hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}
     assert {
         "/dashboard",

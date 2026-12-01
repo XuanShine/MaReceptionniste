@@ -1,7 +1,7 @@
 import asyncio
 from datetime import date, timedelta
 
-from nicegui import ui
+from nicegui import app, ui
 from nicegui.testing import User
 from sqlmodel import Session, select
 
@@ -593,3 +593,47 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
     assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=3)
     assert conteneur.props["data-ancre-offset"] == "0"
     assert conteneur.props["data-scroll-top"] == "0"
+
+
+async def test_le_planning_conserve_le_zoom_au_rechargement(user: User, base, position_planning) -> None:
+    await _connecter(user, base)
+    creer_chambre("101", 1)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
+
+    next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
+    for _ in range(20):
+        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48":
+            break
+        await asyncio.sleep(0.05)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "compact"
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48"
+
+    next(iter(user.find(marker="zoom-planning").elements)).set_value("large")
+    for _ in range(20):
+        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "144":
+            break
+        await asyncio.sleep(0.05)
+
+    jour = date.today() + timedelta(days=10)
+    position_planning.update(jour=jour.isoformat(), fraction=0.25, haut=0)
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "large"
+    assert conteneur.props["data-col-px"] == "144"
+    assert conteneur.props["data-ancre-offset"] == "36"
+
+    with user.client:
+        app.storage.user["planning_zoom"] = "invalide"
+    position_planning.clear()
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"

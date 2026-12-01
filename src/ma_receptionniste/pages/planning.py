@@ -48,6 +48,8 @@ ZOOMS: dict[str, tuple[str, int]] = {
     "normal": ("14j", 88),
     "compact": ("30j", 48),
 }
+_CLE_ZOOM = "planning_zoom"
+_ZOOM_DEFAUT = "normal"
 
 _MARGE_GAUCHE_RECENTRAGE = 7
 _MARGE_DROITE_RECENTRAGE = 45
@@ -458,6 +460,11 @@ def _nb_jours_zoom(zoom: str) -> int:
     return int(ZOOMS[zoom][0].rstrip("j"))
 
 
+def _zoom_memorise() -> str:
+    zoom = app.storage.user.get(_CLE_ZOOM, _ZOOM_DEFAUT)
+    return zoom if isinstance(zoom, str) and zoom in ZOOMS else _ZOOM_DEFAUT
+
+
 @ui.page("/")
 async def planning() -> None:
     ui.add_css(_CSS_PLANNING, shared=False)
@@ -468,7 +475,7 @@ async def planning() -> None:
     jour_ancre = aujourd_hui - timedelta(days=3)
     offset_px = 0
     scroll_top: int | float = 0
-    zoom = "normal"
+    zoom = _zoom_memorise()
     brouillon: BrouillonDelogement | None = None
     sauvegarde_en_cours = False
     extension_en_cours = False
@@ -551,6 +558,7 @@ async def planning() -> None:
         if not isinstance(nouveau, str) or nouveau not in ZOOMS or nouveau == zoom:
             return
         zoom = nouveau
+        app.storage.user[_CLE_ZOOM] = nouveau
         offset_px = 0
         await contenu.refresh()
 

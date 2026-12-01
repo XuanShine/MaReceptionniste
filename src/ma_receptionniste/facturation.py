@@ -106,6 +106,13 @@ def montant_ligne(prix_nuit_centimes: int, nuits: int) -> int:
     return prix_nuit_centimes * nuits
 
 
+def prix_nuit_depuis_montant(montant_centimes: int, nuits: int) -> int:
+    """Calcule le prix par nuit en centimes (arrondi half-up) à partir du montant total."""
+    if nuits <= 0:
+        raise ValueError("Le nombre de nuits doit être strictement positif")
+    return int((Decimal(montant_centimes) / Decimal(nuits)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
 def taxe_sejour(adultes: int, nuits: int) -> int:
     """Les mineurs sont exonérés : seuls les adultes paient, par nuit."""
     return adultes * nuits * TAXE_SEJOUR_CENTIMES

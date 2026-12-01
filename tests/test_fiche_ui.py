@@ -180,6 +180,122 @@ async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
     assert libelles[:2] == ["Double réservé", f"408-{reservation_id}"]
 
 
+async def test_prix_total_editable_dans_le_dialogue_de_sejour(user: User) -> None:
+    await _ouvrir_session(user, "prix-total-dialogue@hotel-panorama.fr")
+    reservation_id = creer_reservation(creer_client("MARTIN TOTAL", pays="France"))
+    chambre_id = creer_chambre(f"410-{reservation_id}", 1, type_chambre_id=_type_single_bb())
+    sejour_id = ajouter_sejour(
+        reservation_id,
+        chambre_id,
+        date(2026, 6, 10),
+        date(2026, 6, 12),
+        prix_nuit_centimes=6882,
+    )
+
+    await user.open(f"/reservations/{reservation_id}")
+    user.find(marker=f"ligne-sejour-{sejour_id}").click()
+    await user.should_see(f"Ligne de séjour · chambre 410-{reservation_id}", retries=20)
+
+    arrivee = _champ(user, "arrivee-ligne")
+    depart = _champ(user, "depart-ligne")
+    prix_nuit = _champ(user, "prix-nuit-ligne")
+    prix_total = _champ(user, "prix-total-ligne")
+
+    assert prix_nuit.value == 68.82
+    assert prix_total.value == 137.64
+
+    # Modifier le prix par nuit met à jour le prix total selon le nombre de nuits.
+    prix_nuit.set_value(75)
+    assert prix_total.value == 150.0
+
+    # Modifier la date de départ met à jour le prix total en conservant le prix par nuit.
+    depart.set_value("13/06/2026")
+    assert prix_nuit.value == 75
+    assert prix_total.value == 225.0
+
+    # Modifier le prix total calcule et arrondit le prix par nuit ; au blur le total reflète l'arrondi.
+    prix_total.set_value(200)
+    assert prix_nuit.value == 66.67
+    assert prix_total.value == 200
+    user.find(marker="prix-total-ligne").trigger("blur")
+    assert prix_total.value == 200.01
+    assert prix_nuit.value == 66.67
+
+    prix_total.set_value(100)
+    assert prix_nuit.value == 33.33
+
+    # Modifier la date d'arrivée met à jour le prix total.
+    arrivee.set_value("11/06/2026")
+    assert prix_nuit.value == 33.33
+    assert prix_total.value == 66.66
+
+    # Une période invalide désactive le prix total sans effacer le prix par nuit.
+    depart.set_value("10/06/2026")
+    assert prix_total.enabled is False
+    assert prix_total.value is None
+    assert prix_nuit.value == 33.33
+
+    depart.set_value("14/06/2026")
+    assert prix_total.enabled is True
+    assert prix_total.value == 99.99
+
+    prix_total.set_value(200)
+    assert prix_nuit.value == 66.67
+    user.find(marker="enregistrer-ligne").click()
+    await user.should_see("Ligne modifiée", retries=20)
+    [ligne] = fiche_sejour(reservation_id)["lignes"]
+    assert (ligne["nuits"], ligne["prix_nuit_centimes"], ligne["montant"]) == (3, 6667, 20001)
+
+
+async def test_prix_total_editable_a_l_ajout_d_une_ligne_de_sejour(user: User) -> None:
+    await _ouvrir_session(user, "prix-total-ajout@hotel-panorama.fr")
+    reservation_id = creer_reservation()
+    chambre_id = creer_chambre(f"411-{reservation_id}", 1, type_chambre_id=_type_single_bb())
+
+    await user.open(f"/reservations/{reservation_id}")
+    user.find("Ajouter une nouvelle ligne").click()
+    await user.should_see(marker="chambre-ajout")
+
+    _champ(user, "chambre-ajout").set_value(chambre_id)
+    arrivee = _champ(user, "arrivee-ajout-sejour")
+    depart = _champ(user, "depart-ajout-sejour")
+    prix_nuit = _champ(user, "prix-nuit-ajout-sejour")
+    prix_total = _champ(user, "prix-total-ajout-sejour")
+
+    arrivee.set_value("10/06/2026")
+    depart.set_value("13/06/2026")
+
+    # Modifier le prix par nuit met à jour le prix total.
+    prix_nuit.set_value(50)
+    assert prix_total.value == 150.0
+
+    # Modifier le prix total met à jour et arrondit le prix par nuit.
+    prix_total.set_value(200)
+    assert prix_nuit.value == 66.67
+    user.find(marker="prix-total-ajout-sejour").trigger("blur")
+    assert prix_total.value == 200.01
+
+    # Modifier la date de départ met à jour le prix total.
+    depart.set_value("15/06/2026")
+    assert prix_nuit.value == 66.67
+    assert prix_total.value == 333.35
+
+    # Avancer l'arrivée au-delà du départ ajuste le départ à +1 nuit et met à jour le prix total.
+    arrivee.set_value("16/06/2026")
+    assert depart.value == "17/06/2026"
+    assert prix_total.value == 66.67
+
+    arrivee.set_value("10/06/2026")
+    depart.set_value("13/06/2026")
+    prix_total.set_value(100)
+    assert prix_nuit.value == 33.33
+
+    user.find(marker="enregistrer-ajout-sejour").click()
+    await user.should_see("Ligne ajoutée", retries=20)
+    [ligne] = fiche_sejour(reservation_id)["lignes"]
+    assert (ligne["nuits"], ligne["prix_nuit_centimes"], ligne["montant"]) == (3, 3333, 9999)
+
+
 @pytest.mark.parametrize("bouton", ["Confirmer", "Ok"])
 async def test_enregistrer_la_fiche_inclut_la_ligne_en_saisie(user: User, bouton: str) -> None:
     await _ouvrir_session(user, "enregistrer-ligne-et-fiche@hotel-panorama.fr")

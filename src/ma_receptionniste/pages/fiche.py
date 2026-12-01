@@ -27,7 +27,15 @@ from ma_receptionniste.consultations import (
     options_types_chambre,
     rechercher_clients,
 )
-from ma_receptionniste.facturation import Totaux, centimes, format_euros, montant_ligne, nuits, taxe_sejour
+from ma_receptionniste.facturation import (
+    Totaux,
+    centimes,
+    format_euros,
+    montant_ligne,
+    nuits,
+    prix_nuit_depuis_montant,
+    taxe_sejour,
+)
 from ma_receptionniste.models import Client, ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.pages.clients import PAYS_COURANTS
 from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_routes_pdf, ouvrir_facturation
@@ -160,9 +168,15 @@ class BrouillonLigne:
     adultes: ui.number
     enfants: ui.number
     prix: ui.number
+    montant: ui.number
     libelle_nuits: ui.label
     libelle_taxe: ui.label
-    libelle_montant: ui.label
+
+
+@dataclass(frozen=True)
+class _LienPrixSejour:
+    synchroniser_montant: Callable[[], None]
+    suspendre: Callable[[Callable[[], None]], None]
 
 
 @ui.page("/reservations/{reservation_id}")
@@ -1907,6 +1921,7 @@ def _lire_brouillon(ligne: BrouillonLigne) -> dict:
     if chambre_id is None or debut is None or fin is None:
         raise SejourInvalide("Choisissez la chambre et les dates d'arrivée et de départ")
     verifier_dates_sejour(debut, fin)
+    prix_centimes = _prix_saisi(ligne.prix.value)
     return {
         "chambre_id": chambre_id,
         "type_chambre_id": ligne.type_chambre.value,
@@ -1915,7 +1930,7 @@ def _lire_brouillon(ligne: BrouillonLigne) -> dict:
         "nom_client": (ligne.nom.value or "").strip() or None,
         "adultes": int(ligne.adultes.value or 0),
         "enfants": int(ligne.enfants.value or 0),
-        "prix_nuit_centimes": centimes(ligne.prix.value or 0),
+        "prix_nuit_centimes": 0 if prix_centimes is None else prix_centimes,
     }
 
 
@@ -1931,19 +1946,89 @@ def _ajuster_depart(ligne: BrouillonLigne) -> None:
         ligne.depart.value = f"{debut + timedelta(days=1):%d/%m/%Y}"
 
 
+def _lier_prix_sejour(
+    arrivee: ui.date_input,
+    depart: ui.date_input,
+    prix: ui.number,
+    montant: ui.number,
+    *,
+    apres_mise_a_jour: Callable[[], None] = lambda: None,
+) -> _LienPrixSejour:
+    synchronisation_en_cours = False
+
+    def nb_nuits_valides() -> int | None:
+        debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
+        if debut is None or fin is None or fin <= debut:
+            return None
+        return nuits(debut, fin)
+
+    def suspendre(action: Callable[[], None]) -> None:
+        nonlocal synchronisation_en_cours
+        precedent = synchronisation_en_cours
+        synchronisation_en_cours = True
+        try:
+            action()
+        finally:
+            synchronisation_en_cours = precedent
+
+    def synchroniser_montant() -> None:
+        if synchronisation_en_cours:
+            return
+
+        def appliquer() -> None:
+            nombre = nb_nuits_valides()
+            if nombre is None:
+                montant.set_enabled(False)
+                montant.value = None
+                return
+            montant.set_enabled(True)
+            prix_centimes = _prix_saisi(prix.value)
+            montant.value = None if prix_centimes is None else _euros(montant_ligne(prix_centimes, nombre))
+
+        suspendre(appliquer)
+        apres_mise_a_jour()
+
+    def synchroniser_prix() -> None:
+        if synchronisation_en_cours:
+            return
+        nombre = nb_nuits_valides()
+        if nombre is None:
+            return
+
+        def appliquer() -> None:
+            montant_centimes = _prix_saisi(montant.value)
+            prix.value = (
+                None if montant_centimes is None else _euros(prix_nuit_depuis_montant(montant_centimes, nombre))
+            )
+
+        suspendre(appliquer)
+        apres_mise_a_jour()
+
+    def sur_arrivee() -> None:
+        if synchronisation_en_cours:
+            return
+        debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
+        if debut and (fin is None or fin <= debut):
+            suspendre(lambda: depart.set_value(f"{debut + timedelta(days=1):%d/%m/%Y}"))
+        synchroniser_montant()
+
+    arrivee.on_value_change(sur_arrivee)
+    depart.on_value_change(synchroniser_montant)
+    prix.on_value_change(synchroniser_montant)
+    montant.on_value_change(synchroniser_prix)
+    montant.on("blur", synchroniser_montant)
+    return _LienPrixSejour(synchroniser_montant=synchroniser_montant, suspendre=suspendre)
+
+
 def _mettre_a_jour_brouillon(ligne: BrouillonLigne) -> None:
     debut, fin = _lire_date(ligne.arrivee.value), _lire_date(ligne.depart.value)
     if debut is None or fin is None or fin <= debut:
         ligne.libelle_nuits.set_text("—")
         ligne.libelle_taxe.set_text("—")
-        ligne.libelle_montant.set_text("—")
         return
     nombre = nuits(debut, fin)
     ligne.libelle_nuits.set_text(str(nombre))
     ligne.libelle_taxe.set_text(format_euros(taxe_sejour(int(ligne.adultes.value or 0), nombre)))
-    ligne.libelle_montant.set_text(
-        format_euros(montant_ligne(centimes(ligne.prix.value or 0), nombre))
-    )
 
 
 def _cellule_saisie() -> ui.element:
@@ -1981,11 +2066,16 @@ def _monter_brouillon(
                 nom = ui.input(placeholder="Nom").props(PROPS_SAISIE).classes("w-32")
         libelle_nuits = _etiquette_colonne(A_DROITE)
         with _cellule_saisie():
-            arrivee = _champ_date("").props(PROPS_SAISIE).classes("w-28")
+            arrivee = _champ_date("").props(PROPS_SAISIE).classes("w-28").mark("arrivee-ajout-sejour")
         with _cellule_saisie():
-            depart = _champ_date("").props(PROPS_SAISIE).classes("w-28")
+            depart = _champ_date("").props(PROPS_SAISIE).classes("w-28").mark("depart-ajout-sejour")
         with _cellule_saisie():
-            prix = _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"])).props(PROPS_SAISIE).classes("w-24")
+            prix = (
+                _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
+                .props(PROPS_SAISIE)
+                .classes("w-24")
+                .mark("prix-nuit-ajout-sejour")
+            )
         with _cellule_saisie():
             adultes = (
                 ui.number(value=DEFAUTS_LIGNE["adultes"], min=0, precision=0, format="%d")
@@ -1999,7 +2089,13 @@ def _monter_brouillon(
                 .classes("w-14")
             )
         libelle_taxe = _etiquette_colonne(A_DROITE)
-        libelle_montant = _etiquette_colonne(f"{A_DROITE} font-semibold")
+        with _cellule_saisie():
+            montant = (
+                _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
+                .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
+                .classes("w-28")
+                .mark("prix-total-ajout-sejour")
+            )
         with ui.element("td").classes(f"{TD} align-middle"):
             with ui.row().classes("no-wrap items-center justify-end gap-2"):
                 ui.button("Annuler", on_click=annuler).props("flat color=ardoise")
@@ -2013,16 +2109,12 @@ def _monter_brouillon(
         adultes=adultes,
         enfants=enfants,
         prix=prix,
+        montant=montant,
         libelle_nuits=libelle_nuits,
         libelle_taxe=libelle_taxe,
-        libelle_montant=libelle_montant,
     )
 
     def sur_champs() -> None:
-        _mettre_a_jour_brouillon(ligne)
-
-    def sur_arrivee() -> None:
-        _ajuster_depart(ligne)
         _mettre_a_jour_brouillon(ligne)
 
     premiere_chambre_choisie = False
@@ -2036,15 +2128,17 @@ def _monter_brouillon(
         if type_chambre.value is None and type_propose in types:
             type_chambre.value = type_propose
 
-    depart.value = f"{fin:%d/%m/%Y}"
-    arrivee.value = f"{debut:%d/%m/%Y}"
-    _ajuster_depart(ligne)
-    _mettre_a_jour_brouillon(ligne)
+    lien = _lier_prix_sejour(arrivee, depart, prix, montant, apres_mise_a_jour=sur_champs)
+
+    def initialiser_dates() -> None:
+        depart.value = f"{fin:%d/%m/%Y}"
+        arrivee.value = f"{debut:%d/%m/%Y}"
+        _ajuster_depart(ligne)
+
+    lien.suspendre(initialiser_dates)
+    lien.synchroniser_montant()
     chambre.on_value_change(proposer_type)
-    arrivee.on_value_change(sur_arrivee)
-    depart.on_value_change(sur_champs)
     adultes.on_value_change(sur_champs)
-    prix.on_value_change(sur_champs)
     return ligne
 
 
@@ -2154,24 +2248,20 @@ def _dialogue_ligne(
             apercu.set_text("Le départ doit être après l'arrivée.")
             return
         nombre = nuits(debut, fin)
-        montant = montant_ligne(centimes(prix.value or 0), nombre)
+        prix_centimes = _prix_saisi(prix.value)
+        montant_total = montant_ligne(0 if prix_centimes is None else prix_centimes, nombre)
         taxe = taxe_sejour(int(adultes.value or 0), nombre)
         apercu.set_text(
-            f"{nombre} nuit{'s' if nombre > 1 else ''} · montant {format_euros(montant)}"
+            f"{nombre} nuit{'s' if nombre > 1 else ''} · montant {format_euros(montant_total)}"
             f" · taxe de séjour {format_euros(taxe)}"
         )
-
-    def arrivee_changee() -> None:
-        debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
-        if debut and (fin is None or fin <= debut):
-            depart.value = f"{debut + timedelta(days=1):%d/%m/%Y}"
-        apercu_a_jour()
 
     async def enregistrer() -> None:
         debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
         if chambre.value is None or debut is None or fin is None:
             ui.notify("Choisissez la chambre et les dates d'arrivée et de départ", type="warning")
             return
+        prix_centimes = _prix_saisi(prix.value)
         champs = {
             "chambre_id": chambre.value,
             "type_chambre_id": type_chambre.value,
@@ -2179,7 +2269,7 @@ def _dialogue_ligne(
             "date_fin": fin,
             "adultes": int(adultes.value or 0),
             "enfants": int(enfants.value or 0),
-            "prix_nuit_centimes": centimes(prix.value or 0),
+            "prix_nuit_centimes": 0 if prix_centimes is None else prix_centimes,
             "nom_client": nom.value,
             "user_id": user_id,
         }
@@ -2218,11 +2308,12 @@ def _dialogue_ligne(
         )
         chambre = ui.select({}, label="Chambre", with_input=True).classes("w-full").mark("chambre-dialogue-ligne")
         with ui.grid(columns=2).classes("w-full gap-3"):
-            arrivee = _champ_date("Arrivée").on_value_change(arrivee_changee)
-            depart = _champ_date("Départ").on_value_change(apercu_a_jour).mark("depart-ligne")
+            arrivee = _champ_date("Arrivée").mark("arrivee-ligne")
+            depart = _champ_date("Départ").mark("depart-ligne")
             adultes = ui.number("Adultes", min=0, precision=0, format="%d").on_value_change(apercu_a_jour)
             enfants = ui.number("Enfants", min=0, precision=0, format="%d")
-            prix = _champ_euros("Prix TTC/nuit").on_value_change(apercu_a_jour)
+            prix = _champ_euros("Prix TTC/nuit").mark("prix-nuit-ligne")
+            montant = _champ_euros("Prix total TTC").mark("prix-total-ligne")
         nom = ui.input("Nom sur le séjour, si différent du client").classes("w-full")
         apercu = ui.label().classes("text-sm text-ardoise tabular-nums")
         with ui.row().classes("w-full items-center gap-2 pt-1"):
@@ -2232,6 +2323,8 @@ def _dialogue_ligne(
             ui.space()
             ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
             ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ligne")
+
+    lien = _lier_prix_sejour(arrivee, depart, prix, montant, apres_mise_a_jour=apercu_a_jour)
 
     async def ouvrir(ligne: dict) -> None:
         nonlocal sejour_id, suppression_armee
@@ -2249,14 +2342,18 @@ def _dialogue_ligne(
         chambre.set_options(options, value=ligne["chambre_id"] if ligne.get("chambre_id") in options else None)
         type_id = ligne.get("type_chambre_id")
         type_chambre.set_options(types, value=type_id if type_id in types else None)
-        arrivee.value = f"{ligne['date_debut']:%d/%m/%Y}"
-        depart.value = f"{ligne['date_fin']:%d/%m/%Y}"
-        adultes.value = ligne["adultes"]
-        enfants.value = ligne["enfants"]
-        prix.value = _euros(ligne["prix_nuit_centimes"])
-        nom.value = ligne["nom_client"] or ""
+
+        def remplir() -> None:
+            arrivee.value = f"{ligne['date_debut']:%d/%m/%Y}"
+            depart.value = f"{ligne['date_fin']:%d/%m/%Y}"
+            adultes.value = ligne["adultes"]
+            enfants.value = ligne["enfants"]
+            prix.value = _euros(ligne["prix_nuit_centimes"])
+            nom.value = ligne["nom_client"] or ""
+
+        lien.suspendre(remplir)
         bouton_supprimer.set_text("Supprimer la ligne")
-        apercu_a_jour()
+        lien.synchroniser_montant()
         dialogue.open()
 
     return ouvrir

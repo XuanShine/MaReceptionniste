@@ -182,19 +182,29 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
 
 
 @contextmanager
-def page(actif: str, titre: str) -> Iterator[None]:
+def page(
+    actif: str,
+    titre: str,
+    *,
+    afficher_entete: bool = True,
+    pleine_largeur: bool = False,
+) -> Iterator[None]:
     """Cadre commun : menu latéral, barre de titre, puis le contenu de la page."""
     ui.page_title(f"{titre} · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
-    _menu(actif)
-    with ui.column().classes("w-full max-w-[1400px] mx-auto px-6 py-4 gap-4"):
-        with ui.row().classes("w-full items-center justify-between no-wrap"):
-            with ui.row().classes("items-center gap-2 no-wrap min-w-0"):
-                _commande_affichage_menu()
-                ui.label(titre).classes("text-xl font-semibold")
-            with ui.row().classes("items-center gap-4 no-wrap"):
-                ui.label(date_longue(date.today())).classes("text-sm text-ardoise first-letter:uppercase")
-                ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
+    if pleine_largeur:
+        ui.query(".nicegui-content").classes("p-0")
+    _menu(actif, toujours_visible=not afficher_entete)
+    classes_conteneur = "w-full px-2 py-2 gap-2" if pleine_largeur else "w-full max-w-[1400px] mx-auto px-6 py-4 gap-4"
+    with ui.column().classes(classes_conteneur):
+        if afficher_entete:
+            with ui.row().classes("w-full items-center justify-between no-wrap"):
+                with ui.row().classes("items-center gap-2 no-wrap min-w-0"):
+                    _commande_affichage_menu()
+                    ui.label(titre).classes("text-xl font-semibold")
+                with ui.row().classes("items-center gap-4 no-wrap"):
+                    ui.label(date_longue(date.today())).classes("text-sm text-ardoise first-letter:uppercase")
+                    ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
         yield
 
 
@@ -210,8 +220,10 @@ def etat_vide(icone: str, phrase: str, action: str | None = None, cible: str | N
             ui.link(action, cible).classes("text-sm text-primary font-medium no-underline hover:underline")
 
 
-def _menu(actif: str) -> None:
+def _menu(actif: str, *, toujours_visible: bool = False) -> None:
     nom = app.storage.user.get("nom", "")
+    if toujours_visible and _menu_cache():
+        _definir_etat_menu(_largeur_menu())
 
     def deconnexion() -> None:
         logout_user()

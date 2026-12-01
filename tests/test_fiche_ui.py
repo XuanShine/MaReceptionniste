@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from nicegui import ui
@@ -70,10 +70,15 @@ async def test_notes_informatiques_s_affichent_et_s_enregistrent(user: User) -> 
 
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("Notes informatiques")
+    await user.should_not_see("Confirmer")
+    await user.should_not_see("Abandon")
     user.find("Notes informatiques").click()
     _champ(user, "notes-informatiques").set_value("ref: WB-9988")
-    user.find("Confirmer").click()
-    await user.should_see("Fiche enregistrée", retries=20)
+    user.find(marker="notes-informatiques").trigger("blur")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["notes_informatiques"] == "ref: WB-9988":
+            break
+        await asyncio.sleep(0.05)
     assert fiche_sejour(reservation_id)["reservation"]["notes_informatiques"] == "ref: WB-9988"
 
 
@@ -296,8 +301,7 @@ async def test_prix_total_editable_a_l_ajout_d_une_ligne_de_sejour(user: User) -
     assert (ligne["nuits"], ligne["prix_nuit_centimes"], ligne["montant"]) == (3, 3333, 9999)
 
 
-@pytest.mark.parametrize("bouton", ["Confirmer", "Ok"])
-async def test_enregistrer_la_fiche_inclut_la_ligne_en_saisie(user: User, bouton: str) -> None:
+async def test_enregistrer_la_ligne_en_saisie_et_auto_enregistrer_la_fiche(user: User) -> None:
     await _ouvrir_session(user, "enregistrer-ligne-et-fiche@hotel-panorama.fr")
     reservation_id = creer_reservation()
     chambre_id = creer_chambre(f"401-{reservation_id}", 1, type_chambre_id=_type_single_bb())
@@ -305,27 +309,25 @@ async def test_enregistrer_la_fiche_inclut_la_ligne_en_saisie(user: User, bouton
     await user.open(f"/reservations/{reservation_id}")
     user.find("Ajouter une nouvelle ligne").click()
     await user.should_see(marker="chambre-ajout")
-    if bouton == "Ok":
-        user.find(marker="partenaire-reservation").type("Direct")
-        user.find(kind=ui.button, content=bouton).click()
-        await user.should_see("Choisissez la chambre et les dates d'arrivée et de départ")
-        assert fiche_sejour(reservation_id)["reservation"]["partenaire"] is None
+    user.find(marker="partenaire-reservation").type("Direct").trigger("blur")
+    user.find(marker="enregistrer-ajout-sejour").click()
+    await user.should_see("Choisissez la chambre et les dates d'arrivée et de départ")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["partenaire"] == "Direct":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["partenaire"] == "Direct"
+    assert fiche_sejour(reservation_id)["lignes"] == []
 
     _champ(user, "chambre-ajout").set_value(chambre_id)
-    user.find(kind=ui.button, content=bouton).click()
-    if bouton == "Ok":
-        await user.should_see("Aujourd'hui", retries=30)
-        await user.open(f"/reservations/{reservation_id}")
-    else:
-        await user.should_see("Fiche enregistrée")
-        user.find(kind=ui.button, content=bouton).click()
-        await user.should_see("Aucune modification à enregistrer")
+    user.find(marker="enregistrer-ajout-sejour").click()
+    await user.should_see("Ligne ajoutée")
     await user.should_see("Réservations (1)")
     await user.should_not_see(marker="enregistrer-ajout-sejour")
     fiche = fiche_sejour(reservation_id)
     [ligne] = fiche["lignes"]
     assert ligne["chambre_id"] == chambre_id
-    assert fiche["reservation"]["partenaire"] == ("Direct" if bouton == "Ok" else None)
+    assert fiche["reservation"]["partenaire"] == "Direct"
 
 
 async def _ouvrir_session(user: User, email: str) -> None:
@@ -396,7 +398,7 @@ async def test_nouvelle_reservation_ouvre_directement_client_passage(user: User)
     assert _champ(user, "telephone-client").enabled is False
 
 
-async def test_selection_charge_les_coordonnees_et_confirme_sans_perdre_le_brouillon(user: User) -> None:
+async def test_selection_charge_les_coordonnees_et_enregistre_immediatement(user: User) -> None:
     await _ouvrir_session(user, "selection-client@hotel-panorama.fr")
     ancien = creer_client("LE CLOEREC", pays="France", telephone="0102030405")
     martin = creer_client(
@@ -421,6 +423,11 @@ async def test_selection_charge_les_coordonnees_et_confirme_sans_perdre_le_broui
     await user.should_see("0611223344", retries=20)
     user.find(marker=f"resultat-client-{martin}").click()
 
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["id"] == martin:
+            break
+        await asyncio.sleep(0.05)
+
     assert _champ(user, "nom-client").value == "ZÉPHYRIN"
     assert _champ(user, "pays-client").value == "Espagne"
     assert _champ(user, "telephone-client").value == "0611223344"
@@ -431,10 +438,7 @@ async def test_selection_charge_les_coordonnees_et_confirme_sans_perdre_le_broui
     assert _champ(user, "partenaire-reservation").value == "Expedia"
     assert _champ(user, "occupant-reservation").value == "Bénédicte"
     await user.should_see(f"406-{reservation_id}")
-    assert fiche_sejour(reservation_id)["client"]["id"] == ancien
 
-    user.find("Confirmer").click()
-    await user.should_see("Fiche enregistrée", retries=20)
     fiche = fiche_sejour(reservation_id)
     assert fiche["client"]["id"] == martin
     assert fiche["client"]["telephone"] == "0611223344"
@@ -445,31 +449,34 @@ async def test_selection_charge_les_coordonnees_et_confirme_sans_perdre_le_broui
     assert next(client["telephone"] for client in lister_clients() if client["id"] == ancien) == "0102030405"
 
 
-async def test_abandon_garde_le_client_initial(user: User) -> None:
-    await _ouvrir_session(user, "abandon-client@hotel-panorama.fr")
+async def test_retour_planning_purge_les_modifications_sans_dialogue_d_abandon(user: User) -> None:
+    await _ouvrir_session(user, "retour-planning@hotel-panorama.fr")
     ancien = creer_client("LE CLOEREC", pays="France")
-    martin = creer_client("ZÉPHYRIN ABANDON", telephone="0699001122")
+    martin = creer_client("ZÉPHYRIN RETOUR", telephone="0699001122")
     reservation_id = creer_reservation(ancien)
 
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("LE CLOEREC")
     user.find(marker="client-sejour").click()
-    user.find(marker="recherche-client").type("abandon")
+    user.find(marker="recherche-client").type("retour")
     await user.should_see("0699001122", retries=20)
     user.find(marker=f"resultat-client-{martin}").click()
-    assert _champ(user, "nom-client").value == "ZÉPHYRIN ABANDON"
-    user.find("Abandon").click()
-    await user.should_see("Abandonner les modifications ?", retries=10)
-    user.find(kind=ui.button, content="Abandonner").click()
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["id"] == martin:
+            break
+        await asyncio.sleep(0.05)
+    assert _champ(user, "nom-client").value == "ZÉPHYRIN RETOUR"
+
+    user.find(marker="partenaire-reservation").type("Booking.com")
+    user.find(marker="retour-planning").click()
     await user.should_see("Aujourd'hui", retries=30)
 
-    await user.open(f"/reservations/{reservation_id}")
-    await user.should_see("LE CLOEREC")
-    assert _champ(user, "nom-client").value == "LE CLOEREC"
-    assert fiche_sejour(reservation_id)["client"]["id"] == ancien
+    fiche = fiche_sejour(reservation_id)
+    assert fiche["client"]["id"] == martin
+    assert fiche["reservation"]["partenaire"] == "Booking.com"
 
 
-async def test_plus_cree_le_client_tout_de_suite_et_abandon_le_conserve(user: User) -> None:
+async def test_plus_cree_et_rattache_le_client_tout_de_suite(user: User) -> None:
     await _ouvrir_session(user, "plus-client@hotel-panorama.fr")
     ancien = creer_client("LE CLOEREC", pays="France")
     reservation_id = creer_reservation(ancien)
@@ -484,35 +491,27 @@ async def test_plus_cree_le_client_tout_de_suite_et_abandon_le_conserve(user: Us
     assert _champ(user, "creer-client").enabled is True
     user.find(marker="creer-client").click()
     await user.should_see("Client créé", retries=20)
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["nom"] == "DURAND PLUS":
+            break
+        await asyncio.sleep(0.05)
+
     assert _champ(user, "nom-client").value == "DURAND PLUS"
     assert _champ(user, "telephone-client").enabled is True
     assert _champ(user, "telephone-client").value == ""
     assert _champ(user, "partenaire-reservation").value == "Direct"
-    user.find(marker="telephone-client").type("0677889900")
-    user.find("Abandon").click()
-    await user.should_see("Abandonner les modifications ?", retries=10)
-    user.find(kind=ui.button, content="Abandonner").click()
-    await user.should_see("Aujourd'hui", retries=30)
+
+    user.find(marker="telephone-client").type("0677889900").trigger("blur")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["telephone"] == "0677889900":
+            break
+        await asyncio.sleep(0.05)
 
     cree = next(client for client in lister_clients() if client["nom"] == "DURAND PLUS")
-    assert cree["telephone"] is None
-    assert fiche_sejour(reservation_id)["client"]["id"] == ancien
-    assert fiche_sejour(reservation_id)["reservation"]["partenaire"] is None
-
-    await user.open(f"/reservations/{reservation_id}")
-    await user.should_see("LE CLOEREC")
-    user.find(marker="client-sejour").click()
-    user.find(marker="recherche-client").type("DURAND PLUS")
-    await user.should_see(f"resultat-client-{cree['id']}", retries=20)
-    user.find(marker=f"resultat-client-{cree['id']}").click()
-    assert _champ(user, "nom-client").value == "DURAND PLUS"
-    assert _champ(user, "partenaire-reservation").value == ""
-    user.find(marker="telephone-client").type("0677889900")
-    user.find("Confirmer").click()
-    await user.should_see("Fiche enregistrée", retries=20)
     fiche = fiche_sejour(reservation_id)
     assert fiche["client"]["id"] == cree["id"]
     assert fiche["client"]["telephone"] == "0677889900"
+    assert fiche["reservation"]["partenaire"] == "Direct"
 
 
 async def test_la_loupe_pre_remplit_la_recherche_avec_l_occupant(user: User) -> None:
@@ -816,3 +815,287 @@ async def test_parametres_affiche_la_taxe_et_reprend_l_ancienne_adresse(user: Us
     await user.open("/parametres")
     await user.should_see("Gestions Chambre")
     await user.should_see("Chambres")
+
+
+async def test_changement_onglet_consommation_vers_reglement_enregistre_sans_recharger(user: User) -> None:
+    await _ouvrir_session(user, "conso-vers-reglement@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+    conso_id = ajouter_consommation(reservation_id, "Petit-dej", 2, 900)
+
+    await user.open(f"/reservations/{reservation_id}")
+    champ_nom_initial = _champ(user, "nom-client")
+    onglets = _champ(user, "onglets-fiche")
+
+    user.find("Consommations (1)").click()
+    assert onglets.value == "consommations"
+
+    # Modification de la quantité SANS blur ni Entrée, suivie du clic direct sur Règlements.
+    _champ(user, f"quantite-ligne-{conso_id}").set_value(5)
+    user.find("Règlements (0)").click()
+    assert onglets.value == "reglements"
+
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 5:
+            break
+        await asyncio.sleep(0.05)
+
+    fiche = fiche_sejour(reservation_id)
+    assert fiche["consommations"][0]["quantite"] == 5
+    assert fiche["consommations"][0]["montant"] == 4500
+    # 141,64 € (séjour + taxe) + 45,00 € (5 × 9,00 €) = 186,64 €
+    assert fiche["totaux"].solde == 18664
+    assert _champ(user, "montant-reglement").value == 186.64
+    # Aucun rechargement brutal de la fiche : le champ du haut n'a pas été détruit/recréé.
+    assert _champ(user, "nom-client") is champ_nom_initial
+
+
+async def test_auto_save_des_champs_et_retablissement_sur_erreur_de_validation(user: User) -> None:
+    await _ouvrir_session(user, "autosave-champs@hotel-panorama.fr")
+    client_id = creer_client("DUPONT", pays="France")
+    reservation_id = creer_reservation(client_id)
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Enregistrement automatique")
+
+    # Nom vidé -> avertissement et rétablissement automatique de la valeur enregistrée.
+    _champ(user, "nom-client").set_value("")
+    user.find(marker="nom-client").trigger("blur")
+    await user.should_see("Le nom du client est obligatoire", retries=20)
+    assert _champ(user, "nom-client").value == "DUPONT"
+    assert fiche_sejour(reservation_id)["client"]["nom"] == "DUPONT"
+
+    # Changement immédiat du statut sans clic sur un bouton de confirmation.
+    _champ(user, "statut-reservation").set_value(StatutReservation.en_cours.value)
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["statut"] == StatutReservation.en_cours:
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["statut"] == StatutReservation.en_cours
+
+    # Saisie dans Notes puis bascule vers Contacts -> enregistre automatiquement au changement d'onglet.
+    user.find("Notes").click()
+    _champ(user, "notes-reservation").set_value("Arrivée tardive 23h")
+    user.find("Contacts").click()
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["notes"] == "Arrivée tardive 23h":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["notes"] == "Arrivée tardive 23h"
+
+
+def _entrees_ctrl_z(user: User) -> list[str]:
+    conteneur = _champ(user, "menu-ctrl-z")
+    return [
+        element.text
+        for element in conteneur.descendants()
+        if isinstance(element, ui.label) and any(m.startswith("entree-ctrl-z-") for m in element._markers)
+    ]
+
+
+async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps_de_la_page(
+    user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ma_receptionniste.pages import fiche as page_fiche
+
+    monkeypatch.setattr(page_fiche, "heure_locale", lambda moment: datetime(2026, 12, 1, 10, 5))
+
+    with get_session() as session:
+        register_user(session, "qsdf@hotel-panorama.fr", "qsdf", MOT_DE_PASSE)
+
+    await user.open("/login")
+    user.find("Email").type("qsdf@hotel-panorama.fr")
+    user.find("Mot de passe").type(MOT_DE_PASSE)
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    type_base = _type_single_bb()
+    type_suite = creer_type_chambre("Suite mer")
+    produit_dej = creer_produit("Petit-dej", 900, ponctuel=True)
+    reservation_id = creer_reservation()
+    chambre_101 = creer_chambre(f"101-{reservation_id}", 1, type_chambre_id=type_base)
+    chambre_102 = creer_chambre(f"102-{reservation_id}", 2, type_chambre_id=type_suite)
+    client_a = creer_client("HOMONYME", telephone="0600000001")
+    client_b = creer_client("HOMONYME", telephone="0600000002")
+
+    await user.open(f"/reservations/{reservation_id}")
+    assert "historyUndo" in page_fiche.RACCOURCIS_FICHE
+
+    # Le bouton CTRL Z est placé juste à côté de Planning en haut de la fiche.
+    bouton_ctrl_z = _champ(user, "bouton-ctrl-z")
+    bouton_planning = _champ(user, "retour-planning")
+    assert bouton_ctrl_z.parent_slot is bouton_planning.parent_slot
+    await user.should_not_see(marker="compteur-ctrl-z")
+
+    menu_ctrl_z = _champ(user, "menu-ctrl-z")
+    assert menu_ctrl_z.value is False
+    user.find(marker="bouton-ctrl-z").click()
+    assert menu_ctrl_z.value is True
+    await user.should_see("Lecture seule")
+    await user.should_see("Aucune modification dans cette session.")
+
+    # 1. Consommation : Ajout, Quantité (2 -> 5), PU TTC, Date, erreur ignorée, Suppression.
+    user.find("Consommations (0)").click()
+    _champ(user, "produit-consommation").set_value(produit_dej)
+    _champ(user, "quantite-consommation").set_value(2)
+    user.find(marker="ajouter-consommation").click()
+    await user.should_see("Consommation ajoutée")
+    conso_id = fiche_sejour(reservation_id)["consommations"][0]["id"]
+
+    _champ(user, f"quantite-ligne-{conso_id}").set_value(5)
+    user.find(marker=f"quantite-ligne-{conso_id}").trigger("blur")
+    await user.should_see("Consommation modifiée")
+    assert _entrees_ctrl_z(user)[0] == "qsdf 10:05 - Consommation - Petit-dej - Quantité - 2 -> 5"
+
+    # Une erreur de saisie ne doit pas polluer CTRL Z.
+    nb_avant_erreur = len(_entrees_ctrl_z(user))
+    user.find(marker=f"quantite-ligne-{conso_id}").clear().trigger("blur")
+    await user.should_see("La quantité doit être un entier supérieur à 0")
+    assert len(_entrees_ctrl_z(user)) == nb_avant_erreur
+    _champ(user, f"quantite-ligne-{conso_id}").set_value(5)
+
+    _champ(user, f"prix-ligne-{conso_id}").set_value(7.5)
+    user.find(marker=f"prix-ligne-{conso_id}").trigger("blur")
+    await _ligne_consommation(reservation_id, prix_unitaire_centimes=750)
+    assert "qsdf 10:05 - Consommation - Petit-dej - PU TTC - 9,00\u00a0€ -> 7,50\u00a0€" in _entrees_ctrl_z(user)
+
+    user.find(marker=f"supprimer-consommation-{conso_id}").click()
+    with user.scope(kind=ui.dialog, marker="confirmation-suppression-consommation"):
+        user.find(kind=ui.button, content="Supprimer").click()
+    await user.should_see("Consommation supprimée", retries=20)
+    assert _entrees_ctrl_z(user)[0].startswith("qsdf 10:05 - Consommation - Petit-dej - Suppression - 5 × ")
+
+    # 2. Séjour : Ajout, Modification (Chambre, Type, Adultes), Ponctuelle, puis Suppression.
+    user.find("Réservations (0)").click()
+    user.find("Ajouter une nouvelle ligne").click()
+    await user.should_see(marker="chambre-ajout")
+    _champ(user, "chambre-ajout").set_value(chambre_101)
+    user.find(marker="enregistrer-ajout-sejour").click()
+    await user.should_see("Ligne ajoutée", retries=20)
+    assert _entrees_ctrl_z(user)[0].startswith(f"qsdf 10:05 - Séjour - Ch. 101-{reservation_id} - Ajout - ")
+    sejour_id = fiche_sejour(reservation_id)["lignes"][0]["id"]
+
+    # Consommation ponctuelle sur la chambre ajoutée.
+    user.find("Consommation ponctuelle").click()
+    _champ(user, "produit-ponctuel").set_value(produit_dej)
+    _champ(user, "chambre-ponctuelle").set_value(f"101-{reservation_id}")
+    _champ(user, "nombre-ponctuel").set_value(2)
+    user.find(marker="ajouter-ponctuelle").click()
+    jour_ponctuel = fiche_sejour(reservation_id)["lignes"][0]["date_fin"]
+    case_marker = f"case-ponctuelle|101-{reservation_id}|Petit-dej|{jour_ponctuel.isoformat()}"
+    await user.should_see(marker=case_marker, retries=20)
+    user.find(marker=case_marker).click()
+    for _ in range(40):
+        if any("Ponctuelle" in entree for entree in _entrees_ctrl_z(user)):
+            break
+        await asyncio.sleep(0.05)
+    assert (
+        f"qsdf 10:05 - Ponctuelle - Petit-dej (Ch. 101-{reservation_id}) - {jour_ponctuel:%d/%m} - — -> 2"
+        in _entrees_ctrl_z(user)
+    )
+    user.find(marker=f"retirer-ponctuel|101-{reservation_id}|Petit-dej").click()
+    for _ in range(40):
+        if any("Tout retirer" in entree for entree in _entrees_ctrl_z(user)):
+            break
+        await asyncio.sleep(0.05)
+
+    # Modification puis suppression du séjour.
+    user.find("Réservations (1)").click()
+    user.find(marker=f"ligne-sejour-{sejour_id}").click()
+    await user.should_see("Ligne de séjour", retries=20)
+    _champ(user, "chambre-dialogue-ligne").set_value(chambre_102)
+    _champ(user, "type-sejour-modification").set_value(type_suite)
+    user.find(marker="enregistrer-ligne").click()
+    await user.should_see("Ligne modifiée", retries=20)
+    entrees = _entrees_ctrl_z(user)
+    assert (
+        f"qsdf 10:05 - Séjour - Ch. 101-{reservation_id} - Chambre - 101-{reservation_id} -> 102-{reservation_id}"
+        in entrees
+    )
+    assert f"qsdf 10:05 - Séjour - Ch. 101-{reservation_id} - Type - Single BB -> Suite mer" in entrees
+
+    user.find(marker=f"ligne-sejour-{sejour_id}").click()
+    await user.should_see(f"Ligne de séjour · chambre 102-{reservation_id}", retries=20)
+    user.find("Supprimer la ligne").click()
+    await user.should_see("Confirmer la suppression", retries=20)
+    user.find("Confirmer la suppression").click()
+    await user.should_see("Ligne supprimée", retries=20)
+    assert _entrees_ctrl_z(user)[0].startswith(f"qsdf 10:05 - Séjour - Ch. 102-{reservation_id} - Suppression - ")
+
+    # 3. Règlement : Ajout et modification Mode / Montant.
+    user.find("Règlements (0)").click()
+    _champ(user, "montant-reglement").set_value(40)
+    user.find(marker="ajouter-reglement").click()
+    await user.should_see("Règlement enregistré")
+    assert "qsdf 10:05 - Règlement - Carte bancaire - Ajout - 40,00\u00a0€" in _entrees_ctrl_z(user)
+    regl_id = fiche_sejour(reservation_id)["reglements"][0]["id"]
+    _champ(user, f"mode-reglement-{regl_id}").set_value(ModeReglement.virement.value)
+    await _ligne_reglement(reservation_id, mode=ModeReglement.virement)
+    assert "qsdf 10:05 - Règlement - Carte bancaire - Mode - Carte bancaire -> Virement" in _entrees_ctrl_z(user)
+
+    # 4. Client (y compris homonymes), Adresse multiligne compacte, Statut, Journal, Annulation/Reprise.
+    user.find(marker="client-sejour").click()
+    user.find(marker="recherche-client").type("HOMONYME")
+    await user.should_see(marker=f"resultat-client-{client_a}", retries=20)
+    user.find(marker=f"resultat-client-{client_a}").click()
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["id"] == client_a:
+            break
+        await asyncio.sleep(0.05)
+    assert f"qsdf 10:05 - Client - Fiche - {NOM_CLIENT_PASSAGE} -> HOMONYME" in _entrees_ctrl_z(user)
+
+    user.find(marker="client-sejour").click()
+    await user.should_see(marker=f"resultat-client-{client_b}", retries=20)
+    user.find(marker=f"resultat-client-{client_b}").click()
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["id"] == client_b:
+            break
+        await asyncio.sleep(0.05)
+    assert (
+        f"qsdf 10:05 - Client - Fiche - HOMONYME (n° {client_a}) -> HOMONYME (n° {client_b})"
+        in _entrees_ctrl_z(user)
+    )
+
+    _champ(user, "adresse-client").set_value("12 rue de la Plage\n29000 Quimper")
+    user.find(marker="adresse-client").trigger("blur")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["adresse"] == "12 rue de la Plage\n29000 Quimper":
+            break
+        await asyncio.sleep(0.05)
+    assert "qsdf 10:05 - Client - Adresse - — -> 12 rue de la Plage ↵ 29000 Quimper" in _entrees_ctrl_z(user)
+
+    _champ(user, "statut-reservation").set_value(StatutReservation.en_cours.value)
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["statut"] == StatutReservation.en_cours:
+            break
+        await asyncio.sleep(0.05)
+    assert "qsdf 10:05 - Fiche - Statut - Confirmé -> En cours" in _entrees_ctrl_z(user)
+
+    user.find("Modifications").click()
+    user.find("Ajouter une note au journal").type("Clé remise")
+    user.find("Ajouter la note").click()
+    await user.should_see("Note ajoutée au journal")
+    assert "qsdf 10:05 - Journal - Note - Ajout - Clé remise" in _entrees_ctrl_z(user)
+
+    user.find("Annuler la réservation").click()
+    user.find(kind=ui.button, content="Annuler la réservation").click()
+    await user.should_see("Réservation annulée")
+    assert "qsdf 10:05 - Réservation - Statut - En cours -> Annulée" in _entrees_ctrl_z(user)
+
+    user.find("Reprendre").click()
+    await user.should_see("Réservation reprise")
+    assert "qsdf 10:05 - Réservation - Statut - Annulée -> Confirmé" in _entrees_ctrl_z(user)
+
+    compteur = _champ(user, "compteur-ctrl-z")
+    assert compteur.visible is True
+    assert int(compteur.text) == len(_entrees_ctrl_z(user))
+
+    # Cliquer sur CTRL Z ne revient jamais en arrière.
+    etat_avant_clic = fiche_sejour(reservation_id)["reservation"]["statut"]
+    user.find(marker="bouton-ctrl-z").click()
+    assert fiche_sejour(reservation_id)["reservation"]["statut"] == etat_avant_clic
+
+    # L'historique CTRL Z ne persiste pas entre deux ouvertures de la page.
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_not_see(marker="compteur-ctrl-z")
+    user.find(marker="bouton-ctrl-z").click()
+    await user.should_see("Aucune modification dans cette session.")

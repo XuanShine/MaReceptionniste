@@ -69,12 +69,14 @@ def enregistrer_routes_pdf() -> None:
 enregistrer_routes_pdf()
 
 
-def bouton_devis(sejour_id: int | None, *, actif: bool) -> None:
+def bouton_devis(sejour_id: int | None, *, actif: bool, avant=None) -> None:
     async def produire() -> None:
         if sejour_id is None or not bouton.enabled:
             return
         bouton.disable()
         try:
+            if avant is not None:
+                await avant()
             devis = await run.io_bound(archiver_devis, sejour_id)
         except EmissionImpossible as erreur:
             ui.notify(str(erreur), type="warning")

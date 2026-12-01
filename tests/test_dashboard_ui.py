@@ -88,6 +88,16 @@ async def test_le_tableau_de_bord_liste_les_reservations_du_jour(user: User, bas
     assert ligne["mouvement"] == "Arrivée"
     assert ligne["id"] == reservation_id
 
+    recherche = user.find("Rechercher une réservation")
+    recherche.type("telephone")
+    await user.should_see("Réservations du jour")
+    assert len(tableau.rows) == 1
+    recherche.clear()
+    recherche.type("inconnu")
+    assert tableau.rows == []
+    recherche.clear()
+    assert len(tableau.rows) == 1
+
     user.find(ui.table).trigger("rowClick", args=[None, ligne])
     await user.should_see("Fiche séjour", retries=20)
     await user.should_see("COLIN Jeanne")

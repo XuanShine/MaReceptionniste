@@ -6,12 +6,12 @@ from ma_receptionniste.pages.theme import date_courte
 
 COLONNES = [
     {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
-    {"name": "canal", "label": "Canal", "field": "canal", "align": "left"},
-    {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left"},
-    {"name": "arrivee", "label": "Arrivée", "field": "arrivee", "align": "left"},
-    {"name": "depart", "label": "Départ", "field": "depart", "align": "left"},
-    {"name": "mouvement", "label": "Aujourd'hui", "field": "mouvement", "align": "left"},
-    {"name": "statut", "label": "Statut", "field": "statut", "align": "left"},
+    {"name": "canal", "label": "Canal", "field": "canal", "align": "left", "sortable": True},
+    {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left", "sortable": True},
+    {"name": "arrivee", "label": "Arrivée", "field": "arrivee", "align": "left", "sortable": True},
+    {"name": "depart", "label": "Départ", "field": "depart", "align": "left", "sortable": True},
+    {"name": "mouvement", "label": "Aujourd'hui", "field": "mouvement", "align": "left", "sortable": True},
+    {"name": "statut", "label": "Statut", "field": "statut", "align": "left", "sortable": True},
 ]
 BADGE_STATUT = """
 <q-td :props="props">
@@ -32,8 +32,10 @@ def _ligne_tableau(reservation: dict) -> dict:
         "client": reservation["client"],
         "canal": reservation["partenaire"] or "—",
         "chambres": reservation["chambres"] or "—",
-        "arrivee": date_courte(reservation["date_debut"]),
-        "depart": date_courte(reservation["date_fin"]),
+        "arrivee": reservation["date_debut"].isoformat(),
+        "depart": reservation["date_fin"].isoformat(),
+        "arrivee_affichee": date_courte(reservation["date_debut"]),
+        "depart_affiche": date_courte(reservation["date_fin"]),
         "mouvement": reservation["mouvement"],
         "statut": statut.libelle,
         "couleur": statut.couleur,
@@ -73,10 +75,16 @@ def _reservations(lignes: list[dict]) -> None:
         if not lignes:
             etat_vide("book_online", "Aucune réservation aujourd'hui.")
             return
+        recherche = (
+            ui.input(placeholder="Rechercher une réservation").props("outlined dense clearable").classes("mx-4 my-3")
+        )
         tableau = (
             ui.table(columns=COLONNES, rows=[_ligne_tableau(ligne) for ligne in lignes], row_key="id", pagination=50)
             .props("dense flat")
             .classes("w-full [&_tbody_tr]:cursor-pointer")
         )
+        tableau.bind_filter_from(recherche, "value")
+        tableau.add_slot("body-cell-arrivee", '<q-td :props="props">{{ props.row.arrivee_affichee }}</q-td>')
+        tableau.add_slot("body-cell-depart", '<q-td :props="props">{{ props.row.depart_affiche }}</q-td>')
         tableau.add_slot("body-cell-statut", BADGE_STATUT)
         tableau.on("rowClick", lambda evenement: ui.navigate.to(f"/reservations/{evenement.args[1]['id']}"))

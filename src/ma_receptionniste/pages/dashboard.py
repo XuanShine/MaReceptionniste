@@ -1,3 +1,5 @@
+import unicodedata
+
 from nicegui import run, ui
 
 from ma_receptionniste.consultations import STATUT_SEJOUR, ResumeJour, charger_resume, lister_reservations_du_jour
@@ -42,6 +44,14 @@ def _ligne_tableau(reservation: dict) -> dict:
     }
 
 
+def _normaliser_recherche(texte: str) -> str:
+    return "".join(
+        caractere
+        for caractere in unicodedata.normalize("NFD", texte.casefold())
+        if not unicodedata.combining(caractere)
+    )
+
+
 @ui.page("/dashboard")
 async def dashboard() -> None:
     with page("/dashboard", "Dashboard"):
@@ -78,12 +88,23 @@ def _reservations(lignes: list[dict]) -> None:
         recherche = (
             ui.input(placeholder="Rechercher une réservation").props("outlined dense clearable").classes("mx-4 my-3")
         )
+        lignes_tableau = [_ligne_tableau(ligne) for ligne in lignes]
         tableau = (
-            ui.table(columns=COLONNES, rows=[_ligne_tableau(ligne) for ligne in lignes], row_key="id", pagination=50)
+            ui.table(columns=COLONNES, rows=lignes_tableau, row_key="id", pagination=50)
             .props("dense flat")
             .classes("w-full [&_tbody_tr]:cursor-pointer")
         )
-        tableau.bind_filter_from(recherche, "value")
+
+        def filtrer() -> None:
+            terme = _normaliser_recherche(recherche.value or "")
+            champs = ("client", "canal", "chambres", "arrivee_affichee", "depart_affiche", "mouvement", "statut")
+            tableau.rows = [
+                ligne
+                for ligne in lignes_tableau
+                if any(terme in _normaliser_recherche(ligne[champ]) for champ in champs)
+            ]
+
+        recherche.on_value_change(filtrer)
         tableau.add_slot("body-cell-arrivee", '<q-td :props="props">{{ props.row.arrivee_affichee }}</q-td>')
         tableau.add_slot("body-cell-depart", '<q-td :props="props">{{ props.row.depart_affiche }}</q-td>')
         tableau.add_slot("body-cell-statut", BADGE_STATUT)

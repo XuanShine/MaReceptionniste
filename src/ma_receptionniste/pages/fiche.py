@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -27,7 +28,15 @@ from ma_receptionniste.consultations import (
     options_types_chambre,
     rechercher_clients,
 )
-from ma_receptionniste.facturation import Totaux, centimes, format_euros, montant_ligne, nuits, taxe_sejour
+from ma_receptionniste.facturation import (
+    Totaux,
+    centimes,
+    format_euros,
+    montant_ligne,
+    nuits,
+    prix_nuit_depuis_montant,
+    taxe_sejour,
+)
 from ma_receptionniste.models import Client, ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.pages.clients import PAYS_COURANTS
 from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_routes_pdf, ouvrir_facturation
@@ -134,9 +143,29 @@ TH = "px-3 py-1.5 text-xs font-semibold text-ardoise bg-slate-50 border-b border
 TD = "px-3 h-9 border-b border-slate-100 whitespace-nowrap tabular-nums"
 PROPS_SAISIE = "dense borderless hide-bottom-space"
 
-# ui.keyboard ne sait pas empêcher le navigateur d'ouvrir « Enregistrer la page » sur Ctrl+S.
-# Échap abandonne la fiche, sauf si un dialogue, un menu ou la ligne en cours est ouvert.
-RACCOURCIS = """
+# Sur une réservation existante : Ctrl+Z / Ctrl+Y ne reviennent jamais en arrière ; Ctrl+S purge le champ actif.
+RACCOURCIS_FICHE = """
+<script>
+window.addEventListener('keydown', (event) => {
+  const cle = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && (cle === 'z' || cle === 'y')) {
+    event.preventDefault();
+    event.stopPropagation();
+  } else if ((event.ctrlKey || event.metaKey) && cle === 's') {
+    event.preventDefault();
+    emitEvent('fiche-purger');
+  }
+}, true);
+window.addEventListener('beforeinput', (event) => {
+  if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+    event.preventDefault();
+  }
+}, true);
+</script>
+"""
+
+# Sur un brouillon d'import WuBook : Ctrl+S confirme l'import et Échap propose l'abandon.
+RACCOURCIS_BROUILLON = """
 <script>
 window.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -150,6 +179,21 @@ window.addEventListener('keydown', (event) => {
 """
 
 
+@dataclass(frozen=True)
+class EntreeCtrlZ:
+    texte: str
+    detail: str | None = None
+
+
+@dataclass
+class EnteteFiche:
+    titre: ui.label
+    badge_statut: ui.badge
+    sous_titre: ui.label
+    badge_ctrl_z: ui.badge | None = None
+    conteneur_ctrl_z: ui.column | None = None
+
+
 @dataclass
 class BrouillonLigne:
     chambre: ui.select
@@ -160,9 +204,15 @@ class BrouillonLigne:
     adultes: ui.number
     enfants: ui.number
     prix: ui.number
+    montant: ui.number
     libelle_nuits: ui.label
     libelle_taxe: ui.label
-    libelle_montant: ui.label
+
+
+@dataclass(frozen=True)
+class _LienPrixSejour:
+    synchroniser_montant: Callable[[], None]
+    suspendre: Callable[[Callable[[], None]], None]
 
 
 @ui.page("/reservations/{reservation_id}")
@@ -205,12 +255,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     est_brouillon = rcode_brouillon is not None
     reservation_id = donnees["id"]
     user_id = app.storage.user.get("user_id")
+    auteur_session = (app.storage.user.get("nom") or "").strip() or "—"
     enregistre = _champs(donnees)
     valeurs = {cle: _valeur_affichee(valeur) for cle, valeur in enregistre.items()}
     client_id = donnees["client"]["id"]
     client_nom = donnees["client"]["nom"]
     enregistre_client_id = client_id
     champs: dict[str, ui.element] = {}
+    entete_refs: list[EnteteFiche] = []
+    historique_ctrl_z: list[EntreeCtrlZ] = []
     ouvrir_clients: list[Callable[[str], None]] = []
     brouillon: BrouillonLigne | None = None
     ajout_en_cours = False
@@ -219,12 +272,61 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     consommation_a_supprimer: dict | None = None
     reglement_en_cours = False
     ecriture_ponctuelle = False
+    verrou_fiche = asyncio.Lock()
+    verrou_consommation = asyncio.Lock()
+    verrou_reglement = asyncio.Lock()
+    purgeurs_consommations: list[Callable[[bool], Awaitable[None]]] = []
+    purgeurs_reglements: list[Callable[[bool], Awaitable[None]]] = []
     produits_vente = await run.io_bound(lister_produits, actifs_seulement=True) or []
     catalogue_complet = await run.io_bound(lister_produits) or []
     couples_ajoutes: set[tuple[str, str]] = set()
     nombres_choisis: dict[tuple[str, str], int] = {}
     onglet_ponctuel: list[ui.tab] = []
     champs_ponctuels: dict[str, ui.element] = {}
+
+    def rafraichir_ctrl_z() -> None:
+        if not entete_refs:
+            return
+        vue = entete_refs[0]
+        if vue.badge_ctrl_z is not None and not vue.badge_ctrl_z.is_deleted:
+            total_modifs = len(historique_ctrl_z)
+            vue.badge_ctrl_z.set_text(str(total_modifs))
+            vue.badge_ctrl_z.visible = total_modifs > 0
+        if vue.conteneur_ctrl_z is not None and not vue.conteneur_ctrl_z.is_deleted:
+            _remplir_menu_ctrl_z(vue.conteneur_ctrl_z, historique_ctrl_z)
+
+    def tracer(categorie: str, *segments: str, detail: str | None = None) -> None:
+        if est_brouillon:
+            return
+        moment = f"{heure_locale(datetime.now(UTC)):%H:%M}"
+        texte = f"{auteur_session} {moment} - {' - '.join((categorie, *segments))}"
+        historique_ctrl_z.append(EntreeCtrlZ(texte=texte, detail=detail))
+        rafraichir_ctrl_z()
+
+    def statut_courant() -> StatutReservation:
+        if donnees["reservation"]["statut"] == StatutReservation.annulee:
+            return StatutReservation.annulee
+        if valeurs.get("statut") in OPTIONS_STATUT:
+            return StatutReservation(str(valeurs["statut"]))
+        return donnees["reservation"]["statut"]
+
+    def actualiser_entete() -> None:
+        if not entete_refs:
+            return
+        vue = entete_refs[0]
+        if not vue.titre.is_deleted:
+            occupant = (str(valeurs.get("nom_occupant") or "")).strip()
+            nom_affiche = occupant or (str(valeurs.get("nom") or "")).strip() or client_nom
+            vue.titre.set_text(nom_affiche)
+        if not vue.badge_statut.is_deleted:
+            _styliser_badge_statut(vue.badge_statut, statut_courant())
+        if not vue.sous_titre.is_deleted:
+            partenaire = (str(valeurs.get("partenaire") or "")).strip() or None
+            vue.sous_titre.set_text(_texte_details_entete(donnees, partenaire_saisi=partenaire))
+
+    def actualiser_solde_reglement() -> None:
+        if not montant_reglement.is_deleted:
+            montant_reglement.value = _euros(max(donnees["totaux"].solde, 0))
 
     def passage_selectionne() -> bool:
         return client_nom == NOM_CLIENT_PASSAGE
@@ -233,27 +335,143 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         passage = passage_selectionne()
         for cle in CHAMPS_CLIENT:
             champ = champs.get(cle)
-            if champ is not None:
+            if champ is not None and not champ.is_deleted:
                 champ.set_enabled(not passage)
 
-    def appliquer_client(client: dict) -> None:
-        nonlocal client_id, client_nom
-        client_id = client["id"]
-        client_nom = client["nom"]
-        for cle, source in (
-            ("nom", "nom"),
-            ("pays", "pays"),
-            ("telephone", "telephone"),
-            ("email", "email"),
-            ("adresse", "adresse"),
-            ("notes_client", "notes"),
-        ):
-            champs[cle].set_value(_valeur_affichee(client.get(source)))
-        champs["identite"].set_text(_texte_client(client_nom, client_id))
-        verrouiller_client()
+    def synchroniser_valeurs_depuis_champs(cles: Iterable[str]) -> None:
+        for cle in cles:
+            champ = champs.get(cle)
+            if champ is not None and not champ.is_deleted and hasattr(champ, "value"):
+                valeurs[cle] = champ.value
 
-    def fiche_modifiee() -> bool:
-        return bool(champs_modifies(enregistre, valeurs)) or client_id != enregistre_client_id
+    async def sauver_champs_modifies(
+        cles: Iterable[str] | None = None,
+        *,
+        silencieux: bool = False,
+    ) -> bool:
+        if est_brouillon:
+            actualiser_entete()
+            return False
+        async with verrou_fiche:
+            cibles = list(CHAMPS_FICHE) if cles is None else [cle for cle in cles if cle in CHAMPS_FICHE]
+            synchroniser_valeurs_depuis_champs(cibles)
+            modifies = champs_modifies(enregistre, {cle: valeurs[cle] for cle in cibles})
+            if not modifies:
+                actualiser_entete()
+                return False
+            avant = {cle: enregistre[cle] for cle in modifies}
+            try:
+                libelles = await run.io_bound(
+                    enregistrer_fiche,
+                    reservation_id,
+                    user_id,
+                    {cle: valeurs[cle] for cle in modifies},
+                )
+            except FicheInvalide as erreur:
+                for cle in modifies:
+                    ancienne = _valeur_affichee(enregistre[cle])
+                    valeurs[cle] = ancienne
+                    champ = champs.get(cle)
+                    if champ is not None and not champ.is_deleted:
+                        champ.set_value(ancienne)
+                if "statut" in modifies:
+                    select_statut = champs.get("statut")
+                    if isinstance(select_statut, ui.select) and not select_statut.is_deleted:
+                        _styliser_select_statut(select_statut, valeurs["statut"])
+                actualiser_entete()
+                if not silencieux:
+                    ui.notify(str(erreur), type="warning")
+                return False
+            if not libelles:
+                return False
+            nonlocal donnees, client_nom
+            donnees = await run.io_bound(fiche_sejour, reservation_id)
+            nouveaux = _champs(donnees)
+            client_nom = donnees["client"]["nom"]
+            for cle in modifies:
+                modele, libelle_champ = CHAMPS_FICHE[cle]
+                categorie = "Client" if modele is Client else "Fiche"
+                if cle == "statut":
+                    tracer(
+                        categorie,
+                        libelle_champ,
+                        f"{_libelle_statut(avant[cle])} -> {_libelle_statut(nouveaux[cle])}",
+                    )
+                else:
+                    transition, detail = _transition_texte(avant[cle], nouveaux[cle])
+                    tracer(categorie, libelle_champ, transition, detail=detail)
+                enregistre[cle] = nouveaux[cle]
+            identite = champs.get("identite")
+            if identite is not None and not identite.is_deleted:
+                identite.set_text(_texte_client(client_nom, client_id))
+            actualiser_entete()
+            if not silencieux:
+                await historique.refresh()
+                compter()
+            return True
+
+    async def sauver_champ(cle: str) -> None:
+        await sauver_champs_modifies((cle,))
+
+    async def appliquer_client(client: dict) -> None:
+        nonlocal donnees, enregistre, client_id, client_nom, enregistre_client_id
+        if not est_brouillon:
+            cles_resa = [cle for cle, (modele, _) in CHAMPS_FICHE.items() if modele is Reservation]
+            await sauver_champs_modifies(cles_resa)
+        async with verrou_fiche:
+            ancien_id, ancien_nom = enregistre_client_id, client_nom
+            client_id = client["id"]
+            client_nom = client["nom"]
+            for cle, source in (
+                ("nom", "nom"),
+                ("pays", "pays"),
+                ("telephone", "telephone"),
+                ("email", "email"),
+                ("adresse", "adresse"),
+                ("notes_client", "notes"),
+            ):
+                aff = _valeur_affichee(client.get(source))
+                valeurs[cle] = aff
+                champ = champs.get(cle)
+                if champ is not None and not champ.is_deleted:
+                    champ.set_value(aff)
+            identite = champs.get("identite")
+            if identite is not None and not identite.is_deleted:
+                identite.set_text(_texte_client(client_nom, client_id))
+            verrouiller_client()
+            if est_brouillon:
+                actualiser_entete()
+                return
+            if client_id == enregistre_client_id:
+                for cle, (modele, _) in CHAMPS_FICHE.items():
+                    if modele is Client:
+                        enregistre[cle] = client.get("notes" if cle == "notes_client" else cle)
+                actualiser_entete()
+                return
+            try:
+                await run.io_bound(enregistrer_fiche, reservation_id, user_id, {}, client_id)
+            except FicheInvalide as erreur:
+                ui.notify(str(erreur), type="warning")
+                return
+            donnees = await run.io_bound(fiche_sejour, reservation_id)
+            enregistre = _champs(donnees)
+            enregistre_client_id = client_id
+            if ancien_nom == client_nom:
+                transition = f"{ancien_nom} (n° {ancien_id}) -> {client_nom} (n° {client_id})"
+            else:
+                transition = f"{ancien_nom} -> {client_nom}"
+            tracer("Client", "Fiche", transition)
+            actualiser_entete()
+            await historique.refresh()
+            compter()
+
+    async def purger_tout(*, silencieux: bool = False) -> None:
+        for purger_conso in list(purgeurs_consommations):
+            await purger_conso(silencieux)
+        for purger_regl in list(purgeurs_reglements):
+            await purger_regl(silencieux)
+        if not est_brouillon:
+            await sauver_champs_modifies(silencieux=silencieux)
 
     def _recalculer_brouillon() -> None:
         lignes_sejour = donnees["lignes"]
@@ -279,20 +497,42 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             "modifications": 0,
         }
 
-    async def recharger() -> None:
+    async def recharger_donnees() -> None:
         nonlocal donnees
         if est_brouillon:
             _recalculer_brouillon()
         else:
             donnees = await run.io_bound(fiche_sejour, reservation_id)
-        synchroniser_modes_reglement()
-        for section in (entete, infos, consommations, ponctuelle, reglements, historique, totaux, actions):
-            await section.refresh()
-        verrouiller_client()
+
+    async def rafraichir_apres_sejours() -> None:
+        await recharger_donnees()
+        actualiser_entete()
         dessiner_persiste()
+        await ponctuelle.refresh()
+        await totaux.refresh()
+        await historique.refresh()
         compter()
         signaler_incoherences()
-        montant_reglement.value = _euros(max(donnees["totaux"].solde, 0))
+        actualiser_solde_reglement()
+
+    async def rafraichir_apres_consommations(*, reconstruire_lignes: bool = True) -> None:
+        await recharger_donnees()
+        if reconstruire_lignes:
+            await consommations.refresh()
+        await totaux.refresh()
+        await historique.refresh()
+        compter()
+        actualiser_solde_reglement()
+
+    async def rafraichir_apres_reglements(*, reconstruire_lignes: bool = True) -> None:
+        await recharger_donnees()
+        synchroniser_modes_reglement()
+        if reconstruire_lignes:
+            await reglements.refresh()
+        await totaux.refresh()
+        await historique.refresh()
+        compter()
+        actualiser_solde_reglement()
 
     async def ouvrir_prochaine_chambre_manquante(*, alerte: bool = True) -> bool:
         manquante = next((ligne for ligne in donnees["lignes"] if ligne.get("chambre_id") is None), None)
@@ -307,6 +547,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if await ouvrir_prochaine_chambre_manquante(alerte=True):
             return None
         try:
+            synchroniser_valeurs_depuis_champs(CHAMPS_FICHE)
             lignes = list(donnees["lignes"])
             if brouillon is not None:
                 lignes.append(_lire_brouillon(brouillon))
@@ -323,83 +564,106 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ui.notify(str(erreur), type="warning")
             return None
 
-    async def sauver_fiche() -> list[str] | None:
-        nonlocal enregistre, client_id, client_nom, enregistre_client_id
-        try:
-            nouveau_sejour = _lire_brouillon(brouillon) if brouillon is not None else None
-            libelles = await run.io_bound(
-                enregistrer_fiche, reservation_id, user_id, dict(valeurs), client_id, nouveau_sejour=nouveau_sejour
-            )
-        except (FicheInvalide, SejourInvalide) as erreur:
-            ui.notify(str(erreur), type="warning")
-            return None
-        if libelles:
-            if nouveau_sejour is not None:
-                fermer_brouillon()
-            await recharger()
-            enregistre = _champs(donnees)
-            client_id = donnees["client"]["id"]
-            client_nom = donnees["client"]["nom"]
-            enregistre_client_id = client_id
-            champs["identite"].set_text(_texte_client(client_nom, client_id))
-            verrouiller_client()
-        return libelles
-
-    async def enregistrer_reservation(*, quitter: bool) -> None:
+    async def enregistrer_brouillon_internet(*, quitter: bool) -> None:
         nonlocal enregistrement_en_cours
-        if enregistrement_en_cours:
+        if not est_brouillon or enregistrement_en_cours:
             return
         enregistrement_en_cours = True
         try:
-            if est_brouillon:
-                nouveau_id = await sauver_brouillon_internet()
-                if nouveau_id is not None:
-                    ui.notify("Réservation enregistrée", type="positive")
-                    ui.navigate.to("/" if quitter else f"/reservations/{nouveau_id}")
-                return
-            libelles = await sauver_fiche()
-            if libelles is None:
-                return
-            if quitter:
-                fermer_reservation()
-                ui.navigate.to("/")
-            elif libelles:
-                ui.notify("Fiche enregistrée", type="positive")
-            else:
-                ui.notify("Aucune modification à enregistrer")
+            nouveau_id = await sauver_brouillon_internet()
+            if nouveau_id is not None:
+                ui.notify("Réservation enregistrée", type="positive")
+                ui.navigate.to("/" if quitter else f"/reservations/{nouveau_id}")
         finally:
             enregistrement_en_cours = False
 
     async def confirmer() -> None:
-        await enregistrer_reservation(quitter=False)
+        await enregistrer_brouillon_internet(quitter=False)
 
     async def valider() -> None:
-        await enregistrer_reservation(quitter=True)
+        await enregistrer_brouillon_internet(quitter=True)
 
     async def partir() -> None:
+        if not est_brouillon:
+            await purger_tout()
         fermer_reservation()
         ui.navigate.to(CHEMIN_RESERVATIONS_INTERNET if est_brouillon else "/")
 
     async def abandonner() -> None:
-        if est_brouillon or fiche_modifiee():
+        if est_brouillon and confirmation_abandon is not None:
             confirmation_abandon.open()
         else:
             await partir()
 
+    async def apres_facturation() -> None:
+        nonlocal donnees
+        avant_facturation = enregistre.get("facturation")
+        avant_numero = donnees["reservation"].get("numero_facture")
+        donnees = await run.io_bound(fiche_sejour, reservation_id)
+        nouveaux = _champs(donnees)
+        if champs_modifies({"facturation": avant_facturation}, {"facturation": nouveaux["facturation"]}):
+            transition, detail = _transition_texte(avant_facturation, nouveaux["facturation"])
+            tracer("Fiche", CHAMPS_FICHE["facturation"][1], transition, detail=detail)
+        enregistre["facturation"] = nouveaux["facturation"]
+        aff_facturation = _valeur_affichee(nouveaux["facturation"])
+        valeurs["facturation"] = aff_facturation
+        zone_facturation = champs.get("facturation")
+        if zone_facturation is not None and not zone_facturation.is_deleted:
+            zone_facturation.set_value(aff_facturation)
+        apres_numero = donnees["reservation"].get("numero_facture")
+        if apres_numero != avant_numero and apres_numero is not None:
+            ancien_txt = f"n° {avant_numero}" if avant_numero is not None else "—"
+            tracer("Facture", "Numéro", f"{ancien_txt} -> n° {apres_numero}")
+        await infos.refresh()
+        verrouiller_client()
+        await actions.refresh()
+        await historique.refresh()
+        compter()
+
     async def consulter_facture() -> None:
-        await ouvrir_facturation(reservation_id, user_id=user_id, apres=recharger)
+        await purger_tout()
+        await ouvrir_facturation(reservation_id, user_id=user_id, apres=apres_facturation)
+
+    async def appliquer_changement_statut_global() -> None:
+        await recharger_donnees()
+        nouveaux = _champs(donnees)
+        enregistre["statut"] = nouveaux["statut"]
+        valeurs["statut"] = _valeur_affichee(nouveaux["statut"])
+        actualiser_entete()
+        await infos.refresh()
+        verrouiller_client()
+        await actions.refresh()
+        await historique.refresh()
+        compter()
 
     async def annuler() -> None:
+        await purger_tout()
+        avant_statut = donnees["reservation"]["statut"]
         await run.io_bound(annuler_reservation, reservation_id, user_id)
-        await recharger()
+        await appliquer_changement_statut_global()
+        if avant_statut != StatutReservation.annulee:
+            tracer(
+                "Réservation",
+                "Statut",
+                f"{_libelle_statut(avant_statut)} -> {_libelle_statut(StatutReservation.annulee)}",
+            )
         ui.notify("Réservation annulée", type="warning")
 
     async def reprendre() -> None:
+        await purger_tout()
+        avant_statut = donnees["reservation"]["statut"]
         await run.io_bound(reprendre_reservation, reservation_id, user_id)
-        await recharger()
+        await appliquer_changement_statut_global()
+        if avant_statut == StatutReservation.annulee:
+            tracer(
+                "Réservation",
+                "Statut",
+                f"{_libelle_statut(StatutReservation.annulee)} -> {_libelle_statut(donnees['reservation']['statut'])}",
+            )
         ui.notify("Réservation reprise", type="positive")
 
     async def modifier_ligne(ligne: dict) -> None:
+        await purger_tout()
         await ouvrir_ligne(ligne)
 
     def proposer_prix(evenement) -> None:
@@ -433,7 +697,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             return
         select.set_options(options, value=select.value if select.value in options else None)
 
-    async def rafraichir_catalogue_consommations(evenement) -> None:
+    async def sur_changement_onglet(evenement) -> None:
+        await purger_tout()
         if vente_en_cours or ecriture_ponctuelle:
             return
         if evenement.value == "consommations":
@@ -458,9 +723,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             return
         vente_en_cours = True
         bouton_consommation.disable()
+        nom_produit_ajoute = ""
         try:
+            produit = next((item for item in produits_vente if item.id == int(produit_choisi.value)), None)
+            nom_produit_ajoute = produit.nom if produit is not None else ""
             if est_brouillon:
-                produit = next((item for item in produits_vente if item.id == int(produit_choisi.value)), None)
                 if produit is None:
                     raise ProduitInvalide("Ce produit est introuvable")
                 if prix_accepte < 0 and produit.nom != NOM_PRODUIT_DISCOUNT:
@@ -478,7 +745,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     }
                 )
             else:
-                await run.io_bound(
+                nouveau_conso_id = await run.io_bound(
                     ajouter_consommation_produit,
                     reservation_id,
                     int(produit_choisi.value),
@@ -493,7 +760,17 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             produit_choisi.set_value(None)
             quantite.set_value(1)
             await actualiser_produits()
-            await recharger()
+            await rafraichir_apres_consommations(reconstruire_lignes=True)
+            if not est_brouillon:
+                creee = next((c for c in donnees["consommations"] if c["id"] == nouveau_conso_id), None)
+                libelle_trace = creee["libelle"] if creee is not None else nom_produit_ajoute
+                montant_total = quantite_saisie * prix_accepte
+                tracer(
+                    "Consommation",
+                    libelle_trace,
+                    "Ajout",
+                    f"{quantite_saisie} × {format_euros(prix_accepte)} ({format_euros(montant_total)})",
+                )
             ui.notify("Consommation ajoutée", type="positive")
         finally:
             vente_en_cours = False
@@ -521,27 +798,33 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ui.notify("Choisissez un mode de paiement", type="warning")
             return
         montant_saisi = montant_reglement.value
-        if not montant_saisi or montant_saisi <= 0:
+        montant_accepte = _prix_saisi(montant_saisi)
+        if not montant_accepte:
             ui.notify("Indiquez un montant", type="warning")
             return
         reglement_en_cours = True
         bouton_reglement.disable()
+        mode_choisi = mode.value
+        libelle_avant = donnees.get("modes_reglement", {}).get(mode_choisi, mode_choisi)
         try:
             try:
-                await run.io_bound(
+                nouveau_regl_id = await run.io_bound(
                     ajouter_reglement,
                     reservation_id,
-                    mode.value,
-                    centimes(montant_saisi),
+                    mode_choisi,
+                    montant_accepte,
                     user_id,
                 )
             except ReglementInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
-                await recharger()
+                await rafraichir_apres_reglements(reconstruire_lignes=True)
                 montant_reglement.value = montant_saisi
             else:
+                await rafraichir_apres_reglements(reconstruire_lignes=True)
+                cree = next((r for r in donnees["reglements"] if r["id"] == nouveau_regl_id), None)
+                libelle_mode = cree["libelle_mode"] if cree is not None else libelle_avant
+                tracer("Règlement", libelle_mode, "Ajout", format_euros(montant_accepte))
                 ui.notify("Règlement enregistré", type="positive")
-                await recharger()
         finally:
             reglement_en_cours = False
             bouton_reglement.set_enabled(bool(donnees.get("modes_reglement")))
@@ -550,31 +833,27 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if est_brouillon:
             ui.notify("Enregistrez d'abord la réservation", type="warning")
             return
-        if not (note.value or "").strip():
+        texte_note = (note.value or "").strip()
+        if not texte_note:
             ui.notify("La note est vide", type="warning")
             return
         await run.io_bound(ajouter_note, reservation_id, user_id, note.value)
         note.value = ""
-        await recharger()
+        court, tronque = _texte_compact(texte_note)
+        tracer("Journal", "Note", "Ajout", court, detail=texte_note if tronque else None)
+        await recharger_donnees()
+        await historique.refresh()
+        compter()
         ui.notify("Note ajoutée au journal", type="positive")
 
-    def mettre_a_jour_badge_statut(statut: object) -> None:
+    def quand_statut_change(statut: object) -> None:
         if statut is None:
             return
-        etiquette = champs.get("badge_statut")
-        if etiquette is not None and not etiquette.is_deleted:
-            _styliser_badge_statut(etiquette, str(statut))
-
-    @ui.refreshable
-    def entete() -> None:
-        statut_affiche = (
-            StatutReservation.annulee
-            if donnees["reservation"]["statut"] == StatutReservation.annulee
-            else StatutReservation(valeurs["statut"])
-            if valeurs.get("statut") in OPTIONS_STATUT
-            else donnees["reservation"]["statut"]
-        )
-        champs["badge_statut"] = _entete(donnees, abandonner, statut_affiche)
+        valeurs["statut"] = statut
+        actualiser_entete()
+        if not est_brouillon:
+            cible = champs.get("statut") or ui.context.client
+            background_tasks.create(sauver_champ("statut"), context=cible)
 
     @ui.refreshable
     def infos() -> None:
@@ -586,48 +865,93 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 client_nom,
                 client_id,
                 consulter_facture,
-                mettre_a_jour_badge_statut,
+                sauver_champ,
+                quand_statut_change,
             )
         )
 
-    async def enregistrer_consommation(ligne: dict, quantite_saisie: int, prix_accepte: int, jour: date) -> bool:
+    async def enregistrer_consommation(
+        ligne: dict,
+        quantite_saisie: int,
+        prix_accepte: int,
+        jour: date,
+        *,
+        silencieux: bool = False,
+    ) -> bool:
         nonlocal vente_en_cours
-        if vente_en_cours:
-            return False
-        vente_en_cours = True
-        bouton_consommation.disable()
-        rechargee = False
-        try:
-            if est_brouillon:
-                if prix_accepte < 0 and ligne["libelle"] != NOM_PRODUIT_DISCOUNT:
-                    raise ProduitInvalide("Le prix ne peut pas être négatif")
-                modifie = (
-                    ligne["quantite"] != quantite_saisie
-                    or ligne["prix_unitaire_centimes"] != prix_accepte
-                    or heure_locale(ligne["date"]).date() != jour
-                )
-                if modifie:
-                    ligne["quantite"] = quantite_saisie
-                    ligne["prix_unitaire_centimes"] = prix_accepte
-                    ligne["montant"] = quantite_saisie * prix_accepte
-                    ligne["date"] = datetime.combine(jour, datetime.min.time(), tzinfo=UTC)
-            else:
-                modifie = await run.io_bound(
-                    modifier_consommation, ligne["id"], quantite_saisie, prix_accepte, jour, user_id
-                )
-        except ProduitInvalide as erreur:
-            ui.notify(str(erreur), type="warning")
-            await recharger()
-            rechargee = True
-        else:
-            if modifie:
-                ui.notify("Consommation modifiée", type="positive")
-                await recharger()
+        async with verrou_consommation:
+            vente_en_cours = True
+            if not bouton_consommation.is_deleted:
+                bouton_consommation.disable()
+            rechargee = False
+            ancienne_qte = ligne["quantite"]
+            ancien_prix = ligne["prix_unitaire_centimes"]
+            ancien_jour = heure_locale(ligne["date"]).date()
+            libelle_ligne = ligne["libelle"]
+            anciens_ids = [item["id"] for item in donnees["consommations"]]
+            try:
+                if est_brouillon:
+                    if prix_accepte < 0 and libelle_ligne != NOM_PRODUIT_DISCOUNT:
+                        raise ProduitInvalide("Le prix ne peut pas être négatif")
+                    modifie = (
+                        ancienne_qte != quantite_saisie
+                        or ancien_prix != prix_accepte
+                        or ancien_jour != jour
+                    )
+                    if modifie:
+                        ligne["quantite"] = quantite_saisie
+                        ligne["prix_unitaire_centimes"] = prix_accepte
+                        ligne["montant"] = quantite_saisie * prix_accepte
+                        ligne["date"] = datetime.combine(jour, datetime.min.time(), tzinfo=UTC)
+                else:
+                    modifie = await run.io_bound(
+                        modifier_consommation, ligne["id"], quantite_saisie, prix_accepte, jour, user_id
+                    )
+            except ProduitInvalide as erreur:
+                if not silencieux:
+                    ui.notify(str(erreur), type="warning")
+                    await rafraichir_apres_consommations(reconstruire_lignes=True)
                 rechargee = True
-        finally:
-            vente_en_cours = False
-            bouton_consommation.enable()
-        return rechargee
+            else:
+                if modifie:
+                    if ancienne_qte != quantite_saisie:
+                        tracer("Consommation", libelle_ligne, "Quantité", f"{ancienne_qte} -> {quantite_saisie}")
+                    if ancien_prix != prix_accepte:
+                        tracer(
+                            "Consommation",
+                            libelle_ligne,
+                            "PU TTC",
+                            f"{format_euros(ancien_prix)} -> {format_euros(prix_accepte)}",
+                        )
+                    if ancien_jour != jour:
+                        tracer(
+                            "Consommation",
+                            libelle_ligne,
+                            "Date",
+                            f"{date_courte(ancien_jour)} -> {date_courte(jour)}",
+                        )
+                    if silencieux:
+                        await recharger_donnees()
+                    else:
+                        await recharger_donnees()
+                        nouveaux_ids = [item["id"] for item in donnees["consommations"]]
+                        nouvelle = next((item for item in donnees["consommations"] if item["id"] == ligne["id"]), None)
+                        reconstruire = nouvelle is None or nouveaux_ids != anciens_ids
+                        if reconstruire:
+                            await consommations.refresh()
+                            rechargee = True
+                        else:
+                            ligne.update(nouvelle)
+                        await totaux.refresh()
+                        await historique.refresh()
+                        compter()
+                        actualiser_solde_reglement()
+                        ui.notify("Consommation modifiée", type="positive")
+            finally:
+                vente_en_cours = False
+                if not bouton_consommation.is_deleted:
+                    bouton_consommation.enable()
+            return rechargee
 
     def demander_suppression_consommation(ligne: dict) -> None:
         nonlocal consommation_a_supprimer
@@ -645,6 +969,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             return
         vente_en_cours = True
         bouton_consommation.disable()
+        libelle_supprime = ligne["libelle"]
+        qte_supprimee = ligne["quantite"]
+        pu_supprime = ligne["prix_unitaire_centimes"]
+        montant_supprime = ligne["montant"]
         try:
             if est_brouillon:
                 donnees["consommations"] = [item for item in donnees["consommations"] if item is not ligne]
@@ -652,9 +980,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 await run.io_bound(supprimer_consommation, reservation_id, ligne["id"], ligne["date"], user_id)
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
-            await recharger()
+            await rafraichir_apres_consommations(reconstruire_lignes=True)
         else:
-            await recharger()
+            await rafraichir_apres_consommations(reconstruire_lignes=True)
+            tracer(
+                "Consommation",
+                libelle_supprime,
+                "Suppression",
+                f"{qte_supprimee} × {format_euros(pu_supprime)} ({format_euros(montant_supprime)})",
+            )
             ui.notify("Consommation supprimée", type="positive")
         finally:
             vente_en_cours = False
@@ -662,40 +996,100 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
     @ui.refreshable
     def consommations() -> None:
+        purgeurs_consommations.clear()
         _tableau_consommations(
             donnees["consommations"],
             enregistrer_consommation,
             demander_suppression_consommation,
-            lambda: vente_en_cours,
+            purgeurs_consommations,
         )
 
-    async def enregistrer_reglement(ligne: dict, mode_choisi: str, montant_accepte: int, jour: date) -> bool:
+    async def enregistrer_reglement(
+        ligne: dict,
+        mode_choisi: str,
+        montant_accepte: int,
+        jour: date,
+        *,
+        silencieux: bool = False,
+    ) -> bool:
         nonlocal reglement_en_cours
-        if reglement_en_cours:
-            return False
-        reglement_en_cours = True
-        bouton_reglement.disable()
-        rechargee = False
-        try:
-            modifie = await run.io_bound(modifier_reglement, ligne["id"], mode_choisi, montant_accepte, jour, user_id)
-        except ReglementInvalide as erreur:
-            ui.notify(str(erreur), type="warning")
-            await recharger()
-            rechargee = True
-        else:
-            if modifie:
-                ui.notify("Règlement modifié", type="positive")
-                await recharger()
+        async with verrou_reglement:
+            reglement_en_cours = True
+            if not bouton_reglement.is_deleted:
+                bouton_reglement.disable()
+            rechargee = False
+            ancien_mode = ligne["mode"]
+            ancien_libelle_mode = ligne["libelle_mode"]
+            ancien_montant = ligne["montant_centimes"]
+            ancien_jour = heure_locale(ligne["date"]).date()
+            anciens_ids = [item["id"] for item in donnees["reglements"]]
+            try:
+                modifie = await run.io_bound(
+                    modifier_reglement, ligne["id"], mode_choisi, montant_accepte, jour, user_id
+                )
+            except ReglementInvalide as erreur:
+                if not silencieux:
+                    ui.notify(str(erreur), type="warning")
+                    await rafraichir_apres_reglements(reconstruire_lignes=True)
                 rechargee = True
-        finally:
-            reglement_en_cours = False
-            bouton_reglement.set_enabled(bool(donnees.get("modes_reglement")))
-        return rechargee
+            else:
+                if modifie:
+                    await recharger_donnees()
+                    nouvelle = next((item for item in donnees["reglements"] if item["id"] == ligne["id"]), None)
+                    nouveau_libelle = (
+                        nouvelle["libelle_mode"]
+                        if nouvelle is not None
+                        else donnees.get("modes_reglement", {}).get(mode_choisi, mode_choisi)
+                    )
+                    if ancien_mode != mode_choisi:
+                        tracer(
+                            "Règlement",
+                            ancien_libelle_mode,
+                            "Mode",
+                            f"{ancien_libelle_mode} -> {nouveau_libelle}",
+                        )
+                    if ancien_montant != montant_accepte:
+                        tracer(
+                            "Règlement",
+                            nouveau_libelle,
+                            "Montant",
+                            f"{format_euros(ancien_montant)} -> {format_euros(montant_accepte)}",
+                        )
+                    if ancien_jour != jour:
+                        tracer(
+                            "Règlement",
+                            nouveau_libelle,
+                            "Date",
+                            f"{date_courte(ancien_jour)} -> {date_courte(jour)}",
+                        )
+                    if not silencieux:
+                        synchroniser_modes_reglement()
+                        nouveaux_ids = [item["id"] for item in donnees["reglements"]]
+                        reconstruire = nouvelle is None or nouveaux_ids != anciens_ids
+                        if reconstruire:
+                            await reglements.refresh()
+                            rechargee = True
+                        else:
+                            ligne.update(nouvelle)
+                        await totaux.refresh()
+                        await historique.refresh()
+                        compter()
+                        actualiser_solde_reglement()
+                        ui.notify("Règlement modifié", type="positive")
+            finally:
+                reglement_en_cours = False
+                if not bouton_reglement.is_deleted:
+                    bouton_reglement.set_enabled(bool(donnees.get("modes_reglement")))
+            return rechargee
 
     @ui.refreshable
     def reglements() -> None:
+        purgeurs_reglements.clear()
         _tableau_reglements(
-            donnees["reglements"], donnees.get("modes_reglement", {}), enregistrer_reglement, lambda: reglement_en_cours
+            donnees["reglements"],
+            donnees.get("modes_reglement", {}),
+            enregistrer_reglement,
+            purgeurs_reglements,
         )
 
     @ui.refreshable
@@ -720,7 +1114,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         ui.button("Facturer", icon="receipt_long", on_click=consulter_facture).props("outline").set_enabled(
             facturation_active
         )
-        bouton_devis(reservation_id, actif=facturation_active)
+        bouton_devis(reservation_id, actif=facturation_active, avant=purger_tout)
         ui.button("Annuler la réservation", icon="event_busy", on_click=confirmation_annulation.open).props(
             "outline color=negative"
         ).set_enabled(facturation_active)
@@ -765,12 +1159,42 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if ecriture_ponctuelle:
             return
         ecriture_ponctuelle = True
+        avant_notes: dict[date, int] | None = None
+        avant_total = 0
+        try:
+            avant_contenu = _contenu_ponctuel()
+            avant_notes = _notes_paire(avant_contenu, operation.chambre, operation.produit)
+            avant_total = totaux_note(avant_contenu).get((cle_chambre(operation.chambre), operation.produit), 0)
+        except NoteIllisible:
+            avant_notes = None
         try:
             await run.io_bound(modifier_consommation_ponctuelle, reservation_id, operation, user_id)
         except NoteIllisible:
             ui.notify("La note interne est illisible. Elle n'a pas été modifiée.", type="negative")
         try:
-            await recharger()
+            await recharger_donnees()
+            if avant_notes is not None:
+                try:
+                    apres_contenu = _contenu_ponctuel()
+                    apres_notes = _notes_paire(apres_contenu, operation.chambre, operation.produit)
+                    apres_total = totaux_note(apres_contenu).get((cle_chambre(operation.chambre), operation.produit), 0)
+                except NoteIllisible:
+                    apres_notes = avant_notes
+                    apres_total = avant_total
+                if apres_notes != avant_notes:
+                    cible = f"{operation.produit} (Ch. {operation.chambre})"
+                    if operation.action == "basculer" and operation.jour is not None:
+                        v_avant = str(avant_notes[operation.jour]) if operation.jour in avant_notes else "—"
+                        v_apres = str(apres_notes[operation.jour]) if operation.jour in apres_notes else "—"
+                        tracer("Ponctuelle", cible, f"{operation.jour:%d/%m}", f"{v_avant} -> {v_apres}")
+                    elif operation.action == "tout_cocher":
+                        tracer("Ponctuelle", cible, "Tout sélectionner", f"{avant_total} -> {apres_total}")
+                    elif operation.action == "tout_retirer":
+                        tracer("Ponctuelle", cible, "Tout retirer", f"{avant_total} -> {apres_total}")
+            await ponctuelle.refresh()
+            await historique.refresh()
+            compter()
+            signaler_incoherences()
         finally:
             ecriture_ponctuelle = False
 
@@ -912,7 +1336,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 actuelles = _notes_paire(_contenu_ponctuel(), nom, produit)
             except NoteIllisible:
                 ui.notify("La note interne est illisible. Elle n'a pas été modifiée.", type="negative")
-                await recharger()
+                await recharger_donnees()
+                await ponctuelle.refresh()
+                signaler_incoherences()
                 return
             coche = bool(evenement.value)
             nombre_voulu = nombres_choisis.get((nom, produit))
@@ -996,9 +1422,19 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         for cle, onglet in onglets_comptes.items():
             onglet.props["label"] = f"{ONGLETS_COMPTES[cle]} ({donnees['compteurs'][cle]})"
 
-    ui.add_body_html(RACCOURCIS)
-    ui.on("fiche-confirmer", confirmer)
-    ui.on("fiche-abandon", abandonner)
+    if est_brouillon:
+        ui.add_body_html(RACCOURCIS_BROUILLON)
+        ui.on("fiche-confirmer", confirmer)
+        ui.on("fiche-abandon", abandonner)
+    else:
+        ui.add_body_html(RACCOURCIS_FICHE)
+        ui.on("fiche-purger", purger_tout)
+        try:
+            client_connecte = ui.context.client
+        except RuntimeError:
+            client_connecte = None
+        if client_connecte is not None:
+            client_connecte.on_disconnect(lambda: purger_tout(silencieux=True))
 
     async def modifier_ligne_brouillon(sejour_id: int, champs_ligne: dict) -> None:
         ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_id), None)
@@ -1031,8 +1467,28 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     async def supprimer_ligne_brouillon(sejour_id: int) -> None:
         donnees["lignes"][:] = [item for item in donnees["lignes"] if item["id"] != sejour_id]
 
+    async def modifier_ligne_existante(sejour_id: int, champs_ligne: dict) -> None:
+        avant = next((dict(item) for item in donnees["lignes"] if item["id"] == sejour_id), None)
+        await run.io_bound(modifier_sejour, sejour_id, **champs_ligne)
+        await recharger_donnees()
+        apres_ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_id), None)
+        if avant is not None and apres_ligne is not None:
+            _tracer_modification_sejour(tracer, avant, apres_ligne)
+
+    async def supprimer_ligne_existante(sejour_id: int) -> None:
+        avant = next((dict(item) for item in donnees["lignes"] if item["id"] == sejour_id), None)
+        await run.io_bound(supprimer_sejour, sejour_id, user_id)
+        if avant is not None:
+            tracer(
+                "Séjour",
+                f"Ch. {avant['chambre_nom']}",
+                "Suppression",
+                f"{date_courte(avant['date_debut'])} -> {date_courte(avant['date_fin'])} "
+                f"({format_euros(avant['montant'])})",
+            )
+
     async def apres_dialogue_ligne() -> None:
-        await recharger()
+        await rafraichir_apres_sejours()
         if est_brouillon:
             await ouvrir_prochaine_chambre_manquante(alerte=False)
 
@@ -1040,8 +1496,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         ouvrir_ligne = _dialogue_ligne(
             user_id,
             apres_dialogue_ligne,
-            sur_enregistrer=modifier_ligne_brouillon if est_brouillon else None,
-            sur_supprimer=supprimer_ligne_brouillon if est_brouillon else None,
+            sur_enregistrer=modifier_ligne_brouillon if est_brouillon else modifier_ligne_existante,
+            sur_supprimer=supprimer_ligne_brouillon if est_brouillon else supprimer_ligne_existante,
         )
         confirmation_annulation = _confirmation(
             "Annuler la réservation ?",
@@ -1049,15 +1505,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             "Annuler la réservation",
             annuler,
         )
-        confirmation_abandon = _confirmation(
-            "Abandonner l'import ?" if est_brouillon else "Abandonner les modifications ?",
-            (
-                "La réservation n'a pas encore été enregistrée en base."
-                if est_brouillon
-                else "Les changements de la fiche qui n'ont pas été confirmés seront perdus."
-            ),
-            "Abandonner",
-            partir,
+        confirmation_abandon = (
+            _confirmation(
+                "Abandonner l'import ?",
+                "La réservation n'a pas encore été enregistrée en base.",
+                "Abandonner",
+                partir,
+            )
+            if est_brouillon
+            else None
         )
         confirmation_suppression_consommation = _confirmation(
             "Supprimer cette consommation ?",
@@ -1067,12 +1523,26 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         ).mark("confirmation-suppression-consommation")
         ouvrir_clients.append(_dialogue_clients(appliquer_client))
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
-            entete()
+            vue_entete = _entete(
+                donnees,
+                abandonner if est_brouillon else partir,
+                statut_courant(),
+                afficher_ctrl_z=not est_brouillon,
+            )
+            entete_refs.append(vue_entete)
+            champs["badge_statut"] = vue_entete.badge_statut
+            rafraichir_ctrl_z()
             with ui.element("div").classes("w-full grid grid-cols-12 gap-6 px-6 py-5"):
                 with ui.column().classes("col-span-5 gap-0"):
                     infos()
                 with ui.column().classes("col-span-7 gap-0"):
-                    champs.update(_onglets_contacts(valeurs))
+                    champs.update(
+                        _onglets_contacts(
+                            valeurs,
+                            sauver_champ,
+                            lambda _: sauver_champs_modifies(),
+                        )
+                    )
             verrouiller_client()
 
             with ui.column().classes("w-full gap-0 border-t border-slate-200"):
@@ -1149,6 +1619,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             if brouillon is None or enregistrement_en_cours:
                                 return
                             enregistrement_en_cours = True
+                            nouveau_sejour_id: int | None = None
                             try:
                                 champs_ligne = _lire_brouillon(brouillon)
                                 if est_brouillon:
@@ -1174,7 +1645,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                         }
                                     )
                                 else:
-                                    await run.io_bound(
+                                    nouveau_sejour_id = await run.io_bound(
                                         ajouter_sejour,
                                         reservation_id,
                                         user_id=user_id,
@@ -1183,9 +1654,22 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             except SejourInvalide as erreur:
                                 ui.notify(str(erreur), type="warning")
                             else:
-                                ui.notify("Ligne ajoutée", type="positive")
                                 fermer_brouillon()
-                                await recharger()
+                                await rafraichir_apres_sejours()
+                                if nouveau_sejour_id is not None:
+                                    ajoute = next(
+                                        (item for item in donnees["lignes"] if item["id"] == nouveau_sejour_id),
+                                        None,
+                                    )
+                                    if ajoute is not None:
+                                        tracer(
+                                            "Séjour",
+                                            f"Ch. {ajoute['chambre_nom']}",
+                                            "Ajout",
+                                            f"{date_courte(ajoute['date_debut'])} -> {date_courte(ajoute['date_fin'])} "
+                                            f"({format_euros(ajoute['prix_nuit_centimes'])}/nuit)",
+                                        )
+                                ui.notify("Ligne ajoutée", type="positive")
                             finally:
                                 enregistrement_en_cours = False
 
@@ -1215,7 +1699,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             bouton_consommation = ui.button(
                                 "Ajouter", icon="add", on_click=ajouter_une_consommation
                             ).mark("ajouter-consommation")
-                        onglets.on_value_change(rafraichir_catalogue_consommations)
+                        onglets.on_value_change(sur_changement_onglet)
                     with ui.tab_panel("ponctuelle").classes("p-0"):
                         ponctuelle()
                     with ui.tab_panel("reglements").classes("p-0"):
@@ -1228,7 +1712,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 .mark("mode-reglement")
                             )
                             montant_reglement = (
-                                _champ_euros("Montant", _euros(max(donnees["totaux"].solde, 0)), fleches=False)
+                                _champ_euros(
+                                    "Montant",
+                                    _euros(max(donnees["totaux"].solde, 0)),
+                                    fleches=False,
+                                    autoriser_negatif=True,
+                                )
                                 .classes("w-36")
                                 .mark("montant-reglement")
                             )
@@ -1251,13 +1740,99 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ):
                 actions()
                 ui.space()
-                ui.label("Ctrl+S confirme · Échap abandonne").classes("text-xs text-slate-400 mr-2")
-                ui.button("Confirmer", icon="check", on_click=confirmer)
-                ui.button("Ok", on_click=valider).props("outline")
-                ui.button("Abandon", on_click=abandonner).props("flat color=ardoise")
+                if est_brouillon:
+                    ui.label("Ctrl+S confirme · Échap abandonne").classes("text-xs text-slate-400 mr-2")
+                    ui.button("Confirmer", icon="check", on_click=confirmer)
+                    ui.button("Ok", on_click=valider).props("outline")
+                    ui.button("Abandon", on_click=abandonner).props("flat color=ardoise")
+                else:
+                    ui.label("Enregistrement automatique").classes("text-xs text-slate-400")
 
         if est_brouillon and any(ligne.get("chambre_id") is None for ligne in donnees["lignes"]):
             ui.timer(0.1, lambda: ouvrir_prochaine_chambre_manquante(alerte=True), once=True)
+
+
+def _libelle_statut(valeur: object) -> str:
+    if valeur is None or valeur == "":
+        return "—"
+    try:
+        return STATUT_SEJOUR[StatutReservation(str(valeur))].libelle
+    except ValueError:
+        return str(valeur)
+
+
+def _texte_compact(valeur: object, limite: int = 36) -> tuple[str, bool]:
+    brut = "" if valeur is None else str(valeur).strip()
+    if not brut:
+        return "—", False
+    multiligne = "\n" in brut or "\r" in brut
+    lignes = [" ".join(segment.split()) for segment in brut.splitlines()]
+    compact = " ↵ ".join(segment for segment in lignes if segment) or "—"
+    if len(compact) > limite:
+        return f"{compact[:limite - 1]}…", True
+    return compact, multiligne
+
+
+def _transition_texte(avant: object, apres: object) -> tuple[str, str | None]:
+    court_avant, replie_avant = _texte_compact(avant)
+    court_apres, replie_apres = _texte_compact(apres)
+    detail = None
+    if replie_avant or replie_apres:
+        complet_avant = ("" if avant is None else str(avant).strip()) or "—"
+        complet_apres = ("" if apres is None else str(apres).strip()) or "—"
+        detail = f"Avant : {complet_avant}\nAprès : {complet_apres}"
+    return f"{court_avant} -> {court_apres}", detail
+
+
+def _tracer_modification_sejour(
+    tracer: Callable[..., None],
+    avant: dict,
+    apres: dict,
+) -> None:
+    cible = f"Ch. {avant['chambre_nom']}"
+    if avant["chambre_id"] != apres["chambre_id"]:
+        tracer("Séjour", cible, "Chambre", f"{avant['chambre_nom']} -> {apres['chambre_nom']}")
+    if avant.get("type_chambre_id") != apres.get("type_chambre_id"):
+        tracer(
+            "Séjour",
+            cible,
+            "Type",
+            f"{avant.get('type_chambre') or '—'} -> {apres.get('type_chambre') or '—'}",
+        )
+    if avant["date_debut"] != apres["date_debut"]:
+        tracer("Séjour", cible, "Début", f"{date_courte(avant['date_debut'])} -> {date_courte(apres['date_debut'])}")
+    if avant["date_fin"] != apres["date_fin"]:
+        tracer("Séjour", cible, "Fin", f"{date_courte(avant['date_fin'])} -> {date_courte(apres['date_fin'])}")
+    if avant["prix_nuit_centimes"] != apres["prix_nuit_centimes"]:
+        tracer(
+            "Séjour",
+            cible,
+            "Prix/nuit",
+            f"{format_euros(avant['prix_nuit_centimes'])} -> {format_euros(apres['prix_nuit_centimes'])}",
+        )
+    if avant["adultes"] != apres["adultes"]:
+        tracer("Séjour", cible, "Adultes", f"{avant['adultes']} -> {apres['adultes']}")
+    if avant["enfants"] != apres["enfants"]:
+        tracer("Séjour", cible, "Enfants", f"{avant['enfants']} -> {apres['enfants']}")
+    if (avant.get("nom_client") or None) != (apres.get("nom_client") or None):
+        transition, detail = _transition_texte(avant.get("nom_client"), apres.get("nom_client"))
+        tracer("Séjour", cible, "Occupant", transition, detail=detail)
+
+
+def _remplir_menu_ctrl_z(conteneur: ui.column, entrees: list[EntreeCtrlZ]) -> None:
+    conteneur.clear()
+    with conteneur:
+        if not entrees:
+            ui.label("Aucune modification dans cette session.").classes("px-3 py-3 text-xs text-ardoise")
+            return
+        for index, entree in enumerate(reversed(entrees)):
+            ligne = (
+                ui.label(entree.texte)
+                .classes("w-full px-3 py-1.5 text-xs text-slate-700 tabular-nums whitespace-nowrap")
+                .mark(f"entree-ctrl-z-{index}")
+            )
+            if entree.detail:
+                ligne.tooltip(entree.detail)
 
 
 def _valeur_affichee(valeur: object) -> object:
@@ -1313,31 +1888,74 @@ def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation 
         select_statut.classes(replace="w-48")
 
 
-def _entete(
-    fiche: dict,
-    retour: Callable[[], Awaitable[None]],
-    statut_affiche: StatutReservation | None = None,
-) -> ui.badge:
-    statut = statut_affiche or fiche["reservation"]["statut"]
+def _texte_details_entete(fiche: dict, *, partenaire_saisi: str | None = None) -> str:
     details = ["Nouvelle réservation WuBook" if fiche["id"] is None else f"Réservation n° {fiche['id']}"]
     if fiche["debut"]:
         nombre = nuits(fiche["debut"], fiche["fin"])
         details.append(f"du {date_courte(fiche['debut'])} au {date_courte(fiche['fin'])}")
         details.append(f"{nombre} nuit{'s' if nombre > 1 else ''}")
-    if fiche["reservation"]["partenaire"]:
-        details.append(fiche["reservation"]["partenaire"])
+    partenaire = fiche["reservation"]["partenaire"] if partenaire_saisi is None else partenaire_saisi
+    if partenaire:
+        details.append(partenaire)
+    return " · ".join(details)
+
+
+def _entete(
+    fiche: dict,
+    retour: Callable[[], Awaitable[None]],
+    statut_affiche: StatutReservation | None = None,
+    *,
+    afficher_ctrl_z: bool = False,
+) -> EnteteFiche:
+    statut = statut_affiche or fiche["reservation"]["statut"]
+    badge_ctrl_z: ui.badge | None = None
+    conteneur_ctrl_z: ui.column | None = None
     with ui.row().classes("w-full items-center gap-4 px-6 py-4 border-b border-slate-200 no-wrap"):
         with ui.column().classes("gap-1"):
             with ui.row().classes("items-center gap-3"):
-                ui.label(fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"]).classes(
+                titre = ui.label(fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"]).classes(
                     "text-2xl font-semibold leading-tight"
                 )
                 etiquette = ui.badge().mark("badge-statut")
                 _styliser_badge_statut(etiquette, statut)
-            ui.label(" · ".join(details)).classes("text-sm text-ardoise")
+            sous_titre = ui.label(_texte_details_entete(fiche)).classes("text-sm text-ardoise")
         ui.space()
-        ui.button("Planning", icon="arrow_back", on_click=retour).props("flat color=ardoise")
-    return etiquette
+        if afficher_ctrl_z:
+            with (
+                ui.button("CTRL Z", icon="history")
+                .props("outline dense color=ardoise")
+                .classes("font-medium")
+                .mark("bouton-ctrl-z") as bouton_ctrl_z
+            ):
+                badge_ctrl_z = (
+                    ui.badge("0")
+                    .props("color=primary text-color=white floating")
+                    .mark("compteur-ctrl-z")
+                )
+                badge_ctrl_z.visible = False
+                with (
+                    ui.menu()
+                    .props("no-parent-event anchor='bottom right' self='top right'")
+                    .classes("p-0 min-w-80 max-w-[40rem]")
+                    .mark("menu-ctrl-z") as menu_ctrl_z
+                ):
+                    with ui.row().classes(
+                        "w-full items-center justify-between gap-4 px-3 py-2 bg-slate-50 border-b border-slate-200"
+                    ):
+                        ui.label("Modifications de la session").classes("text-xs font-semibold text-slate-700")
+                        ui.label("Lecture seule").classes("text-[11px] text-ardoise")
+                    conteneur_ctrl_z = ui.column().classes(
+                        "w-full gap-0 max-h-80 overflow-x-auto overflow-y-auto divide-y divide-slate-100"
+                    )
+            bouton_ctrl_z.on("click", lambda: menu_ctrl_z.close() if menu_ctrl_z.value else menu_ctrl_z.open())
+        ui.button("Planning", icon="arrow_back", on_click=retour).props("flat color=ardoise").mark("retour-planning")
+    return EnteteFiche(
+        titre=titre,
+        badge_statut=etiquette,
+        sous_titre=sous_titre,
+        badge_ctrl_z=badge_ctrl_z,
+        conteneur_ctrl_z=conteneur_ctrl_z,
+    )
 
 
 def _texte_client(nom: str, identifiant: int | None) -> str:
@@ -1350,17 +1968,30 @@ def _infos(
     ouvrir_client: Callable[[str], None],
     nom_client: str,
     identifiant: int,
-    consulter_facture: Callable[[], None],
+    consulter_facture: Callable[[], Awaitable[None]],
+    sauver_champ: Callable[[str], Awaitable[None]],
     on_statut_change: Callable[[object], None] | None = None,
 ) -> dict[str, ui.element]:
     reservation = fiche["reservation"]
+    resultat: dict[str, ui.element] = {}
     with ui.grid().classes("w-full gap-x-4 gap-y-2 items-center").style("grid-template-columns: 7rem 1fr"):
         _libelle("Nom")
-        nom = ui.input(placeholder="Nom").bind_value(valeurs, "nom").mark("nom-client")
+        nom = (
+            ui.input(placeholder="Nom")
+            .bind_value(valeurs, "nom")
+            .on("blur", lambda: sauver_champ("nom"))
+            .on("keydown.enter", lambda: sauver_champ("nom"))
+            .mark("nom-client")
+        )
         _libelle(CHAMPS_FICHE["nom_occupant"][1])
         with ui.row().classes("w-full no-wrap items-center gap-1"):
-            ui.input(placeholder="Nom sur le planning").bind_value(valeurs, "nom_occupant").classes("flex-1").mark(
-                "occupant-reservation"
+            occupant = (
+                ui.input(placeholder="Nom sur le planning")
+                .bind_value(valeurs, "nom_occupant")
+                .on("blur", lambda: sauver_champ("nom_occupant"))
+                .on("keydown.enter", lambda: sauver_champ("nom_occupant"))
+                .classes("flex-1")
+                .mark("occupant-reservation")
             )
             loupe = (
                 ui.button(
@@ -1383,15 +2014,28 @@ def _infos(
             identite = ui.label(_texte_client(nom_client, identifiant)).classes("text-sm text-slate-700 truncate")
             ui.icon("expand_more", size="1.1rem").classes("text-ardoise")
         _libelle(CHAMPS_FICHE["pays"][1])
-        pays = ui.input(autocomplete=PAYS_COURANTS).bind_value(valeurs, "pays").mark("pays-client")
+        pays = (
+            ui.input(autocomplete=PAYS_COURANTS)
+            .bind_value(valeurs, "pays")
+            .on("blur", lambda: sauver_champ("pays"))
+            .on("keydown.enter", lambda: sauver_champ("pays"))
+            .mark("pays-client")
+        )
         _libelle(CHAMPS_FICHE["partenaire"][1])
-        ui.input(autocomplete=PARTENAIRES).bind_value(valeurs, "partenaire").mark("partenaire-reservation")
+        partenaire = (
+            ui.input(autocomplete=PARTENAIRES)
+            .bind_value(valeurs, "partenaire")
+            .on("blur", lambda: sauver_champ("partenaire"))
+            .on("keydown.enter", lambda: sauver_champ("partenaire"))
+            .mark("partenaire-reservation")
+        )
         _libelle("Statut")
         if reservation["statut"] == StatutReservation.annulee:
             badge(STATUT_SEJOUR[StatutReservation.annulee].libelle, "negative")
         else:
             select_statut = ui.select(OPTIONS_STATUT).bind_value(valeurs, "statut").mark("statut-reservation")
             _styliser_select_statut(select_statut, valeurs.get("statut"))
+            resultat["statut"] = select_statut
 
             def _quand_statut_change(evenement) -> None:
                 _styliser_select_statut(select_statut, evenement.value)
@@ -1400,7 +2044,13 @@ def _infos(
 
             select_statut.on_value_change(_quand_statut_change)
         _libelle(CHAMPS_FICHE["type_voiture"][1])
-        ui.input().bind_value(valeurs, "type_voiture")
+        voiture = (
+            ui.input()
+            .bind_value(valeurs, "type_voiture")
+            .on("blur", lambda: sauver_champ("type_voiture"))
+            .on("keydown.enter", lambda: sauver_champ("type_voiture"))
+            .mark("voiture-reservation")
+        )
         _libelle("Date facture")
         _lecture(date_courte(reservation["date_facture"]) or "—")
         _libelle("N° facture")
@@ -1412,10 +2062,24 @@ def _infos(
             _lecture("—")
         _libelle("Rcode")
         _lecture(str(reservation["rcode"]) if reservation["rcode"] is not None else "—").mark("rcode-reservation")
-    return {"nom": nom, "pays": pays, "identite": identite}
+    resultat.update(
+        {
+            "nom": nom,
+            "nom_occupant": occupant,
+            "pays": pays,
+            "partenaire": partenaire,
+            "type_voiture": voiture,
+            "identite": identite,
+        }
+    )
+    return resultat
 
 
-def _onglets_contacts(valeurs: dict) -> dict[str, ui.element]:
+def _onglets_contacts(
+    valeurs: dict,
+    sauver_champ: Callable[[str], Awaitable[None]],
+    sur_changement_onglet: Callable[[object], Awaitable[bool]],
+) -> dict[str, ui.element]:
     ouvert = "notes" if valeurs["notes"] else "contacts"
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
         with (
@@ -1425,29 +2089,56 @@ def _onglets_contacts(valeurs: dict) -> dict[str, ui.element]:
         ):
             ui.tab("contacts", "Contacts")
             pastilles = {cle: ui.tab(cle, CHAMPS_FICHE[cle][1]) for cle in ONGLETS_TEXTE}
+        onglets.on_value_change(sur_changement_onglet)
         with ui.tab_panels(onglets, value=ouvert, animated=False).classes("w-full"):
             with ui.tab_panel("contacts").classes("p-4"):
                 with ui.grid().classes("w-full gap-x-4 gap-y-2 items-start").style("grid-template-columns: 6rem 1fr"):
                     _libelle(CHAMPS_FICHE["telephone"][1])
-                    telephone = ui.input().bind_value(valeurs, "telephone").mark("telephone-client")
+                    telephone = (
+                        ui.input()
+                        .bind_value(valeurs, "telephone")
+                        .on("blur", lambda: sauver_champ("telephone"))
+                        .on("keydown.enter", lambda: sauver_champ("telephone"))
+                        .mark("telephone-client")
+                    )
                     _libelle(CHAMPS_FICHE["email"][1])
-                    email = ui.input().bind_value(valeurs, "email").mark("email-client")
+                    email = (
+                        ui.input()
+                        .bind_value(valeurs, "email")
+                        .on("blur", lambda: sauver_champ("email"))
+                        .on("keydown.enter", lambda: sauver_champ("email"))
+                        .mark("email-client")
+                    )
                     _libelle(CHAMPS_FICHE["adresse"][1])
-                    adresse = ui.textarea().bind_value(valeurs, "adresse").props("rows=4").mark("adresse-client")
+                    adresse = (
+                        ui.textarea()
+                        .bind_value(valeurs, "adresse")
+                        .on("blur", lambda: sauver_champ("adresse"))
+                        .props("rows=4")
+                        .mark("adresse-client")
+                    )
             zones: dict[str, ui.textarea] = {}
             for cle in ONGLETS_TEXTE:
                 with ui.tab_panel(cle).classes("p-3"):
                     zones[cle] = (
                         ui.textarea()
                         .bind_value(valeurs, cle)
+                        .on("blur", lambda cle=cle: sauver_champ(cle))
                         .props("rows=12")
                         .classes("w-full")
                         .on_value_change(lambda evenement, onglet=pastilles[cle]: _pastille(onglet, evenement.value))
                     )
                 _pastille(pastilles[cle], valeurs[cle])
+            zones["notes"].mark("notes-reservation")
             zones["notes_client"].mark("notes-client")
+            zones["facturation"].mark("facturation-reservation")
             zones["notes_informatiques"].mark("notes-informatiques")
-    return {"telephone": telephone, "email": email, "adresse": adresse, "notes_client": zones["notes_client"]}
+    return {
+        "telephone": telephone,
+        "email": email,
+        "adresse": adresse,
+        **zones,
+    }
 
 
 def _pastille(onglet: ui.tab, texte: str | None) -> None:
@@ -1578,9 +2269,9 @@ def _lien_ajout(ajouter: Callable[[], Awaitable[None]]) -> None:
 
 def _tableau_consommations(
     lignes: list[dict],
-    enregistrer: Callable[[dict, int, int, date], Awaitable[bool]],
+    enregistrer: Callable[..., Awaitable[bool]],
     demander_suppression: Callable[[dict], None],
-    occupee: Callable[[], bool],
+    purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
     with ui.element("table").classes("w-full text-sm border-collapse"):
         with ui.element("thead"), ui.element("tr"):
@@ -1590,16 +2281,17 @@ def _tableau_consommations(
             if not lignes:
                 _rangee_vide("Aucune consommation.", len(COLONNES_CONSOMMATIONS))
             for ligne in lignes:
-                _rangee_consommation(ligne, enregistrer, demander_suppression, occupee)
+                _rangee_consommation(ligne, enregistrer, demander_suppression, purgeurs)
 
 
 def _rangee_consommation(
     ligne: dict,
-    enregistrer: Callable[[dict, int, int, date], Awaitable[bool]],
+    enregistrer: Callable[..., Awaitable[bool]],
     demander_suppression: Callable[[dict], None],
-    occupee: Callable[[], bool],
+    purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
     identifiant = ligne["id"]
+    verrou_ligne = asyncio.Lock()
     with ui.element("tr").mark(f"ligne-consommation-{identifiant}"):
         with _cellule_saisie():
             date_ligne = _champ_date_sans_icone(date_courte(heure_locale(ligne["date"])), "ligne", identifiant)
@@ -1641,34 +2333,48 @@ def _rangee_consommation(
             "—" if quantite_saisie is None or prix_accepte is None else format_euros(quantite_saisie * prix_accepte)
         )
 
-    async def memoriser(ignorer_date_incomplete: bool) -> None:
-        if occupee() or date_ligne.is_deleted:
-            return
-        quantite_saisie = _entier_positif(quantite.value)
-        prix_accepte = _prix_saisi(prix.value)
-        jour = _lire_date(date_ligne.value)
-        if quantite_saisie is None:
-            ui.notify("La quantité doit être un entier supérieur à 0", type="warning")
-            return
-        if prix_accepte is None:
-            ui.notify("Indiquez le prix unitaire", type="warning")
-            return
-        if jour is None:
-            if ignorer_date_incomplete:
+    async def memoriser(ignorer_date_incomplete: bool, *, silencieux: bool = False) -> None:
+        async with verrou_ligne:
+            if date_ligne.is_deleted:
                 return
-            ui.notify("Indiquez la date", type="warning")
-            return
-        if (
-            quantite_saisie == ligne["quantite"]
-            and prix_accepte == ligne["prix_unitaire_centimes"]
-            and jour == heure_locale(ligne["date"]).date()
-        ):
-            return
-        for champ in (date_ligne, quantite, prix):
-            champ.disable()
-        if not await enregistrer(ligne, quantite_saisie, prix_accepte, jour):
-            for champ in (date_ligne, quantite, prix):
-                champ.enable()
+            quantite_saisie = _entier_positif(quantite.value)
+            prix_accepte = _prix_saisi(prix.value)
+            jour = _lire_date(date_ligne.value)
+            if quantite_saisie is None:
+                if not silencieux:
+                    ui.notify("La quantité doit être un entier supérieur à 0", type="warning")
+                return
+            if prix_accepte is None:
+                if not silencieux:
+                    ui.notify("Indiquez le prix unitaire", type="warning")
+                return
+            if jour is None:
+                if ignorer_date_incomplete or silencieux:
+                    return
+                ui.notify("Indiquez la date", type="warning")
+                return
+            if (
+                quantite_saisie == ligne["quantite"]
+                and prix_accepte == ligne["prix_unitaire_centimes"]
+                and jour == heure_locale(ligne["date"]).date()
+            ):
+                return
+            if not silencieux:
+                for champ in (date_ligne, quantite, prix):
+                    champ.disable()
+            rechargee = await enregistrer(
+                ligne,
+                quantite_saisie,
+                prix_accepte,
+                jour,
+                silencieux=silencieux,
+            )
+            if not rechargee and not silencieux:
+                if not montant.is_deleted:
+                    montant.set_text(format_euros(ligne["montant"]))
+                for champ in (date_ligne, quantite, prix):
+                    if not champ.is_deleted:
+                        champ.enable()
 
     async def sortir() -> None:
         await memoriser(False)
@@ -1676,6 +2382,10 @@ def _rangee_consommation(
     async def saisir_date() -> None:
         await memoriser(True)
 
+    async def purger(silencieux: bool = False) -> None:
+        await memoriser(False, silencieux=silencieux)
+
+    purgeurs.append(purger)
     quantite.on("blur", sortir).on("keydown.enter", sortir).on_value_change(lambda _: afficher_montant())
     prix.on("blur", sortir).on("keydown.enter", sortir).on_value_change(lambda _: afficher_montant())
     date_ligne.on("blur", sortir).on("keydown.enter", sortir).on_value_change(saisir_date)
@@ -1684,8 +2394,8 @@ def _rangee_consommation(
 def _tableau_reglements(
     lignes: list[dict],
     modes: dict[str, str],
-    enregistrer: Callable[[dict, str, int, date], Awaitable[bool]],
-    occupee: Callable[[], bool],
+    enregistrer: Callable[..., Awaitable[bool]],
+    purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
     with ui.element("table").classes("w-full text-sm border-collapse"):
         with ui.element("thead"), ui.element("tr"):
@@ -1695,16 +2405,17 @@ def _tableau_reglements(
             if not lignes:
                 _rangee_vide("Aucun règlement.", len(COLONNES_REGLEMENTS))
             for ligne in lignes:
-                _rangee_reglement(ligne, modes, enregistrer, occupee)
+                _rangee_reglement(ligne, modes, enregistrer, purgeurs)
 
 
 def _rangee_reglement(
     ligne: dict,
     modes: dict[str, str],
-    enregistrer: Callable[[dict, str, int, date], Awaitable[bool]],
-    occupee: Callable[[], bool],
+    enregistrer: Callable[..., Awaitable[bool]],
+    purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
     identifiant = ligne["id"]
+    verrou_ligne = asyncio.Lock()
     options = {**modes, ligne["mode"]: ligne["libelle_mode"]}
     with ui.element("tr").mark(f"ligne-reglement-{identifiant}"):
         with _cellule_saisie():
@@ -1718,40 +2429,52 @@ def _rangee_reglement(
             )
         with _cellule_saisie():
             montant = (
-                _champ_euros("", _euros(ligne["montant_centimes"]), fleches=False)
+                _champ_euros("", _euros(ligne["montant_centimes"]), fleches=False, autoriser_negatif=True)
                 .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
                 .classes("w-28")
                 .mark(f"montant-reglement-{identifiant}")
             )
 
-    async def memoriser(ignorer_date_incomplete: bool) -> None:
-        if occupee() or date_ligne.is_deleted:
-            return
-        mode_choisi = mode_ligne.value
-        if mode_choisi not in options:
-            ui.notify("Choisissez un mode de règlement", type="warning")
-            return
-        montant_accepte = _prix_saisi(montant.value)
-        if montant_accepte is None or montant_accepte <= 0:
-            ui.notify("Indiquez un montant", type="warning")
-            return
-        jour = _lire_date(date_ligne.value)
-        if jour is None:
-            if ignorer_date_incomplete:
+    async def memoriser(ignorer_date_incomplete: bool, *, silencieux: bool = False) -> None:
+        async with verrou_ligne:
+            if date_ligne.is_deleted:
                 return
-            ui.notify("Indiquez la date", type="warning")
-            return
-        if (
-            mode_choisi == ligne["mode"]
-            and montant_accepte == ligne["montant_centimes"]
-            and jour == heure_locale(ligne["date"]).date()
-        ):
-            return
-        for champ in (date_ligne, mode_ligne, montant):
-            champ.disable()
-        if not await enregistrer(ligne, mode_choisi, montant_accepte, jour):
-            for champ in (date_ligne, mode_ligne, montant):
-                champ.enable()
+            mode_choisi = mode_ligne.value
+            if mode_choisi not in options:
+                if not silencieux:
+                    ui.notify("Choisissez un mode de règlement", type="warning")
+                return
+            montant_accepte = _prix_saisi(montant.value)
+            if not montant_accepte:
+                if not silencieux:
+                    ui.notify("Indiquez un montant", type="warning")
+                return
+            jour = _lire_date(date_ligne.value)
+            if jour is None:
+                if ignorer_date_incomplete or silencieux:
+                    return
+                ui.notify("Indiquez la date", type="warning")
+                return
+            if (
+                mode_choisi == ligne["mode"]
+                and montant_accepte == ligne["montant_centimes"]
+                and jour == heure_locale(ligne["date"]).date()
+            ):
+                return
+            if not silencieux:
+                for champ in (date_ligne, mode_ligne, montant):
+                    champ.disable()
+            rechargee = await enregistrer(
+                ligne,
+                mode_choisi,
+                montant_accepte,
+                jour,
+                silencieux=silencieux,
+            )
+            if not rechargee and not silencieux:
+                for champ in (date_ligne, mode_ligne, montant):
+                    if not champ.is_deleted:
+                        champ.enable()
 
     async def sortir() -> None:
         await memoriser(False)
@@ -1759,6 +2482,10 @@ def _rangee_reglement(
     async def saisir_direct() -> None:
         await memoriser(True)
 
+    async def purger(silencieux: bool = False) -> None:
+        await memoriser(False, silencieux=silencieux)
+
+    purgeurs.append(purger)
     mode_ligne.on_value_change(saisir_direct)
     montant.on("blur", sortir).on("keydown.enter", sortir)
     date_ligne.on("blur", sortir).on("keydown.enter", sortir).on_value_change(saisir_direct)
@@ -1901,6 +2628,7 @@ def _lire_brouillon(ligne: BrouillonLigne) -> dict:
     if chambre_id is None or debut is None or fin is None:
         raise SejourInvalide("Choisissez la chambre et les dates d'arrivée et de départ")
     verifier_dates_sejour(debut, fin)
+    prix_centimes = _prix_saisi(ligne.prix.value)
     return {
         "chambre_id": chambre_id,
         "type_chambre_id": ligne.type_chambre.value,
@@ -1909,7 +2637,7 @@ def _lire_brouillon(ligne: BrouillonLigne) -> dict:
         "nom_client": (ligne.nom.value or "").strip() or None,
         "adultes": int(ligne.adultes.value or 0),
         "enfants": int(ligne.enfants.value or 0),
-        "prix_nuit_centimes": centimes(ligne.prix.value or 0),
+        "prix_nuit_centimes": 0 if prix_centimes is None else prix_centimes,
     }
 
 
@@ -1925,19 +2653,89 @@ def _ajuster_depart(ligne: BrouillonLigne) -> None:
         ligne.depart.value = f"{debut + timedelta(days=1):%d/%m/%Y}"
 
 
+def _lier_prix_sejour(
+    arrivee: ui.date_input,
+    depart: ui.date_input,
+    prix: ui.number,
+    montant: ui.number,
+    *,
+    apres_mise_a_jour: Callable[[], None] = lambda: None,
+) -> _LienPrixSejour:
+    synchronisation_en_cours = False
+
+    def nb_nuits_valides() -> int | None:
+        debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
+        if debut is None or fin is None or fin <= debut:
+            return None
+        return nuits(debut, fin)
+
+    def suspendre(action: Callable[[], None]) -> None:
+        nonlocal synchronisation_en_cours
+        precedent = synchronisation_en_cours
+        synchronisation_en_cours = True
+        try:
+            action()
+        finally:
+            synchronisation_en_cours = precedent
+
+    def synchroniser_montant() -> None:
+        if synchronisation_en_cours:
+            return
+
+        def appliquer() -> None:
+            nombre = nb_nuits_valides()
+            if nombre is None:
+                montant.set_enabled(False)
+                montant.value = None
+                return
+            montant.set_enabled(True)
+            prix_centimes = _prix_saisi(prix.value)
+            montant.value = None if prix_centimes is None else _euros(montant_ligne(prix_centimes, nombre))
+
+        suspendre(appliquer)
+        apres_mise_a_jour()
+
+    def synchroniser_prix() -> None:
+        if synchronisation_en_cours:
+            return
+        nombre = nb_nuits_valides()
+        if nombre is None:
+            return
+
+        def appliquer() -> None:
+            montant_centimes = _prix_saisi(montant.value)
+            prix.value = (
+                None if montant_centimes is None else _euros(prix_nuit_depuis_montant(montant_centimes, nombre))
+            )
+
+        suspendre(appliquer)
+        apres_mise_a_jour()
+
+    def sur_arrivee() -> None:
+        if synchronisation_en_cours:
+            return
+        debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
+        if debut and (fin is None or fin <= debut):
+            suspendre(lambda: depart.set_value(f"{debut + timedelta(days=1):%d/%m/%Y}"))
+        synchroniser_montant()
+
+    arrivee.on_value_change(sur_arrivee)
+    depart.on_value_change(synchroniser_montant)
+    prix.on_value_change(synchroniser_montant)
+    montant.on_value_change(synchroniser_prix)
+    montant.on("blur", synchroniser_montant)
+    return _LienPrixSejour(synchroniser_montant=synchroniser_montant, suspendre=suspendre)
+
+
 def _mettre_a_jour_brouillon(ligne: BrouillonLigne) -> None:
     debut, fin = _lire_date(ligne.arrivee.value), _lire_date(ligne.depart.value)
     if debut is None or fin is None or fin <= debut:
         ligne.libelle_nuits.set_text("—")
         ligne.libelle_taxe.set_text("—")
-        ligne.libelle_montant.set_text("—")
         return
     nombre = nuits(debut, fin)
     ligne.libelle_nuits.set_text(str(nombre))
     ligne.libelle_taxe.set_text(format_euros(taxe_sejour(int(ligne.adultes.value or 0), nombre)))
-    ligne.libelle_montant.set_text(
-        format_euros(montant_ligne(centimes(ligne.prix.value or 0), nombre))
-    )
 
 
 def _cellule_saisie() -> ui.element:
@@ -1975,11 +2773,16 @@ def _monter_brouillon(
                 nom = ui.input(placeholder="Nom").props(PROPS_SAISIE).classes("w-32")
         libelle_nuits = _etiquette_colonne(A_DROITE)
         with _cellule_saisie():
-            arrivee = _champ_date("").props(PROPS_SAISIE).classes("w-28")
+            arrivee = _champ_date("").props(PROPS_SAISIE).classes("w-28").mark("arrivee-ajout-sejour")
         with _cellule_saisie():
-            depart = _champ_date("").props(PROPS_SAISIE).classes("w-28")
+            depart = _champ_date("").props(PROPS_SAISIE).classes("w-28").mark("depart-ajout-sejour")
         with _cellule_saisie():
-            prix = _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"])).props(PROPS_SAISIE).classes("w-24")
+            prix = (
+                _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
+                .props(PROPS_SAISIE)
+                .classes("w-24")
+                .mark("prix-nuit-ajout-sejour")
+            )
         with _cellule_saisie():
             adultes = (
                 ui.number(value=DEFAUTS_LIGNE["adultes"], min=0, precision=0, format="%d")
@@ -1993,7 +2796,13 @@ def _monter_brouillon(
                 .classes("w-14")
             )
         libelle_taxe = _etiquette_colonne(A_DROITE)
-        libelle_montant = _etiquette_colonne(f"{A_DROITE} font-semibold")
+        with _cellule_saisie():
+            montant = (
+                _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
+                .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
+                .classes("w-28")
+                .mark("prix-total-ajout-sejour")
+            )
         with ui.element("td").classes(f"{TD} align-middle"):
             with ui.row().classes("no-wrap items-center justify-end gap-2"):
                 ui.button("Annuler", on_click=annuler).props("flat color=ardoise")
@@ -2007,16 +2816,12 @@ def _monter_brouillon(
         adultes=adultes,
         enfants=enfants,
         prix=prix,
+        montant=montant,
         libelle_nuits=libelle_nuits,
         libelle_taxe=libelle_taxe,
-        libelle_montant=libelle_montant,
     )
 
     def sur_champs() -> None:
-        _mettre_a_jour_brouillon(ligne)
-
-    def sur_arrivee() -> None:
-        _ajuster_depart(ligne)
         _mettre_a_jour_brouillon(ligne)
 
     premiere_chambre_choisie = False
@@ -2030,19 +2835,21 @@ def _monter_brouillon(
         if type_chambre.value is None and type_propose in types:
             type_chambre.value = type_propose
 
-    depart.value = f"{fin:%d/%m/%Y}"
-    arrivee.value = f"{debut:%d/%m/%Y}"
-    _ajuster_depart(ligne)
-    _mettre_a_jour_brouillon(ligne)
+    lien = _lier_prix_sejour(arrivee, depart, prix, montant, apres_mise_a_jour=sur_champs)
+
+    def initialiser_dates() -> None:
+        depart.value = f"{fin:%d/%m/%Y}"
+        arrivee.value = f"{debut:%d/%m/%Y}"
+        _ajuster_depart(ligne)
+
+    lien.suspendre(initialiser_dates)
+    lien.synchroniser_montant()
     chambre.on_value_change(proposer_type)
-    arrivee.on_value_change(sur_arrivee)
-    depart.on_value_change(sur_champs)
     adultes.on_value_change(sur_champs)
-    prix.on_value_change(sur_champs)
     return ligne
 
 
-def _dialogue_clients(appliquer: Callable[[dict], None]) -> Callable[[str], None]:
+def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[[str], None]:
     generation = 0
     creation_en_cours = False
 
@@ -2064,9 +2871,9 @@ def _dialogue_clients(appliquer: Callable[[dict], None]) -> Callable[[str], None
     def autoriser() -> None:
         bouton_plus.set_enabled(bool((recherche.value or "").strip()) and not creation_en_cours)
 
-    def choisir(client: dict) -> None:
+    async def choisir(client: dict) -> None:
         dialogue.close()
-        appliquer(client)
+        await appliquer(client)
 
     def afficher(clients: list[dict]) -> None:
         liste.clear()
@@ -2116,7 +2923,7 @@ def _dialogue_clients(appliquer: Callable[[dict], None]) -> Callable[[str], None
             return
         dialogue.close()
         ui.notify("Client créé", type="positive")
-        appliquer(client)
+        await appliquer(client)
 
     def ouvrir(texte: str = "") -> None:
         dialogue.open()
@@ -2148,24 +2955,20 @@ def _dialogue_ligne(
             apercu.set_text("Le départ doit être après l'arrivée.")
             return
         nombre = nuits(debut, fin)
-        montant = montant_ligne(centimes(prix.value or 0), nombre)
+        prix_centimes = _prix_saisi(prix.value)
+        montant_total = montant_ligne(0 if prix_centimes is None else prix_centimes, nombre)
         taxe = taxe_sejour(int(adultes.value or 0), nombre)
         apercu.set_text(
-            f"{nombre} nuit{'s' if nombre > 1 else ''} · montant {format_euros(montant)}"
+            f"{nombre} nuit{'s' if nombre > 1 else ''} · montant {format_euros(montant_total)}"
             f" · taxe de séjour {format_euros(taxe)}"
         )
-
-    def arrivee_changee() -> None:
-        debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
-        if debut and (fin is None or fin <= debut):
-            depart.value = f"{debut + timedelta(days=1):%d/%m/%Y}"
-        apercu_a_jour()
 
     async def enregistrer() -> None:
         debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
         if chambre.value is None or debut is None or fin is None:
             ui.notify("Choisissez la chambre et les dates d'arrivée et de départ", type="warning")
             return
+        prix_centimes = _prix_saisi(prix.value)
         champs = {
             "chambre_id": chambre.value,
             "type_chambre_id": type_chambre.value,
@@ -2173,7 +2976,7 @@ def _dialogue_ligne(
             "date_fin": fin,
             "adultes": int(adultes.value or 0),
             "enfants": int(enfants.value or 0),
-            "prix_nuit_centimes": centimes(prix.value or 0),
+            "prix_nuit_centimes": 0 if prix_centimes is None else prix_centimes,
             "nom_client": nom.value,
             "user_id": user_id,
         }
@@ -2212,11 +3015,12 @@ def _dialogue_ligne(
         )
         chambre = ui.select({}, label="Chambre", with_input=True).classes("w-full").mark("chambre-dialogue-ligne")
         with ui.grid(columns=2).classes("w-full gap-3"):
-            arrivee = _champ_date("Arrivée").on_value_change(arrivee_changee)
-            depart = _champ_date("Départ").on_value_change(apercu_a_jour).mark("depart-ligne")
+            arrivee = _champ_date("Arrivée").mark("arrivee-ligne")
+            depart = _champ_date("Départ").mark("depart-ligne")
             adultes = ui.number("Adultes", min=0, precision=0, format="%d").on_value_change(apercu_a_jour)
             enfants = ui.number("Enfants", min=0, precision=0, format="%d")
-            prix = _champ_euros("Prix TTC/nuit").on_value_change(apercu_a_jour)
+            prix = _champ_euros("Prix TTC/nuit").mark("prix-nuit-ligne")
+            montant = _champ_euros("Prix total TTC").mark("prix-total-ligne")
         nom = ui.input("Nom sur le séjour, si différent du client").classes("w-full")
         apercu = ui.label().classes("text-sm text-ardoise tabular-nums")
         with ui.row().classes("w-full items-center gap-2 pt-1"):
@@ -2227,9 +3031,14 @@ def _dialogue_ligne(
             ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
             ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ligne")
 
+    lien = _lier_prix_sejour(arrivee, depart, prix, montant, apres_mise_a_jour=apercu_a_jour)
+
     async def ouvrir(ligne: dict) -> None:
         nonlocal sejour_id, suppression_armee
-        options, _, types = await run.io_bound(_catalogue_chambres)
+        catalogue = await run.io_bound(_catalogue_chambres)
+        if catalogue is None:
+            return
+        options, _, types = catalogue
         if not options:
             ui.notify("Ajoutez d'abord une chambre", type="warning")
             return
@@ -2243,14 +3052,18 @@ def _dialogue_ligne(
         chambre.set_options(options, value=ligne["chambre_id"] if ligne.get("chambre_id") in options else None)
         type_id = ligne.get("type_chambre_id")
         type_chambre.set_options(types, value=type_id if type_id in types else None)
-        arrivee.value = f"{ligne['date_debut']:%d/%m/%Y}"
-        depart.value = f"{ligne['date_fin']:%d/%m/%Y}"
-        adultes.value = ligne["adultes"]
-        enfants.value = ligne["enfants"]
-        prix.value = _euros(ligne["prix_nuit_centimes"])
-        nom.value = ligne["nom_client"] or ""
+
+        def remplir() -> None:
+            arrivee.value = f"{ligne['date_debut']:%d/%m/%Y}"
+            depart.value = f"{ligne['date_fin']:%d/%m/%Y}"
+            adultes.value = ligne["adultes"]
+            enfants.value = ligne["enfants"]
+            prix.value = _euros(ligne["prix_nuit_centimes"])
+            nom.value = ligne["nom_client"] or ""
+
+        lien.suspendre(remplir)
         bouton_supprimer.set_text("Supprimer la ligne")
-        apercu_a_jour()
+        lien.synchroniser_montant()
         dialogue.open()
 
     return ouvrir

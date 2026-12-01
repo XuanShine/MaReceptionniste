@@ -6,7 +6,17 @@ from sqlalchemy import event
 from sqlmodel import Session
 
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
-from ma_receptionniste.models import Chambre, Client, EtatChambre, Reservation, Sejour, StatutReservation, TypeChambre
+from ma_receptionniste.evenements import creer_evenement
+from ma_receptionniste.models import (
+    Chambre,
+    Client,
+    EtatChambre,
+    ImportanceEvenement,
+    Reservation,
+    Sejour,
+    StatutReservation,
+    TypeChambre,
+)
 from ma_receptionniste.sejours import chambre_libre
 
 DEBUT = date(2026, 11, 15)
@@ -110,7 +120,7 @@ def test_chevauchements_restent_binaires(base, catalogue) -> None:
 
 
 @pytest.mark.parametrize("nombre_nuits", [1, 30, 365])
-def test_trois_requetes_independamment_de_la_periode(base, catalogue, nombre_nuits) -> None:
+def test_quatre_requetes_independamment_de_la_periode(base, catalogue, nombre_nuits) -> None:
     ajouter_sejour(base, catalogue["chambres"]["101"])
     requetes = []
 
@@ -123,8 +133,63 @@ def test_trois_requetes_independamment_de_la_periode(base, catalogue, nombre_nui
     finally:
         event.remove(base, "before_cursor_execute", observer)
 
-    assert len(requetes) == 3
+    assert len(requetes) == 4
     assert all(requete.lstrip().upper().startswith("SELECT") for requete in requetes)
+
+
+def test_evenements_bloquants_et_non_bloquants_dans_disponibilites(base, catalogue) -> None:
+    # 16/11 inclus uniquement -> nuit du 16/11 bloquée sur 101, pas le 15 ni le 17.
+    creer_evenement(
+        date_debut=date(2026, 11, 16),
+        date_fin=date(2026, 11, 16),
+        importance=ImportanceEvenement.bloquant,
+        note="Plomberie",
+        bloquer_reservations=True,
+        chambres_ids=[catalogue["chambres"]["101"]],
+    )
+    # Événement non bloquant sur 102 -> reste disponible (1).
+    creer_evenement(
+        date_debut=DEBUT,
+        date_fin=date(2026, 11, 17),
+        importance=ImportanceEvenement.attention,
+        note="Ampoule à vérifier",
+        bloquer_reservations=False,
+        chambres_ids=[catalogue["chambres"]["102"]],
+    )
+
+    matrice = matrice_disponibilites(DEBUT, FIN)
+    assert matrice["valeurs"] == [
+        [1, 0, 1],  # 101 bloquée le 16/11
+        [1, 1, 1],  # 102 non bloquée
+        [1, 1, 1],  # 201 libre
+        [1, 1, 1],  # 301 libre
+    ]
+
+    # Événement bloquant sur toutes les chambres le 17/11 inclus.
+    creer_evenement(
+        date_debut=date(2026, 11, 17),
+        date_fin=date(2026, 11, 17),
+        importance=ImportanceEvenement.bloquant,
+        note="Fermeture annuelle",
+        bloquer_reservations=True,
+        toutes_chambres=True,
+    )
+    matrice_toutes = matrice_disponibilites(DEBUT, FIN)
+    assert matrice_toutes["valeurs"] == [
+        [1, 0, 0],
+        [1, 1, 0],
+        [1, 1, 0],
+        [1, 1, 0],
+    ]
+    with Session(base) as session:
+        attendu = [
+            [
+                int(chambre_libre(session, chambre["id"], jour, jour + timedelta(days=1)))
+                for jour in matrice_toutes["dates"]
+            ]
+            for chambre in matrice_toutes["chambres"]
+        ]
+    assert matrice_toutes["valeurs"] == attendu
 
 
 def test_matrice_identique_aux_verifications_individuelles(base, catalogue) -> None:

@@ -1,7 +1,7 @@
 import asyncio
 from datetime import date, timedelta
 
-from nicegui import ui
+from nicegui import app, ui
 from nicegui.testing import User
 from sqlmodel import Session, select
 
@@ -593,3 +593,82 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
     assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=3)
     assert conteneur.props["data-ancre-offset"] == "0"
     assert conteneur.props["data-scroll-top"] == "0"
+
+
+async def test_le_planning_conserve_le_zoom_au_rechargement(user: User, base, position_planning) -> None:
+    await _connecter(user, base)
+    creer_chambre("101", 1)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
+
+    next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
+    for _ in range(20):
+        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48":
+            break
+        await asyncio.sleep(0.05)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "compact"
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48"
+
+    next(iter(user.find(marker="zoom-planning").elements)).set_value("large")
+    for _ in range(20):
+        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "144":
+            break
+        await asyncio.sleep(0.05)
+
+    jour = date.today() + timedelta(days=10)
+    position_planning.update(jour=jour.isoformat(), fraction=0.25, haut=0)
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "large"
+    assert conteneur.props["data-col-px"] == "144"
+    assert conteneur.props["data-ancre-offset"] == "36"
+
+    with user.client:
+        app.storage.user["planning_zoom"] = "invalide"
+    position_planning.clear()
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
+
+
+async def test_le_planning_optimise_son_entete_sa_largeur_et_ses_dates(user: User, base) -> None:
+    from ma_receptionniste.pages.theme import date_longue
+
+    await _connecter(user, base)
+    creer_chambre("101", 1)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    await user.should_not_see(marker="afficher-menu")
+    await user.should_not_see(marker="periode-planning")
+    await user.should_not_see(date_longue(date.today()))
+
+    bouton_delogement = next(iter(user.find("Délogement : OFF").elements))
+    bouton_nouvelle = next(iter(user.find("Nouvelle réservation").elements))
+    assert bouton_nouvelle.parent_slot.parent is bouton_delogement.parent_slot.parent
+
+    conteneur_page = next(
+        element
+        for element in user.client.elements.values()
+        if isinstance(element, ui.column) and "px-2" in element.classes
+    )
+    assert "max-w-[1400px]" not in conteneur_page.classes
+    assert not any(
+        isinstance(element, ui.label) and element.text == "Planning"
+        for element in conteneur_page.descendants()
+    )
+
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    entetes_jours = [
+        element for element in grille.default_slot.children if element.style.get("grid-row") == "2"
+    ]
+    assert entetes_jours
+    assert all("h-7" in entete.classes and "top-6" in entete.classes for entete in entetes_jours)

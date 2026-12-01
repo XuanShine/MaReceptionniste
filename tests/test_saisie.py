@@ -705,8 +705,6 @@ def test_modifier_un_reglement_met_a_jour_date_mode_montant_et_journalise(recept
     with pytest.raises(ReglementInvalide):
         modifier_reglement(reglement_id, ModeReglement.carte, 0, avant_local.date(), reception)
     with pytest.raises(ReglementInvalide):
-        modifier_reglement(reglement_id, ModeReglement.carte, -100, avant_local.date(), reception)
-    with pytest.raises(ReglementInvalide):
         modifier_reglement(reglement_id, ModeReglement.carte, True, avant_local.date(), reception)  # type: ignore[arg-type]
     with pytest.raises(ReglementInvalide):
         modifier_reglement(reglement_id, ModeReglement.carte, 4000, datetime(2026, 6, 15, 8, 45), reception)  # type: ignore[arg-type]
@@ -729,3 +727,28 @@ def test_modifier_un_reglement_met_a_jour_date_mode_montant_et_journalise(recept
     assert fiche["totaux"].regle == 6550
     assert fiche["totaux"].solde == 10400 - 6550
     assert fiche["historique"][0]["description"] == "Règlement modifié : Virement (65,50\u00a0€) le 20/01/2026"
+
+
+def test_reglement_negatif_a_la_creation_et_a_la_modification(reception: int) -> None:
+    reservation_id = nouvelle_reservation()
+    chambre_id = creer_chambre("407", 407)
+    ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, prix_nuit_centimes=5000, user_id=reception)
+
+    with pytest.raises(ReglementInvalide):
+        ajouter_reglement(reservation_id, ModeReglement.carte, 0, reception)
+    with pytest.raises(ReglementInvalide):
+        ajouter_reglement(reservation_id, ModeReglement.carte, True, reception)  # type: ignore[arg-type]
+
+    reglement_id = ajouter_reglement(reservation_id, ModeReglement.carte, -2550, reception)
+    fiche = fiche_sejour(reservation_id)
+    assert fiche["reglements"][0]["montant_centimes"] == -2550
+    assert fiche["totaux"].regle == -2550
+    assert fiche["totaux"].solde == 10400 + 2550
+    assert fiche["historique"][0]["description"] == "Règlement Carte bancaire : -25,50\u00a0€"
+
+    assert modifier_reglement(reglement_id, ModeReglement.virement, -1000, date(2026, 1, 21), reception) is True
+    fiche = fiche_sejour(reservation_id)
+    assert fiche["reglements"][0]["montant_centimes"] == -1000
+    assert fiche["totaux"].regle == -1000
+    assert fiche["totaux"].solde == 10400 + 1000
+    assert fiche["historique"][0]["description"] == "Règlement modifié : Virement (-10,00\u00a0€) le 21/01/2026"

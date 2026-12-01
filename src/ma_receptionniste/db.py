@@ -40,7 +40,12 @@ _TABLES_CATALOGUE = frozenset({"type_chambre", "occupation_chambre"})
 
 
 def create_db_and_tables(engine: Engine = engine) -> None:
-    from ma_receptionniste.models import LIBELLES_MODES_PAR_DEFAUT, ModePaiement
+    from ma_receptionniste.models import (
+        COULEURS_IMPORTANCE_PAR_DEFAUT,
+        LIBELLES_MODES_PAR_DEFAUT,
+        CouleurImportance,
+        ModePaiement,
+    )
 
     SQLModel.metadata.create_all(engine)
     for colonne in ajouter_colonnes_manquantes(engine):
@@ -53,6 +58,10 @@ def create_db_and_tables(engine: Engine = engine) -> None:
                 {"code": code, "libelle": libelle, "cle_libelle": libelle.casefold(), "actif": True}
                 for code, libelle in LIBELLES_MODES_PAR_DEFAUT.items()
             ],
+        )
+        connexion.execute(
+            insert(CouleurImportance.__table__).on_conflict_do_nothing(),
+            [{"code": code, "couleur": couleur} for code, couleur in COULEURS_IMPORTANCE_PAR_DEFAUT.items()],
         )
 
 

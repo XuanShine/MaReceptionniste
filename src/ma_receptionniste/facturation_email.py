@@ -1,74 +1,141 @@
-"""Envoi du PDF archivé. Sans serveur SMTP, l'envoi reste désactivé."""
+"""Modèles d'email et préparation de brouillons avec le PDF archivé."""
 
-import asyncio
-import os
-import smtplib
-from datetime import UTC, datetime
+import re
+from dataclasses import dataclass
+from email import policy
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from email.message import EmailMessage
 
+from sqlalchemy.dialects.sqlite import insert
+
 from ma_receptionniste.db import get_session
-from ma_receptionniste.facturation import EnvoiIndisponible, PdfIndisponible, lire_facture
-from ma_receptionniste.facturation_pdf import generer_pdf
-from ma_receptionniste.models import Historique
+from ma_receptionniste.facturation import PdfIndisponible, format_euros, lire_facture, lire_identite
+from ma_receptionniste.facturation_pdf import generer_pdf, lire_devis
+from ma_receptionniste.models import ModeleEmailFacturation, TypeDocument
+
+VARIABLES_EMAIL = {
+    "nom_client": "Nom du destinataire indiqué sur le document",
+    "numero_document": "Numéro de la facture ou du devis",
+    "date_document": "Date d’émission",
+    "total_a_payer": "Montant total à payer",
+    "nom_hotel": "Nom de l’hôtel dans les paramètres",
+}
+_VARIABLE = re.compile(r"\{\{([^{}]*)\}\}")
 
 
-def envoi_configure() -> bool:
-    return bool(os.environ.get("SMTP_HOST", "").strip())
+class ModeleEmailInvalide(ValueError):
+    pass
 
 
-def email_valide(email: str) -> bool:
-    texte = email.strip()
-    if texte.count("@") != 1 or any(caractere.isspace() for caractere in texte):
-        return False
-    local, domaine = texte.split("@")
-    return bool(local) and "." in domaine and not domaine.startswith(".") and not domaine.endswith(".")
+class BrouillonIndisponible(ValueError):
+    pass
 
 
-async def envoyer_facture(facture_id: int, email: str) -> None:
-    await asyncio.to_thread(_envoyer, facture_id, email)
+@dataclass(frozen=True)
+class ModeleEmail:
+    sujet: str
+    message: str
 
 
-def _envoyer(facture_id: int, email: str) -> None:
-    if not envoi_configure():
-        raise EnvoiIndisponible("L'envoi par email n'est pas configuré")
-    if not email_valide(email):
-        raise EnvoiIndisponible("L'adresse email n'est pas valide")
-    facture = lire_facture(facture_id)
-    if facture is None:
-        raise EnvoiIndisponible("Facture introuvable")
-    try:
-        chemin = generer_pdf(facture_id)
-    except PdfIndisponible as erreur:
-        raise EnvoiIndisponible(str(erreur)) from erreur
-    message = EmailMessage()
-    message["Subject"] = f"Facture n° {facture.numero}"
-    message["From"] = os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER") or "facturation@localhost"
-    message["To"] = email.strip()
-    message.set_content(f"Veuillez trouver la facture n° {facture.numero}.")
-    message.add_attachment(chemin.read_bytes(), maintype="application", subtype="pdf", filename=chemin.name)
-    try:
-        _transmettre(message)
-    except Exception as erreur:
-        _journaliser(facture.sejour_id, f"Envoi de la facture n° {facture.numero} à {email.strip()} non confirmé")
-        raise EnvoiIndisponible("L'envoi n'a pas été confirmé. Aucune nouvelle facture n'a été émise.") from erreur
-    _journaliser(facture.sejour_id, f"Facture n° {facture.numero} envoyée à {email.strip()}")
+_MODELES_PAR_DEFAUT = {
+    TypeDocument.facture: ModeleEmail(
+        "Votre facture n° {{ numero_document }}",
+        "Bonjour {{ nom_client }},\n\n"
+        "Veuillez trouver votre facture en pièce jointe.\n\n"
+        "Cordialement,\n{{ nom_hotel }}",
+    ),
+    TypeDocument.devis: ModeleEmail(
+        "Votre devis n° {{ numero_document }}",
+        "Bonjour {{ nom_client }},\n\n"
+        "Vous trouverez en pièce jointe le devis pour votre séjour.\n\n"
+        "Cordialement,\n{{ nom_hotel }}",
+    ),
+}
 
 
-def _transmettre(message: EmailMessage) -> None:
-    host = os.environ["SMTP_HOST"]
-    port = int(os.environ.get("SMTP_PORT", "587"))
-    with smtplib.SMTP(host, port, timeout=30) as client:
-        if os.environ.get("SMTP_TLS", "1") != "0":
-            client.starttls()
-        utilisateur = os.environ.get("SMTP_USER", "").strip()
-        if utilisateur:
-            client.login(utilisateur, os.environ.get("SMTP_PASSWORD", ""))
-        client.send_message(message)
-
-
-def _journaliser(reservation_id: int, description: str) -> None:
+def lire_modele_email(type_document: TypeDocument) -> ModeleEmail:
     with get_session() as session:
-        session.add(
-            Historique(reservation_id=reservation_id, user_id=None, description=description, date=datetime.now(UTC))
+        modele = session.get(ModeleEmailFacturation, type_document)
+        if modele is None:
+            return _MODELES_PAR_DEFAUT[type_document]
+        return ModeleEmail(modele.sujet, modele.message)
+
+
+def enregistrer_modele_email(type_document: TypeDocument, sujet: str, message: str) -> None:
+    sujet = sujet.strip()
+    message = message.strip()
+    if not sujet or not message:
+        raise ModeleEmailInvalide("Renseignez l’objet et le message.")
+    if len(sujet.splitlines()) != 1:
+        raise ModeleEmailInvalide("L’objet doit tenir sur une seule ligne.")
+    for champ in (sujet, message):
+        for variable in _VARIABLE.finditer(champ):
+            if variable[1].strip() not in VARIABLES_EMAIL:
+                raise ModeleEmailInvalide(f"Variable inconnue dans le modèle : {variable[0]}")
+        texte = _VARIABLE.sub("", champ)
+        if "{{" in texte or "}}" in texte:
+            raise ModeleEmailInvalide("Entourez chaque variable avec {{ et }}.")
+
+    valeurs = {"sujet": sujet, "message": message}
+    table = ModeleEmailFacturation.__table__
+    with get_session() as session:
+        session.execute(
+            insert(table)
+            .values(type_document=type_document, **valeurs)
+            .on_conflict_do_update(index_elements=[table.c.type_document], set_=valeurs)
         )
         session.commit()
+
+
+def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str) -> tuple[str, bytes]:
+    try:
+        destinataire = Address(addr_spec=email.strip())
+        if not destinataire.username or "." not in destinataire.domain:
+            raise ValueError
+    except (HeaderParseError, ValueError) as erreur:
+        raise BrouillonIndisponible("L’adresse email n’est pas valide.") from erreur
+
+    if type_document is TypeDocument.facture:
+        facture = lire_facture(document_id)
+        if facture is None:
+            raise BrouillonIndisponible("Facture introuvable.")
+        try:
+            chemin = generer_pdf(document_id)
+            pdf = chemin.read_bytes()
+        except OSError as erreur:
+            raise PdfIndisponible("Impossible de lire le PDF de la facture.") from erreur
+        nom_pdf = chemin.name
+        nom_client = facture.destinataire.nom
+        numero = str(facture.numero)
+        date_emission = facture.date_emission
+        total_centimes = facture.totaux.total_a_payer_centimes
+    else:
+        devis = lire_devis(document_id)
+        if devis is None:
+            raise BrouillonIndisponible("Devis introuvable.")
+        nom_pdf, pdf = devis.nom_pdf, devis.pdf
+        nom_client = devis.destinataire_nom
+        numero = devis.numero
+        date_emission = devis.date_emission
+        total_centimes = devis.total_a_payer_centimes
+
+    modele = lire_modele_email(type_document)
+    valeurs = {
+        "nom_client": nom_client,
+        "numero_document": numero,
+        "date_document": date_emission.strftime("%d/%m/%Y"),
+        "total_a_payer": format_euros(total_centimes),
+        "nom_hotel": lire_identite().nom,
+    }
+
+    def remplacer(variable: re.Match[str]) -> str:
+        return valeurs[variable[1].strip()]
+
+    message = EmailMessage(policy=policy.SMTP)
+    message["X-Unsent"] = "1"
+    message["To"] = destinataire
+    message["Subject"] = " ".join(_VARIABLE.sub(remplacer, modele.sujet).splitlines())
+    message.set_content(_VARIABLE.sub(remplacer, modele.message))
+    message.add_attachment(pdf, maintype="application", subtype="pdf", filename=nom_pdf)
+    return f"{type_document.name}-{numero}.eml", message.as_bytes()

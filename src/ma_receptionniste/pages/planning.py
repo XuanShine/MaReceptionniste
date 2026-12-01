@@ -14,7 +14,14 @@ from ma_receptionniste.consultations import (
     repartir_sous_lignes,
 )
 from ma_receptionniste.models import EtatChambre
-from ma_receptionniste.pages.layout import CHEMIN_GESTION_CHAMBRES, etat_vide, fermer_reservation, page
+from ma_receptionniste.pages.evenements import formater_periode_incluse
+from ma_receptionniste.pages.layout import (
+    CHEMIN_GESTION_CHAMBRES,
+    etat_vide,
+    fermer_reservation,
+    nouvelle_reservation,
+    page,
+)
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
@@ -47,6 +54,8 @@ ZOOMS: dict[str, tuple[str, int]] = {
     "normal": ("14j", 88),
     "compact": ("30j", 48),
 }
+_CLE_ZOOM = "planning_zoom"
+_ZOOM_DEFAUT = "normal"
 
 _MARGE_GAUCHE_RECENTRAGE = 7
 _MARGE_DROITE_RECENTRAGE = 45
@@ -72,6 +81,23 @@ _CSS_PLANNING = """
 .fond-ligne-planning.delogement-cible {
   --planning-fond-week-end: transparent;
   --planning-fond-aujourdhui: transparent;
+}
+.case-evenement-planning.delogement-cible {
+  background-image: none;
+}
+.case-evenement-planning {
+  background-image: linear-gradient(to left, rgba(148, 163, 184, 0.35) 1px, transparent 1px);
+  background-size: var(--planning-largeur-jour) 100%;
+  background-position: left top;
+  background-repeat: repeat-x;
+}
+.case-evenement-planning.case-evenement-bloquee {
+  background-image:
+    linear-gradient(to left, rgba(148, 163, 184, 0.4) 1px, transparent 1px),
+    repeating-linear-gradient(-45deg, rgba(15, 23, 42, 0.09) 0 5px, transparent 5px 11px);
+  background-size: var(--planning-largeur-jour) 100%, auto;
+  background-position: left top, left top;
+  background-repeat: repeat-x, repeat;
 }
 .delogement-cible {
   background-color: #f7efe3 !important;
@@ -148,10 +174,6 @@ _JS_DROP = """(e) => {
 
 _JS_PLANNING = """
 (() => {
-  const MOIS = [
-    'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
-    'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre',
-  ];
   const LARGEUR_CHAMBRE = 208;
   const SEUIL_BORD_JOURS = 4;
   const CLE_POSITION = 'ma-receptionniste.planning.position';
@@ -161,18 +183,6 @@ _JS_PLANNING = """
   function ajouterJours(isoDebut, delta) {
     const [a, m, j] = isoDebut.split('-').map(Number);
     return new Date(Date.UTC(a, m - 1, j + delta));
-  }
-
-  function formaterPeriode(debut, fin) {
-    const j1 = debut.getUTCDate();
-    const m1 = debut.getUTCMonth();
-    const a1 = debut.getUTCFullYear();
-    const j2 = fin.getUTCDate();
-    const m2 = fin.getUTCMonth();
-    const a2 = fin.getUTCFullYear();
-    if (a1 === a2 && m1 === m2) return `Du ${j1} au ${j2} ${MOIS[m2]} ${a2}`;
-    if (a1 === a2) return `Du ${j1} ${MOIS[m1]} au ${j2} ${MOIS[m2]} ${a2}`;
-    return `Du ${j1} ${MOIS[m1]} ${a1} au ${j2} ${MOIS[m2]} ${a2}`;
   }
 
   function positionVisible(el) {
@@ -208,21 +218,6 @@ _JS_PLANNING = """
     }
   });
 
-  function majLibellePeriode(el) {
-    const label = document.querySelector('[data-planning-periode="1"]');
-    if (!label || !el.dataset.debut) return;
-    const colPx = Number(el.dataset.colPx) || 88;
-    const nbJours = Number(el.dataset.nbJours) || 1;
-    const debutIdx = Math.max(0, Math.min(nbJours - 1, Math.floor(el.scrollLeft / colPx)));
-    const largeurGrille = Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE);
-    const nbVisibles = Math.max(1, Math.round(largeurGrille / colPx));
-    const finIdx = Math.max(debutIdx, Math.min(nbJours - 1, debutIdx + nbVisibles - 1));
-    label.textContent = formaterPeriode(
-      ajouterJours(el.dataset.debut, debutIdx),
-      ajouterJours(el.dataset.debut, finIdx),
-    );
-  }
-
   function emettrePosition(el) {
     const colPx = Number(el.dataset.colPx) || 88;
     const nbJours = Number(el.dataset.nbJours) || 1;
@@ -245,7 +240,6 @@ _JS_PLANNING = """
     el.addEventListener('scroll', () => {
       if (!el.isConnected) return;
       positionCourante = positionVisible(el);
-      majLibellePeriode(el);
       if (Number(el.dataset.ignoreScrollUntil || 0) > Date.now()) return;
       const colPx = Number(el.dataset.colPx) || 88;
       const nbJours = Number(el.dataset.nbJours) || 1;
@@ -309,7 +303,6 @@ _JS_PLANNING = """
     const cible = Math.max(0, index * colPx + (offsetPx || 0));
     el.dataset.ignoreScrollUntil = String(Date.now() + (smooth ? 450 : 120));
     el.scrollTo({ left: cible, behavior: smooth ? 'smooth' : 'auto' });
-    majLibellePeriode(el);
   }
 
   function syncAll() {
@@ -324,7 +317,6 @@ _JS_PLANNING = """
     el.scrollLeft = Math.max(0, index * colPx + offsetPx);
     el.scrollTop = positionCourante?.haut ?? Number(el.dataset.scrollTop || 0);
     positionCourante = positionVisible(el);
-    majLibellePeriode(el);
   }
 
   window.__planning = { lirePosition, syncAll, scrollToDayIndex };
@@ -359,18 +351,6 @@ def _groupes_mois(jours: list[date]) -> list[tuple[str, int]]:
     if courant is not None:
         groupes.append((f"{MOIS[courant[1] - 1].capitalize()} {courant[0]}", compte))
     return groupes
-
-
-def _periode_visible(debut: date, fin_incluse: date) -> str:
-    if debut.year == fin_incluse.year and debut.month == fin_incluse.month:
-        return f"Du {debut.day} au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
-    if debut.year == fin_incluse.year:
-        debut_texte = f"{debut.day} {MOIS[debut.month - 1]}"
-        return f"Du {debut_texte} au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
-    return (
-        f"Du {debut.day} {MOIS[debut.month - 1]} {debut.year} "
-        f"au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
-    )
 
 
 def _style_grille(jours: list[date], aujourd_hui: date, col_px: int) -> str:
@@ -440,6 +420,11 @@ def _nb_jours_zoom(zoom: str) -> int:
     return int(ZOOMS[zoom][0].rstrip("j"))
 
 
+def _zoom_memorise() -> str:
+    zoom = app.storage.user.get(_CLE_ZOOM, _ZOOM_DEFAUT)
+    return zoom if isinstance(zoom, str) and zoom in ZOOMS else _ZOOM_DEFAUT
+
+
 @ui.page("/")
 async def planning() -> None:
     ui.add_css(_CSS_PLANNING, shared=False)
@@ -450,19 +435,13 @@ async def planning() -> None:
     jour_ancre = aujourd_hui - timedelta(days=3)
     offset_px = 0
     scroll_top: int | float = 0
-    zoom = "normal"
+    zoom = _zoom_memorise()
     brouillon: BrouillonDelogement | None = None
     sauvegarde_en_cours = False
     extension_en_cours = False
     origines_visibles: dict[int, int] = {}
     chambres_visibles: set[int] = set()
     scroll_zone: ui.element | None = None
-    label_periode: ui.label | None = None
-
-    def _libelle_periode_courant() -> str:
-        nb_visibles = _nb_jours_zoom(zoom)
-        fin_incluse = min(fin_fenetre - timedelta(days=1), jour_ancre + timedelta(days=nb_visibles - 1))
-        return _periode_visible(jour_ancre, max(jour_ancre, fin_incluse))
 
     def _etendre_si_proche_bord(ancre: date, nb_visibles: int) -> bool:
         nonlocal debut_fenetre, fin_fenetre
@@ -489,8 +468,6 @@ async def planning() -> None:
         ancre_index = (jour_ancre - debut_fenetre).days
         if scroll_zone is not None:
             scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
-        if label_periode is not None:
-            label_periode.text = _libelle_periode_courant()
         ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
 
     async def aller_a_date(valeur: object, *, garder_fenetre: bool = False) -> None:
@@ -520,8 +497,6 @@ async def planning() -> None:
         ancre_index = max(0, (jour_ancre - debut_fenetre).days)
         if scroll_zone is not None:
             scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
-        if label_periode is not None:
-            label_periode.text = _libelle_periode_courant()
         ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
 
     async def aller_aujourd_hui() -> None:
@@ -533,6 +508,7 @@ async def planning() -> None:
         if not isinstance(nouveau, str) or nouveau not in ZOOMS or nouveau == zoom:
             return
         zoom = nouveau
+        app.storage.user[_CLE_ZOOM] = nouveau
         offset_px = 0
         await contenu.refresh()
 
@@ -624,7 +600,7 @@ async def planning() -> None:
 
     @ui.refreshable
     async def contenu() -> None:
-        nonlocal origines_visibles, chambres_visibles, scroll_zone, label_periode
+        nonlocal origines_visibles, chambres_visibles, scroll_zone
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
         data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
@@ -673,12 +649,6 @@ async def planning() -> None:
                         await aller_a_date(e.value)
 
                     ui.date(value=jour_ancre.isoformat(), on_change=_sur_choix_date).mark("calendrier-planning")
-            label_periode = (
-                ui.label(_libelle_periode_courant())
-                .classes("text-base font-medium ml-2")
-                .props('data-planning-periode="1"')
-                .mark("periode-planning")
-            )
             ui.toggle(
                 {cle: libelle for cle, (libelle, _) in ZOOMS.items()},
                 value=zoom,
@@ -701,6 +671,8 @@ async def planning() -> None:
                 ui.button("Délogement : OFF", icon="swap_vert", on_click=basculer_delogement).props(
                     "outline color=ardoise"
                 ).classes("ml-2")
+            ui.space()
+            ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
         palette = _couleurs_types(types_chambre)
         if palette:
             types_visibles = {
@@ -730,6 +702,7 @@ async def planning() -> None:
                 aujourd_hui,
                 data["chambres"],
                 sejours_affiches,
+                data.get("evenements", ()),
                 col_px=col_px,
                 ancre_index=ancre_index,
                 offset_px=offset_px,
@@ -741,7 +714,7 @@ async def planning() -> None:
             )
             ui.run_javascript("requestAnimationFrame(() => window.__planning?.syncAll())")
 
-    with page("/", "Planning"):
+    with page("/", "Planning", afficher_entete=False, pleine_largeur=True):
         try:
             position = _parser_position_memorisee(await ui.run_javascript("window.__planning?.lirePosition() ?? null"))
         except TimeoutError:
@@ -756,11 +729,71 @@ async def planning() -> None:
         await contenu()
 
 
+def _texte_infobulle_evenement(evenement: dict) -> str:
+    periode = formater_periode_incluse(evenement["date_debut"], evenement["date_fin"])
+    blocage = "Réservations bloquées" if evenement["bloquer_reservations"] else None
+    return " · ".join(filter(None, (evenement["importance_label"], periode, blocage, evenement["note"])))
+
+
+def _texte_infobulle_evenements(evenements: list[dict]) -> str:
+    return "\n".join(_texte_infobulle_evenement(ev) for ev in evenements)
+
+
+def _segments_evenements_chambre(
+    jours: list[date],
+    evenements_chambre: list[dict],
+) -> tuple[list[dict], dict[date, list[dict]]]:
+    if not evenements_chambre or not jours:
+        return [], {}
+    par_jour: dict[date, list[dict]] = defaultdict(list)
+    for ev in evenements_chambre:
+        for jour in ev["jours"]:
+            par_jour[jour].append(ev)
+    for liste in par_jour.values():
+        liste.sort(key=lambda ev: (ev["rang"], ev["id"]))
+
+    segments: list[dict] = []
+    debut_idx: int | None = None
+    cle_courante: tuple[int, ...] | None = None
+    actifs_courants: list[dict] = []
+
+    for idx, jour in enumerate(jours):
+        actifs = par_jour.get(jour, [])
+        cle = tuple(ev["id"] for ev in actifs) if actifs else None
+        if cle != cle_courante:
+            if cle_courante is not None and debut_idx is not None:
+                segments.append(
+                    {
+                        "colonne": debut_idx + 2,
+                        "nb_jours": idx - debut_idx,
+                        "couleur": actifs_courants[0]["couleur"],
+                        "bloque": any(ev["bloquer_reservations"] for ev in actifs_courants),
+                        "infobulle": _texte_infobulle_evenements(actifs_courants),
+                    }
+                )
+            debut_idx = idx if cle is not None else None
+            cle_courante = cle
+            actifs_courants = actifs
+
+    if cle_courante is not None and debut_idx is not None:
+        segments.append(
+            {
+                "colonne": debut_idx + 2,
+                "nb_jours": len(jours) - debut_idx,
+                "couleur": actifs_courants[0]["couleur"],
+                "bloque": any(ev["bloquer_reservations"] for ev in actifs_courants),
+                "infobulle": _texte_infobulle_evenements(actifs_courants),
+            }
+        )
+    return segments, par_jour
+
+
 def _grille(
     jours: list[date],
     aujourd_hui: date,
     chambres: list[dict],
     sejours: list[dict],
+    evenements: tuple[dict, ...] | list[dict] = (),
     *,
     col_px: int,
     ancre_index: int,
@@ -776,9 +809,20 @@ def _grille(
         if sejour["nuits"]:
             sejours_par_chambre[sejour["chambre_id"]].append(sejour)
 
+    evenements_toutes: list[dict] = []
+    evenements_par_chambre: dict[int, list[dict]] = defaultdict(list)
+    for ev in evenements:
+        if not ev.get("jours"):
+            continue
+        if ev["toutes_chambres"]:
+            evenements_toutes.append(ev)
+        else:
+            for cid in ev["chambres_ids"]:
+                evenements_par_chambre[cid].append(ev)
+
     scroll_zone = (
         ui.element("div")
-        .classes("w-full overflow-x-auto overflow-y-auto max-h-[calc(100vh-12rem)]")
+        .classes("w-full overflow-x-auto overflow-y-auto max-h-[calc(100vh-5.5rem)]")
         .props(
             f'data-planning-scroll="1" '
             f'data-debut="{jours[0].isoformat()}" '
@@ -822,7 +866,7 @@ def _grille(
             for mois_libelle, nb_jours_mois in _groupes_mois(jours):
                 with (
                     ui.element("div")
-                    .classes("sticky top-0 z-20 bg-white border-b border-r border-slate-200 h-7 flex items-center")
+                    .classes("sticky top-0 z-20 bg-white border-b border-r border-slate-200 h-6 flex items-center")
                     .style(f"grid-column: span {nb_jours_mois} / span {nb_jours_mois}; grid-row: 1;")
                 ):
                     ui.label(mois_libelle).classes(
@@ -833,10 +877,12 @@ def _grille(
             ligne_grille = 3
             for chambre in chambres:
                 sous_lignes = repartir_sous_lignes(sejours_par_chambre[chambre["id"]])
+                ev_chambre = [*evenements_toutes, *evenements_par_chambre[chambre["id"]]]
                 _ligne(
                     chambre,
                     jours,
                     sous_lignes,
+                    ev_chambre,
                     ligne_grille=ligne_grille,
                     mode_delogement=mode_delogement,
                     palette=palette,
@@ -855,12 +901,14 @@ def _entete_jour(jour: date, aujourd_hui: date) -> None:
     couleur = "text-primary" if jour == aujourd_hui else "text-ardoise"
     fond = _fond(jour, aujourd_hui) or "bg-white"
     with (
-        ui.column()
-        .classes(f"sticky top-7 z-20 {fond} border-b border-r border-slate-200 items-center justify-center gap-0 h-12")
+        ui.row()
+        .classes(
+            f"sticky top-6 z-20 {fond} border-b border-r border-slate-200 items-center justify-center gap-1 no-wrap h-7"
+        )
         .style("grid-row: 2;")
     ):
-        ui.label(JOURS[jour.weekday()][:3] + ".").classes(f"text-[11px] uppercase tracking-wide {couleur}")
-        ui.label(str(jour.day)).classes(f"text-base font-semibold tabular-nums leading-tight {couleur}")
+        ui.label(JOURS[jour.weekday()][:3] + ".").classes(f"text-[10px] uppercase tracking-wide leading-none {couleur}")
+        ui.label(str(jour.day)).classes(f"text-xs font-semibold tabular-nums leading-none {couleur}")
 
 
 def _pastille_etat(chambre_id: int, etat_initial: EtatChambre) -> None:
@@ -894,11 +942,13 @@ def _ligne(
     chambre: dict,
     jours: list[date],
     sous_lignes: list[list[dict]],
+    evenements_chambre: list[dict] = (),
     *,
     ligne_grille: int,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
 ) -> None:
+    segments_ev, ev_par_jour = _segments_evenements_chambre(jours, list(evenements_chambre))
     couleurs_chambre = palette.get(chambre["type_chambre_id"])
     entete = (
         ui.row()
@@ -924,9 +974,38 @@ def _ligne(
         )
         if mode_delogement:
             fond_ligne.props(f'data-chambre-id="{chambre["id"]}"')
+        for segment in segments_ev:
+            classes_ev = "case-evenement-planning h-10 border-b border-slate-200"
+            if segment["bloque"]:
+                classes_ev += " case-evenement-bloquee"
+            case_ev = (
+                ui.element("div")
+                .classes(classes_ev)
+                .style(
+                    f"grid-row: {rang}; grid-column: {segment['colonne']} / span {segment['nb_jours']}; "
+                    f"background-color: {segment['couleur']};"
+                )
+                .props(
+                    f'data-evenement-chambre="{chambre["id"]}" '
+                    f'data-evenement-bloque="{"1" if segment["bloque"] else "0"}"'
+                )
+                .mark(f"case-evenement-{chambre['id']}")
+            )
+            if mode_delogement:
+                case_ev.props(f'data-chambre-id="{chambre["id"]}"')
+            with case_ev:
+                ui.tooltip(segment["infobulle"]).classes("whitespace-pre-line")
         for sejour in sejours:
             nuits = sejour["nuits"]
             colonne = (nuits[0] - jours[0]).days + 2
+            ev_recouverts: list[dict] = []
+            ids_vus: set[int] = set()
+            for nuit in nuits:
+                for ev in ev_par_jour.get(nuit, ()):
+                    if ev["id"] not in ids_vus:
+                        ids_vus.add(ev["id"])
+                        ev_recouverts.append(ev)
+            ev_recouverts.sort(key=lambda ev: (ev["rang"], ev["id"]))
             _bloc(
                 sejour,
                 jours,
@@ -934,6 +1013,7 @@ def _ligne(
                 chambre_id=chambre["id"],
                 mode_delogement=mode_delogement,
                 couleurs=palette.get(sejour["type_chambre_id"]),
+                evenements_recouverts=ev_recouverts,
             )
 
 
@@ -945,6 +1025,7 @@ def _bloc(
     chambre_id: int,
     mode_delogement: bool,
     couleurs: tuple[str, str] | None = None,
+    evenements_recouverts: list[dict] | None = None,
 ) -> None:
     nom = nom_planning(sejour["nom"], sejour["statut"])
     reglee = sejour["reservation_reglee"]
@@ -953,7 +1034,8 @@ def _bloc(
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
-    cellule = ui.element("div").classes("h-10 bg-white border-b border-r border-slate-200 p-1").style(placement)
+    fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
+    cellule = ui.element("div").classes(f"h-10 {fond_cellule} border-b border-r border-slate-200 p-1").style(placement)
     if mode_delogement:
         cellule.props(f'data-chambre-id="{chambre_id}"')
     with cellule:
@@ -1000,4 +1082,7 @@ def _bloc(
                 if sejour["partenaire"]:
                     ui.label(sejour["partenaire"]).classes("text-[11px] leading-tight opacity-75 truncate")
             periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
-            ui.tooltip(" · ".join(filter(None, (nom, sejour["partenaire"], periode, libelle_reglement))))
+            texte_sejour = " · ".join(filter(None, (nom, sejour["partenaire"], periode, libelle_reglement)))
+            if evenements_recouverts:
+                texte_sejour = f"{texte_sejour}\n{_texte_infobulle_evenements(evenements_recouverts)}"
+            ui.tooltip(texte_sejour).classes("whitespace-pre-line")

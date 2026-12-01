@@ -4,7 +4,15 @@ from datetime import date
 
 import pytest
 
-from ma_receptionniste.facturation import centimes, format_euros, montant_ligne, nuits, taxe_sejour, totaux
+from ma_receptionniste.facturation import (
+    centimes,
+    format_euros,
+    montant_ligne,
+    nuits,
+    prix_nuit_depuis_montant,
+    taxe_sejour,
+    totaux,
+)
 from ma_receptionniste.models import Consommation, ModeReglement, Reglement, Sejour
 
 ARRIVEE = date(2026, 10, 18)
@@ -29,6 +37,26 @@ def test_nuits_exclut_le_matin_du_depart() -> None:
 )
 def test_montant_ligne(prix: int, nuits_: int, attendu: int) -> None:
     assert montant_ligne(prix, nuits_) == attendu
+
+
+@pytest.mark.parametrize(
+    ("montant", "nuits_", "attendu"),
+    [
+        (13764, 2, 6882),
+        (10000, 3, 3333),
+        (20000, 3, 6667),
+        (10001, 2, 5001),
+        (0, 3, 0),
+    ],
+)
+def test_prix_nuit_depuis_montant(montant: int, nuits_: int, attendu: int) -> None:
+    assert prix_nuit_depuis_montant(montant, nuits_) == attendu
+
+
+@pytest.mark.parametrize("nuits_", [0, -1])
+def test_prix_nuit_depuis_montant_refuse_nuits_non_positives(nuits_: int) -> None:
+    with pytest.raises(ValueError):
+        prix_nuit_depuis_montant(10000, nuits_)
 
 
 def test_taxe_par_adulte_et_par_nuit() -> None:

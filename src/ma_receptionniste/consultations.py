@@ -2,13 +2,13 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
-from enum import StrEnum
 from typing import NamedTuple
 
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from ma_receptionniste.db import get_session
+from ma_receptionniste.evenements import couleurs_importance_en_session, evenements_visibles_en_session
 from ma_receptionniste.facturation import montant_consommation, montant_sejour, nuits, taxe_du_sejour, totaux
 from ma_receptionniste.models import (
     Chambre,
@@ -25,6 +25,7 @@ from ma_receptionniste.models import (
     Sejour,
     StatutReservation,
     TypeChambre,
+    TypeDocument,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 
@@ -175,9 +176,12 @@ def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None 
     chambres = _lire_chambres(session)
     # La fenêtre [veille, lendemain) attrape aussi les départs du jour, dont date_fin vaut aujourd'hui.
     du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
+    couleurs = couleurs_importance_en_session(session)
     return {
         "chambres": chambres,
         "sejours": _sejours_visibles(session, debut, fin, avec_reglement=True),
+        "evenements": evenements_visibles_en_session(session, debut, fin, couleurs=couleurs),
+        "couleurs_importance": {imp.value: couleur for imp, couleur in couleurs.items()},
         "resume": resume_du_jour(du_jour, chambres, aujourd_hui),
     }
 
@@ -481,11 +485,6 @@ def lister_reservations_du_jour(jour: date | None = None) -> list[dict]:
         lignes = [_ligne_liste(reservation, jour=jour) for reservation in reservations]
     lignes.sort(key=lambda ligne: (_rang_mouvement(ligne["mouvement"]), ligne["client"].casefold()))
     return lignes
-
-
-class TypeDocument(StrEnum):
-    devis = "Devis"
-    facture = "Facture"
 
 
 @dataclass(frozen=True)

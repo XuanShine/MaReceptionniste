@@ -6,7 +6,15 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from ma_receptionniste.models import Chambre, Reservation, Sejour, StatutReservation, TypeChambre
+from ma_receptionniste.models import (
+    Chambre,
+    Evenement,
+    EvenementChambre,
+    Reservation,
+    Sejour,
+    StatutReservation,
+    TypeChambre,
+)
 
 INCHANGE = object()
 
@@ -101,7 +109,21 @@ def chambre_libre(
         .where(Sejour.date_fin > date_debut)
         .limit(1)
     ).first()
-    return occupation is None
+    if occupation is not None:
+        return False
+    blocage = session.exec(
+        select(Evenement.id)
+        .outerjoin(
+            EvenementChambre,
+            (EvenementChambre.evenement_id == Evenement.id) & (EvenementChambre.chambre_id == chambre_id),
+        )
+        .where(Evenement.bloquer_reservations.is_(True))
+        .where(Evenement.date_debut < date_fin)
+        .where(Evenement.date_fin >= date_debut)
+        .where(Evenement.toutes_chambres.is_(True) | EvenementChambre.chambre_id.is_not(None))
+        .limit(1)
+    ).first()
+    return blocage is None
 
 
 def _resoudre_delogements(

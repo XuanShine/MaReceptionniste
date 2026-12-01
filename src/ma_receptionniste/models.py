@@ -63,6 +63,11 @@ class TypeDestinataire(StrEnum):
     professionnel = "professionnel"
 
 
+class TypeDocument(StrEnum):
+    devis = "Devis"
+    facture = "Facture"
+
+
 class CategorieLigne(StrEnum):
     chambre = "chambre"
     consommation = "consommation"
@@ -71,6 +76,31 @@ class CategorieLigne(StrEnum):
 class NatureReglement(StrEnum):
     paiement = "paiement"
     remboursement = "remboursement"
+
+
+class ImportanceEvenement(StrEnum):
+    bloquant = "bloquant"
+    attention = "attention"
+    informative = "informative"
+
+
+LIBELLES_IMPORTANCE: dict[ImportanceEvenement, str] = {
+    ImportanceEvenement.bloquant: "Bloquant",
+    ImportanceEvenement.attention: "Attention",
+    ImportanceEvenement.informative: "Informative",
+}
+
+COULEURS_IMPORTANCE_PAR_DEFAUT: dict[str, str] = {
+    ImportanceEvenement.bloquant.value: "#fecaca",
+    ImportanceEvenement.attention.value: "#fde68a",
+    ImportanceEvenement.informative.value: "#bfdbfe",
+}
+
+RANG_IMPORTANCE: dict[ImportanceEvenement, int] = {
+    ImportanceEvenement.bloquant: 0,
+    ImportanceEvenement.attention: 1,
+    ImportanceEvenement.informative: 2,
+}
 
 
 class User(SQLModel, table=True):
@@ -156,6 +186,13 @@ class OccupationChambre(SQLModel, table=True):
     chambres: list["Chambre"] = Relationship(back_populates="occupation", sa_relationship_kwargs=_LA_BASE_DECIDE)
 
 
+class EvenementChambre(SQLModel, table=True):
+    __tablename__ = "evenement_chambre"
+
+    evenement_id: int = Field(foreign_key="evenement.id", ondelete="CASCADE", primary_key=True)
+    chambre_id: int = Field(foreign_key="chambre.id", ondelete="CASCADE", primary_key=True, index=True)
+
+
 class Chambre(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     nom: str = Field(unique=True)
@@ -175,6 +212,37 @@ class Chambre(SQLModel, table=True):
         sa_relationship_kwargs={"passive_deletes": True},
     )
     sejours: list["Sejour"] = Relationship(back_populates="chambre", sa_relationship_kwargs=_LA_BASE_DECIDE)
+    evenements: list["Evenement"] = Relationship(
+        back_populates="chambres",
+        link_model=EvenementChambre,
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
+
+
+class CouleurImportance(SQLModel, table=True):
+    __tablename__ = "couleur_importance"
+
+    code: ImportanceEvenement = Field(primary_key=True, sa_type=AutoString)
+    couleur: str
+
+
+class Evenement(SQLModel, table=True):
+    __tablename__ = "evenement"
+
+    id: int | None = Field(default=None, primary_key=True)
+    date_debut: date = Field(index=True)
+    date_fin: date = Field(index=True)
+    importance: ImportanceEvenement = Field(sa_type=AutoString)
+    note: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    bloquer_reservations: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    toutes_chambres: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    cree_le: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    chambres: list["Chambre"] = Relationship(
+        back_populates="evenements",
+        link_model=EvenementChambre,
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
 
 
 class Reservation(SQLModel, table=True):
@@ -326,6 +394,14 @@ class CompteurFacture(SQLModel, table=True):
     dernier_numero: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
 
 
+class ModeleEmailFacturation(SQLModel, table=True):
+    __tablename__ = "modele_email_facturation"
+
+    type_document: TypeDocument = Field(primary_key=True, sa_type=AutoString)
+    sujet: str
+    message: str
+
+
 class Devis(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
@@ -334,6 +410,10 @@ class Devis(SQLModel, table=True):
     destinataire_nom: str
     total_a_payer_centimes: int
     pdf: bytes
+
+    @property
+    def nom_pdf(self) -> str:
+        return f"devis-{self.numero}.pdf"
 
 
 class Facture(SQLModel, table=True):

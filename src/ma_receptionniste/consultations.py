@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from ma_receptionniste.db import get_session
+from ma_receptionniste.evenements import couleurs_importance_en_session, evenements_visibles_en_session
 from ma_receptionniste.facturation import montant_consommation, montant_sejour, nuits, taxe_du_sejour, totaux
 from ma_receptionniste.models import (
     Chambre,
@@ -175,9 +176,12 @@ def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None 
     chambres = _lire_chambres(session)
     # La fenêtre [veille, lendemain) attrape aussi les départs du jour, dont date_fin vaut aujourd'hui.
     du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
+    couleurs = couleurs_importance_en_session(session)
     return {
         "chambres": chambres,
         "sejours": _sejours_visibles(session, debut, fin, avec_reglement=True),
+        "evenements": evenements_visibles_en_session(session, debut, fin, couleurs=couleurs),
+        "couleurs_importance": {imp.value: couleur for imp, couleur in couleurs.items()},
         "resume": resume_du_jour(du_jour, chambres, aujourd_hui),
     }
 

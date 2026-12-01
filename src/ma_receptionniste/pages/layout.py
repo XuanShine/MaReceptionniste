@@ -11,6 +11,7 @@ from ma_receptionniste.saisie import creer_reservation
 
 RESERVATION_OUVERTE = "reservation_ouverte"
 ACTIF_DETAIL = "detail"
+CHEMIN_EVENEMENTS = "/evenements"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
 CHEMIN_PARAMETRES = "/parametres"
@@ -144,6 +145,7 @@ def _entrees_principales() -> tuple[_Entree, ...]:
     return (
         ("/dashboard", "Dashboard", "dashboard", "/dashboard"),
         ("/", "Planning", "calendar_month", "/"),
+        (CHEMIN_EVENEMENTS, "Événement", "event_note", CHEMIN_EVENEMENTS),
         (
             f"/reservations/{ouverte}" if ouverte else None,
             "Détails Réservation",

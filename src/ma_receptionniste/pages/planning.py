@@ -14,6 +14,7 @@ from ma_receptionniste.consultations import (
     repartir_sous_lignes,
 )
 from ma_receptionniste.models import EtatChambre
+from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import CHEMIN_GESTION_CHAMBRES, etat_vide, fermer_reservation, page
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
@@ -72,6 +73,23 @@ _CSS_PLANNING = """
 .fond-ligne-planning.delogement-cible {
   --planning-fond-week-end: transparent;
   --planning-fond-aujourdhui: transparent;
+}
+.case-evenement-planning.delogement-cible {
+  background-image: none;
+}
+.case-evenement-planning {
+  background-image: linear-gradient(to left, rgba(148, 163, 184, 0.35) 1px, transparent 1px);
+  background-size: var(--planning-largeur-jour) 100%;
+  background-position: left top;
+  background-repeat: repeat-x;
+}
+.case-evenement-planning.case-evenement-bloquee {
+  background-image:
+    linear-gradient(to left, rgba(148, 163, 184, 0.4) 1px, transparent 1px),
+    repeating-linear-gradient(-45deg, rgba(15, 23, 42, 0.09) 0 5px, transparent 5px 11px);
+  background-size: var(--planning-largeur-jour) 100%, auto;
+  background-position: left top, left top;
+  background-repeat: repeat-x, repeat;
 }
 .delogement-cible {
   background-color: #f7efe3 !important;
@@ -730,6 +748,7 @@ async def planning() -> None:
                 aujourd_hui,
                 data["chambres"],
                 sejours_affiches,
+                data.get("evenements", ()),
                 col_px=col_px,
                 ancre_index=ancre_index,
                 offset_px=offset_px,
@@ -756,11 +775,71 @@ async def planning() -> None:
         await contenu()
 
 
+def _texte_infobulle_evenement(evenement: dict) -> str:
+    periode = formater_periode_incluse(evenement["date_debut"], evenement["date_fin"])
+    blocage = "Réservations bloquées" if evenement["bloquer_reservations"] else None
+    return " · ".join(filter(None, (evenement["importance_label"], periode, blocage, evenement["note"])))
+
+
+def _texte_infobulle_evenements(evenements: list[dict]) -> str:
+    return "\n".join(_texte_infobulle_evenement(ev) for ev in evenements)
+
+
+def _segments_evenements_chambre(
+    jours: list[date],
+    evenements_chambre: list[dict],
+) -> tuple[list[dict], dict[date, list[dict]]]:
+    if not evenements_chambre or not jours:
+        return [], {}
+    par_jour: dict[date, list[dict]] = defaultdict(list)
+    for ev in evenements_chambre:
+        for jour in ev["jours"]:
+            par_jour[jour].append(ev)
+    for liste in par_jour.values():
+        liste.sort(key=lambda ev: (ev["rang"], ev["id"]))
+
+    segments: list[dict] = []
+    debut_idx: int | None = None
+    cle_courante: tuple[int, ...] | None = None
+    actifs_courants: list[dict] = []
+
+    for idx, jour in enumerate(jours):
+        actifs = par_jour.get(jour, [])
+        cle = tuple(ev["id"] for ev in actifs) if actifs else None
+        if cle != cle_courante:
+            if cle_courante is not None and debut_idx is not None:
+                segments.append(
+                    {
+                        "colonne": debut_idx + 2,
+                        "nb_jours": idx - debut_idx,
+                        "couleur": actifs_courants[0]["couleur"],
+                        "bloque": any(ev["bloquer_reservations"] for ev in actifs_courants),
+                        "infobulle": _texte_infobulle_evenements(actifs_courants),
+                    }
+                )
+            debut_idx = idx if cle is not None else None
+            cle_courante = cle
+            actifs_courants = actifs
+
+    if cle_courante is not None and debut_idx is not None:
+        segments.append(
+            {
+                "colonne": debut_idx + 2,
+                "nb_jours": len(jours) - debut_idx,
+                "couleur": actifs_courants[0]["couleur"],
+                "bloque": any(ev["bloquer_reservations"] for ev in actifs_courants),
+                "infobulle": _texte_infobulle_evenements(actifs_courants),
+            }
+        )
+    return segments, par_jour
+
+
 def _grille(
     jours: list[date],
     aujourd_hui: date,
     chambres: list[dict],
     sejours: list[dict],
+    evenements: tuple[dict, ...] | list[dict] = (),
     *,
     col_px: int,
     ancre_index: int,
@@ -775,6 +854,17 @@ def _grille(
     for sejour in sejours:
         if sejour["nuits"]:
             sejours_par_chambre[sejour["chambre_id"]].append(sejour)
+
+    evenements_toutes: list[dict] = []
+    evenements_par_chambre: dict[int, list[dict]] = defaultdict(list)
+    for ev in evenements:
+        if not ev.get("jours"):
+            continue
+        if ev["toutes_chambres"]:
+            evenements_toutes.append(ev)
+        else:
+            for cid in ev["chambres_ids"]:
+                evenements_par_chambre[cid].append(ev)
 
     scroll_zone = (
         ui.element("div")
@@ -833,10 +923,12 @@ def _grille(
             ligne_grille = 3
             for chambre in chambres:
                 sous_lignes = repartir_sous_lignes(sejours_par_chambre[chambre["id"]])
+                ev_chambre = [*evenements_toutes, *evenements_par_chambre[chambre["id"]]]
                 _ligne(
                     chambre,
                     jours,
                     sous_lignes,
+                    ev_chambre,
                     ligne_grille=ligne_grille,
                     mode_delogement=mode_delogement,
                     palette=palette,
@@ -894,11 +986,13 @@ def _ligne(
     chambre: dict,
     jours: list[date],
     sous_lignes: list[list[dict]],
+    evenements_chambre: list[dict] = (),
     *,
     ligne_grille: int,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
 ) -> None:
+    segments_ev, ev_par_jour = _segments_evenements_chambre(jours, list(evenements_chambre))
     couleurs_chambre = palette.get(chambre["type_chambre_id"])
     entete = (
         ui.row()
@@ -924,9 +1018,38 @@ def _ligne(
         )
         if mode_delogement:
             fond_ligne.props(f'data-chambre-id="{chambre["id"]}"')
+        for segment in segments_ev:
+            classes_ev = "case-evenement-planning h-10 border-b border-slate-200"
+            if segment["bloque"]:
+                classes_ev += " case-evenement-bloquee"
+            case_ev = (
+                ui.element("div")
+                .classes(classes_ev)
+                .style(
+                    f"grid-row: {rang}; grid-column: {segment['colonne']} / span {segment['nb_jours']}; "
+                    f"background-color: {segment['couleur']};"
+                )
+                .props(
+                    f'data-evenement-chambre="{chambre["id"]}" '
+                    f'data-evenement-bloque="{"1" if segment["bloque"] else "0"}"'
+                )
+                .mark(f"case-evenement-{chambre['id']}")
+            )
+            if mode_delogement:
+                case_ev.props(f'data-chambre-id="{chambre["id"]}"')
+            with case_ev:
+                ui.tooltip(segment["infobulle"]).classes("whitespace-pre-line")
         for sejour in sejours:
             nuits = sejour["nuits"]
             colonne = (nuits[0] - jours[0]).days + 2
+            ev_recouverts: list[dict] = []
+            ids_vus: set[int] = set()
+            for nuit in nuits:
+                for ev in ev_par_jour.get(nuit, ()):
+                    if ev["id"] not in ids_vus:
+                        ids_vus.add(ev["id"])
+                        ev_recouverts.append(ev)
+            ev_recouverts.sort(key=lambda ev: (ev["rang"], ev["id"]))
             _bloc(
                 sejour,
                 jours,
@@ -934,6 +1057,7 @@ def _ligne(
                 chambre_id=chambre["id"],
                 mode_delogement=mode_delogement,
                 couleurs=palette.get(sejour["type_chambre_id"]),
+                evenements_recouverts=ev_recouverts,
             )
 
 
@@ -945,6 +1069,7 @@ def _bloc(
     chambre_id: int,
     mode_delogement: bool,
     couleurs: tuple[str, str] | None = None,
+    evenements_recouverts: list[dict] | None = None,
 ) -> None:
     nom = nom_planning(sejour["nom"], sejour["statut"])
     reglee = sejour["reservation_reglee"]
@@ -953,7 +1078,8 @@ def _bloc(
     arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
-    cellule = ui.element("div").classes("h-10 bg-white border-b border-r border-slate-200 p-1").style(placement)
+    fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
+    cellule = ui.element("div").classes(f"h-10 {fond_cellule} border-b border-r border-slate-200 p-1").style(placement)
     if mode_delogement:
         cellule.props(f'data-chambre-id="{chambre_id}"')
     with cellule:
@@ -1000,4 +1126,7 @@ def _bloc(
                 if sejour["partenaire"]:
                     ui.label(sejour["partenaire"]).classes("text-[11px] leading-tight opacity-75 truncate")
             periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
-            ui.tooltip(" · ".join(filter(None, (nom, sejour["partenaire"], periode, libelle_reglement))))
+            texte_sejour = " · ".join(filter(None, (nom, sejour["partenaire"], periode, libelle_reglement)))
+            if evenements_recouverts:
+                texte_sejour = f"{texte_sejour}\n{_texte_infobulle_evenements(evenements_recouverts)}"
+            ui.tooltip(texte_sejour).classes("whitespace-pre-line")

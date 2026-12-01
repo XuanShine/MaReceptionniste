@@ -57,6 +57,7 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     assert not _labels_visibles(user, "Clients")
     await user.should_see("Clients")
     hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}
+    assert "/evenements" in hrefs
     assert "/clients" in hrefs
     assert "/parametres/chambres" in hrefs
 

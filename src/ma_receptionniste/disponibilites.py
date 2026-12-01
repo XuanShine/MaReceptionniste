@@ -3,15 +3,24 @@ from datetime import date, timedelta
 from sqlmodel import select
 
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Chambre, Reservation, Sejour, StatutReservation, TypeChambre
+from ma_receptionniste.models import (
+    Chambre,
+    Evenement,
+    EvenementChambre,
+    Reservation,
+    Sejour,
+    StatutReservation,
+    TypeChambre,
+)
 
 
 def matrice_disponibilites(date_debut: date, date_fin: date) -> dict:
     """Retourne dates, chambres, types et valeurs (lignes chambres, colonnes nuits).
 
     La période est [date_debut, date_fin). Chaque valeur vaut 1 si la chambre
-    est libre, 0 sinon. Les types correspondent aux affectations actuelles.
-    Trois requêtes chargent les données ; les nuits sont calculées en mémoire.
+    est libre, 0 sinon (séjour actif ou événement bloquant). Les types correspondent
+    aux affectations actuelles. Quatre requêtes chargent les données ; les nuits sont
+    calculées en mémoire.
     """
     if date_fin <= date_debut:
         raise ValueError("La date de fin doit être après la date de début")
@@ -39,11 +48,38 @@ def matrice_disponibilites(date_debut: date, date_fin: date) -> dict:
             .where(Sejour.date_debut < date_fin)
             .where(Sejour.date_fin > date_debut)
         ).all()
+        blocages = session.exec(
+            select(
+                Evenement.id,
+                Evenement.date_debut,
+                Evenement.date_fin,
+                Evenement.toutes_chambres,
+                EvenementChambre.chambre_id,
+            )
+            .outerjoin(EvenementChambre, EvenementChambre.evenement_id == Evenement.id)
+            .where(Evenement.bloquer_reservations.is_(True))
+            .where(Evenement.date_debut < date_fin)
+            .where(Evenement.date_fin >= date_debut)
+        ).all()
 
     differences = {chambre["id"]: [0] * (len(dates) + 1) for chambre in chambres}
     for chambre_id, debut, fin in sejours:
         differences[chambre_id][(max(debut, date_debut) - date_debut).days] += 1
         differences[chambre_id][(min(fin, date_fin) - date_debut).days] -= 1
+
+    chambres_toutes = [chambre["id"] for chambre in chambres]
+    deja_appliques: set[tuple[int, int]] = set()
+    for ev_id, debut_ev, fin_ev_incluse, toutes, cid in blocages:
+        fin_ev = fin_ev_incluse + timedelta(days=1)
+        cibles = chambres_toutes if toutes else ([cid] if cid in differences else [])
+        idx_debut = (max(debut_ev, date_debut) - date_debut).days
+        idx_fin = (min(fin_ev, date_fin) - date_debut).days
+        for cible_id in cibles:
+            if (ev_id, cible_id) in deja_appliques:
+                continue
+            deja_appliques.add((ev_id, cible_id))
+            differences[cible_id][idx_debut] += 1
+            differences[cible_id][idx_fin] -= 1
 
     valeurs = []
     for chambre in chambres:

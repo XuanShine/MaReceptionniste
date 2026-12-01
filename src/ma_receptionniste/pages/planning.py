@@ -15,7 +15,13 @@ from ma_receptionniste.consultations import (
 )
 from ma_receptionniste.models import EtatChambre
 from ma_receptionniste.pages.evenements import formater_periode_incluse
-from ma_receptionniste.pages.layout import CHEMIN_GESTION_CHAMBRES, etat_vide, fermer_reservation, page
+from ma_receptionniste.pages.layout import (
+    CHEMIN_GESTION_CHAMBRES,
+    etat_vide,
+    fermer_reservation,
+    nouvelle_reservation,
+    page,
+)
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
@@ -168,10 +174,6 @@ _JS_DROP = """(e) => {
 
 _JS_PLANNING = """
 (() => {
-  const MOIS = [
-    'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
-    'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre',
-  ];
   const LARGEUR_CHAMBRE = 208;
   const SEUIL_BORD_JOURS = 4;
   const CLE_POSITION = 'ma-receptionniste.planning.position';
@@ -181,18 +183,6 @@ _JS_PLANNING = """
   function ajouterJours(isoDebut, delta) {
     const [a, m, j] = isoDebut.split('-').map(Number);
     return new Date(Date.UTC(a, m - 1, j + delta));
-  }
-
-  function formaterPeriode(debut, fin) {
-    const j1 = debut.getUTCDate();
-    const m1 = debut.getUTCMonth();
-    const a1 = debut.getUTCFullYear();
-    const j2 = fin.getUTCDate();
-    const m2 = fin.getUTCMonth();
-    const a2 = fin.getUTCFullYear();
-    if (a1 === a2 && m1 === m2) return `Du ${j1} au ${j2} ${MOIS[m2]} ${a2}`;
-    if (a1 === a2) return `Du ${j1} ${MOIS[m1]} au ${j2} ${MOIS[m2]} ${a2}`;
-    return `Du ${j1} ${MOIS[m1]} ${a1} au ${j2} ${MOIS[m2]} ${a2}`;
   }
 
   function positionVisible(el) {
@@ -228,21 +218,6 @@ _JS_PLANNING = """
     }
   });
 
-  function majLibellePeriode(el) {
-    const label = document.querySelector('[data-planning-periode="1"]');
-    if (!label || !el.dataset.debut) return;
-    const colPx = Number(el.dataset.colPx) || 88;
-    const nbJours = Number(el.dataset.nbJours) || 1;
-    const debutIdx = Math.max(0, Math.min(nbJours - 1, Math.floor(el.scrollLeft / colPx)));
-    const largeurGrille = Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE);
-    const nbVisibles = Math.max(1, Math.round(largeurGrille / colPx));
-    const finIdx = Math.max(debutIdx, Math.min(nbJours - 1, debutIdx + nbVisibles - 1));
-    label.textContent = formaterPeriode(
-      ajouterJours(el.dataset.debut, debutIdx),
-      ajouterJours(el.dataset.debut, finIdx),
-    );
-  }
-
   function emettrePosition(el) {
     const colPx = Number(el.dataset.colPx) || 88;
     const nbJours = Number(el.dataset.nbJours) || 1;
@@ -265,7 +240,6 @@ _JS_PLANNING = """
     el.addEventListener('scroll', () => {
       if (!el.isConnected) return;
       positionCourante = positionVisible(el);
-      majLibellePeriode(el);
       if (Number(el.dataset.ignoreScrollUntil || 0) > Date.now()) return;
       const colPx = Number(el.dataset.colPx) || 88;
       const nbJours = Number(el.dataset.nbJours) || 1;
@@ -329,7 +303,6 @@ _JS_PLANNING = """
     const cible = Math.max(0, index * colPx + (offsetPx || 0));
     el.dataset.ignoreScrollUntil = String(Date.now() + (smooth ? 450 : 120));
     el.scrollTo({ left: cible, behavior: smooth ? 'smooth' : 'auto' });
-    majLibellePeriode(el);
   }
 
   function syncAll() {
@@ -344,7 +317,6 @@ _JS_PLANNING = """
     el.scrollLeft = Math.max(0, index * colPx + offsetPx);
     el.scrollTop = positionCourante?.haut ?? Number(el.dataset.scrollTop || 0);
     positionCourante = positionVisible(el);
-    majLibellePeriode(el);
   }
 
   window.__planning = { lirePosition, syncAll, scrollToDayIndex };
@@ -379,18 +351,6 @@ def _groupes_mois(jours: list[date]) -> list[tuple[str, int]]:
     if courant is not None:
         groupes.append((f"{MOIS[courant[1] - 1].capitalize()} {courant[0]}", compte))
     return groupes
-
-
-def _periode_visible(debut: date, fin_incluse: date) -> str:
-    if debut.year == fin_incluse.year and debut.month == fin_incluse.month:
-        return f"Du {debut.day} au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
-    if debut.year == fin_incluse.year:
-        debut_texte = f"{debut.day} {MOIS[debut.month - 1]}"
-        return f"Du {debut_texte} au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
-    return (
-        f"Du {debut.day} {MOIS[debut.month - 1]} {debut.year} "
-        f"au {fin_incluse.day} {MOIS[fin_incluse.month - 1]} {fin_incluse.year}"
-    )
 
 
 def _style_grille(jours: list[date], aujourd_hui: date, col_px: int) -> str:
@@ -482,12 +442,6 @@ async def planning() -> None:
     origines_visibles: dict[int, int] = {}
     chambres_visibles: set[int] = set()
     scroll_zone: ui.element | None = None
-    label_periode: ui.label | None = None
-
-    def _libelle_periode_courant() -> str:
-        nb_visibles = _nb_jours_zoom(zoom)
-        fin_incluse = min(fin_fenetre - timedelta(days=1), jour_ancre + timedelta(days=nb_visibles - 1))
-        return _periode_visible(jour_ancre, max(jour_ancre, fin_incluse))
 
     def _etendre_si_proche_bord(ancre: date, nb_visibles: int) -> bool:
         nonlocal debut_fenetre, fin_fenetre
@@ -514,8 +468,6 @@ async def planning() -> None:
         ancre_index = (jour_ancre - debut_fenetre).days
         if scroll_zone is not None:
             scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
-        if label_periode is not None:
-            label_periode.text = _libelle_periode_courant()
         ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
 
     async def aller_a_date(valeur: object, *, garder_fenetre: bool = False) -> None:
@@ -545,8 +497,6 @@ async def planning() -> None:
         ancre_index = max(0, (jour_ancre - debut_fenetre).days)
         if scroll_zone is not None:
             scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
-        if label_periode is not None:
-            label_periode.text = _libelle_periode_courant()
         ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
 
     async def aller_aujourd_hui() -> None:
@@ -650,7 +600,7 @@ async def planning() -> None:
 
     @ui.refreshable
     async def contenu() -> None:
-        nonlocal origines_visibles, chambres_visibles, scroll_zone, label_periode
+        nonlocal origines_visibles, chambres_visibles, scroll_zone
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
         data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
@@ -699,12 +649,6 @@ async def planning() -> None:
                         await aller_a_date(e.value)
 
                     ui.date(value=jour_ancre.isoformat(), on_change=_sur_choix_date).mark("calendrier-planning")
-            label_periode = (
-                ui.label(_libelle_periode_courant())
-                .classes("text-base font-medium ml-2")
-                .props('data-planning-periode="1"')
-                .mark("periode-planning")
-            )
             ui.toggle(
                 {cle: libelle for cle, (libelle, _) in ZOOMS.items()},
                 value=zoom,
@@ -727,6 +671,8 @@ async def planning() -> None:
                 ui.button("Délogement : OFF", icon="swap_vert", on_click=basculer_delogement).props(
                     "outline color=ardoise"
                 ).classes("ml-2")
+            ui.space()
+            ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
         palette = _couleurs_types(types_chambre)
         if palette:
             types_visibles = {
@@ -768,7 +714,7 @@ async def planning() -> None:
             )
             ui.run_javascript("requestAnimationFrame(() => window.__planning?.syncAll())")
 
-    with page("/", "Planning"):
+    with page("/", "Planning", afficher_entete=False, pleine_largeur=True):
         try:
             position = _parser_position_memorisee(await ui.run_javascript("window.__planning?.lirePosition() ?? null"))
         except TimeoutError:
@@ -876,7 +822,7 @@ def _grille(
 
     scroll_zone = (
         ui.element("div")
-        .classes("w-full overflow-x-auto overflow-y-auto max-h-[calc(100vh-12rem)]")
+        .classes("w-full overflow-x-auto overflow-y-auto max-h-[calc(100vh-5.5rem)]")
         .props(
             f'data-planning-scroll="1" '
             f'data-debut="{jours[0].isoformat()}" '
@@ -920,7 +866,7 @@ def _grille(
             for mois_libelle, nb_jours_mois in _groupes_mois(jours):
                 with (
                     ui.element("div")
-                    .classes("sticky top-0 z-20 bg-white border-b border-r border-slate-200 h-7 flex items-center")
+                    .classes("sticky top-0 z-20 bg-white border-b border-r border-slate-200 h-6 flex items-center")
                     .style(f"grid-column: span {nb_jours_mois} / span {nb_jours_mois}; grid-row: 1;")
                 ):
                     ui.label(mois_libelle).classes(
@@ -955,12 +901,14 @@ def _entete_jour(jour: date, aujourd_hui: date) -> None:
     couleur = "text-primary" if jour == aujourd_hui else "text-ardoise"
     fond = _fond(jour, aujourd_hui) or "bg-white"
     with (
-        ui.column()
-        .classes(f"sticky top-7 z-20 {fond} border-b border-r border-slate-200 items-center justify-center gap-0 h-12")
+        ui.row()
+        .classes(
+            f"sticky top-6 z-20 {fond} border-b border-r border-slate-200 items-center justify-center gap-1 no-wrap h-7"
+        )
         .style("grid-row: 2;")
     ):
-        ui.label(JOURS[jour.weekday()][:3] + ".").classes(f"text-[11px] uppercase tracking-wide {couleur}")
-        ui.label(str(jour.day)).classes(f"text-base font-semibold tabular-nums leading-tight {couleur}")
+        ui.label(JOURS[jour.weekday()][:3] + ".").classes(f"text-[10px] uppercase tracking-wide leading-none {couleur}")
+        ui.label(str(jour.day)).classes(f"text-xs font-semibold tabular-nums leading-none {couleur}")
 
 
 def _pastille_etat(chambre_id: int, etat_initial: EtatChambre) -> None:

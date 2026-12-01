@@ -39,7 +39,7 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     tiroir = _tiroir(user)
     assert tiroir.value is True
     assert "mini" not in tiroir.props
-    await user.should_see("Masquer le menu")
+    await user.should_not_see(marker="afficher-menu")
     await user.should_see("Réduire le menu")
     await user.should_see("Données")
     await user.should_see("Hôtel Panorama")
@@ -65,6 +65,7 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     tiroir = _tiroir(user)
     assert tiroir.value is True
     assert tiroir.props.get("mini") is True
+    await user.should_see("Masquer le menu")
     await user.should_not_see("Données")
 
     user.find(marker="afficher-menu").click()

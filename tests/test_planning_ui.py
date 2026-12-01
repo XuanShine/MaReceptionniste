@@ -637,3 +637,38 @@ async def test_le_planning_conserve_le_zoom_au_rechargement(user: User, base, po
     await user.should_see(marker="conteneur-planning")
     assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
     assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
+
+
+async def test_le_planning_optimise_son_entete_sa_largeur_et_ses_dates(user: User, base) -> None:
+    from ma_receptionniste.pages.theme import date_longue
+
+    await _connecter(user, base)
+    creer_chambre("101", 1)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    await user.should_not_see(marker="afficher-menu")
+    await user.should_not_see(marker="periode-planning")
+    await user.should_not_see(date_longue(date.today()))
+
+    bouton_delogement = next(iter(user.find("Délogement : OFF").elements))
+    bouton_nouvelle = next(iter(user.find("Nouvelle réservation").elements))
+    assert bouton_nouvelle.parent_slot.parent is bouton_delogement.parent_slot.parent
+
+    conteneur_page = next(
+        element
+        for element in user.client.elements.values()
+        if isinstance(element, ui.column) and "px-2" in element.classes
+    )
+    assert "max-w-[1400px]" not in conteneur_page.classes
+    assert not any(
+        isinstance(element, ui.label) and element.text == "Planning"
+        for element in conteneur_page.descendants()
+    )
+
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    entetes_jours = [
+        element for element in grille.default_slot.children if element.style.get("grid-row") == "2"
+    ]
+    assert entetes_jours
+    assert all("h-7" in entete.classes and "top-6" in entete.classes for entete in entetes_jours)

@@ -637,6 +637,48 @@ async def test_un_reglement_se_modifie_dans_la_ligne(user: User, monkeypatch: py
     assert user.notify.messages.count("Règlement modifié") == 3
 
 
+async def test_reglement_negatif_a_la_creation_et_a_la_modification_ui(user: User) -> None:
+    await _ouvrir_session(user, "reglement-negatif@hotel-panorama.fr")
+    reservation_id = creer_reservation()
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Fiche séjour")
+
+    champ_ajout = _champ(user, "montant-reglement")
+    assert "min" not in champ_ajout._props
+
+    champ_ajout.set_value(0)
+    user.find(marker="ajouter-reglement").click()
+    await user.should_see("Indiquez un montant")
+    assert fiche_sejour(reservation_id)["reglements"] == []
+
+    champ_ajout.set_value(-25.5)
+    user.find(marker="montant-reglement").trigger("blur")
+    assert champ_ajout.value == -25.5
+    user.find(marker="ajouter-reglement").click()
+    await user.should_see("Règlement enregistré")
+
+    [reglement] = fiche_sejour(reservation_id)["reglements"]
+    assert reglement["montant_centimes"] == -2550
+    identifiant = reglement["id"]
+
+    montant_ligne = _champ(user, f"montant-reglement-{identifiant}")
+    assert "min" not in montant_ligne._props
+    assert montant_ligne.value == -25.5
+
+    montant_ligne.set_value(-40.25)
+    user.find(marker=f"montant-reglement-{identifiant}").trigger("blur")
+    ligne = await _ligne_reglement(reservation_id, montant_centimes=-4025)
+    assert ligne["montant_centimes"] == -4025
+    assert fiche_sejour(reservation_id)["totaux"].regle == -4025
+
+    montant_ligne = _champ(user, f"montant-reglement-{identifiant}")
+    montant_ligne.set_value(0)
+    user.find(marker=f"montant-reglement-{identifiant}").trigger("blur")
+    await user.should_see("Indiquez un montant")
+    assert fiche_sejour(reservation_id)["reglements"][0]["montant_centimes"] == -4025
+
+
 async def test_parametres_affiche_la_taxe_et_reprend_l_ancienne_adresse(user: User) -> None:
     with get_session() as session:
         register_user(session, "parametres@hotel-panorama.fr", "Réception", MOT_DE_PASSE)

@@ -521,7 +521,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ui.notify("Choisissez un mode de paiement", type="warning")
             return
         montant_saisi = montant_reglement.value
-        if not montant_saisi or montant_saisi <= 0:
+        montant_accepte = _prix_saisi(montant_saisi)
+        if not montant_accepte:
             ui.notify("Indiquez un montant", type="warning")
             return
         reglement_en_cours = True
@@ -532,7 +533,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     ajouter_reglement,
                     reservation_id,
                     mode.value,
-                    centimes(montant_saisi),
+                    montant_accepte,
                     user_id,
                 )
             except ReglementInvalide as erreur:
@@ -1228,7 +1229,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 .mark("mode-reglement")
                             )
                             montant_reglement = (
-                                _champ_euros("Montant", _euros(max(donnees["totaux"].solde, 0)), fleches=False)
+                                _champ_euros(
+                                    "Montant",
+                                    _euros(max(donnees["totaux"].solde, 0)),
+                                    fleches=False,
+                                    autoriser_negatif=True,
+                                )
                                 .classes("w-36")
                                 .mark("montant-reglement")
                             )
@@ -1718,7 +1724,7 @@ def _rangee_reglement(
             )
         with _cellule_saisie():
             montant = (
-                _champ_euros("", _euros(ligne["montant_centimes"]), fleches=False)
+                _champ_euros("", _euros(ligne["montant_centimes"]), fleches=False, autoriser_negatif=True)
                 .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
                 .classes("w-28")
                 .mark(f"montant-reglement-{identifiant}")
@@ -1732,7 +1738,7 @@ def _rangee_reglement(
             ui.notify("Choisissez un mode de règlement", type="warning")
             return
         montant_accepte = _prix_saisi(montant.value)
-        if montant_accepte is None or montant_accepte <= 0:
+        if not montant_accepte:
             ui.notify("Indiquez un montant", type="warning")
             return
         jour = _lire_date(date_ligne.value)

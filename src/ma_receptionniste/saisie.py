@@ -811,15 +811,16 @@ def supprimer_consommation(
 
 
 def ajouter_reglement(reservation_id: int, mode: str, montant_centimes: int, user_id: int | None = None) -> int:
+    montant = _exiger_montant_reglement(montant_centimes)
     with get_session() as session:
         libelle = _libelle_reglement(session, mode)
-        reglement = Reglement(reservation_id=reservation_id, mode=mode, montant_centimes=montant_centimes)
+        reglement = Reglement(reservation_id=reservation_id, mode=mode, montant_centimes=montant)
         session.add(reglement)
         _journaliser(
             session,
             reservation_id,
             user_id,
-            f"Règlement {libelle} : {format_euros(montant_centimes)}",
+            f"Règlement {libelle} : {format_euros(montant)}",
         )
         session.commit()
         return reglement.id
@@ -1070,8 +1071,8 @@ def _libelle_reglement(session: Session, code: str, *, conserver: bool = False) 
 def _exiger_montant_reglement(montant: int) -> int:
     if isinstance(montant, bool) or not isinstance(montant, int):
         raise ReglementInvalide("Le montant doit être un entier de centimes")
-    if montant <= 0:
-        raise ReglementInvalide("Le montant doit être supérieur à 0")
+    if montant == 0:
+        raise ReglementInvalide("Le montant ne peut pas être nul")
     return montant
 
 

@@ -97,6 +97,7 @@ def _migrer_reservation(session: Session, reservation: Reservation) -> None:
 
     premiere = next(iter(chambres), None)
     suivis_par_produit = set()
+    lignes_en_ecart = set()
     for identifiant, ligne in lignes.items():
         nom = affectations.get(identifiant, {}).get("Chambre")
         if ligne.chambre_id not in chambres:
@@ -113,13 +114,35 @@ def _migrer_reservation(session: Session, reservation: Reservation) -> None:
                     selection[par_nom[chambre]] = jours
         else:
             selection[ligne.chambre_id] = disponibles.get(ligne.chambre_id, set())
+            nom = chambres.get(ligne.chambre_id)
+            if nom is not None:
+                suivis_par_produit.add((f"Chambre_{nom}", ligne.libelle))
         for chambre_id, jours in selection.items():
             for jour in jours:
                 attendus[chambre_id, ligne.libelle, jour] += par_jour
         nombre = sum(len(jours) for jours in selection.values())
         if par_jour * nombre != ligne.quantite:
             if ligne.quantite_par_jour is not None:
-                raise ValueError(f"La répartition de la ligne {identifiant} changerait sa quantité facturée")
+                lignes_en_ecart.add(identifiant)
+                ligne.dates.clear()
+                # La facturation ignore les lignes récurrentes sans quantité.
+                if ligne.quantite != 0:
+                    ligne.quantite_par_jour = None
+                for chambre_id, jours in selection.items():
+                    if jours:
+                        ajouter_ligne(ligne.libelle, chambre_id, par_jour, jours)
+                session.add(
+                    Historique(
+                        reservation_id=reservation.id,
+                        date=datetime.now(UTC),
+                        description=(
+                            f"Migration de la consommation {identifiant} · {ligne.libelle} · "
+                            f"quantité facturée conservée : {ligne.quantite} · "
+                            f"quantité reprise au planning : {par_jour * nombre}"
+                        ),
+                    )
+                )
+                continue
             # Avant la Qté par jour, le prix n'était compté qu'une fois pour toute la sélection.
             if not nombre:
                 continue
@@ -138,10 +161,6 @@ def _migrer_reservation(session: Session, reservation: Reservation) -> None:
         for chambre_id, jours in selection.items():
             if jours:
                 ajouter_ligne(ligne.libelle, chambre_id, par_jour, jours, ligne)
-        if identifiant not in suivis:
-            nom = chambres.get(ligne.chambre_id)
-            if nom is not None:
-                suivis_par_produit.add((f"Chambre_{nom}", ligne.libelle))
 
     anciens_par_produit = defaultdict(list)
     for chambre, produits in cumuls.items():
@@ -165,7 +184,11 @@ def _migrer_reservation(session: Session, reservation: Reservation) -> None:
                 anciens_par_produit[produit].append((chambre_id, par_jour, jours))
 
     for produit, groupes in anciens_par_produit.items():
-        ventes = [ligne for ligne in lignes.values() if ligne.quantite_par_jour is None and ligne.libelle == produit]
+        ventes = [
+            ligne
+            for identifiant, ligne in lignes.items()
+            if identifiant not in lignes_en_ecart and ligne.quantite_par_jour is None and ligne.libelle == produit
+        ]
         total = sum(par_jour * len(jours) for _, par_jour, jours in groupes)
         if len(ventes) == 1 and ventes[0].quantite == total:
             source = ventes[0]

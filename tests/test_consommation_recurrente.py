@@ -105,19 +105,44 @@ def test_migration_multichambre_et_prestations_incluses(base, reservation):
             assert any("04/12/2026 × 4" in h.description for h in res.historiques)
 
 
-def test_migration_refuse_un_ecart_de_facturation_et_conserve_la_note(base, reservation):
-    rid, _, _ = reservation
+@pytest.mark.parametrize(
+    ("quantite_facturee", "jours"),
+    [(3, [JOUR, LENDEMAIN]), (5, [JOUR, LENDEMAIN]), (3, [DEPART]), (0, [JOUR, LENDEMAIN])],
+)
+def test_migration_conserve_la_facturation_en_cas_ecart(base, reservation, quantite_facturee, jours):
+    rid, a, _ = reservation
     cid = ajouter_consommation(rid, "Buffet", 3, 900)
     with Session(base) as session:
-        session.get(Consommation, cid).quantite_par_jour = 2
+        ligne = session.get(Consommation, cid)
+        ligne.quantite = quantite_facturee
+        ligne.quantite_par_jour = 2
+        ligne.taux_tva_pour_mille = 55
         session.commit()
-    ancienne_note(base, rid, {SUIVI: {cid: {"Chambre_12": [JOUR, LENDEMAIN]}}})
-    with pytest.raises(ValueError, match="quantité facturée"):
+    ancienne_note(
+        base,
+        rid,
+        {
+            SUIVI: {cid: {"Chambre_12": jours}},
+            "Consommation": {"Chambre_12": {"Buffet": dict.fromkeys(jours, 2)}},
+            "Accueil": "Arrivée tardive",
+        },
+    )
+    for _ in range(2):
         create_db_and_tables(base)
     with Session(base) as session:
-        assert SUIVI in session.get(Reservation, rid).notes_internes
-        assert session.get(Consommation, cid).quantite == 3
-        assert session.exec(select(ConsommationDate)).all() == []
+        res = session.get(Reservation, rid)
+        ligne = session.get(Consommation, cid)
+        assert yaml.safe_load(res.notes_internes) == {"Accueil": "Arrivée tardive"}
+        assert (ligne.quantite, ligne.prix_unitaire_centimes, ligne.taux_tva_pour_mille) == (quantite_facturee, 900, 55)
+        assert ligne.quantite_par_jour == (None if quantite_facturee else 2)
+        assert ligne.dates == []
+        dates_valides = {jour: 2 for jour in jours if jour < DEPART}
+        assert len(res.consommations) == 1 + bool(dates_valides)
+        montant = sum(ligne.quantite * ligne.prix_unitaire_centimes for ligne in res.consommations)
+        assert montant == quantite_facturee * 900
+        planning = {a: {"Buffet": dates_valides}} if dates_valides else {}
+        assert quantites_par_chambre_et_jour(res.consommations) == planning
+        assert sum("quantité facturée conservée" in h.description for h in res.historiques) == 1
 
 
 def test_migration_du_cumul_sans_identifiants_ventile_la_vente(base, reservation):

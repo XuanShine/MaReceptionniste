@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from ma_receptionniste.consommation_recurrente import chambres_du_sejour
+from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
@@ -53,7 +53,6 @@ from ma_receptionniste.saisie import (
     _journaliser,
     _valeur_fiche,
     _vide,
-    initialiser_consommations_recurrentes,
 )
 from ma_receptionniste.sejours import (
     INCHANGE,
@@ -421,7 +420,7 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         ).first()
         lignes, alerte_repartition = _construire_lignes_sejours(session, reservation)
         total_sejours = sum(ligne["montant"] for ligne in lignes)
-        consommations, ecart_centimes = _construire_consommations(session, reservation, total_sejours)
+        consommations, ecart_centimes = _construire_consommations(session, reservation, total_sejours, lignes)
 
     partenaire = _nom_canal(reservation.id_channel)
     nom_occupant = _nom_client_wubook(reservation)
@@ -572,7 +571,7 @@ def enregistrer_reservation_internet(
         session.flush()
         chambres = chambres_du_sejour(reservation.sejours)
         premiere_chambre = next(iter(chambres), None)
-        recurrentes = []
+        jours = jours_par_chambre(reservation.sejours)
         for conso in consommations:
             chambre_id = conso.get("chambre_id")
             ligne = Consommation(
@@ -587,8 +586,8 @@ def enregistrer_reservation_internet(
             )
             session.add(ligne)
             if ligne.quantite_par_jour is not None:
-                recurrentes.append(ligne)
-        initialiser_consommations_recurrentes(session, reservation, recurrentes)
+                disponibles = jours.get(ligne.chambre_id, set())
+                definir_dates(ligne, disponibles.intersection(conso.get("dates", disponibles)))
 
         source = obtenir_reservation_internet(rcode)
         suffixe = (
@@ -791,6 +790,7 @@ def _construire_consommations(
     session: Session,
     reservation: WubookReservation,
     total_sejours_centimes: int,
+    sejours: list[dict],
 ) -> tuple[list[dict], int]:
     produits_par_nom = {produit.nom.strip().lower(): produit for produit in session.exec(select(Produit))}
     maintenant = datetime.now(UTC)
@@ -814,17 +814,23 @@ def _construire_consommations(
                     quantite = 1
                     pu = total_centimes
                 libelle, taux_tva = _resoudre_addon(addon, produits_par_nom)
-                consommations.append(
-                    {
-                        "id": prochain_id,
-                        "date": maintenant,
-                        "libelle": libelle,
-                        "quantite": quantite,
-                        "prix_unitaire_centimes": pu,
-                        "taux_tva_pour_mille": taux_tva,
-                        "montant": quantite * pu,
-                    }
-                )
+                ligne = {
+                    "id": prochain_id,
+                    "date": maintenant,
+                    "libelle": libelle,
+                    "quantite": quantite,
+                    "prix_unitaire_centimes": pu,
+                    "taux_tva_pour_mille": taux_tva,
+                    "montant": quantite * pu,
+                }
+                produit = produits_par_nom.get(libelle.lower())
+                if addon.get("perday") and produit is not None and produit.recurrent and quantite == qte_demandee:
+                    # WuBook fournit le total du séjour. Préserver ce montant lors de la répartition.
+                    chambre_id = next(iter(chambres_du_sejour(sejours)), None)
+                    dates = jours_par_chambre(sejours).get(chambre_id, set())
+                    if len(dates) == nuits_totales:
+                        ligne.update(chambre_id=chambre_id, quantite_par_jour=number, dates=sorted(dates))
+                consommations.append(ligne)
                 prochain_id -= 1
 
     montant_cible = round(reservation.amount * 100)

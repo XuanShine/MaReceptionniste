@@ -498,7 +498,7 @@ def test_la_facture_utilise_la_quantite_totale_des_consommations_recurrentes(rec
     ligne = next(ligne for ligne in apercu.lignes if ligne.libelle == "Petit-déjeuner")
     assert (ligne.quantite, ligne.prix_unitaire_ttc_centimes, ligne.periode_debut) == (6, 900, ARRIVEE)
 
-    chambre = f"406-{reservation_id}"
+    chambre = fiche_sejour(reservation_id)["lignes"][0]["chambre_id"]
     for jour in (ARRIVEE, ARRIVEE + timedelta(days=1)):
         modifier_dates_consommation(reservation_id, consommation, chambre, reception, jour=jour, coche=False)
     assert all(ligne.libelle != "Petit-déjeuner" for ligne in preparer_apercu(reservation_id, destinataire()).lignes)

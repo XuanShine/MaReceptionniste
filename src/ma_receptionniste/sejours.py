@@ -37,6 +37,7 @@ class DeplacementEnAttente:
 class ChangementChambre:
     sejour_id: int
     reservation_id: int
+    ancienne_chambre_id: int
     ancienne_chambre_nom: str
     nouvelle_chambre_nom: str
     date_debut: date
@@ -164,6 +165,7 @@ def _en_changement(sejour: Sejour, ancienne: Chambre, nouvelle: Chambre) -> Chan
     return ChangementChambre(
         sejour_id=sejour.id,
         reservation_id=sejour.reservation_id,
+        ancienne_chambre_id=ancienne.id,
         ancienne_chambre_nom=ancienne.nom,
         nouvelle_chambre_nom=nouvelle.nom,
         date_debut=sejour.date_debut,

@@ -565,6 +565,9 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
         ("Parking", 1, 1000, 1000),
         ("Discount", 1, -2500, -2500),
     ]
+    petit_dejeuner = brouillon_direct["consommations"][0]
+    assert petit_dejeuner["quantite_par_jour"] == 1
+    assert petit_dejeuner["dates"] == [aujourd_hui, aujourd_hui + timedelta(days=1)]
     assert brouillon_direct["totaux"].hebergement == 13000
     assert brouillon_direct["totaux"].consommations == 500
     assert brouillon_direct["totaux"].taxe_sejour == 800

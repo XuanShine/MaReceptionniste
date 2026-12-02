@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
-from ma_receptionniste.consommation_recurrente import CLE_SUIVI, ecrire
+from ma_receptionniste.consommation_recurrente import definir_dates
 from ma_receptionniste.consultations import nom_planning, nuits_entre, planning
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
 from ma_receptionniste.models import (
@@ -161,10 +161,7 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
     session.flush()
 
     res_multi = Reservation(client_id=client.id)
-    res_ancienne = Reservation(
-        client_id=client.id,
-        notes_internes=ecrire({"Consommation": {"Chambre_102": {"Parking": {NUIT_11: 1, nuit_12: 2}}}}),
-    )
+    res_ancienne = Reservation(client_id=client.id)
     session.add_all([res_multi, res_ancienne])
     session.flush()
 
@@ -201,15 +198,19 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
     session.add_all([pdj_1, pdj_2, pdj_102])
     session.flush()
 
-    res_multi.notes_internes = ecrire(
-        {
-            CLE_SUIVI: {
-                pdj_1.id: {"Chambre_101": [NUIT_10, nuit_12]},
-                pdj_2.id: {"Chambre_101": [nuit_12]},
-                pdj_102.id: {"Chambre_102": [NUIT_10]},
-            }
-        }
-    )
+    definir_dates(pdj_1, {NUIT_10, nuit_12})
+    definir_dates(pdj_2, {nuit_12})
+    definir_dates(pdj_102, {NUIT_10})
+    for jour, quantite in [(NUIT_11, 1), (nuit_12, 2)]:
+        parking = Consommation(
+            reservation_id=res_ancienne.id,
+            chambre_id=c102.id,
+            libelle="Parking",
+            quantite_par_jour=quantite,
+            prix_unitaire_centimes=0,
+        )
+        definir_dates(parking, {jour})
+        session.add(parking)
     session.commit()
 
     data = planning(session, NUIT_10, depart_13, aujourd_hui=NUIT_10)

@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from datetime import date as Jour
 from enum import StrEnum
 
 from sqlalchemy import Index, UniqueConstraint
@@ -312,6 +313,11 @@ class Produit(SQLModel, table=True):
     recurrent: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
 
+class ConsommationDate(SQLModel, table=True):
+    consommation_id: int = Field(foreign_key="consommation.id", ondelete="CASCADE", primary_key=True)
+    date: Jour = Field(primary_key=True)
+
+
 class Consommation(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
@@ -329,6 +335,9 @@ class Consommation(SQLModel, table=True):
     )
 
     reservation: Reservation = Relationship(back_populates="consommations")
+    dates: list[ConsommationDate] = Relationship(
+        cascade_delete=True, sa_relationship_kwargs={"order_by": "ConsommationDate.date"}
+    )
 
 
 class ModePaiement(SQLModel, table=True):

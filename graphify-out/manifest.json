@@ -42,15 +42,15 @@
     "semantic_hash": ""
   },
   "src/ma_receptionniste/consultations.py": {
-    "mtime": 1796168716.1036959,
-    "seen": 1796168893.7926981,
-    "ast_hash": "6c0d391830190241c672f1285469668b",
+    "mtime": 1796226279.910487,
+    "seen": 1796226302.4572406,
+    "ast_hash": "fda3fd580ca4cb5439823f32fed3beec",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/db.py": {
-    "mtime": 1796165558.1221032,
-    "seen": 1796165600.1974816,
-    "ast_hash": "19005dce9e5be5804622943f8757fa1e",
+    "mtime": 1796225838.5562692,
+    "seen": 1796226302.457243,
+    "ast_hash": "5fcd84aecab10edcc9a6d2dffe051ad0",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/disponibilites.py": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "src/ma_receptionniste/models.py": {
-    "mtime": 1796168716.0966957,
-    "seen": 1796168893.792746,
-    "ast_hash": "be4d877c681e6ad0e186566eba5922aa",
+    "mtime": 1796226108.8819554,
+    "seen": 1796226302.45726,
+    "ast_hash": "f13d9fee8f3e6c1377a2e3db5f499c5b",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/pages/__init__.py": {
@@ -132,9 +132,9 @@
     "semantic_hash": "c72e8621dee05e48df7ed58ac22145ee"
   },
   "src/ma_receptionniste/pages/fiche.py": {
-    "mtime": 1796168785.104682,
-    "seen": 1796168893.7928212,
-    "ast_hash": "869519bfe1736d33c11c8fceeda74a70",
+    "mtime": 1796225740.1483414,
+    "seen": 1796226302.4572833,
+    "ast_hash": "99a4a985e19413a296009561da1ab0af",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/pages/layout.py": {
@@ -150,9 +150,9 @@
     "semantic_hash": ""
   },
   "src/ma_receptionniste/pages/planning.py": {
-    "mtime": 1796142906.5874124,
-    "seen": 1796165600.1975877,
-    "ast_hash": "b555d4dbb17538529a36c28c01e71eb1",
+    "mtime": 1796174311.1279767,
+    "seen": 1796226302.4572885,
+    "ast_hash": "1d14ac866c3f4e34bd3468f78a381bb3",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/pages/produits.py": {
@@ -174,15 +174,15 @@
     "semantic_hash": ""
   },
   "src/ma_receptionniste/saisie.py": {
-    "mtime": 1796169139.235691,
-    "seen": 1796169203.4116716,
-    "ast_hash": "88c9997c87985644e795862d14655fef",
+    "mtime": 1796226279.9107955,
+    "seen": 1796226302.457299,
+    "ast_hash": "2da78f1e527579505efde23f4c028e0e",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/sejours.py": {
-    "mtime": 1796142906.581412,
-    "seen": 1796165600.1976206,
-    "ast_hash": "768f0d304bf85010c6996bbf9dad97e6",
+    "mtime": 1796226176.9390397,
+    "seen": 1796226302.4573007,
+    "ast_hash": "7b4a54819734163592bbe3813b906064",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/wubook.py": {
@@ -234,9 +234,9 @@
     "semantic_hash": ""
   },
   "tests/test_facturation_emission.py": {
-    "mtime": 1796168408.2211363,
-    "seen": 1796168426.7470074,
-    "ast_hash": "1cf019f80b353fa8809a4f2924995fa6",
+    "mtime": 1796225949.6942248,
+    "seen": 1796226302.457326,
+    "ast_hash": "1efe392533e7332bd957da85558ba8c8",
     "semantic_hash": ""
   },
   "tests/test_facture_ui.py": {
@@ -270,15 +270,15 @@
     "semantic_hash": ""
   },
   "tests/test_planning.py": {
-    "mtime": 1796142906.5914123,
-    "seen": 1796165600.197727,
-    "ast_hash": "bc32d45cf55d20979ef662e13f7d39ae",
+    "mtime": 1796226060.7110083,
+    "seen": 1796226302.4573383,
+    "ast_hash": "2a4829f82a2507176fea058228463feb",
     "semantic_hash": ""
   },
   "tests/test_planning_ui.py": {
-    "mtime": 1796142906.5854123,
-    "seen": 1796165600.197733,
-    "ast_hash": "1e8dd75352613cb503e98e5372007abc",
+    "mtime": 1796225949.69556,
+    "seen": 1796226302.4573402,
+    "ast_hash": "908434363b795206f2bfc5ef1792cb59",
     "semantic_hash": ""
   },
   "tests/test_pms.py": {
@@ -384,9 +384,9 @@
     "semantic_hash": ""
   },
   "src/ma_receptionniste/reservations_internet.py": {
-    "mtime": 1796168757.137879,
-    "seen": 1796168893.7928717,
-    "ast_hash": "264a51f9a74bfa1dbce90e41fadad426",
+    "mtime": 1796226479.3177283,
+    "seen": 1796226502.1250055,
+    "ast_hash": "7551ecc0de424a80d2a160e7fa033faf",
     "semantic_hash": ""
   },
   "tests/test_delogement.py": {
@@ -396,15 +396,15 @@
     "semantic_hash": ""
   },
   "tests/test_reservations_internet.py": {
-    "mtime": 1796165558.2899482,
-    "seen": 1796165600.1977532,
-    "ast_hash": "8914264025a19015b39d88ac3b62f652",
+    "mtime": 1796226479.3179247,
+    "seen": 1796226502.125068,
+    "ast_hash": "459fa8d8a208c9ef5bb333dc7046933e",
     "semantic_hash": ""
   },
   "tests/test_reservations_internet_ui.py": {
-    "mtime": 1796168876.406289,
-    "seen": 1796168893.793038,
-    "ast_hash": "23ce3885b4c2aae33f2aedf2a72114f0",
+    "mtime": 1796226176.9387827,
+    "seen": 1796226302.4573493,
+    "ast_hash": "0bc7fddbedc4175c1c574c64591852fc",
     "semantic_hash": ""
   },
   "wb_champs_match.py": {
@@ -420,9 +420,9 @@
     "semantic_hash": ""
   },
   "src/ma_receptionniste/consommation_recurrente.py": {
-    "mtime": 1796169217.9168844,
-    "seen": 1796169242.9641356,
-    "ast_hash": "12aa837468c6fc503deec3da5a107dfa",
+    "mtime": 1796226060.6976397,
+    "seen": 1796226302.4572372,
+    "ast_hash": "ea1489e12fa16832ae01dd93ab8aa048",
     "semantic_hash": ""
   },
   "src/ma_receptionniste/evenements.py": {
@@ -450,15 +450,15 @@
     "semantic_hash": ""
   },
   "tests/test_consommation_recurrente.py": {
-    "mtime": 1796169190.2391138,
-    "seen": 1796169203.4116907,
-    "ast_hash": "253e1bbcfb9b43fbf113d8b6ff64b1d8",
+    "mtime": 1796226279.9255896,
+    "seen": 1796226302.4573092,
+    "ast_hash": "3dd5c703551e63d94e3e9415d842078a",
     "semantic_hash": ""
   },
   "tests/test_consommation_recurrente_ui.py": {
-    "mtime": 1796169174.178666,
-    "seen": 1796169203.4116943,
-    "ast_hash": "64b19b93da38a07fdaf9cad0086e9703",
+    "mtime": 1796226060.7120082,
+    "seen": 1796226302.457311,
+    "ast_hash": "3b3719ab8d9eeb2054d399f0314fa86e",
     "semantic_hash": ""
   },
   "tests/test_evenements.py": {
@@ -477,6 +477,12 @@
     "mtime": 1796142906.5874124,
     "seen": 1796165600.1977057,
     "ast_hash": "4f2e2b8024c0cc9b55ef95a986e064db",
+    "semantic_hash": ""
+  },
+  "src/ma_receptionniste/migration_consommations.py": {
+    "mtime": 1796226279.9255896,
+    "seen": 1796226302.4572573,
+    "ast_hash": "16d1a2afca6b0c0de182cf6d01a9ce13",
     "semantic_hash": ""
   }
 }

@@ -347,8 +347,10 @@ def preparer_upload_disponibilites_wubook(
             )
 
         try:
-            # Ne passe pas la liste de rooms afin de tolérer un ancien type local supprimé côté WuBook.
-            valeurs_distantes = client.fetch_rooms_values(debut_effectif, fin_incluse)
+            # Ne demande que les types réels : les chambres virtuelles n'ont pas de champ `avail`
+            # dans fetch_rooms_values (WuBook ignore aussi silencieusement un ancien wubook_id absent).
+            ids_reels = [wubook_id for wubook_id, _, _ in types_lies]
+            valeurs_distantes = client.fetch_rooms_values(debut_effectif, fin_incluse, rooms=ids_reels)
         except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
             _LOGGER.exception("Échec de lecture des disponibilités WuBook")
             detail = _resumer_erreur_wubook(erreur, secret=token)

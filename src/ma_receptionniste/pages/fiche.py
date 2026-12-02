@@ -626,7 +626,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ui.notify(str(erreur), type="warning")
             return None
 
-    async def enregistrer_brouillon_internet(*, quitter: bool) -> None:
+    async def confirmer() -> None:
         nonlocal enregistrement_en_cours
         if not est_brouillon or enregistrement_en_cours:
             return
@@ -635,15 +635,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             nouveau_id = await sauver_brouillon_internet()
             if nouveau_id is not None:
                 ui.notify("Réservation enregistrée", type="positive")
-                ui.navigate.to("/" if quitter else f"/reservations/{nouveau_id}")
+                ui.navigate.to(f"/reservations/{nouveau_id}")
         finally:
             enregistrement_en_cours = False
-
-    async def confirmer() -> None:
-        await enregistrer_brouillon_internet(quitter=False)
-
-    async def valider() -> None:
-        await enregistrer_brouillon_internet(quitter=True)
 
     async def partir() -> None:
         if not est_brouillon:
@@ -1736,7 +1730,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 if est_brouillon:
                     ui.label("Ctrl+S confirme · Échap abandonne").classes("text-xs text-slate-400 mr-2")
                     ui.button("Confirmer", icon="check", on_click=confirmer)
-                    ui.button("Ok", on_click=valider).props("outline")
                     ui.button("Abandon", on_click=abandonner).props("flat color=ardoise")
                 else:
                     ui.label("Enregistrement automatique").classes("text-xs text-slate-400")

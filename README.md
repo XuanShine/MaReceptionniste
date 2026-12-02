@@ -76,9 +76,10 @@ Variables d'environnement :
 | `TAXE_SEJOUR_CENTIMES` | `200` : taxe de séjour par adulte et par nuit, en centimes. Les enfants en sont exonérés. |
 | `APP_ENV` | `test` par défaut : seul `prod` (ou `production`) autorise l'envoi des disponibilités sur WuBook |
 | `WUBOOK_SYNC_AUTO` | `1` (actif en `APP_ENV=prod` dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver) |
-| `WUBOOK_SYNC_DELAI_SECONDES` | `300` : délai d'attente (debounce) avant l'envoi automatique des disponibilités |
-| `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `900` : délai maximal entre la première modification et l'envoi automatique |
-| `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
+| `WUBOOK_SYNC_INTERVALLE_SECONDES` | `300` : intervalle du cycle périodique complet (toutes les 5 min par défaut) |
+| `WUBOOK_SYNC_DEBOUNCE_SECONDES` | `30` : délai de regroupement après une modification en base |
+| `WUBOOK_SYNC_DEBOUNCE_MAX_SECONDES` | `120` : délai maximal en cas de modifications en rafale |
+| `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon synchronisé sur WuBook |
 
 ## Structure
 
@@ -141,11 +142,15 @@ réservations Internet sont encore en attente), puis n'envoie que le delta (`upd
   et au maximum l'horizon de 2 ans de WuBook.
 - **Types réels uniquement** : seules les disponibilités des `TypeChambre` liés par `wubook_id` sont envoyées
   (les chambres virtuelles héritent de leur parent dans WuBook) et le champ `no_ota` n'est jamais modifié.
-- **Synchronisation automatique différée** : chaque modification de séjour, statut annulé/repris, délogement
-  entre types, événement bloquant ou affectation de chambre place les dates touchées dans une file en mémoire,
-  groupée et synchronisée après `WUBOOK_SYNC_DELAI_SECONDES` (5 min par défaut). En mode automatique, les hausses
-  de disponibilité sont retenues sur les nuits couvertes par une réservation Internet en attente afin d'éviter
-  les surréservations.
+- **Déduction automatique des réservations Internet en attente** : avant chaque calcul, les réservations
+  WuBook sont rafraîchies (téléchargement complet initial / toutes les 3 h, puis incrémental via
+  `fetch_bookings(axis="created")` et `fetch_deleted_bookings` pour respecter les quotas WuBook). Les
+  nouvelles réservations non encore importées sont soustraites (en remontant au `TypeChambre` parent pour
+  les chambres virtuelles), et les modifications/annulations en attente sont neutralisées.
+- **Deux déclencheurs automatiques** (en `APP_ENV=prod` et `WUBOOK_SYNC_AUTO=1`) :
+  1. **Modification en base** (séjour, annulation/reprise, délogement inter-types, événement bloquant, catalogue) :
+     envoi regroupé après `WUBOOK_SYNC_DEBOUNCE_SECONDES` (30 s par défaut).
+  2. **Cycle périodique** toutes les `WUBOOK_SYNC_INTERVALLE_SECONDES` (5 min par défaut) sur tout l'horizon.
 
 ## Évolution du schéma
 

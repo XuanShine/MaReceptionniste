@@ -2,7 +2,7 @@ import logging
 import math
 import os
 import threading
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from xmlrpc.client import Error as XmlRpcError
@@ -40,6 +40,7 @@ from ma_receptionniste.models import (
     Produit,
     Reservation,
     ReservationInternetIgnoree,
+    Sejour,
     StatutReservation,
     TypeChambre,
 )
@@ -101,13 +102,17 @@ STATUT_RESERVATION_INTERNET: dict[StatutReservationInternet, tuple[str, str]] = 
 _VERROU_CACHE = threading.Lock()
 _cache_reservations: dict[int, WubookReservation] = {}
 _telecharge_le: datetime | None = None
+_telecharge_complet_le: datetime | None = None
+
+INTERVALLE_TELECHARGEMENT_COMPLET_DEFAUT = 10_800.0  # 3 heures
 
 
 def vider_cache_reservations_internet() -> None:
-    global _telecharge_le
+    global _telecharge_le, _telecharge_complet_le
     with _VERROU_CACHE:
         _cache_reservations.clear()
         _telecharge_le = None
+        _telecharge_complet_le = None
 
 
 def obtenir_reservation_internet(rcode: int) -> WubookReservation | None:
@@ -239,7 +244,7 @@ class _ClientWubook(FetchingReservations):
 
     def _call(self, method: str, args: tuple[object, ...]) -> object:
         payload = super()._call(method, args)
-        if method == "fetch_bookings" and isinstance(payload, list):
+        if method in ("fetch_bookings", "fetch_deleted_bookings") and isinstance(payload, list):
             return [_assainir_payload_wubook(item) for item in payload]
         return payload
 
@@ -249,7 +254,7 @@ def telecharger_reservations_wubook(
     aujourd_hui: date | None = None,
     horizon_jours: int = HORIZON_JOURS_DEFAUT,
 ) -> int:
-    global _telecharge_le
+    global _telecharge_le, _telecharge_complet_le
     token = os.environ.get("WUBOOK_TOKEN")
     lcode = os.environ.get("WUBOOK_LCODE")
     if not token or not lcode:
@@ -276,11 +281,76 @@ def telecharger_reservations_wubook(
         except Exception:
             pass
 
+    maintenant = datetime.now(UTC)
     with _VERROU_CACHE:
         _cache_reservations.clear()
         _cache_reservations.update(nouvelles)
-        _telecharge_le = datetime.now(UTC)
+        _telecharge_le = maintenant
+        _telecharge_complet_le = maintenant
     return len(nouvelles)
+
+
+def rafraichir_reservations_wubook_incremental(
+    *,
+    aujourd_hui: date | None = None,
+    horizon_jours: int = HORIZON_JOURS_DEFAUT,
+    intervalle_complet_secondes: float = INTERVALLE_TELECHARGEMENT_COMPLET_DEFAUT,
+    age_min_secondes: float = 0.0,
+) -> int:
+    """Met à jour le cache des réservations WuBook en économisant le quota ``fetch_bookings``.
+
+    Effectue un téléchargement complet si le cache est vide ou plus ancien que
+    ``intervalle_complet_secondes`` (3 h par défaut) ; sinon interroge uniquement
+    les créations et annulations depuis la veille (1 appel ``fetch_bookings`` +
+    1 appel ``fetch_deleted_bookings``) et les fusionne dans le cache.
+    """
+    global _telecharge_le
+    maintenant = datetime.now(UTC)
+    with _VERROU_CACHE:
+        telecharge_le = _telecharge_le
+        complet_le = _telecharge_complet_le
+
+    if (
+        age_min_secondes > 0
+        and telecharge_le is not None
+        and (maintenant - telecharge_le).total_seconds() < age_min_secondes
+    ):
+        return 0
+
+    besoin_complet = complet_le is None or (maintenant - complet_le).total_seconds() >= intervalle_complet_secondes
+    if besoin_complet:
+        return telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=horizon_jours)
+
+    token = os.environ.get("WUBOOK_TOKEN")
+    lcode = os.environ.get("WUBOOK_LCODE")
+    if not token or not lcode:
+        raise ImportWubookImpossible("Configurez WUBOOK_TOKEN et WUBOOK_LCODE avant le téléchargement")
+
+    reference = aujourd_hui or date.today()
+    veille = reference - timedelta(days=1)
+    client = _ClientWubook()
+    client.token = token
+    client.lcode = lcode
+    collectees: dict[int, WubookReservation] = {}
+    try:
+        _recuperer_tranche_axe(client, veille, reference, collectees, axis="created")
+        _recuperer_tranche_supprimees(client, veille, reference, collectees)
+    except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
+        _LOGGER.exception("Échec du rafraîchissement incrémental des réservations WuBook")
+        detail = _resumer_erreur_wubook(erreur, secret=token)
+        raise ImportWubookImpossible(
+            f"Impossible de télécharger les réservations Wubook ({detail}). Le cache précédent est conservé."
+        ) from erreur
+    finally:
+        try:
+            client.server("close")()
+        except Exception:
+            pass
+
+    with _VERROU_CACHE:
+        _cache_reservations.update(collectees)
+        _telecharge_le = datetime.now(UTC)
+    return len(collectees)
 
 
 def _recuperer_plage(client: FetchingReservations, debut: date, fin: date) -> dict[int, WubookReservation]:
@@ -299,14 +369,182 @@ def _recuperer_tranche(
     fin: date,
     collectees: dict[int, WubookReservation],
 ) -> None:
-    lot = client.fetch_bookings(debut, fin, axis="arrival")
+    _recuperer_tranche_axe(client, debut, fin, collectees, axis="arrival")
+
+
+def _recuperer_tranche_axe(
+    client: FetchingReservations,
+    debut: date,
+    fin: date,
+    collectees: dict[int, WubookReservation],
+    *,
+    axis: str,
+) -> None:
+    lot = client.fetch_bookings(debut, fin, axis=axis)
     if lot.overflow and debut < fin:
         milieu = debut + timedelta(days=(fin - debut).days // 2)
-        _recuperer_tranche(client, debut, milieu, collectees)
-        _recuperer_tranche(client, milieu + timedelta(days=1), fin, collectees)
+        _recuperer_tranche_axe(client, debut, milieu, collectees, axis=axis)
+        _recuperer_tranche_axe(client, milieu + timedelta(days=1), fin, collectees, axis=axis)
         return
     for reservation in lot.reservations:
         collectees[reservation.code] = reservation
+
+
+def _recuperer_tranche_supprimees(
+    client: FetchingReservations,
+    debut: date,
+    fin: date,
+    collectees: dict[int, WubookReservation],
+) -> None:
+    lot = client.fetch_deleted_bookings(debut, fin)
+    if lot.overflow and debut < fin:
+        milieu = debut + timedelta(days=(fin - debut).days // 2)
+        _recuperer_tranche_supprimees(client, debut, milieu, collectees)
+        _recuperer_tranche_supprimees(client, milieu + timedelta(days=1), fin, collectees)
+        return
+    for reservation in lot.reservations:
+        collectees[reservation.code] = reservation
+
+
+def _plages_chambres_reservation_wubook(reservation: WubookReservation) -> list[tuple[int, date, date]]:
+    if reservation.booked_rooms:
+        plages: list[tuple[int, date, date]] = []
+        for booked_room in reservation.booked_rooms:
+            if booked_room.days:
+                for jour in booked_room.days:
+                    plages.append((booked_room.room_id, jour.day, jour.day + timedelta(days=1)))
+            else:
+                plages.append((booked_room.room_id, reservation.arrival, reservation.departure))
+        return plages
+    return [(room_id, reservation.arrival, reservation.departure) for room_id in reservation.room_ids]
+
+
+def ajustements_disponibilites_reservations_internet(
+    debut: date,
+    fin: date,
+    *,
+    aujourd_hui: date | None = None,
+) -> tuple[dict[tuple[int, date], int], int, bool]:
+    """Calcule l'ajustement par ``(type_wubook_id, jour)`` dû aux réservations Internet en attente.
+
+    - Nouvelle en attente : ``-1`` par chambre et par nuit (mappée sur le type parent si virtuelle).
+    - Modification en attente : libère l'ancienne réservation locale (``+1``) puis déduit la nouvelle (``-1``).
+    - Annulation en attente d'une réservation active en base : libère ses séjours locaux (``+1``).
+    """
+    with _VERROU_CACHE:
+        en_cache = list(_cache_reservations.values())
+        telecharge_le = _telecharge_le
+
+    veille = (aujourd_hui or date.today()) - timedelta(days=1)
+    remplaces = {
+        reservation.modification.replaces for reservation in en_cache if reservation.modification.replaces is not None
+    }
+
+    with get_session() as session:
+        en_base: dict[int, tuple[int, StatutReservation]] = {
+            rcode: (res_id, StatutReservation(str(statut)))
+            for res_id, rcode, statut in session.exec(
+                select(Reservation.id, Reservation.rcode, Reservation.statut).where(Reservation.rcode.is_not(None))
+            )
+            if res_id is not None and rcode is not None
+        }
+        ignorees = {
+            (rcode, statut)
+            for rcode, statut in session.exec(
+                select(ReservationInternetIgnoree.rcode, ReservationInternetIgnoree.statut)
+            )
+        }
+        type_wubook_par_id: dict[int, int] = {}
+        parent_wubook_id: dict[int, int] = {}
+        for type_chambre in session.exec(select(TypeChambre)):
+            if type_chambre.id is not None and type_chambre.wubook_id is not None:
+                type_wubook_par_id[type_chambre.id] = type_chambre.wubook_id
+                parent_wubook_id[type_chambre.wubook_id] = type_chambre.wubook_id
+        for virtuelle in session.exec(select(ChambreVirtuelle)):
+            if virtuelle.wubook_id is not None:
+                parent_wid = type_wubook_par_id.get(virtuelle.type_chambre_id)
+                if parent_wid is not None:
+                    parent_wubook_id[virtuelle.wubook_id] = parent_wid
+
+        ids_a_liberer: set[int] = set()
+        for reservation in en_cache:
+            if reservation.arrival < veille or reservation.code in remplaces:
+                continue
+            statut = classer_reservation_wubook(reservation)
+            if statut is None:
+                continue
+            info_locale = en_base.get(reservation.code)
+            statut_local = info_locale[1] if info_locale is not None else None
+            if not _est_en_attente(statut, statut_local) or (reservation.code, statut.value) in ignorees:
+                continue
+            if statut == StatutReservationInternet.annulation and info_locale is not None:
+                ids_a_liberer.add(info_locale[0])
+            elif statut == StatutReservationInternet.modification and reservation.modification.replaces is not None:
+                ancien = en_base.get(reservation.modification.replaces)
+                if ancien is not None and ancien[1] != StatutReservation.annulee:
+                    ids_a_liberer.add(ancien[0])
+
+        sejours_par_reservation: dict[int, list[tuple[int, date, date]]] = defaultdict(list)
+        if ids_a_liberer:
+            lignes_sejours = session.exec(
+                select(Sejour.reservation_id, Chambre.type_chambre_id, Sejour.date_debut, Sejour.date_fin)
+                .join(Chambre, Chambre.id == Sejour.chambre_id)
+                .where(Sejour.reservation_id.in_(ids_a_liberer))
+                .where(Sejour.date_debut < fin)
+                .where(Sejour.date_fin > debut)
+            ).all()
+            for res_id, type_id, d1, d2 in lignes_sejours:
+                if type_id is not None and type_id in type_wubook_par_id:
+                    sejours_par_reservation[res_id].append((type_wubook_par_id[type_id], d1, d2))
+
+    ajustements: dict[tuple[int, date], int] = defaultdict(int)
+    nb_en_attente = 0
+
+    def _appliquer(type_wid: int, d1: date, d2: date, delta: int) -> bool:
+        if not (d1 < fin and d2 > debut):
+            return False
+        jour = max(d1, debut)
+        borne = min(d2, fin)
+        while jour < borne:
+            ajustements[(type_wid, jour)] += delta
+            jour += timedelta(days=1)
+        return True
+
+    for reservation in en_cache:
+        if reservation.arrival < veille or reservation.code in remplaces:
+            continue
+        statut = classer_reservation_wubook(reservation)
+        if statut is None:
+            continue
+        info_locale = en_base.get(reservation.code)
+        statut_local = info_locale[1] if info_locale is not None else None
+        if not _est_en_attente(statut, statut_local) or (reservation.code, statut.value) in ignorees:
+            continue
+
+        touche_periode = False
+        if statut == StatutReservationInternet.annulation:
+            if info_locale is not None:
+                for type_wid, d1, d2 in sejours_par_reservation.get(info_locale[0], ()):
+                    touche_periode = _appliquer(type_wid, d1, d2, +1) or touche_periode
+            elif reservation.arrival < fin and reservation.departure > debut:
+                touche_periode = True
+        else:
+            if statut == StatutReservationInternet.modification and reservation.modification.replaces is not None:
+                ancien = en_base.get(reservation.modification.replaces)
+                if ancien is not None and ancien[1] != StatutReservation.annulee:
+                    for type_wid, d1, d2 in sejours_par_reservation.get(ancien[0], ()):
+                        touche_periode = _appliquer(type_wid, d1, d2, +1) or touche_periode
+            for room_id, d1, d2 in _plages_chambres_reservation_wubook(reservation):
+                type_wid = parent_wubook_id.get(room_id)
+                if type_wid is not None:
+                    touche_periode = _appliquer(type_wid, d1, d2, -1) or touche_periode
+                elif d1 < fin and d2 > debut:
+                    touche_periode = True
+
+        if touche_periode:
+            nb_en_attente += 1
+
+    return {cle: val for cle, val in ajustements.items() if val != 0}, nb_en_attente, telecharge_le is None
 
 
 def _est_en_attente(statut: StatutReservationInternet, statut_local: StatutReservation | None) -> bool:

@@ -6,6 +6,7 @@ from nicegui.testing import User
 from sqlmodel import Session
 from wubook.updating_availability import RoomDay, SparseUpdate, UpdatingAvailability
 
+from ma_receptionniste import reservations_internet as ri
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.disponibilites_wubook import (
     etat_sync_disponibilites,
@@ -135,6 +136,7 @@ async def test_upload_wubook_apercu_annulation_puis_confirmation(
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
     monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    monkeypatch.setattr(ri, "rafraichir_reservations_wubook_incremental", lambda **kwargs: 0)
     appels_fetch: list[tuple[date, date]] = []
     appels_sparse: list[SparseUpdate] = []
 
@@ -179,6 +181,7 @@ async def test_upload_wubook_deja_a_jour_et_sync_auto_maintenant(
     monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
     monkeypatch.setenv("WUBOOK_LCODE", "999999")
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+    monkeypatch.setattr(ri, "rafraichir_reservations_wubook_incremental", lambda **kwargs: 0)
     demain = date.today() + timedelta(days=1)
     signaler_modification_disponibilites(demain, demain + timedelta(days=1))
 

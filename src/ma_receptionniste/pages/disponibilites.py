@@ -42,12 +42,15 @@ def _texte_dernier_envoi(etat: EtatSyncDisponibilites) -> str:
 
 
 def _texte_file_auto(etat: EtatSyncDisponibilites) -> str:
-    if etat.nb_jours_en_attente <= 0:
-        return ""
-    jours = f"{etat.nb_jours_en_attente} jour{'s' if etat.nb_jours_en_attente > 1 else ''}"
-    if etat.prochain_envoi_le is not None:
-        return f"Synchro auto : {jours} en attente (prévue le {date_heure(etat.prochain_envoi_le)})"
-    return f"Synchro auto : {jours} en attente"
+    if etat.nb_jours_en_attente > 0:
+        jours = f"{etat.nb_jours_en_attente} jour{'s' if etat.nb_jours_en_attente > 1 else ''}"
+        if etat.prochain_envoi_le is not None:
+            return f"Synchro auto : {jours} en attente (prévue le {date_heure(etat.prochain_envoi_le)})"
+        return f"Synchro auto : {jours} en attente"
+    if etat.auto_active and etat.prochain_envoi_le is not None:
+        minutes = max(etat.intervalle_auto_secondes // 60, 1)
+        return f"Synchro auto toutes les {minutes} min (prochaine le {date_heure(etat.prochain_envoi_le)})"
+    return ""
 
 
 def _formater_exemples(exemples) -> str:
@@ -84,7 +87,6 @@ def disponibilites() -> None:
             libelle_dernier_envoi.set_visibility(False)
             ligne_file_auto.set_visibility(False)
             libelle_erreur_sync.set_visibility(False)
-            libelle_ota_reportees.set_visibility(False)
             return
 
         bouton_wubook.enable()
@@ -100,16 +102,6 @@ def disponibilites() -> None:
         else:
             libelle_erreur_sync.set_text("")
             libelle_erreur_sync.set_visibility(False)
-        if etat.dates_reportees_ota:
-            nb = len(etat.dates_reportees_ota)
-            libelle_ota_reportees.set_text(
-                f"{nb} nuit{'s' if nb > 1 else ''} non augmentée{'s' if nb > 1 else ''} automatiquement "
-                "(réservation Internet en attente)."
-            )
-            libelle_ota_reportees.set_visibility(True)
-        else:
-            libelle_ota_reportees.set_text("")
-            libelle_ota_reportees.set_visibility(False)
 
     async def afficher() -> None:
         if not bouton.enabled:
@@ -174,25 +166,21 @@ def disponibilites() -> None:
 
             if apercu.reservations_internet_en_attente > 0:
                 nb_res = apercu.reservations_internet_en_attente
+                nb_adj = apercu.nb_nuits_ajustees_ota
+                detail_adj = (
+                    f" ({nb_adj} nuit{'s' if nb_adj > 1 else ''} ajustée{'s' if nb_adj > 1 else ''})"
+                    if nb_adj > 0
+                    else ""
+                )
                 with ui.row().classes(
-                    "w-full items-center gap-2 rounded bg-amber-50 border border-amber-300 px-3 py-2 text-amber-900"
-                ):
-                    ui.icon("warning", size="1.2rem")
-                    ui.label(
-                        f"{nb_res} réservation{'s' if nb_res > 1 else ''} Internet en attente sur cette période : "
-                        "traitez-les d'abord pour éviter une surréservation."
-                    ).classes("text-sm flex-1")
-                    ui.link("Voir", CHEMIN_RESERVATIONS_INTERNET).classes("text-sm font-semibold underline")
-            elif apercu.cache_internet_absent:
-                with ui.row().classes(
-                    "w-full items-center gap-2 rounded bg-amber-50 border border-amber-300 px-3 py-2 text-amber-900"
+                    "w-full items-center gap-2 rounded bg-sky-50 border border-sky-200 px-3 py-2 text-sky-900"
                 ):
                     ui.icon("info", size="1.2rem")
                     ui.label(
-                        "Les réservations Internet n'ont pas encore été téléchargées dans cette session : "
-                        "vérifiez-les avant l'envoi."
+                        f"{nb_res} réservation{'s' if nb_res > 1 else ''} Internet en attente sur cette période "
+                        f"ont été automatiquement prises en compte dans le calcul{detail_adj}."
                     ).classes("text-sm flex-1")
-                    ui.link("Ouvrir", CHEMIN_RESERVATIONS_INTERNET).classes("text-sm font-semibold underline")
+                    ui.link("Voir", CHEMIN_RESERVATIONS_INTERNET).classes("text-sm font-semibold underline")
 
             ui.table(
                 columns=_COLONNES_APERCU,
@@ -350,9 +338,6 @@ def disponibilites() -> None:
                         .props("flat dense size=sm color=primary")
                         .mark("wubook-sync-maintenant")
                     )
-                libelle_ota_reportees = (
-                    ui.label().classes("text-xs text-amber-800 font-medium").mark("wubook-ota-reportees")
-                )
                 libelle_erreur_sync = ui.label().classes("text-xs text-negative").mark("wubook-derniere-erreur")
             rafraichir_etat_wubook()
 

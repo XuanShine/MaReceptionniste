@@ -2,7 +2,7 @@ from datetime import date, timedelta
 from xmlrpc.client import Fault
 
 import pytest
-from fetching_reservations import Modification, ReservationStatus
+from fetching_reservations import DatedBatch, Modification, ReservationStatus
 from fetching_reservations import Reservation as WubookReservation
 from sqlmodel import Session
 from wubook.updating_availability import RoomDay, RoomGrid, SparseUpdate, UpdatingAvailability
@@ -46,6 +46,7 @@ from ma_receptionniste.saisie import (
     reprendre_reservation,
     supprimer_sejour,
 )
+from ma_receptionniste.wubook import ImportWubookImpossible
 
 AUJOURD_HUI = date(2026, 12, 2)
 VEILLE = AUJOURD_HUI - timedelta(days=1)
@@ -71,6 +72,8 @@ def env_wubook(monkeypatch):
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("WUBOOK_TOKEN", "token-secret-xyz")
     monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    # Évite tout appel réseau lors du rafraîchissement des réservations dans les tests unitaires.
+    monkeypatch.setattr(ri, "rafraichir_reservations_wubook_incremental", lambda **kwargs: 0)
     ri.vider_cache_reservations_internet()
     reinitialiser_etat_sync_disponibilites()
     yield
@@ -291,16 +294,19 @@ def test_erreur_distant_masque_le_token(base, catalogue_wubook, env_wubook, monk
     assert "***" in str(exc_info.value)
 
 
-def test_sync_auto_collecte_les_modifications_et_protege_contre_surreservation_ota(
+def test_sync_auto_deduit_reservations_wubook_reelles_virtuelles_modifs_et_annulations(
     base, catalogue_wubook, env_wubook, monkeypatch
 ):
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
-    monkeypatch.setenv("WUBOOK_SYNC_DELAI_SECONDES", "300")
+    monkeypatch.setenv("WUBOOK_SYNC_DEBOUNCE_SECONDES", "30")
 
-    # Simule une réservation Internet en attente le jour J+1 sur Double (non encore importée en local).
     j1 = AUJOURD_HUI + timedelta(days=1)
     j2 = AUJOURD_HUI + timedelta(days=2)
-    res_ota = WubookReservation(
+    j3 = AUJOURD_HUI + timedelta(days=3)
+    j4 = AUJOURD_HUI + timedelta(days=4)
+
+    # 1) Nouvelle réservation Internet sur la chambre VIRTUELLE 555 (parent Double 101) sur j1..j2 -> -1 sur 101.
+    res_virtuelle = WubookReservation(
         code=888001,
         status=ReservationStatus.CONFIRMED,
         arrival=j1,
@@ -308,39 +314,184 @@ def test_sync_auto_collecte_les_modifications_et_protege_contre_surreservation_o
         amount=100.0,
         id_channel=2,
         customer_name="Alice",
-        customer_surname="OTA",
-        room_ids=(101,),
+        customer_surname="Virtuelle",
+        room_ids=(555,),
         modification=Modification(),
     )
+
+    # 2) Réservation locale (rcode=777001 sur 101, j2..j3), puis modifiée sur WuBook en j2..j4 (rcode=777002).
+    with Session(base) as session:
+        client = Client(nom="Modif")
+        session.add(client)
+        session.flush()
+        res_locale = Reservation(client_id=client.id, rcode=777001, statut=StatutReservation.confirmee)
+        res_annulee_locale = Reservation(client_id=client.id, rcode=777003, statut=StatutReservation.confirmee)
+        session.add_all([res_locale, res_annulee_locale])
+        session.flush()
+        session.add_all(
+            [
+                Sejour(
+                    reservation_id=res_locale.id,
+                    chambre_id=catalogue_wubook["chambres"]["101"],
+                    date_debut=j2,
+                    date_fin=j3,
+                ),
+                # 3) Réservation locale sur Suite 201 (j1..j2) annulée sur WuBook (rcode=777003) -> libérée (+1).
+                Sejour(
+                    reservation_id=res_annulee_locale.id,
+                    chambre_id=catalogue_wubook["chambres"]["201"],
+                    date_debut=j1,
+                    date_fin=j2,
+                ),
+            ]
+        )
+        session.commit()
+
+    res_modif = WubookReservation(
+        code=777002,
+        status=ReservationStatus.CONFIRMED,
+        arrival=j2,
+        departure=j4,
+        amount=180.0,
+        id_channel=2,
+        customer_name="Bob",
+        customer_surname="Modif",
+        room_ids=(101,),
+        modification=Modification(replaces=777001),
+    )
+    res_annul = WubookReservation(
+        code=777003,
+        status=ReservationStatus.CANCELLED,
+        arrival=j1,
+        departure=j2,
+        amount=120.0,
+        id_channel=2,
+        customer_name="Claire",
+        customer_surname="Annulee",
+        room_ids=(202,),
+        modification=Modification(),
+    )
+
     with ri._VERROU_CACHE:
-        ri._cache_reservations[888001] = res_ota
+        ri._cache_reservations[888001] = res_virtuelle
+        ri._cache_reservations[777002] = res_modif
+        ri._cache_reservations[777003] = res_annul
         ri._telecharge_le = ri.datetime.now(ri.UTC)
 
-    # Ajoute un séjour local sur Suite le jour j1 (baisse 1 -> 0).
-    # Double a 2 en local vs 1 sur WuBook : la hausse doit être bloquée par l'OTA en attente.
-    res_id = creer_reservation()
-    ajouter_sejour(res_id, catalogue_wubook["chambres"]["201"], j1, j2)
-    assert etat_sync_disponibilites().nb_jours_en_attente >= 1
-    assert sync_auto_due() is False  # debounce 300 s pas encore écoulé
-
+    # Attendu après déduction :
+    # - Double (101, 2 chambres) : j1 = 2-1 = 1 ; j2 = 1+1-1 = 1 ; j3 = 2-1 = 1
+    # - Suite (202, 1 chambre)   : j1 = 0+1 = 1 ; j2 = 1 ; j3 = 1
+    # WuBook a 2 partout sur Double et 0 sur Suite -> seuls les écarts réels sont calculés.
     monkeypatch.setattr(
         UpdatingAvailability,
         "fetch_rooms_values",
-        lambda self, dfrom, dto, rooms=None: _jours_distants(dfrom, dto + timedelta(days=1), {101: 1, 202: 1}),
+        lambda self, dfrom, dto, rooms=None: _jours_distants(dfrom, dto + timedelta(days=1), {101: 2, 202: 0}),
     )
     envoyes: list[SparseUpdate] = []
     monkeypatch.setattr(UpdatingAvailability, "update_sparse_avail", lambda self, update: envoyes.append(update))
 
-    # Forcer l'exécution auto : Suite baisse (1 -> 0) est envoyée, Double hausse (1 -> 2) est bloquée !
-    resultats = executer_sync_auto_en_attente(forcer=True, aujourd_hui=AUJOURD_HUI)
-    assert len(resultats) == 1
-    assert resultats[0].nb_nuits_modifiees == 1
-    assert resultats[0].nb_hausses_reportees_ota == 1
-    assert list(envoyes[0].rooms) == [202]
-    assert envoyes[0].rooms[202][0].avail == 0
-    etat = etat_sync_disponibilites()
-    assert etat.nb_jours_en_attente == 0
-    assert j1 in etat.dates_reportees_ota
+    apercu = preparer_upload_disponibilites_wubook(j1, j4, aujourd_hui=AUJOURD_HUI)
+    assert apercu.reservations_internet_en_attente == 3
+    assert apercu.nb_nuits_ajustees_ota == 3  # 101 j1 (-1), 101 j3 (-1), 202 j1 (+1) ; 101 j2 net=0
+    resultat = envoyer_disponibilites_wubook(apercu)
+    assert resultat.nb_nuits_modifiees == 6
+    assert {jour.date: jour.avail for jour in envoyes[0].rooms[101]} == {j1: 1, j2: 1, j3: 1}
+    assert {jour.date: jour.avail for jour in envoyes[0].rooms[202]} == {j1: 1, j2: 1, j3: 1}
+
+
+def test_refresh_incremental_et_cycle_periodique_5_minutes(base, catalogue_wubook, monkeypatch):
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-secret-xyz")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+    monkeypatch.setenv("WUBOOK_SYNC_INTERVALLE_SECONDES", "300")
+    monkeypatch.setenv("WUBOOK_SYNC_HORIZON_JOURS", "5")
+    ri.vider_cache_reservations_internet()
+    reinitialiser_etat_sync_disponibilites()
+
+    appels_bookings: list[tuple[str, date, date]] = []
+    appels_deleted: list[tuple[date, date]] = []
+    appels_fetch_avail: list[tuple[date, date]] = []
+    envoyes: list[SparseUpdate] = []
+
+    j1 = AUJOURD_HUI + timedelta(days=1)
+    j2 = AUJOURD_HUI + timedelta(days=2)
+    nouvelle_ota = WubookReservation(
+        code=991001,
+        status=ReservationStatus.CONFIRMED,
+        arrival=j1,
+        departure=j2,
+        amount=90.0,
+        id_channel=2,
+        customer_name="Paul",
+        customer_surname="Booking",
+        room_ids=(101,),
+        modification=Modification(),
+    )
+
+    def fake_fetch_bookings(self, dfrom, dto, *, axis="created"):
+        appels_bookings.append((axis, dfrom, dto))
+        if axis == "created":
+            return DatedBatch(reservations=(nouvelle_ota,))
+        return DatedBatch(reservations=())
+
+    def fake_fetch_deleted(self, dfrom, dto):
+        appels_deleted.append((dfrom, dto))
+        return DatedBatch(reservations=())
+
+    def fake_fetch_values(self, dfrom, dto, rooms=None):
+        appels_fetch_avail.append((dfrom, dto))
+        return _jours_distants(dfrom, dto + timedelta(days=1), {101: 2, 202: 1})
+
+    monkeypatch.setattr(ri._ClientWubook, "fetch_bookings", fake_fetch_bookings)
+    monkeypatch.setattr(ri._ClientWubook, "fetch_deleted_bookings", fake_fetch_deleted)
+    monkeypatch.setattr(UpdatingAvailability, "fetch_rooms_values", fake_fetch_values)
+    monkeypatch.setattr(UpdatingAvailability, "update_sparse_avail", lambda self, upd: envoyes.append(upd))
+
+    # 1er cycle périodique (cache vide) -> téléchargement complet (axis="arrival"), puis fetch_rooms_values.
+    dw._prochain_periodique_monotone = 0.0
+    dw._prochain_periodique_utc = ri.datetime.now(ri.UTC)
+    assert sync_auto_due() is True
+    res1 = executer_sync_auto_en_attente(aujourd_hui=AUJOURD_HUI)
+    assert len(res1) == 1
+    assert appels_bookings[-1][0] == "arrival"
+    assert appels_fetch_avail[-1] == (VEILLE, AUJOURD_HUI + timedelta(days=4))
+    assert envoyes == []  # déjà à jour
+
+    # 2e cycle périodique 5 min plus tard -> incrémental (1 fetch_bookings created + 1 fetch_deleted_bookings),
+    # découvre nouvelle_ota sur j1 -> déduit -1 sur 101 et pousse 1 sur WuBook !
+    appels_bookings.clear()
+    dw._prochain_periodique_monotone = 0.0
+    res2 = executer_sync_auto_en_attente(aujourd_hui=AUJOURD_HUI)
+    assert len(res2) == 1
+    assert appels_bookings == [("created", VEILLE, AUJOURD_HUI)]
+    assert appels_deleted == [(VEILLE, AUJOURD_HUI)]
+    assert len(envoyes) == 1
+    assert [(j.date, j.avail) for j in envoyes[0].rooms[101]] == [(j1, 1)]
+
+    # Modification DB juste après -> utilise le cache distant frais sans rappeler fetch_rooms_values !
+    nb_fetch_avant = len(appels_fetch_avail)
+    signaler_modification_disponibilites(j1, j2, aujourd_hui=AUJOURD_HUI)
+    dw._prochain_debounce_monotone = 0.0
+    res3 = executer_sync_auto_en_attente(aujourd_hui=AUJOURD_HUI)
+    assert len(res3) == 1
+    assert len(appels_fetch_avail) == nb_fetch_avant
+    ri.vider_cache_reservations_internet()
+    reinitialiser_etat_sync_disponibilites()
+
+
+def test_echec_telechargement_reservations_bloque_upload(base, catalogue_wubook, env_wubook, monkeypatch):
+    def echouer(**kwargs):
+        raise ImportWubookImpossible("Impossible de télécharger les réservations Wubook")
+
+    monkeypatch.setattr(ri, "rafraichir_reservations_wubook_incremental", echouer)
+    monkeypatch.setattr(
+        UpdatingAvailability,
+        "fetch_rooms_values",
+        lambda self, *args, **kwargs: pytest.fail("Ne doit pas lire/pousser si le download réservations échoue"),
+    )
+    with pytest.raises(UploadWubookImpossible, match="télécharger les réservations"):
+        preparer_upload_disponibilites_wubook(VEILLE, AUJOURD_HUI + timedelta(days=2), aujourd_hui=AUJOURD_HUI)
 
 
 def test_sync_auto_declencheurs_sejours_evenements_et_catalogue(base, catalogue_wubook, env_wubook, monkeypatch):

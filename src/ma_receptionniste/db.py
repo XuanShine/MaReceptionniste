@@ -311,6 +311,8 @@ def _reprendre_valeurs_anciennes(connexion, ajoutees: set[str]) -> None:
         connexion.exec_driver_sql(
             "UPDATE reservation SET notes_informatiques = notes_tempo WHERE notes_tempo IS NOT NULL"
         )
+    if "produit.recurrent" in ajoutees and _a_colonne(connexion, "produit", "ponctuel"):
+        connexion.exec_driver_sql("UPDATE produit SET recurrent = ponctuel")
 
 
 def _preparer_facturation(engine: Engine) -> None:
@@ -363,6 +365,7 @@ def _retirer_colonnes_remplacees(connexion) -> None:
         ("reglement", "montant", "montant_centimes"),
         ("reglement", "jour", "date"),
         ("consommation", "jour", "date"),
+        ("produit", "ponctuel", "recurrent"),
         ("reservation", "notes_tempo", "notes_informatiques"),
     )
     for table, ancienne, nouvelle in remplacees:

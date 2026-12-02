@@ -67,6 +67,7 @@ from ma_receptionniste.models import (
 from ma_receptionniste.modes_paiement import definir_mode_paiement_actif, enregistrer_mode_paiement
 from ma_receptionniste.saisie import (
     ReglementInvalide,
+    ajouter_consommation_produit,
     ajouter_reglement,
     ajouter_sejour,
     creer_chambre,
@@ -75,6 +76,8 @@ from ma_receptionniste.saisie import (
     creer_reservation,
     creer_type_chambre,
     facturer,
+    modifier_consommation,
+    modifier_dates_consommation,
 )
 
 ARRIVEE = date(2026, 10, 18)
@@ -134,8 +137,6 @@ def sejour_facture(reception: int, *, prix: int = 6882, taux_produit: int = 200)
     chambre_id = creer_chambre(f"406-{reservation_id}", 1, type_chambre_id=type_id)
     ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, prix_nuit_centimes=prix, user_id=reception)
     produit_id = creer_produit("Vin", 1200, taux_tva_pour_mille=taux_produit)
-    from ma_receptionniste.saisie import ajouter_consommation_produit
-
     ajouter_consommation_produit(reservation_id, produit_id, 1, 1200, reception)
     return reservation_id
 
@@ -481,6 +482,26 @@ def test_le_taux_de_la_consommation_reste_celui_de_la_vente(reception: int, base
         produit_id = session.exec(select(Produit).where(Produit.nom == "Vin")).one().id
     modifier_produit(produit_id, "Vin", 1200, taux_tva_pour_mille=100)
     assert preparer_apercu(reservation_id, destinataire()).lignes[-1].taux_tva_pour_mille == 200
+
+
+def test_la_facture_utilise_la_quantite_totale_des_consommations_recurrentes(reception: int) -> None:
+    reservation_id = sejour_facture(reception)
+    produit = creer_produit("Petit-déjeuner", 900, recurrent=True)
+    consommation = ajouter_consommation_produit(reservation_id, produit)
+    modifier_consommation(consommation, 99, 900, ARRIVEE, reception)
+    apercu = preparer_apercu(reservation_id, destinataire())
+    ligne = next(ligne for ligne in apercu.lignes if ligne.libelle == "Petit-déjeuner")
+    assert (ligne.quantite, ligne.montant_ttc_centimes) == (2, 1800)
+
+    modifier_consommation(consommation, 99, None, None, reception, quantite_par_jour=3)
+    apercu = preparer_apercu(reservation_id, destinataire())
+    ligne = next(ligne for ligne in apercu.lignes if ligne.libelle == "Petit-déjeuner")
+    assert (ligne.quantite, ligne.prix_unitaire_ttc_centimes, ligne.periode_debut) == (6, 900, ARRIVEE)
+
+    chambre = f"406-{reservation_id}"
+    for jour in (ARRIVEE, ARRIVEE + timedelta(days=1)):
+        modifier_dates_consommation(reservation_id, consommation, chambre, reception, jour=jour, coche=False)
+    assert all(ligne.libelle != "Petit-déjeuner" for ligne in preparer_apercu(reservation_id, destinataire()).lignes)
 
 
 def test_remboursement_negatif(reception: int) -> None:

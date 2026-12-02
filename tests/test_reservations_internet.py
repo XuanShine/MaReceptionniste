@@ -415,7 +415,7 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
         chambre_1 = Chambre(nom="101", position=1, type_chambre_id=double.id)
         chambre_2 = Chambre(nom="102", position=2, type_chambre_id=double.id)
         session.add_all([chambre_1, chambre_2])
-        session.add(Produit(nom="Petit-Déjeuner", prix_unitaire_centimes=1000, taux_tva_pour_mille=100, ponctuel=True))
+        session.add(Produit(nom="Petit-Déjeuner", prix_unitaire_centimes=1000, taux_tva_pour_mille=100, recurrent=True))
         session.commit()
 
     # Réservation Direct avec 2 nuits à prix différents, 2 extras (1 par jour + 1 global) et remise Discount

@@ -19,6 +19,7 @@ from ma_receptionniste.saisie import (
     creer_reservation,
     creer_type_chambre,
     definir_produit_actif,
+    modifier_produit,
 )
 
 EMAIL = "fiche@hotel-panorama.fr"
@@ -542,7 +543,7 @@ async def test_la_loupe_pre_remplit_la_recherche_avec_l_occupant(user: User) -> 
     assert _champ(user, "creer-client").enabled is False
 
 
-async def test_la_vente_propose_le_prix_du_catalogue_et_garde_la_remise(user: User) -> None:
+async def test_ajouter_un_produit_utilise_une_unite_et_le_prix_du_catalogue(user: User) -> None:
     await _ouvrir_session(user, "vente-produit@hotel-panorama.fr")
     cafe = creer_produit("Café vente", 250)
     the = creer_produit("Thé vente", 300)
@@ -554,15 +555,10 @@ async def test_la_vente_propose_le_prix_du_catalogue_et_garde_la_remise(user: Us
     await user.should_see("Choisissez un produit")
 
     select = _champ(user, "produit-consommation")
-    prix = _champ(user, "prix-consommation")
+    await user.should_not_see(marker="prix-consommation")
+    await user.should_not_see(marker="quantite-consommation")
     assert {cafe, the} <= set(select.options)
     select.set_value(cafe)
-    assert prix.value == 2.5
-    select.set_value(the)
-    assert prix.value == 3
-    select.set_value(cafe)
-    prix.set_value(1)
-    _champ(user, "quantite-consommation").set_value(2)
 
     sirop = creer_produit("Sirop vente", 500)
     _champ(user, "onglets-fiche").set_value("consommations")
@@ -572,14 +568,13 @@ async def test_la_vente_propose_le_prix_du_catalogue_et_garde_la_remise(user: Us
         await asyncio.sleep(0.05)
     assert sirop in select.options
     assert select.value == cafe
-    assert prix.value == 1
+    modifier_produit(cafe, "Café vente", 275)
 
     user.find(marker="ajouter-consommation").click()
     await user.should_see("Consommation ajoutée")
     [ligne] = fiche_sejour(reservation_id)["consommations"]
-    assert (ligne["libelle"], ligne["quantite"], ligne["prix_unitaire_centimes"]) == ("Café vente", 2, 100)
+    assert (ligne["libelle"], ligne["quantite"], ligne["prix_unitaire_centimes"]) == ("Café vente", 1, 275)
     assert _champ(user, "produit-consommation").value is None
-    assert next(produit.prix_unitaire_centimes for produit in lister_produits() if produit.id == cafe) == 250
 
 
 async def test_un_produit_desactive_avant_validation_est_refuse(user: User) -> None:
@@ -591,7 +586,6 @@ async def test_un_produit_desactive_avant_validation_est_refuse(user: User) -> N
     await user.should_see("Fiche séjour")
     select = _champ(user, "produit-consommation")
     select.set_value(cafe)
-    assert _champ(user, "prix-consommation").value == 2.5
     definir_produit_actif(cafe, False)
     user.find(marker="ajouter-consommation").click()
     await user.should_see("n'est plus en vente")
@@ -910,7 +904,7 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
 
     type_base = _type_single_bb()
     type_suite = creer_type_chambre("Suite mer")
-    produit_dej = creer_produit("Petit-dej", 900, ponctuel=True)
+    produit_dej = creer_produit("Petit-dej", 900)
     reservation_id = creer_reservation()
     chambre_101 = creer_chambre(f"101-{reservation_id}", 1, type_chambre_id=type_base)
     chambre_102 = creer_chambre(f"102-{reservation_id}", 2, type_chambre_id=type_suite)
@@ -933,10 +927,9 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     await user.should_see("Lecture seule")
     await user.should_see("Aucune modification dans cette session.")
 
-    # 1. Consommation : Ajout, Quantité (2 -> 5), PU TTC, Date, erreur ignorée, Suppression.
+    # 1. Consommation : Ajout, Quantité (1 -> 5), PU TTC, Date, erreur ignorée, Suppression.
     user.find("Consommations (0)").click()
     _champ(user, "produit-consommation").set_value(produit_dej)
-    _champ(user, "quantite-consommation").set_value(2)
     user.find(marker="ajouter-consommation").click()
     await user.should_see("Consommation ajoutée")
     conso_id = fiche_sejour(reservation_id)["consommations"][0]["id"]
@@ -944,7 +937,7 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     _champ(user, f"quantite-ligne-{conso_id}").set_value(5)
     user.find(marker=f"quantite-ligne-{conso_id}").trigger("blur")
     await user.should_see("Consommation modifiée")
-    assert _entrees_ctrl_z(user)[0] == "qsdf 10:05 - Consommation - Petit-dej - Quantité - 2 -> 5"
+    assert _entrees_ctrl_z(user)[0] == "qsdf 10:05 - Consommation - Petit-dej - Quantité - 1 -> 5"
 
     # Une erreur de saisie ne doit pas polluer CTRL Z.
     nb_avant_erreur = len(_entrees_ctrl_z(user))
@@ -964,7 +957,7 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     await user.should_see("Consommation supprimée", retries=20)
     assert _entrees_ctrl_z(user)[0].startswith("qsdf 10:05 - Consommation - Petit-dej - Suppression - 5 × ")
 
-    # 2. Séjour : Ajout, Modification (Chambre, Type, Adultes), Ponctuelle, puis Suppression.
+    # 2. Séjour : Ajout, Modification (Chambre, Type, Adultes), Récurrente, puis Suppression.
     user.find("Réservations (0)").click()
     user.find("Ajouter une nouvelle ligne").click()
     await user.should_see(marker="chambre-ajout")
@@ -974,29 +967,28 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     assert _entrees_ctrl_z(user)[0].startswith(f"qsdf 10:05 - Séjour - Ch. 101-{reservation_id} - Ajout - ")
     sejour_id = fiche_sejour(reservation_id)["lignes"][0]["id"]
 
-    # Consommation ponctuelle sur la chambre ajoutée.
-    user.find("Consommation ponctuelle").click()
-    _champ(user, "produit-ponctuel").set_value(produit_dej)
-    _champ(user, "chambre-ponctuelle").set_value(f"101-{reservation_id}")
-    _champ(user, "nombre-ponctuel").set_value(2)
-    user.find(marker="ajouter-ponctuelle").click()
-    jour_ponctuel = fiche_sejour(reservation_id)["lignes"][0]["date_fin"]
-    case_marker = f"case-ponctuelle|101-{reservation_id}|Petit-dej|{jour_ponctuel.isoformat()}"
+    # Dates de consommation sur la chambre ajoutée.
+    modifier_produit(produit_dej, "Petit-dej", 900, recurrent=True)
+    user.find("Consommations (0)").click()
+    _champ(user, "produit-consommation").set_value(produit_dej)
+    user.find(marker="ajouter-consommation").click()
+    await user.should_see("Consommations (1)")
+    suivi_id = fiche_sejour(reservation_id)["consommations"][0]["id"]
+    user.find(marker=f"ouvrir-suivi-{suivi_id}").click()
+    jour_recurrent = fiche_sejour(reservation_id)["lignes"][0]["date_debut"]
+    case_marker = f"case-suivi-{suivi_id}|101-{reservation_id}|{jour_recurrent.isoformat()}"
     await user.should_see(marker=case_marker, retries=20)
     user.find(marker=case_marker).click()
+    trace = f"qsdf 10:05 - Récurrente - Petit-dej (Ch. 101-{reservation_id}) - {jour_recurrent:%d/%m} - 1 -> —"
     for _ in range(40):
-        if any("Ponctuelle" in entree for entree in _entrees_ctrl_z(user)):
+        if trace in _entrees_ctrl_z(user):
             break
         await asyncio.sleep(0.05)
-    assert (
-        f"qsdf 10:05 - Ponctuelle - Petit-dej (Ch. 101-{reservation_id}) - {jour_ponctuel:%d/%m} - — -> 2"
-        in _entrees_ctrl_z(user)
-    )
-    user.find(marker=f"retirer-ponctuel|101-{reservation_id}|Petit-dej").click()
-    for _ in range(40):
-        if any("Tout retirer" in entree for entree in _entrees_ctrl_z(user)):
-            break
-        await asyncio.sleep(0.05)
+    assert trace in _entrees_ctrl_z(user)
+    user.find(marker=f"supprimer-consommation-{suivi_id}").click()
+    with user.scope(kind=ui.dialog, marker="confirmation-suppression-consommation"):
+        user.find(kind=ui.button, content="Supprimer").click()
+    await user.should_not_see(marker=f"ligne-consommation-{suivi_id}")
 
     # Modification puis suppression du séjour.
     user.find("Réservations (1)").click()
@@ -1057,18 +1049,22 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
 
     _champ(user, "adresse-client").set_value("12 rue de la Plage\n29000 Quimper")
     user.find(marker="adresse-client").trigger("blur")
+    trace_adresse = "qsdf 10:05 - Client - Adresse - — -> 12 rue de la Plage ↵ 29000 Quimper"
     for _ in range(40):
-        if fiche_sejour(reservation_id)["client"]["adresse"] == "12 rue de la Plage\n29000 Quimper":
+        if trace_adresse in _entrees_ctrl_z(user):
             break
         await asyncio.sleep(0.05)
-    assert "qsdf 10:05 - Client - Adresse - — -> 12 rue de la Plage ↵ 29000 Quimper" in _entrees_ctrl_z(user)
+    assert trace_adresse in _entrees_ctrl_z(user)
+    assert fiche_sejour(reservation_id)["client"]["adresse"] == "12 rue de la Plage\n29000 Quimper"
 
     _champ(user, "statut-reservation").set_value(StatutReservation.en_cours.value)
+    trace_statut = "qsdf 10:05 - Fiche - Statut - Confirmé -> En cours"
     for _ in range(40):
-        if fiche_sejour(reservation_id)["reservation"]["statut"] == StatutReservation.en_cours:
+        if trace_statut in _entrees_ctrl_z(user):
             break
         await asyncio.sleep(0.05)
-    assert "qsdf 10:05 - Fiche - Statut - Confirmé -> En cours" in _entrees_ctrl_z(user)
+    assert trace_statut in _entrees_ctrl_z(user)
+    assert fiche_sejour(reservation_id)["reservation"]["statut"] == StatutReservation.en_cours
 
     user.find("Modifications").click()
     user.find("Ajouter une note au journal").type("Clé remise")

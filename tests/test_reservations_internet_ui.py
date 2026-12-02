@@ -342,6 +342,11 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
         quotidienne = next(iter(user.find(marker="quantite-par-jour-ligne--1").elements))
         quotidienne.set_value(2)
         await user.should_see("14,00")
+        user.find(marker="ouvrir-suivi--1").click()
+        marque = f"case-suivi--1|101|{aujourd_hui.isoformat()}"
+        await user.should_see(marker=marque)
+        user.find(marker=marque).click()
+        await user.should_see("7,00")
     user.find("Confirmer").click()
     await user.should_see("Réservation enregistrée", retries=20)
     await user.should_see("Réservation n° 1", retries=20)
@@ -353,7 +358,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     assert fiche["client"]["nom"] == ""
     assert fiche["reservation"]["nom_occupant"] == "Léa Martin"
     assert {ligne["chambre_nom"] for ligne in fiche["lignes"]} == {"101", "102"}
-    attendu = {"Jus de pomme": (4, 1400) if supprimer_discount else (1, 350)}
+    attendu = {"Jus de pomme": (2, 700) if supprimer_discount else (1, 350)}
     if not supprimer_discount:
         attendu["Discount"] = (1, -1500)
     assert {c["libelle"]: (c["quantite"], c["montant"]) for c in fiche["consommations"]} == attendu

@@ -6,16 +6,7 @@ from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from ma_receptionniste.consommation_recurrente import (
-    CLE_CHAMBRES,
-    NoteIllisible,
-    SuiviConsommations,
-    chambres_du_sejour,
-    cle_chambre,
-    ecrire,
-    jours_par_chambre,
-    lire,
-)
+from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
 from ma_receptionniste.db import get_session
 from ma_receptionniste.disponibilites_wubook import (
     signaler_modification_catalogue_disponibilites,
@@ -479,6 +470,7 @@ def _ajouter_sejour_en_session(
 ) -> Sejour:
     sejour = enregistrer_sejour(session, reservation_id=reservation_id, nom_client=_vide(nom_client), **champs)
     _journaliser(session, reservation_id, user_id, f"Séjour ajouté : {_decrire(session, sejour)}")
+    _adapter_consommations_au_sejour(session, reservation_id)
     return sejour
 
 
@@ -517,6 +509,7 @@ def modifier_sejour(
             type_chambre_id=type_chambre_id,
             sejour_id=sejour_id,
         )
+        _adapter_consommations_au_sejour(session, reservation_id, {ancienne_chambre_id: chambre_id})
         _journaliser(session, reservation_id, user_id, f"Séjour modifié : {_decrire(session, sejour)}")
         session.commit()
     if statut != StatutReservation.annulee and (
@@ -536,6 +529,7 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         statut = session.exec(select(Reservation.statut).where(Reservation.id == sejour.reservation_id)).first()
         _journaliser(session, sejour.reservation_id, user_id, f"Séjour supprimé : {_decrire(session, sejour)}")
         session.delete(sejour)
+        _adapter_consommations_au_sejour(session, sejour.reservation_id)
         session.commit()
     if statut != StatutReservation.annulee:
         signaler_modification_disponibilites(debut, fin)
@@ -555,7 +549,10 @@ def deloger_sejours(deplacements: Mapping[int, int], user_id: int | None = None)
         changements = appliquer_delogements(session, deplacements)
         if not changements:
             return 0
+        transferts: dict[int, dict[int, int]] = {}
         for changement in changements:
+            chambres = transferts.setdefault(changement.reservation_id, {})
+            chambres.setdefault(changement.ancienne_chambre_id, deplacements[changement.sejour_id])
             _journaliser(
                 session,
                 changement.reservation_id,
@@ -566,6 +563,8 @@ def deloger_sejours(deplacements: Mapping[int, int], user_id: int | None = None)
                     f" du {changement.date_debut:%d/%m/%Y} au {changement.date_fin:%d/%m/%Y}"
                 ),
             )
+        for reservation_id, chambres in transferts.items():
+            _adapter_consommations_au_sejour(session, reservation_id, chambres)
         session.commit()
     for changement in changements:
         if changement.ancienne_type_chambre_id != changement.nouvelle_type_chambre_id:
@@ -573,121 +572,56 @@ def deloger_sejours(deplacements: Mapping[int, int], user_id: int | None = None)
     return len(changements)
 
 
-def _charger_suivi(session: Session, reservation: Reservation, note: dict) -> SuiviConsommations:
-    suivi = SuiviConsommations.charger(note, reservation.consommations, chambres_du_sejour(reservation.sejours))
-    if any(suivi.note.get("Consommation", {}).values()):
-        recurrents = set(session.exec(select(Produit.nom).where(Produit.recurrent)))
-        suivi.reprendre_anciennes_dates(recurrents)
-    return suivi
-
-
-def _lire_suivi(session: Session, reservation: Reservation) -> SuiviConsommations | None:
-    try:
-        note = lire(reservation.notes_internes)
-    except NoteIllisible:
-        return None
-    if note.get("Consommation") or note.get(CLE_CHAMBRES) or any(
-        ligne.quantite_par_jour is not None for ligne in reservation.consommations
-    ):
-        return _charger_suivi(session, reservation, note)
-    return None
-
-
-def initialiser_consommations_recurrentes(
-    session: Session, reservation: Reservation, lignes: list[Consommation]
+def _adapter_consommations_au_sejour(
+    session: Session, reservation_id: int, deplacements: Mapping[int, int] | None = None
 ) -> None:
+    session.flush()
+    lignes = session.exec(select(Consommation).where(Consommation.reservation_id == reservation_id)).all()
     if not lignes:
         return
-    session.flush()
-    suivi = _charger_suivi(session, reservation, lire(reservation.notes_internes))
-    chambres = suivi.chambres
-    jours = jours_par_chambre(reservation.sejours)
+    sejours = session.exec(
+        select(Sejour).where(Sejour.reservation_id == reservation_id).order_by(Sejour.date_debut, Sejour.id)
+    )
+    disponibles = jours_par_chambre(sejours)
+    premiere = next(iter(disponibles), None)
     for ligne in lignes:
-        if ligne.id not in suivi.dates:
-            nom = chambres.get(ligne.chambre_id, next(iter(chambres.values()), None))
-            suivi.selectionner_chambre(ligne.id, nom, jours)
-        suivi.recalculer_quantite(ligne, jours)
-    reservation.notes_internes = suivi.yaml() or None
-
-
-def reprendre_dates_consommations(reservation_id: int) -> bool:
-    """Rattache les dates de l'ancien YAML aux lignes de consommation."""
-    with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        reservation = session.get(Reservation, reservation_id)
-        if reservation is None:
-            return False
-        suivi = _lire_suivi(session, reservation)
-        if suivi is None:
-            return False
-        jours = jours_par_chambre(reservation.sejours)
-        chambres = suivi.chambres
-        modifie = False
-        for identifiant, ligne in suivi.lignes.items():
-            if ligne.quantite_par_jour is None and identifiant in suivi.dates and jours:
-                ligne.quantite_par_jour = ligne.quantite
-                modifie = True
-            if ligne.quantite_par_jour is not None:
-                if identifiant not in suivi.dates:
-                    nom = chambres.get(ligne.chambre_id, next(iter(chambres.values()), None))
-                    suivi.selectionner_chambre(identifiant, nom, jours)
-                modifie = suivi.recalculer_quantite(ligne, jours) or modifie
-        texte = suivi.yaml()
-        if not modifie and texte == ecrire(lire(reservation.notes_internes)):
-            return False
-        reservation.notes_internes = texte or None
-        session.commit()
-        return True
+        sans_chambre = ligne.chambre_id is None
+        if ligne.chambre_id not in disponibles:
+            ligne.chambre_id = (deplacements or {}).get(ligne.chambre_id, premiere)
+        if ligne.quantite_par_jour is not None:
+            jours = disponibles.get(ligne.chambre_id, set())
+            if not sans_chambre:
+                jours = jours.intersection(selection.date for selection in ligne.dates)
+            definir_dates(ligne, jours)
 
 
 def modifier_dates_consommation(
-    reservation_id: int,
-    consommation_id: int,
-    chambre: str,
-    user_id: int | None,
-    *,
-    jour: date | None = None,
-    coche: bool = True,
+    reservation_id: int, consommation_id: int, chambre_id: int, user_id: int | None, *, jour: date, coche: bool = True
 ) -> bool:
     with get_session() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         ligne = session.get(Consommation, consommation_id)
-        if ligne is None or ligne.reservation_id != reservation_id:
-            raise ProduitInvalide("Cette consommation est introuvable")
-        reservation = ligne.reservation
-        note = lire(reservation.notes_internes)
-        suivi = _charger_suivi(session, reservation, note)
-        cle = cle_chambre(chambre)
-        chambres = suivi.dates.get(consommation_id, {})
-        jours = set(chambres.get(cle, []))
-        avant = jours.copy()
-        dates_disponibles = jours_par_chambre(reservation.sejours)
-        jours_sejour = dates_disponibles.get(cle, set())
-        if jour is None and cle not in chambres:
-            jours = jours_sejour
-        elif jour is not None and coche:
-            if jour not in jours_sejour:
-                raise ProduitInvalide("Cette date ne fait plus partie du séjour de la chambre.")
+        if ligne is None or ligne.reservation_id != reservation_id or ligne.quantite_par_jour is None:
+            raise ProduitInvalide("Cette consommation récurrente est introuvable")
+        if ligne.chambre_id != chambre_id:
+            raise ProduitInvalide("La chambre de cette consommation a changé.")
+        sejours = ligne.reservation.sejours
+        if jour not in jours_par_chambre(sejours).get(chambre_id, set()):
+            raise ProduitInvalide("Cette date ne fait plus partie du séjour de la chambre.")
+        jours = {selection.date for selection in ligne.dates}
+        if (jour in jours) == coche:
+            return False
+        if coche:
             jours.add(jour)
-        elif jour is not None:
-            jours.discard(jour)
-
-        if jours != avant:
-            suivi.dates.setdefault(consommation_id, {})[cle] = sorted(jours)
-            if ligne.quantite_par_jour is None:
-                ligne.quantite_par_jour = ligne.quantite
-            description = f"{ligne.libelle} · Chambre {chambre}"
-            if jour is None:
-                description += f" · tout sélectionné : {ligne.quantite_par_jour}"
-            else:
-                description += f" · {jour:%d/%m} : {ligne.quantite_par_jour if coche else 'retiré'}"
-            _journaliser(session, reservation_id, user_id, description)
-        total_modifie = suivi.recalculer_quantite(ligne, dates_disponibles)
-        texte = suivi.yaml()
-        if total_modifie or texte != ecrire(note):
-            reservation.notes_internes = texte or None
-            session.commit()
-        return jours != avant
+        else:
+            jours.remove(jour)
+        definir_dates(ligne, jours)
+        nom = chambres_du_sejour(sejours)[chambre_id]
+        valeur = ligne.quantite_par_jour if coche else "retiré"
+        description = f"{ligne.libelle} · Chambre {nom} · {jour:%d/%m} : {valeur}"
+        _journaliser(session, reservation_id, user_id, description)
+        session.commit()
+        return True
 
 
 def modifier_chambre_consommation(
@@ -707,18 +641,10 @@ def modifier_chambre_consommation(
             raise ProduitInvalide("Cette chambre ne fait plus partie de la réservation.")
         if ligne.chambre_id == chambre_id:
             return
-        suivi = _charger_suivi(session, reservation, lire(reservation.notes_internes))
-        recurrent = ligne.quantite_par_jour is not None or session.exec(
-            select(Produit.id).where(Produit.nom == ligne.libelle, Produit.recurrent)
-        ).first() is not None
-        if recurrent:
-            jours = jours_par_chambre(reservation.sejours)
-            suivi.selectionner_chambre(consommation_id, chambres[chambre_id], jours)
-            if ligne.quantite_par_jour is None:
-                ligne.quantite_par_jour = ligne.quantite
-            suivi.recalculer_quantite(ligne, jours)
+        if ligne.quantite_par_jour is not None:
+            disponibles = jours_par_chambre(reservation.sejours)[chambre_id]
+            definir_dates(ligne, disponibles.intersection(selection.date for selection in ligne.dates))
         ligne.chambre_id = chambre_id
-        reservation.notes_internes = suivi.yaml() or None
         _journaliser(session, reservation_id, user_id, f"{ligne.libelle} · Chambre {chambres[chambre_id]}")
         session.commit()
 
@@ -851,7 +777,7 @@ def ajouter_consommation_produit(
         session.add(consommation)
         try:
             if produit.recurrent:
-                initialiser_consommations_recurrentes(session, reservation, [consommation])
+                definir_dates(consommation, jours_par_chambre(reservation.sejours).get(consommation.chambre_id, set()))
             montant = format_euros(consommation.quantite * prix)
             _journaliser(
                 session,
@@ -910,12 +836,10 @@ def modifier_consommation(
             return False
         consommation.quantite = quantite
         if modifier_quantite_par_jour:
-            if consommation.quantite_par_jour is None and session.exec(
-                select(Produit.id).where(Produit.nom == consommation.libelle, Produit.recurrent)
-            ).first() is None:
+            if consommation.quantite_par_jour is None:
                 raise ProduitInvalide("Ce produit n'est pas récurrent")
             consommation.quantite_par_jour = quantite_par_jour
-            initialiser_consommations_recurrentes(session, consommation.reservation, [consommation])
+            consommation.quantite = quantite_par_jour * len(consommation.dates)
         consommation.prix_unitaire_centimes = prix
         if jour != ancien_jour:
             consommation.date = _poser_jour(consommation.date, jour)
@@ -951,11 +875,6 @@ def supprimer_consommation(
             user_id,
             f"Consommation supprimée : {consommation.quantite} × {consommation.libelle} ({montant})",
         )
-        suivi = _lire_suivi(session, consommation.reservation)
-        if suivi is not None:
-            suivi.dates.pop(consommation_id, None)
-            suivi.lignes.pop(consommation_id, None)
-            consommation.reservation.notes_internes = suivi.yaml() or None
         session.delete(consommation)
         session.commit()
 

@@ -6,10 +6,9 @@ from nicegui.testing import User
 from sqlmodel import Session, select
 
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
-from ma_receptionniste.consommation_recurrente import ecrire
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Chambre, EtatChambre, Reservation, Sejour, StatutReservation
+from ma_receptionniste.models import Chambre, EtatChambre, Sejour, StatutReservation
 from ma_receptionniste.models import User as Compte
 from ma_receptionniste.saisie import (
     ajouter_consommation_produit,
@@ -710,19 +709,15 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
     s1 = ajouter_sejour(res_1, c101, jour_1, depart)
     ligne_pdj_1 = ajouter_consommation_produit(res_1, pdj, 2, user_id=user_id)
     ligne_pdj_2 = ajouter_consommation_produit(res_1, pdj, 1, user_id=user_id)
-    modifier_dates_consommation(res_1, ligne_pdj_1, "101", user_id, jour=jour_2, coche=False)
-    modifier_dates_consommation(res_1, ligne_pdj_2, "101", user_id, jour=jour_1, coche=False)
-    modifier_dates_consommation(res_1, ligne_pdj_2, "101", user_id, jour=jour_2, coche=False)
+    modifier_dates_consommation(res_1, ligne_pdj_1, c101, user_id, jour=jour_2, coche=False)
+    modifier_dates_consommation(res_1, ligne_pdj_2, c101, user_id, jour=jour_1, coche=False)
+    modifier_dates_consommation(res_1, ligne_pdj_2, c101, user_id, jour=jour_2, coche=False)
     ajouter_consommation_produit(res_1, parking, 1, user_id=user_id)
 
     res_2 = creer_reservation(creer_client("Martin"))
     s2 = ajouter_sejour(res_2, c102, jour_1, jour_3)
-    with get_session() as session:
-        reservation = session.get(Reservation, res_2)
-        assert reservation is not None
-        reservation.notes_internes = ecrire({"Consommation": {"Chambre_102": {"Parking": {jour_2: 1}}}})
-        session.add(reservation)
-        session.commit()
+    ligne_parking = ajouter_consommation_produit(res_2, parking, user_id=user_id)
+    modifier_dates_consommation(res_2, ligne_parking, c102, user_id, jour=jour_1, coche=False)
 
     def _cliquer_option(nom: str) -> None:
         for element in user.find(marker="option-produit-recurrent").elements:

@@ -41,6 +41,7 @@ _TABLES_CATALOGUE = frozenset({"type_chambre", "occupation_chambre"})
 
 
 def create_db_and_tables(engine: Engine = engine) -> None:
+    from ma_receptionniste.migration_consommations import migrer_consommations
     from ma_receptionniste.models import (
         COULEURS_IMPORTANCE_PAR_DEFAUT,
         LIBELLES_MODES_PAR_DEFAUT,
@@ -54,6 +55,7 @@ def create_db_and_tables(engine: Engine = engine) -> None:
     _rendre_client_reservation_facultatif(engine)
     _supprimer_client_passage(engine)
     _preparer_facturation(engine)
+    migrer_consommations(engine)
     with engine.begin() as connexion:
         connexion.execute(
             insert(ModePaiement.__table__).on_conflict_do_nothing(),

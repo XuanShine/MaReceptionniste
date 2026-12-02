@@ -6,14 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from nicegui import app, background_tasks, run, ui
 
-from ma_receptionniste.consommation_recurrente import (
-    CLE_SUIVI,
-    NoteIllisible,
-    chambres_du_sejour,
-    cle_chambre,
-    jours_par_chambre,
-    lire,
-)
+from ma_receptionniste.consommation_recurrente import chambres_du_sejour, jours_par_chambre
 from ma_receptionniste.consultations import (
     STATUT_SEJOUR,
     fiche_sejour,
@@ -73,7 +66,6 @@ from ma_receptionniste.saisie import (
     modifier_dates_consommation,
     modifier_reglement,
     modifier_sejour,
-    reprendre_dates_consommations,
     reprendre_reservation,
     supprimer_consommation,
     supprimer_reglement,
@@ -234,12 +226,6 @@ async def fiche(reservation_id: int) -> None:
                 "/reservations",
             )
         return
-    if donnees["consommations"] and (
-        donnees["reservation"]["notes_internes"]
-        or any(ligne["quantite_par_jour"] is not None for ligne in donnees["consommations"])
-    ):
-        if await run.io_bound(reprendre_dates_consommations, reservation_id):
-            donnees = await run.io_bound(fiche_sejour, reservation_id)
     ouvrir_reservation(reservation_id)
     await _monter_fiche(donnees)
 
@@ -293,7 +279,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     purgeurs_reglements: list[Callable[[bool], Awaitable[None]]] = []
     suivis_ouverts: set[int] = set()
     produits_vente = await run.io_bound(lister_produits, actifs_seulement=True) or []
-    catalogue_complet = await run.io_bound(lister_produits) or []
 
     def rafraichir_ctrl_z() -> None:
         if not entete_refs:
@@ -533,9 +518,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if ligne.get("chambre_id") not in chambres:
                 ligne["chambre_id"] = premiere
             if ligne.get("quantite_par_jour") is not None:
-                nom = chambres.get(ligne["chambre_id"])
-                nb_jours = len(jours.get(cle_chambre(nom), set())) if nom is not None else 0
-                ligne["quantite"] = ligne["quantite_par_jour"] * nb_jours
+                disponibles = jours.get(ligne["chambre_id"], set())
+                ligne["dates"] = sorted(disponibles.intersection(ligne.get("dates", disponibles)))
+                ligne["quantite"] = ligne["quantite_par_jour"] * len(ligne["dates"])
                 ligne["montant"] = ligne["quantite"] * ligne["prix_unitaire_centimes"]
         conso_total = sum(ligne["montant"] for ligne in conso_lignes)
         total = hebergement + taxe + conso_total
@@ -560,13 +545,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             _recalculer_brouillon()
         else:
             donnees = await run.io_bound(fiche_sejour, reservation_id)
-            notes_internes = champs.get("notes_internes")
-            if donnees is not None and isinstance(notes_internes, ui.textarea) and not notes_internes.is_deleted:
-                notes_internes.set_value(donnees["reservation"]["notes_internes"] or "")
 
     async def rafraichir_apres_sejours() -> None:
-        if not est_brouillon and donnees["consommations"]:
-            await run.io_bound(reprendre_dates_consommations, reservation_id)
         await recharger_donnees()
         actualiser_entete()
         dessiner_persiste()
@@ -732,23 +712,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         produits_vente = produits
         produit_choisi.set_options({produit.id: produit.nom for produit in produits_vente})
 
-    async def actualiser_catalogue() -> None:
-        nonlocal catalogue_complet
-        produits = await run.io_bound(lister_produits)
-        if produits is None:
-            return
-        anciens_recurrents = _noms_produits_recurrents()
-        catalogue_complet = produits
-        if not est_brouillon and _noms_produits_recurrents() != anciens_recurrents:
-            await consommations.refresh()
-
     async def sur_changement_onglet(evenement) -> None:
         await purger_tout()
         if vente_en_cours:
             return
         if evenement.value == "consommations":
             await actualiser_produits()
-            await actualiser_catalogue()
 
     async def ajouter_une_consommation() -> None:
         nonlocal vente_en_cours
@@ -788,7 +757,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     produit_id,
                     user_id=user_id,
                 )
-        except (ProduitInvalide, NoteIllisible) as erreur:
+        except ProduitInvalide as erreur:
             await actualiser_produits()
             ui.notify(str(erreur), type="warning")
         else:
@@ -966,7 +935,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         user_id,
                         quantite_par_jour=quantite_saisie if par_jour else None,
                     )
-            except (ProduitInvalide, NoteIllisible) as erreur:
+            except ProduitInvalide as erreur:
                 if not silencieux:
                     ui.notify(str(erreur), type="warning")
                     await rafraichir_apres_consommations(reconstruire_lignes=True)
@@ -1065,7 +1034,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     await run.io_bound(
                         modifier_chambre_consommation, reservation_id, ligne["id"], chambre_id, user_id
                     )
-            except (NoteIllisible, ProduitInvalide) as erreur:
+            except ProduitInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
             await rafraichir_apres_consommations(reconstruire_lignes=False)
             nouvelle = next((item for item in donnees["consommations"] if item["id"] == ligne["id"]), None)
@@ -1077,7 +1046,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         purgeurs_consommations.clear()
         lignes = donnees["consommations"]
         chambres = chambres_du_sejour(donnees["lignes"])
-        produits_recurrents = _noms_produits_recurrents() if not est_brouillon else set()
         with ui.element("table").classes("w-full text-sm border-collapse"):
             with ui.element("thead"), ui.element("tr"):
                 for titre, classes in COLONNES_CONSOMMATIONS:
@@ -1086,8 +1054,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 if not lignes:
                     _rangee_vide("Aucune consommation.", len(COLONNES_CONSOMMATIONS))
                 for ligne in lignes:
-                    recurrent = ligne.get("quantite_par_jour") is not None or ligne["libelle"] in produits_recurrents
-                    suivi = _suivi_consommation if recurrent and not est_brouillon else None
+                    recurrent = ligne.get("quantite_par_jour") is not None
+                    suivi = _suivi_consommation if recurrent else None
                     _rangee_consommation(
                         ligne,
                         enregistrer_consommation,
@@ -1098,9 +1066,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         suivi,
                     )
 
-    def _noms_produits_recurrents() -> set[str]:
-        return {produit.nom for produit in catalogue_complet if produit.recurrent}
-
     def _suivi_consommation(
         ligne: dict, bouton: ui.button, actualiser_ligne: Callable[[], None]
     ) -> Callable[[], Awaitable[None]]:
@@ -1109,22 +1074,26 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         def nom_chambre() -> str | None:
             return chambres_du_sejour(donnees["lignes"]).get(ligne.get("chambre_id"))
 
-        def dates_de_la_ligne() -> dict[str, list[date]]:
-            note = lire(donnees["reservation"]["notes_internes"])
-            return note.get(CLE_SUIVI, {}).get(identifiant, {})
-
-        async def enregistrer_dates(nom: str, *, jour: date | None = None, coche: bool = True) -> None:
+        async def enregistrer_dates(chambre_id: int, nom: str, jour: date, coche: bool) -> None:
             async with verrou_consommation:
                 try:
-                    modifie = await run.io_bound(
-                        modifier_dates_consommation, reservation_id, identifiant, nom, user_id, jour=jour, coche=coche
-                    )
-                except NoteIllisible:
-                    ui.notify("La note interne est illisible. Elle n'a pas été modifiée.", type="negative")
+                    if est_brouillon:
+                        jours = set(ligne["dates"])
+                        modifie = (jour in jours) != coche
+                        if coche:
+                            jours.add(jour)
+                        else:
+                            jours.discard(jour)
+                        ligne["dates"] = sorted(jours)
+                    else:
+                        modifie = await run.io_bound(
+                            modifier_dates_consommation, reservation_id, identifiant, chambre_id, user_id,
+                            jour=jour, coche=coche
+                        )
                 except ProduitInvalide as erreur:
                     ui.notify(str(erreur), type="warning")
                 else:
-                    if modifie and jour is not None:
+                    if modifie:
                         quantite = ligne.get("quantite_par_jour") or ligne["quantite"]
                         transition = f"— -> {quantite}" if coche else f"{quantite} -> —"
                         tracer("Récurrente", f"{produit} (Ch. {nom})", f"{jour:%d/%m}", transition)
@@ -1147,18 +1116,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if nom is None:
                 ui.label("Ajoutez une chambre au séjour pour cocher ses dates.").classes("text-ardoise")
                 return
-            try:
-                notes = set(dates_de_la_ligne().get(cle_chambre(nom), []))
-            except NoteIllisible:
-                ui.label("La note interne est illisible.").classes("text-negative")
-                return
-            jours = sorted(_jours_chambre(nom))
+            chambre_id = ligne["chambre_id"]
+            selections = set(ligne["dates"])
+            jours = sorted(jours_par_chambre(donnees["lignes"]).get(chambre_id, set()))
             if not jours:
                 ui.label("Cette chambre n'a pas de dates de séjour.").classes("text-ardoise")
                 return
 
             async def changer_date(evenement, jour: date) -> None:
-                await enregistrer_dates(nom, jour=jour, coche=bool(evenement.value))
+                await enregistrer_dates(chambre_id, nom, jour, bool(evenement.value))
 
             aujourd_hui = date.today()
             with ui.element("table").classes("border-collapse"):
@@ -1170,7 +1136,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         fond = "bg-primary-pale" if jour == aujourd_hui else ""
                         with ui.element("td").classes(f"px-2 h-9 border-b border-slate-100 text-center {fond}"):
                             (
-                                ui.checkbox(value=jour in notes)
+                                ui.checkbox(value=jour in selections)
                                 .props(f'dense aria-label="{jour:%d/%m/%Y}"')
                                 .on_value_change(lambda evenement, jour=jour: changer_date(evenement, jour))
                                 .mark(f"case-suivi-{identifiant}|{nom}|{jour.isoformat()}")
@@ -1186,15 +1152,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             afficher(ouvert)
             if ouvert:
                 suivis_ouverts.add(identifiant)
-                nom = nom_chambre()
-                if nom is not None and _jours_chambre(nom):
-                    try:
-                        initialise = cle_chambre(nom) in dates_de_la_ligne()
-                    except NoteIllisible:
-                        initialise = True
-                    if not initialise:
-                        await enregistrer_dates(nom)
-                        return
             else:
                 suivis_ouverts.discard(identifiant)
             await calendrier.refresh()
@@ -1362,9 +1319,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         ui.button("Reprendre", icon="event_available", on_click=reprendre).props("outline").set_enabled(
             not est_brouillon and annulee
         )
-
-    def _jours_chambre(nom: str) -> set[date]:
-        return jours_par_chambre(donnees["lignes"]).get(cle_chambre(nom), set())
 
     def compter() -> None:
         for cle, onglet in onglets_comptes.items():

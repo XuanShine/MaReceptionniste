@@ -1,6 +1,5 @@
 import re
 import unicodedata
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
@@ -9,7 +8,7 @@ from typing import NamedTuple
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from ma_receptionniste.consommation_recurrente import cle_chambre, quantites_par_chambre_et_jour
+from ma_receptionniste.consommation_recurrente import quantites_par_chambre_et_jour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.evenements import couleurs_importance_en_session, evenements_visibles_en_session
 from ma_receptionniste.facturation import montant_consommation, montant_sejour, nuits, taxe_du_sejour, totaux
@@ -18,6 +17,7 @@ from ma_receptionniste.models import (
     ChambreChambreVirtuelle,
     ChambreVirtuelle,
     Client,
+    Consommation,
     Devis,
     EtatChambre,
     Facture,
@@ -139,7 +139,7 @@ def _sejours_visibles(
     fin: date,
     *,
     avec_reglement: bool = False,
-    noms_chambres: Mapping[int, str] | None = None,
+    avec_consommations: bool = False,
 ) -> list[dict]:
     requete = (
         select(Sejour, Reservation, Client)
@@ -150,14 +150,14 @@ def _sejours_visibles(
         .where(Sejour.date_fin > debut)
         .order_by(Sejour.date_debut)
     )
-    if avec_reglement or noms_chambres is not None:
+    if avec_reglement or avec_consommations:
         requete = requete.options(
             selectinload(Reservation.sejours),
-            selectinload(Reservation.consommations),
+            selectinload(Reservation.consommations).selectinload(Consommation.dates),
             selectinload(Reservation.reglements),
         )
     reservations_reglees: dict[int, bool] = {}
-    quantites_reservations: dict[int, dict[str, dict[str, dict[date, int]]]] = {}
+    quantites_reservations: dict[int, dict[int, dict[str, dict[date, int]]]] = {}
     sejours = []
     for sejour, reservation, client in session.exec(requete):
         nuits_visibles = nuits_entre(sejour.date_debut, sejour.date_fin, debut, fin)
@@ -179,21 +179,11 @@ def _sejours_visibles(
                 solde = totaux(reservation.sejours, reservation.consommations, reservation.reglements).solde
                 reservations_reglees[reservation_id] = solde <= 0
             visible["reservation_reglee"] = reservations_reglees[reservation_id]
-        if noms_chambres is not None:
+        if avec_consommations:
             reservation_id = sejour.reservation_id
             if reservation_id not in quantites_reservations:
-                quantites_reservations[reservation_id] = quantites_par_chambre_et_jour(
-                    reservation.notes_internes,
-                    reservation.consommations,
-                    reservation.sejours,
-                    noms_chambres=noms_chambres,
-                )
-            nom_chambre = noms_chambres.get(sejour.chambre_id)
-            produits_chambre = (
-                quantites_reservations[reservation_id].get(cle_chambre(nom_chambre), {})
-                if nom_chambre is not None
-                else {}
-            )
+                quantites_reservations[reservation_id] = quantites_par_chambre_et_jour(reservation.consommations)
+            produits_chambre = quantites_reservations[reservation_id].get(sejour.chambre_id, {})
             recurrents_sejour: dict[str, dict[date, int]] = {}
             for produit_nom, jours_produit in produits_chambre.items():
                 par_jour = {jour: qte for jour in nuits_visibles if (qte := jours_produit.get(jour, 0)) > 0}
@@ -207,7 +197,6 @@ def _sejours_visibles(
 def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None = None) -> dict:
     aujourd_hui = aujourd_hui or date.today()
     chambres = _lire_chambres(session)
-    noms_chambres = {chambre["id"]: chambre["nom"] for chambre in chambres}
     # La fenêtre [veille, lendemain) attrape aussi les départs du jour, dont date_fin vaut aujourd'hui.
     du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
     couleurs = couleurs_importance_en_session(session)
@@ -217,7 +206,7 @@ def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None 
     )
     return {
         "chambres": chambres,
-        "sejours": _sejours_visibles(session, debut, fin, avec_reglement=True, noms_chambres=noms_chambres),
+        "sejours": _sejours_visibles(session, debut, fin, avec_reglement=True, avec_consommations=True),
         "evenements": evenements_visibles_en_session(session, debut, fin, couleurs=couleurs),
         "couleurs_importance": {imp.value: couleur for imp, couleur in couleurs.items()},
         "produits_recurrents": produits_recurrents,
@@ -664,7 +653,10 @@ def fiche_sejour(reservation_id: int) -> dict | None:
     with get_session() as session:
         reservation = session.exec(
             _avec_tout(select(Reservation))
-            .options(selectinload(Reservation.historiques).selectinload(Historique.user))
+            .options(
+                selectinload(Reservation.historiques).selectinload(Historique.user),
+                selectinload(Reservation.consommations).selectinload(Consommation.dates),
+            )
             .where(Reservation.id == reservation_id)
         ).first()
         if reservation is None:
@@ -736,6 +728,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "libelle": consommation.libelle,
                     "quantite": consommation.quantite,
                     "quantite_par_jour": consommation.quantite_par_jour,
+                    "dates": sorted(selection.date for selection in consommation.dates),
                     "prix_unitaire_centimes": consommation.prix_unitaire_centimes,
                     "montant": montant_consommation(consommation),
                 }

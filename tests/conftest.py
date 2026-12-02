@@ -15,6 +15,7 @@ _DOSSIER = tempfile.mkdtemp(prefix="ma-receptionniste-tests-")
 atexit.register(shutil.rmtree, _DOSSIER, ignore_errors=True)
 os.environ["DATABASE_URL"] = f"sqlite:///{_DOSSIER}/app.db"
 os.environ["FACTURES_DIR"] = f"{_DOSSIER}/factures"
+os.environ["APP_ENV"] = "test"
 os.environ["WUBOOK_SYNC_AUTO"] = "0"
 
 from ma_receptionniste import db  # noqa: E402

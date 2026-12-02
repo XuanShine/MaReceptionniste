@@ -132,6 +132,7 @@ def _valeurs_distantes(dfrom: date, dto: date, par_room: dict[int, int]) -> dict
 async def test_upload_wubook_apercu_annulation_puis_confirmation(
     user: User, base, catalogue_disponibilites, monkeypatch
 ) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
     monkeypatch.setenv("WUBOOK_LCODE", "999999")
     appels_fetch: list[tuple[date, date]] = []
@@ -174,6 +175,7 @@ async def test_upload_wubook_apercu_annulation_puis_confirmation(
 async def test_upload_wubook_deja_a_jour_et_sync_auto_maintenant(
     user: User, base, catalogue_disponibilites, monkeypatch
 ) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
     monkeypatch.setenv("WUBOOK_LCODE", "999999")
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
@@ -197,3 +199,21 @@ async def test_upload_wubook_deja_a_jour_et_sync_auto_maintenant(
     user.find(marker="disponibilites-fin").clear().type((demain + timedelta(days=2)).isoformat())
     user.find(marker="envoyer-wubook").click()
     await user.should_see("Les disponibilités WuBook sont déjà à jour sur cette période", retries=30)
+
+
+async def test_upload_wubook_desactive_sur_instance_test(
+    user: User, base, catalogue_disponibilites, monkeypatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
+    monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    monkeypatch.setattr(
+        UpdatingAvailability,
+        "fetch_rooms_values",
+        lambda self, *args, **kwargs: pytest.fail("Aucun appel WuBook attendu en mode test"),
+    )
+
+    await _ouvrir(user, base)
+    await user.should_see("envoi WuBook désactivé", retries=30)
+    bouton_wubook = next(iter(user.find(marker="envoyer-wubook").elements))
+    assert bouton_wubook.enabled is False

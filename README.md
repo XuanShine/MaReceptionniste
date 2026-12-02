@@ -28,6 +28,7 @@ Ajoutez ces variables au fichier `.env` existant ou définissez-les dans votre e
 
 - `APP_BIND_IP` indique l'adresse IPv4 du serveur sur le réseau de l'hôtel.
 - `STORAGE_SECRET` signe les cookies de session. Générez une valeur avec `openssl rand -hex 32` et conservez-la entre les démarrages.
+- `APP_ENV=prod` sur le serveur de production pour autoriser l'upload des disponibilités vers WuBook (par défaut `test`, qui bloque toute écriture sur WuBook).
 
 ```bash
 docker compose up -d --build
@@ -73,7 +74,8 @@ Variables d'environnement :
 | `HOST`         | `127.0.0.1`                       |
 | `PORT`         | `8080`                            |
 | `TAXE_SEJOUR_CENTIMES` | `200` : taxe de séjour par adulte et par nuit, en centimes. Les enfants en sont exonérés. |
-| `WUBOOK_SYNC_AUTO` | `1` (actif dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver) |
+| `APP_ENV` | `test` par défaut : seul `prod` (ou `production`) autorise l'envoi des disponibilités sur WuBook |
+| `WUBOOK_SYNC_AUTO` | `1` (actif en `APP_ENV=prod` dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver) |
 | `WUBOOK_SYNC_DELAI_SECONDES` | `300` : délai d'attente (debounce) avant l'envoi automatique des disponibilités |
 | `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `900` : délai maximal entre la première modification et l'envoi automatique |
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
@@ -126,6 +128,9 @@ ne modifie aucune donnée locale. Aucun changement n'est envoyé à Wubook.
 La création manuelle de types n'est plus proposée dans l'interface.
 
 ## Upload des disponibilités vers WuBook
+
+L'envoi vers WuBook est **désactivé par défaut** sur les instances de test/développement : définissez
+`APP_ENV=prod` dans le fichier `.env` de l'instance de production pour l'activer (manuel et automatique).
 
 Depuis **Données → Disponibilités**, le bouton **Envoyer sur WuBook** compare les disponibilités locales
 avec WuBook (`UpdatingAvailability.fetch_rooms_values`), affiche un aperçu des écarts (avec alerte si des

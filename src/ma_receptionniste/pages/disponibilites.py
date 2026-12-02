@@ -75,7 +75,22 @@ def disponibilites() -> None:
 
     def rafraichir_etat_wubook() -> None:
         etat = etat_sync_disponibilites()
+        if not etat.upload_autorise:
+            bouton_wubook.disable()
+            libelle_mode_instance.set_text(
+                f"Instance « {etat.environnement} » — envoi WuBook désactivé (APP_ENV=prod requis dans .env)"
+            )
+            libelle_mode_instance.set_visibility(True)
+            libelle_dernier_envoi.set_visibility(False)
+            ligne_file_auto.set_visibility(False)
+            libelle_erreur_sync.set_visibility(False)
+            libelle_ota_reportees.set_visibility(False)
+            return
+
+        bouton_wubook.enable()
+        libelle_mode_instance.set_visibility(False)
         libelle_dernier_envoi.set_text(_texte_dernier_envoi(etat))
+        libelle_dernier_envoi.set_visibility(True)
         texte_file = _texte_file_auto(etat)
         libelle_file_auto.set_text(texte_file)
         ligne_file_auto.set_visibility(bool(texte_file))
@@ -324,6 +339,9 @@ def disponibilites() -> None:
                 ).mark("envoyer-wubook")
             ui.label("Nombre de chambres disponibles par type et par nuit.").classes("text-sm text-ardoise")
             with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                libelle_mode_instance = (
+                    ui.label().classes("text-xs text-amber-800 font-medium").mark("wubook-mode-instance")
+                )
                 libelle_dernier_envoi = ui.label().classes("text-xs text-ardoise").mark("wubook-dernier-envoi")
                 with ui.row().classes("items-center gap-2") as ligne_file_auto:
                     libelle_file_auto = ui.label().classes("text-xs text-primary font-medium").mark("wubook-file-auto")

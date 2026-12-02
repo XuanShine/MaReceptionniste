@@ -11,13 +11,17 @@ from ma_receptionniste import disponibilites_wubook as dw
 from ma_receptionniste import reservations_internet as ri
 from ma_receptionniste.disponibilites_wubook import (
     UploadWubookImpossible,
+    environnement_instance,
     envoyer_disponibilites_wubook,
+    est_instance_production,
     etat_sync_disponibilites,
     executer_sync_auto_en_attente,
     preparer_upload_disponibilites_wubook,
     reinitialiser_etat_sync_disponibilites,
     signaler_modification_disponibilites,
+    sync_auto_active,
     sync_auto_due,
+    upload_disponibilites_autorise,
 )
 from ma_receptionniste.evenements import creer_evenement, modifier_evenement, supprimer_evenement
 from ma_receptionniste.models import (
@@ -64,6 +68,7 @@ def _jours_distants(
 
 @pytest.fixture
 def env_wubook(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("WUBOOK_TOKEN", "token-secret-xyz")
     monkeypatch.setenv("WUBOOK_LCODE", "123456")
     ri.vider_cache_reservations_internet()
@@ -436,3 +441,52 @@ def test_sync_auto_retry_sur_echec_et_dedup_apres_envoi_manuel(base, catalogue_w
     etat_apres = etat_sync_disponibilites()
     assert etat_apres.nb_jours_en_attente == 0
     assert etat_apres.derniere_erreur is None
+
+
+@pytest.mark.parametrize("valeur_env", [None, "", "test", "dev", "staging"])
+def test_instance_test_bloque_envoi_et_sync_auto(base, catalogue_wubook, env_wubook, monkeypatch, valeur_env):
+    if valeur_env is None:
+        monkeypatch.delenv("APP_ENV", raising=False)
+    else:
+        monkeypatch.setenv("APP_ENV", valeur_env)
+    monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+
+    assert est_instance_production() is False
+    assert upload_disponibilites_autorise() is False
+    assert sync_auto_active() is False
+    assert environnement_instance() == (valeur_env or "test")
+
+    # Les modifications ne sont même pas empilées hors prod.
+    signaler_modification_disponibilites(AUJOURD_HUI, AUJOURD_HUI + timedelta(days=2), aujourd_hui=AUJOURD_HUI)
+    assert etat_sync_disponibilites().nb_jours_en_attente == 0
+
+    # La préparation reste en lecture seule, mais l'envoi refuse toute écriture.
+    monkeypatch.setattr(
+        UpdatingAvailability,
+        "fetch_rooms_values",
+        lambda self, dfrom, dto, rooms=None: _jours_distants(dfrom, dto + timedelta(days=1), {101: 0, 202: 1}),
+    )
+    monkeypatch.setattr(
+        UpdatingAvailability,
+        "update_avail",
+        lambda self, grid: pytest.fail("Aucune écriture autorisée hors production"),
+    )
+    monkeypatch.setattr(
+        UpdatingAvailability,
+        "update_sparse_avail",
+        lambda self, update: pytest.fail("Aucune écriture autorisée hors production"),
+    )
+
+    apercu = preparer_upload_disponibilites_wubook(VEILLE, AUJOURD_HUI + timedelta(days=2), aujourd_hui=AUJOURD_HUI)
+    assert apercu.nb_ecarts > 0
+    with pytest.raises(UploadWubookImpossible, match="hors production"):
+        envoyer_disponibilites_wubook(apercu)
+
+
+@pytest.mark.parametrize("valeur_env", ["prod", "PROD", "production", " Production "])
+def test_instance_prod_autorise_envoi_et_sync_auto(env_wubook, monkeypatch, valeur_env):
+    monkeypatch.setenv("APP_ENV", valeur_env)
+    monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+    assert est_instance_production() is True
+    assert upload_disponibilites_autorise() is True
+    assert sync_auto_active() is True

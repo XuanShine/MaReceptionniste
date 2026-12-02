@@ -38,6 +38,8 @@ BACKOFF_INIT_SECONDES = 60
 BACKOFF_MAX_SECONDES = 1800
 
 _VALEURS_FAUSSES = {"0", "false", "non", "no", "off"}
+_ENVIRONNEMENTS_PROD = {"prod", "production"}
+ENVIRONNEMENT_DEFAUT = "test"
 
 
 class UploadWubookImpossible(ValueError):
@@ -109,6 +111,8 @@ class ResultatUploadDisponibilites:
 
 @dataclass(frozen=True)
 class EtatSyncDisponibilites:
+    environnement: str
+    upload_autorise: bool
     dernier_envoi_le: datetime | None
     dernier_resultat: ResultatUploadDisponibilites | None
     derniere_erreur: str | None
@@ -135,6 +139,21 @@ _derniere_erreur: str | None = None
 _tache_sync_auto: asyncio.Task[None] | None = None
 
 
+def environnement_instance() -> str:
+    """Nom normalisé de l'environnement (``APP_ENV``, ``test`` par défaut)."""
+    brut = (os.environ.get("APP_ENV") or "").strip().lower()
+    return brut or ENVIRONNEMENT_DEFAUT
+
+
+def est_instance_production() -> bool:
+    return environnement_instance() in _ENVIRONNEMENTS_PROD
+
+
+def upload_disponibilites_autorise() -> bool:
+    """Seule une instance marquée en production (``APP_ENV=prod``) peut écrire sur WuBook."""
+    return est_instance_production()
+
+
 def _identifiants_wubook() -> tuple[str, str] | None:
     token = (os.environ.get("WUBOOK_TOKEN") or "").strip()
     lcode = (os.environ.get("WUBOOK_LCODE") or "").strip()
@@ -144,7 +163,7 @@ def _identifiants_wubook() -> tuple[str, str] | None:
 
 
 def sync_auto_active() -> bool:
-    if _identifiants_wubook() is None:
+    if not upload_disponibilites_autorise() or _identifiants_wubook() is None:
         return False
     brut = (os.environ.get("WUBOOK_SYNC_AUTO") or "1").strip().lower()
     return brut not in _VALEURS_FAUSSES
@@ -439,6 +458,11 @@ def envoyer_disponibilites_wubook(
     exclure_hausses_sur: frozenset[date] = frozenset(),
 ) -> ResultatUploadDisponibilites:
     """Envoie uniquement le delta calculé dans ``apercu`` vers WuBook."""
+    if not upload_disponibilites_autorise():
+        raise UploadWubookImpossible(
+            f"L'envoi des disponibilités sur WuBook est désactivé hors production "
+            f"(APP_ENV={environnement_instance()} ; définissez APP_ENV=prod pour l'activer)."
+        )
     ecarts_a_envoyer: list[EcartDisponibilite] = []
     dates_reportees: set[date] = set()
     nb_hausses_reportees = 0
@@ -533,6 +557,8 @@ def _enregistrer_succes_envoi(
 def etat_sync_disponibilites() -> EtatSyncDisponibilites:
     with _VERROU_FILE:
         return EtatSyncDisponibilites(
+            environnement=environnement_instance(),
+            upload_autorise=upload_disponibilites_autorise(),
             dernier_envoi_le=_dernier_envoi_le,
             dernier_resultat=_dernier_resultat,
             derniere_erreur=_derniere_erreur,

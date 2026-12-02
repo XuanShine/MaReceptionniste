@@ -533,9 +533,9 @@ def enregistrer_identite(identite: IdentiteFacturation) -> None:
 def email_du_sejour(sejour_id: int) -> str:
     with get_session() as session:
         reservation = session.get(Reservation, sejour_id)
-        if reservation is None or not reservation.client.email:
+        if reservation is None or reservation.client is None:
             return ""
-        return reservation.client.email
+        return reservation.client.email or ""
 
 
 def destinataire_de_sejour(sejour_id: int) -> DestinataireFacture:
@@ -551,7 +551,7 @@ def _destinataire_reservation(reservation: Reservation, *, nom_par_defaut: str =
     return DestinataireFacture(
         type=TypeDestinataire.particulier,
         nom=nom,
-        adresse=(reservation.client.adresse or "").strip(),
+        adresse=(reservation.client.adresse or "").strip() if reservation.client else "",
         adresse_facturation=None,
         siren=None,
         numero_tva=None,
@@ -581,7 +581,9 @@ def preparer_devis(sejour_id: int) -> Devis:
             raise EmissionImpossible("Une réservation annulée ne peut pas faire l'objet d'un devis")
         identite = _identite_de_session(session)
         valider_identite_facturation(identite)
-        destinataire = _destinataire_reservation(reservation, nom_par_defaut=reservation.client.nom)
+        destinataire = _destinataire_reservation(
+            reservation, nom_par_defaut=reservation.client.nom if reservation.client else ""
+        )
         lignes, reglements, totaux, prestation = _prestations_de_sejour(
             session, reservation, identite.taux_hebergement_pour_mille
         )
@@ -1017,6 +1019,8 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
             )
         )
     for consommation in sorted(reservation.consommations, key=lambda item: (item.date, item.id or 0)):
+        if consommation.quantite == 0 and consommation.quantite_par_jour is not None:
+            continue
         lignes.append(
             ligne_ttc(
                 CategorieLigne.consommation,

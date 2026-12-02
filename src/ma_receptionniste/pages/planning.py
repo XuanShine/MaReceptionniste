@@ -39,6 +39,18 @@ _PALETTE_TYPES = (
     ("#e0f2fe", "#0369a1"),
 )
 
+_PALETTE_PRODUITS_RECURRENTS = (
+    ("#ede9fe", "#6d28d9"),
+    ("#ccfbf1", "#0f766e"),
+    ("#ffedd5", "#c2410c"),
+    ("#fce7f3", "#be185d"),
+    ("#e0f2fe", "#0369a1"),
+    ("#ecfccb", "#3f6212"),
+    ("#fae8ff", "#a21caf"),
+    ("#fef3c7", "#b45309"),
+)
+_COULEUR_PRODUIT_ZERO = ("#f1f5f9", "#94a3b8")
+
 
 def _couleurs_types(types_chambre: Mapping[int, str]) -> dict[int, tuple[str, str]]:
     ids_types = sorted(types_chambre, key=types_chambre.__getitem__)
@@ -46,6 +58,15 @@ def _couleurs_types(types_chambre: Mapping[int, str]) -> dict[int, tuple[str, st
     for i, type_id in enumerate(ids_types[len(_PALETTE_TYPES) :]):
         teinte = (i * 137.508) % 360  # Le pas de l'angle d'or espace les teintes successives.
         couleurs[type_id] = (f"hsl({teinte:.3f}, 72%, 90%)", f"hsl({teinte:.3f}, 75%, 29%)")
+    return couleurs
+
+
+def _couleurs_produits_recurrents(produits: list[str]) -> dict[str, tuple[str, str]]:
+    noms = sorted(produits, key=str.casefold)
+    couleurs = dict(zip(noms, _PALETTE_PRODUITS_RECURRENTS, strict=False))
+    for i, nom in enumerate(noms[len(_PALETTE_PRODUITS_RECURRENTS) :]):
+        teinte = (i * 137.508) % 360
+        couleurs[nom] = (f"hsl({teinte:.3f}, 72%, 90%)", f"hsl({teinte:.3f}, 75%, 29%)")
     return couleurs
 
 
@@ -64,6 +85,10 @@ _SEUIL_BORD_JOURS = 4
 _PAS_FLECHES_JOURS = 2
 
 _CSS_PLANNING = """
+.entete-jour-aujourdhui {
+  background-color: var(--q-negative, #c53030);
+  background-image: linear-gradient(135deg, var(--q-negative, #c53030) 15%, var(--q-ardoise, #64748b) 100%);
+}
 .fond-ligne-planning {
   --planning-fond-week-end: var(--color-slate-50, #f8fafc);
   --planning-fond-aujourdhui: var(--q-primary-pale, #f3f8f9);
@@ -437,6 +462,7 @@ async def planning() -> None:
     scroll_top: int | float = 0
     zoom = _zoom_memorise()
     brouillon: BrouillonDelogement | None = None
+    produit_recurrent: str | None = None
     sauvegarde_en_cours = False
     extension_en_cours = False
     origines_visibles: dict[int, int] = {}
@@ -535,11 +561,12 @@ async def planning() -> None:
                 extension_en_cours = False
 
     async def basculer_delogement() -> None:
-        nonlocal brouillon, sauvegarde_en_cours
+        nonlocal brouillon, sauvegarde_en_cours, produit_recurrent
         if sauvegarde_en_cours:
             return
         if brouillon is None:
             fermer_reservation()
+            produit_recurrent = None
             brouillon = BrouillonDelogement()
             await contenu.refresh()
             return
@@ -567,6 +594,13 @@ async def planning() -> None:
         if brouillon is None or sauvegarde_en_cours:
             return
         brouillon = None
+        await contenu.refresh()
+
+    async def selectionner_produit_recurrent(nom: str | None) -> None:
+        nonlocal produit_recurrent
+        if produit_recurrent == nom:
+            return
+        produit_recurrent = nom
         await contenu.refresh()
 
     async def sur_depot(evenement: events.GenericEventArguments) -> None:
@@ -600,10 +634,16 @@ async def planning() -> None:
 
     @ui.refreshable
     async def contenu() -> None:
-        nonlocal origines_visibles, chambres_visibles, scroll_zone
+        nonlocal origines_visibles, chambres_visibles, scroll_zone, produit_recurrent
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
         data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
+        produits_recurrents: list[str] = data.get("produits_recurrents", [])
+        if produit_recurrent is not None and produit_recurrent not in produits_recurrents:
+            produit_recurrent = None
+        produit_affiche = produit_recurrent
+        palette_produits = _couleurs_produits_recurrents(produits_recurrents)
+        couleur_produit_actif = palette_produits.get(produit_affiche) if produit_affiche is not None else None
         brouillon_affiche = brouillon
         mode_delogement = brouillon_affiche is not None
         types_chambre = await run.io_bound(options_types_chambre) if mode_delogement else {}
@@ -671,6 +711,69 @@ async def planning() -> None:
                 ui.button("Délogement : OFF", icon="swap_vert", on_click=basculer_delogement).props(
                     "outline color=ardoise"
                 ).classes("ml-2")
+            libelle_produits = (
+                f"Produits récurrents : {produit_affiche}" if produit_affiche is not None else "Produits récurrents"
+            )
+            bouton_produits = ui.button(libelle_produits, icon="repeat").mark("produits-recurrents-planning")
+            if couleur_produit_actif is not None:
+                fond_actif, texte_actif = couleur_produit_actif
+                bouton_produits.props("outline icon-right=arrow_drop_down").style(
+                    f"background-color: {fond_actif} !important; color: {texte_actif} !important;"
+                )
+            else:
+                bouton_produits.props("outline color=ardoise icon-right=arrow_drop_down")
+            with bouton_produits:
+                with ui.menu().mark("menu-produits-recurrents"):
+                    if not produits_recurrents:
+                        with ui.menu_item(auto_close=True).props("dense disable"):
+                            ui.item_section("Aucun produit récurrent").classes("text-xs text-ardoise")
+                    else:
+                        with (
+                            ui.menu_item(
+                                on_click=lambda: selectionner_produit_recurrent(None),
+                                auto_close=True,
+                            )
+                            .props(f'dense{" active" if produit_affiche is None else ""}')
+                            .mark("option-produit-recurrent-aucun")
+                        ):
+                            with ui.item_section().props("avatar").classes("min-w-0 pr-2"):
+                                ui.icon(
+                                    "radio_button_checked" if produit_affiche is None else "radio_button_unchecked",
+                                    size="18px",
+                                ).classes("text-primary" if produit_affiche is None else "text-ardoise")
+                            ui.item_section("Aucun").classes("text-sm whitespace-nowrap")
+                        ui.separator()
+                        for index, nom_produit in enumerate(produits_recurrents):
+                            est_selectionne = nom_produit == produit_affiche
+                            _, texte_produit = palette_produits[nom_produit]
+                            item = (
+                                ui.menu_item(
+                                    on_click=lambda n=nom_produit: selectionner_produit_recurrent(n),
+                                    auto_close=True,
+                                )
+                                .props(f'dense{" active" if est_selectionne else ""}')
+                                .mark("option-produit-recurrent", f"option-produit-recurrent-{index}")
+                            )
+                            item.props["data-produit-recurrent"] = nom_produit
+                            with item:
+                                with ui.item_section().props("avatar").classes("min-w-0 pr-2"):
+                                    ui.icon(
+                                        "radio_button_checked" if est_selectionne else "radio_button_unchecked",
+                                        size="18px",
+                                    ).style(f"color: {texte_produit};")
+                                with ui.item_section():
+                                    with ui.row().classes("items-center gap-2 no-wrap"):
+                                        ui.element("span").classes("w-2.5 h-2.5 rounded-full shrink-0").style(
+                                            f"background-color: {texte_produit};"
+                                        )
+                                        ui.label(nom_produit).classes("text-sm whitespace-nowrap")
+            if produit_affiche is not None:
+                (
+                    ui.button(icon="close", on_click=lambda: selectionner_produit_recurrent(None))
+                    .props("outline dense color=ardoise")
+                    .tooltip("Afficher le planning normal")
+                    .mark("effacer-produit-recurrent")
+                )
             ui.space()
             ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
         palette = _couleurs_types(types_chambre)
@@ -711,6 +814,8 @@ async def planning() -> None:
                 sur_depot=sur_depot,
                 sur_position=sur_position,
                 palette=palette,
+                produit_recurrent=produit_affiche,
+                couleur_produit=couleur_produit_actif,
             )
             ui.run_javascript("requestAnimationFrame(() => window.__planning?.syncAll())")
 
@@ -803,6 +908,8 @@ def _grille(
     sur_depot: Callable[[events.GenericEventArguments], object],
     sur_position: Callable[[events.GenericEventArguments], object],
     palette: Mapping[int, tuple[str, str]],
+    produit_recurrent: str | None = None,
+    couleur_produit: tuple[str, str] | None = None,
 ) -> ui.element:
     sejours_par_chambre: dict[int, list[dict]] = defaultdict(list)
     for sejour in sejours:
@@ -886,6 +993,8 @@ def _grille(
                     ligne_grille=ligne_grille,
                     mode_delogement=mode_delogement,
                     palette=palette,
+                    produit_recurrent=produit_recurrent,
+                    couleur_produit=couleur_produit,
                 )
                 ligne_grille += len(sous_lignes)
     return scroll_zone
@@ -893,12 +1002,14 @@ def _grille(
 
 def _fond(jour: date, aujourd_hui: date) -> str:
     if jour == aujourd_hui:
-        return "bg-primary-pale"
+        return "entete-jour-aujourdhui"
     return "bg-slate-50" if jour.weekday() >= 5 else ""
 
 
 def _entete_jour(jour: date, aujourd_hui: date) -> None:
-    couleur = "text-primary" if jour == aujourd_hui else "text-ardoise"
+    est_aujourdhui = jour == aujourd_hui
+    couleur = "text-white" if est_aujourdhui else "text-ardoise"
+    poids_jour = " font-semibold" if est_aujourdhui else ""
     fond = _fond(jour, aujourd_hui) or "bg-white"
     with (
         ui.row()
@@ -907,7 +1018,9 @@ def _entete_jour(jour: date, aujourd_hui: date) -> None:
         )
         .style("grid-row: 2;")
     ):
-        ui.label(JOURS[jour.weekday()][:3] + ".").classes(f"text-[10px] uppercase tracking-wide leading-none {couleur}")
+        ui.label(JOURS[jour.weekday()][:3] + ".").classes(
+            f"text-[10px] uppercase tracking-wide leading-none{poids_jour} {couleur}"
+        )
         ui.label(str(jour.day)).classes(f"text-xs font-semibold tabular-nums leading-none {couleur}")
 
 
@@ -947,6 +1060,8 @@ def _ligne(
     ligne_grille: int,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
+    produit_recurrent: str | None = None,
+    couleur_produit: tuple[str, str] | None = None,
 ) -> None:
     segments_ev, ev_par_jour = _segments_evenements_chambre(jours, list(evenements_chambre))
     couleurs_chambre = palette.get(chambre["type_chambre_id"])
@@ -1014,7 +1129,104 @@ def _ligne(
                 mode_delogement=mode_delogement,
                 couleurs=palette.get(sejour["type_chambre_id"]),
                 evenements_recouverts=ev_recouverts,
+                produit_recurrent=produit_recurrent,
+                couleur_produit=couleur_produit,
             )
+
+
+def _bloc_produit_recurrent(
+    sejour: dict,
+    *,
+    placement: str,
+    chambre_id: int,
+    mode_delogement: bool,
+    produit_recurrent: str,
+    couleur_produit: tuple[str, str],
+    evenements_recouverts: list[dict] | None = None,
+) -> None:
+    nuits = sejour["nuits"]
+    nom = nom_planning(sejour["nom"], sejour["statut"])
+    libelle_reglement = "Réservation réglée" if sejour["reservation_reglee"] else "Reste à régler"
+    periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
+    quantites_jour = sejour.get("produits_recurrents", {}).get(produit_recurrent, {})
+    fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
+    cellule = ui.element("div").classes(f"h-10 {fond_cellule} border-b border-slate-200").style(placement)
+    if mode_delogement:
+        cellule.props(f'data-chambre-id="{chambre_id}"')
+    with cellule:
+        curseur = "cursor-grab active:cursor-grabbing" if mode_delogement else "cursor-pointer"
+        surbrillance = "ring-2 ring-accent" if sejour.get("deloge") else ""
+        carte = (
+            ui.element("div")
+            .props(f'data-sejour-id="{sejour["id"]}"')
+            .classes(f"h-full w-full grid {curseur} {surbrillance}")
+            .style(f"grid-template-columns: repeat({len(nuits)}, minmax(0, 1fr));")
+        )
+        carte.props["data-produit-recurrent"] = produit_recurrent
+        if mode_delogement:
+            carte.props('draggable="true"')
+        else:
+            carte.on(
+                "click",
+                lambda reservation_id=sejour["reservation_id"]: ui.navigate.to(f"/reservations/{reservation_id}"),
+            )
+        with carte:
+            fond_actif, texte_actif = couleur_produit
+            fond_zero, texte_zero = _COULEUR_PRODUIT_ZERO
+            nb_nuits = len(nuits)
+            for idx, nuit in enumerate(nuits):
+                quantite = quantites_jour.get(nuit, 0)
+                if nb_nuits == 1:
+                    marge = "p-1"
+                elif idx == 0:
+                    marge = "py-1 pl-1 pr-0.5"
+                elif idx == nb_nuits - 1:
+                    marge = "py-1 pl-0.5 pr-1"
+                else:
+                    marge = "py-1 px-0.5"
+                with ui.element("div").classes(f"h-full border-r border-slate-200 {marge} flex items-stretch"):
+                    if quantite > 0:
+                        style_case = (
+                            f"background-color: {fond_actif}; color: {texte_actif}; "
+                            f"border: 1px solid {texte_actif};"
+                        )
+                        classe_nombre = "text-sm font-bold tabular-nums leading-none"
+                    else:
+                        style_case = (
+                            f"background-color: {fond_zero}; color: {texte_zero}; "
+                            "border: 1px solid #cbd5e1;"
+                        )
+                        classe_nombre = "text-xs font-medium tabular-nums leading-none"
+                    case = (
+                        ui.element("div")
+                        .classes(
+                            "w-full h-full rounded-md flex items-center justify-center "
+                            "transition-shadow hover:shadow-sm"
+                        )
+                        .style(style_case)
+                        .mark(f"case-produit-{sejour['id']}-{nuit.isoformat()}")
+                    )
+                    case.props["data-sejour-jour"] = nuit.isoformat()
+                    case.props["data-produit-quantite"] = str(quantite)
+                    with case:
+                        ui.label(str(quantite)).classes(classe_nombre)
+                        texte_jour = " · ".join(
+                            filter(
+                                None,
+                                (
+                                    nom,
+                                    date_courte(nuit),
+                                    f"{produit_recurrent} : {quantite}",
+                                    sejour["partenaire"],
+                                    periode,
+                                    libelle_reglement,
+                                ),
+                            )
+                        )
+                        ev_nuit = [ev for ev in evenements_recouverts or () if nuit in ev["jours"]]
+                        if ev_nuit:
+                            texte_jour = f"{texte_jour}\n{_texte_infobulle_evenements(ev_nuit)}"
+                        ui.tooltip(texte_jour).classes("whitespace-pre-line")
 
 
 def _bloc(
@@ -1026,7 +1238,20 @@ def _bloc(
     mode_delogement: bool,
     couleurs: tuple[str, str] | None = None,
     evenements_recouverts: list[dict] | None = None,
+    produit_recurrent: str | None = None,
+    couleur_produit: tuple[str, str] | None = None,
 ) -> None:
+    if produit_recurrent is not None and couleur_produit is not None:
+        _bloc_produit_recurrent(
+            sejour,
+            placement=placement,
+            chambre_id=chambre_id,
+            mode_delogement=mode_delogement,
+            produit_recurrent=produit_recurrent,
+            couleur_produit=couleur_produit,
+            evenements_recouverts=evenements_recouverts,
+        )
+        return
     nom = nom_planning(sejour["nom"], sejour["statut"])
     reglee = sejour["reservation_reglee"]
     couleur_reglement = "bg-positive" if reglee else "bg-negative"

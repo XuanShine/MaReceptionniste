@@ -6,18 +6,23 @@ from nicegui.testing import User
 from sqlmodel import Session, select
 
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
+from ma_receptionniste.consommation_recurrente import ecrire
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Chambre, EtatChambre, Sejour, StatutReservation
+from ma_receptionniste.models import Chambre, EtatChambre, Reservation, Sejour, StatutReservation
 from ma_receptionniste.models import User as Compte
 from ma_receptionniste.saisie import (
+    ajouter_consommation_produit,
     ajouter_sejour,
     annuler_reservation,
     creer_chambre,
     creer_client,
+    creer_produit,
     creer_reservation,
     creer_type_chambre,
+    definir_produit_actif,
     enregistrer_fiche,
+    modifier_dates_consommation,
 )
 
 EMAIL = "planning-symbole@hotel-panorama.fr"
@@ -672,3 +677,163 @@ async def test_le_planning_optimise_son_entete_sa_largeur_et_ses_dates(user: Use
     ]
     assert entetes_jours
     assert all("h-7" in entete.classes and "top-6" in entete.classes for entete in entetes_jours)
+
+
+async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de_sejour(user: User, base) -> None:
+    user_id = await _connecter(user, base)
+    jour_1 = date.today()
+    jour_2 = jour_1 + timedelta(days=1)
+    jour_3 = jour_1 + timedelta(days=2)
+    depart = jour_1 + timedelta(days=3)
+    c101 = creer_chambre("101", 1)
+    c102 = creer_chambre("102", 2)
+
+    await user.open("/")
+    await user.should_see("Délogement : OFF")
+    await user.should_see(marker="produits-recurrents-planning")
+    bouton_delogement = next(iter(user.find("Délogement : OFF").elements))
+    bouton_produits = next(iter(user.find(marker="produits-recurrents-planning").elements))
+    barre = bouton_delogement.parent_slot.parent
+    assert bouton_produits.parent_slot.parent is barre
+    enfants = list(barre.default_slot.children)
+    assert enfants.index(bouton_produits) == enfants.index(bouton_delogement) + 1
+    with user.scope(marker="menu-produits-recurrents"):
+        await user.should_see("Aucun produit récurrent")
+
+    pdj = creer_produit("Petit-Déjeuner", 1000, recurrent=True)
+    parking = creer_produit("Parking", 1000, recurrent=True)
+    inactif = creer_produit("Demi-pension", 2500, recurrent=True)
+    definir_produit_actif(inactif, False)
+    creer_produit("Café", 300, recurrent=False)
+
+    res_1 = creer_reservation(creer_client("Dupont"))
+    s1 = ajouter_sejour(res_1, c101, jour_1, depart)
+    ligne_pdj_1 = ajouter_consommation_produit(res_1, pdj, 2, user_id=user_id)
+    ligne_pdj_2 = ajouter_consommation_produit(res_1, pdj, 1, user_id=user_id)
+    modifier_dates_consommation(res_1, ligne_pdj_1, "101", user_id, jour=jour_2, coche=False)
+    modifier_dates_consommation(res_1, ligne_pdj_2, "101", user_id, jour=jour_1, coche=False)
+    modifier_dates_consommation(res_1, ligne_pdj_2, "101", user_id, jour=jour_2, coche=False)
+    ajouter_consommation_produit(res_1, parking, 1, user_id=user_id)
+
+    res_2 = creer_reservation(creer_client("Martin"))
+    s2 = ajouter_sejour(res_2, c102, jour_1, jour_3)
+    with get_session() as session:
+        reservation = session.get(Reservation, res_2)
+        assert reservation is not None
+        reservation.notes_internes = ecrire({"Consommation": {"Chambre_102": {"Parking": {jour_2: 1}}}})
+        session.add(reservation)
+        session.commit()
+
+    def _cliquer_option(nom: str) -> None:
+        for element in user.find(marker="option-produit-recurrent").elements:
+            if element.props.get("data-produit-recurrent") == nom:
+                marque_unique = next(m for m in element._markers if m != "option-produit-recurrent")
+                user.find(marker=marque_unique).click()
+                return
+        raise AssertionError(f"Option {nom!r} introuvable")
+
+    def _case(sejour_id: int, jour: date) -> tuple[str, str]:
+        case = next(iter(user.find(marker=f"case-produit-{sejour_id}-{jour.isoformat()}").elements))
+        libelle = next(el for el in case.default_slot.children if isinstance(el, ui.label))
+        return libelle.text, case.style["background-color"]
+
+    await user.open("/")
+    await user.should_see("📁 Dupont")
+    await user.should_see("📁 Martin")
+    options = sorted(
+        element.props["data-produit-recurrent"]
+        for element in user.find(marker="option-produit-recurrent").elements
+    )
+    assert options == ["Parking", "Petit-Déjeuner"]
+
+    _cliquer_option("Petit-Déjeuner")
+    await user.should_see("Produits récurrents : Petit-Déjeuner")
+    await user.should_see(marker="effacer-produit-recurrent")
+
+    q1_j1, col_pdj = _case(s1, jour_1)
+    q1_j2, col_zero = _case(s1, jour_2)
+    q1_j3, col_pdj_j3 = _case(s1, jour_3)
+    q2_j1, col_s2_j1 = _case(s2, jour_1)
+    q2_j2, col_s2_j2 = _case(s2, jour_2)
+    assert (q1_j1, q1_j2, q1_j3) == ("2", "0", "3")
+    assert (q2_j1, q2_j2) == ("0", "0")
+    assert col_pdj == col_pdj_j3
+    assert col_pdj != col_zero
+    assert col_s2_j1 == col_zero
+    assert col_s2_j2 == col_zero
+    await user.should_see(kind=ui.tooltip, content="Petit-Déjeuner : 3")
+
+    # Sélection unique : choisir Parking remplace Petit-Déjeuner avec une couleur distincte.
+    _cliquer_option("Parking")
+    await user.should_see("Produits récurrents : Parking")
+
+    p1_j1, col_parking = _case(s1, jour_1)
+    p1_j2, col_parking_2 = _case(s1, jour_2)
+    p1_j3, col_parking_3 = _case(s1, jour_3)
+    p2_j1, col_p2_j1 = _case(s2, jour_1)
+    p2_j2, col_p2_j2 = _case(s2, jour_2)
+    assert (p1_j1, p1_j2, p1_j3) == ("1", "1", "1")
+    assert (p2_j1, p2_j2) == ("0", "1")
+    assert col_parking == col_parking_2 == col_parking_3 == col_p2_j2
+    assert col_parking != col_zero
+    assert col_parking != col_pdj
+    assert col_p2_j1 == col_zero
+
+    # Le zoom conserve le produit sélectionné.
+    next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
+    for _ in range(20):
+        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48":
+            break
+        await asyncio.sleep(0.05)
+    await user.should_see("Produits récurrents : Parking")
+    assert _case(s2, jour_2)[0] == "1"
+
+    # Activer le mode Délogement réinitialise la vue produit récurrent.
+    user.find("Délogement : OFF").click()
+    await user.should_see("Délogement : ON")
+    await user.should_not_see(marker="effacer-produit-recurrent")
+    await user.should_see("📁 Dupont")
+    user.find("Annuler").click()
+    await user.should_see("Délogement : OFF")
+
+    # Sélectionner à nouveau puis réinitialiser via « Aucun » et via le bouton effacer.
+    _cliquer_option("Petit-Déjeuner")
+    await user.should_see("Produits récurrents : Petit-Déjeuner")
+
+    user.find(marker="option-produit-recurrent-aucun").click()
+    await user.should_not_see(marker="effacer-produit-recurrent")
+    await user.should_see("📁 Dupont")
+    await user.should_see(marker="pastille-reglement")
+
+    _cliquer_option("Parking")
+    await user.should_see("Produits récurrents : Parking")
+    user.find(marker="effacer-produit-recurrent").click()
+    await user.should_not_see(marker="effacer-produit-recurrent")
+    await user.should_see("📁 Dupont")
+
+
+async def test_entete_du_jour_est_mise_en_evidence_en_degrade_rouge_gris(user: User, base) -> None:
+    from ma_receptionniste.pages.planning import _CSS_PLANNING
+
+    await _connecter(user, base)
+    creer_chambre("101", 1)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    debut = date.fromisoformat(conteneur.props["data-debut"])
+    index_aujourdhui = (date.today() - debut).days
+
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    entetes_jours = [element for element in grille.default_slot.children if element.style.get("grid-row") == "2"]
+    assert len(entetes_jours) == int(conteneur.props["data-nb-jours"])
+
+    entete_aujourdhui = entetes_jours[index_aujourdhui]
+    assert "entete-jour-aujourdhui" in entete_aujourdhui.classes
+    assert all("text-white" in label.classes for label in entete_aujourdhui.default_slot.children)
+
+    autres_entetes = [entete for i, entete in enumerate(entetes_jours) if i != index_aujourdhui]
+    assert all("entete-jour-aujourdhui" not in entete.classes for entete in autres_entetes)
+    assert all("text-ardoise" in label.classes for entete in autres_entetes for label in entete.default_slot.children)
+    assert ".entete-jour-aujourdhui" in _CSS_PLANNING
+    assert "linear-gradient(" in _CSS_PLANNING

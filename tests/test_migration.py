@@ -3,7 +3,7 @@
 from datetime import date
 
 import pytest
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, create_engine, select
 
 from ma_receptionniste.db import (
@@ -93,6 +93,7 @@ def test_ancienne_base_recoit_les_nouvelles_colonnes() -> None:
         assert reservation.rcode is None
         assert reservation.nom_occupant is None
         assert reservation.partenaire is None
+        assert reservation.numero_reservation_partenaire is None
         assert reservation.numero_facture is None
         assert (sejour.date_debut, sejour.date_fin) == (date(2026, 10, 10), date(2026, 10, 12))
         assert sejour.nom_client == "Martin"
@@ -113,7 +114,66 @@ def test_migration_idempotente() -> None:
     seconde = ajouter_colonnes_manquantes(engine)
 
     assert "sejour.adultes" in premiere
+    assert "reservation.numero_reservation_partenaire" in premiere
     assert seconde == []
+
+
+def test_migration_retire_type_voiture() -> None:
+    engine = ancienne_base(ANCIEN_SCHEMA + "ALTER TABLE reservation ADD COLUMN type_voiture VARCHAR;")
+
+    create_db_and_tables(engine)
+    create_db_and_tables(engine)
+
+    with engine.connect() as connexion:
+        colonnes = {ligne[1] for ligne in connexion.exec_driver_sql("PRAGMA table_info('reservation')")}
+    assert "type_voiture" not in colonnes
+    assert "numero_reservation_partenaire" in colonnes
+
+
+def test_migration_supprime_client_passage_et_detache_ses_reservations() -> None:
+    engine = ancienne_base(
+        ANCIEN_SCHEMA
+        + "INSERT INTO client (id, nom, cree_le) VALUES (2, 'CLIENT PASSAGE', '2026-10-01 09:00:00.000000');"
+        + "INSERT INTO reservation (id, client_id, statut, date_creation) "
+        + "VALUES (2, 2, 'confirmee', '2026-10-01 09:10:00.000000');"
+    )
+
+    create_db_and_tables(engine)
+    create_db_and_tables(engine)
+
+    with Session(engine) as session:
+        assert session.get(Client, 2) is None
+        assert session.get(Client, 1) is not None
+        assert session.get(Reservation, 1).client_id == 1
+        resa_detachee = session.get(Reservation, 2)
+        assert resa_detachee is not None
+        assert resa_detachee.client_id is None
+
+
+def test_migration_client_facultatif_preserve_les_liens() -> None:
+    engine = ancienne_base(ANCIEN_SCHEMA)
+    with engine.begin() as connexion:
+        connexion.exec_driver_sql("PRAGMA foreign_keys=ON")
+        connexion.exec_driver_sql(
+            "INSERT INTO historique (id, reservation_id, description, date) "
+            "VALUES (1, 1, 'Réservation créée', '2026-10-01 09:05:00')"
+        )
+
+    create_db_and_tables(engine)
+    create_db_and_tables(engine)
+
+    with Session(engine) as session:
+        assert session.get(Reservation, 1).client_id == 1
+        assert session.get(Sejour, 1).reservation_id == 1
+        assert session.connection().exec_driver_sql("SELECT reservation_id FROM historique").scalar_one() == 1
+        reservation = Reservation()
+        session.add(reservation)
+        session.commit()
+        assert reservation.client is None
+        assert session.connection().exec_driver_sql("PRAGMA foreign_key_check").first() is None
+        reservation.client_id = 999
+        with pytest.raises(IntegrityError):
+            session.flush()
 
 
 def test_migration_reprend_le_type_de_la_chambre_une_seule_fois() -> None:
@@ -744,28 +804,49 @@ VALUES (1, 'Petit-déjeuner', 1400, 100, 1);
 """
 
 
-def test_produit_ponctuel_s_ajoute_sur_l_ancien_schema() -> None:
+def test_produit_recurrent_s_ajoute_sur_l_ancien_schema() -> None:
     engine = ancienne_base(ANCIEN_PRODUIT)
 
     ajoutees = ajouter_colonnes_manquantes(engine)
 
-    assert "produit.ponctuel" in ajoutees
-    assert "produit.ponctuel" not in ajouter_colonnes_manquantes(engine)
+    assert "produit.recurrent" in ajoutees
+    assert "produit.recurrent" not in ajouter_colonnes_manquantes(engine)
     with engine.connect() as connexion:
         info = next(
-            ligne for ligne in connexion.exec_driver_sql("PRAGMA table_info('produit')") if ligne[1] == "ponctuel"
+            ligne for ligne in connexion.exec_driver_sql("PRAGMA table_info('produit')") if ligne[1] == "recurrent"
         )
         assert info[3] == 1
         assert str(info[4]) in {"0", "'0'"}
     with Session(engine) as session:
         produit = session.get(Produit, 1)
         assert produit is not None
-        assert produit.ponctuel is False
+        assert produit.recurrent is False
         assert (produit.nom, produit.prix_unitaire_centimes, produit.actif) == ("Petit-déjeuner", 1400, True)
-        produit.ponctuel = True
+        produit.recurrent = True
         session.add(produit)
         session.commit()
-        assert session.get(Produit, 1).ponctuel is True
+        assert session.get(Produit, 1).recurrent is True
+
+
+def test_le_renommage_de_ponctuel_en_recurrent_conserve_le_reglage() -> None:
+    engine = ancienne_base(
+        ANCIEN_PRODUIT
+        + """
+        ALTER TABLE produit ADD COLUMN ponctuel BOOLEAN NOT NULL DEFAULT 0;
+        UPDATE produit SET ponctuel = 1 WHERE id = 1;
+        INSERT INTO produit (id, nom) VALUES (2, 'Café');
+        """
+    )
+
+    assert "produit.recurrent" in ajouter_colonnes_manquantes(engine)
+    assert ajouter_colonnes_manquantes(engine) == []
+    with engine.connect() as connexion:
+        colonnes = {ligne[1] for ligne in connexion.exec_driver_sql("PRAGMA table_info('produit')")}
+        assert "ponctuel" not in colonnes
+        assert "recurrent" in colonnes
+    with Session(engine) as session:
+        assert session.get(Produit, 1).recurrent is True
+        assert session.get(Produit, 2).recurrent is False
 
 
 def test_notes_tempo_devient_notes_informatiques() -> None:

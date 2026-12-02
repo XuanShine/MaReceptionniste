@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
-from ma_receptionniste.models import Chambre, Client, Reservation, Sejour, StatutReservation, TypeChambre
+from ma_receptionniste.models import Chambre, Client, Produit, Reservation, Sejour, StatutReservation, TypeChambre
 from ma_receptionniste.reservations_internet import vider_cache_reservations_internet
 
 
@@ -267,8 +267,11 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
         session.flush()
         autre_chambre = Chambre(nom="102", position=2, type_chambre_id=double.id)
         session.add_all([Chambre(nom="101", position=1, type_chambre_id=double.id), autre_chambre])
+        produit = Produit(nom="Jus de pomme", prix_unitaire_centimes=350, recurrent=supprimer_discount)
+        session.add(produit)
         session.flush()
         autre_chambre_id = autre_chambre.id
+        produit_id = produit.id
         session.commit()
 
     payload_9101 = _payload(
@@ -303,9 +306,11 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
 
     await user.open("/reservations-internet/ajouter/9101")
     await user.should_see("Nouvelle réservation WuBook", retries=20)
-    await user.should_see("CLIENT PASSAGE")
+    await user.should_see("Aucun client")
     await user.should_see("9101")
     await user.should_see("Discount")
+    await user.should_see(kind=ui.button, content="Confirmer")
+    await user.should_not_see(kind=ui.button, content="Ok")
 
     # Abandonner ne crée rien en base
     user.find("Abandon").click()
@@ -328,6 +333,15 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
             assert dialogue.value
             user.find(kind=ui.button, content="Supprimer").click()
         await user.should_see("Consommations (0)")
+    else:
+        user.find("Consommations (1)").click()
+    next(iter(user.find(marker="produit-consommation").elements)).set_value(produit_id)
+    user.find(marker="ajouter-consommation").click()
+    await user.should_see("Consommation ajoutée")
+    if supprimer_discount:
+        quotidienne = next(iter(user.find(marker="quantite-par-jour-ligne--1").elements))
+        quotidienne.set_value(2)
+        await user.should_see("14,00")
     user.find("Confirmer").click()
     await user.should_see("Réservation enregistrée", retries=20)
     await user.should_see("Réservation n° 1", retries=20)
@@ -335,11 +349,15 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     with Session(base) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9101)).one()
         fiche = fiche_sejour(creee.id)
-    assert fiche["client"]["nom"] == "CLIENT PASSAGE"
+    assert fiche["client"]["id"] is None
+    assert fiche["client"]["nom"] == ""
     assert fiche["reservation"]["nom_occupant"] == "Léa Martin"
     assert {ligne["chambre_nom"] for ligne in fiche["lignes"]} == {"101", "102"}
-    attendu = [] if supprimer_discount else [("Discount", -1500)]
-    assert [(c["libelle"], c["montant"]) for c in fiche["consommations"]] == attendu
+    attendu = {"Jus de pomme": (4, 1400) if supprimer_discount else (1, 350)}
+    if not supprimer_discount:
+        attendu["Discount"] = (1, -1500)
+    assert {c["libelle"]: (c["quantite"], c["montant"]) for c in fiche["consommations"]} == attendu
+    assert {c["chambre_id"] for c in fiche["consommations"]} == {fiche["lignes"][0]["chambre_id"]}
 
     await user.open("/reservations-internet")
     await user.should_see("Aucune réservation Internet en attente.", retries=20)
@@ -406,8 +424,9 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
     user.find(marker="enregistrer-ligne").click()
     await user.should_see("Ligne modifiée", retries=20)
 
-    user.find("Ok").click()
-    await user.should_see("Aujourd'hui", retries=20)
+    user.find("Confirmer").click()
+    await user.should_see("Réservation enregistrée", retries=20)
+    await user.should_see("Réservation n° 2", retries=20)
 
     with Session(base) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9201)).one()

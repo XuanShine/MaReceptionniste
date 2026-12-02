@@ -85,6 +85,10 @@ _SEUIL_BORD_JOURS = 4
 _PAS_FLECHES_JOURS = 2
 
 _CSS_PLANNING = """
+.entete-jour-aujourdhui {
+  background-color: var(--q-negative, #c53030);
+  background-image: linear-gradient(135deg, var(--q-negative, #c53030) 15%, var(--q-ardoise, #64748b) 100%);
+}
 .fond-ligne-planning {
   --planning-fond-week-end: var(--color-slate-50, #f8fafc);
   --planning-fond-aujourdhui: var(--q-primary-pale, #f3f8f9);
@@ -998,12 +1002,14 @@ def _grille(
 
 def _fond(jour: date, aujourd_hui: date) -> str:
     if jour == aujourd_hui:
-        return "bg-primary-pale"
+        return "entete-jour-aujourdhui"
     return "bg-slate-50" if jour.weekday() >= 5 else ""
 
 
 def _entete_jour(jour: date, aujourd_hui: date) -> None:
-    couleur = "text-primary" if jour == aujourd_hui else "text-ardoise"
+    est_aujourdhui = jour == aujourd_hui
+    couleur = "text-white" if est_aujourdhui else "text-ardoise"
+    poids_jour = " font-semibold" if est_aujourdhui else ""
     fond = _fond(jour, aujourd_hui) or "bg-white"
     with (
         ui.row()
@@ -1012,7 +1018,9 @@ def _entete_jour(jour: date, aujourd_hui: date) -> None:
         )
         .style("grid-row: 2;")
     ):
-        ui.label(JOURS[jour.weekday()][:3] + ".").classes(f"text-[10px] uppercase tracking-wide leading-none {couleur}")
+        ui.label(JOURS[jour.weekday()][:3] + ".").classes(
+            f"text-[10px] uppercase tracking-wide leading-none{poids_jour} {couleur}"
+        )
         ui.label(str(jour.day)).classes(f"text-xs font-semibold tabular-nums leading-none {couleur}")
 
 

@@ -120,10 +120,10 @@ def _ajouter_sejour_brut(base, chambre_id: int, debut: date, fin: date) -> None:
 
 def test_inclut_nuit_passee_et_recadre_dates_trop_anciennes(base, catalogue_wubook, env_wubook, monkeypatch):
     _ajouter_sejour_brut(base, catalogue_wubook["chambres"]["101"], VEILLE, AUJOURD_HUI)
-    appels_fetch: list[tuple[date, date]] = []
+    appels_fetch: list[tuple[date, date, list[int] | None]] = []
 
     def fake_fetch(self, dfrom, dto, rooms=None):
-        appels_fetch.append((dfrom, dto))
+        appels_fetch.append((dfrom, dto, list(rooms) if rooms is not None else None))
         return _jours_distants(dfrom, dto + timedelta(days=1), {101: 2, 202: 1})
 
     monkeypatch.setattr(UpdatingAvailability, "fetch_rooms_values", fake_fetch)
@@ -134,7 +134,12 @@ def test_inclut_nuit_passee_et_recadre_dates_trop_anciennes(base, catalogue_wubo
         aujourd_hui=AUJOURD_HUI,
     )
 
-    assert appels_fetch == [(VEILLE, AUJOURD_HUI + timedelta(days=1))]
+    assert len(appels_fetch) == 1
+    dfrom, dto, rooms_demandes = appels_fetch[0]
+    assert (dfrom, dto) == (VEILLE, AUJOURD_HUI + timedelta(days=1))
+    # Seuls les TypeChambre réels avec wubook_id sont demandés (jamais la chambre virtuelle 555).
+    assert set(rooms_demandes or []) == {101, 202, 999}
+    assert 555 not in (rooms_demandes or [])
     assert apercu.debut == VEILLE
     assert apercu.fin == AUJOURD_HUI + timedelta(days=2)
     assert apercu.jours_passes_ignores == 3

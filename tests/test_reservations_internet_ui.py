@@ -309,6 +309,8 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     await user.should_see("Aucun client")
     await user.should_see("9101")
     await user.should_see("Discount")
+    await user.should_see(kind=ui.button, content="Confirmer")
+    await user.should_not_see(kind=ui.button, content="Ok")
 
     # Abandonner ne crée rien en base
     user.find("Abandon").click()
@@ -422,8 +424,9 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
     user.find(marker="enregistrer-ligne").click()
     await user.should_see("Ligne modifiée", retries=20)
 
-    user.find("Ok").click()
-    await user.should_see("Aujourd'hui", retries=20)
+    user.find("Confirmer").click()
+    await user.should_see("Réservation enregistrée", retries=20)
+    await user.should_see("Réservation n° 2", retries=20)
 
     with Session(base) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9201)).one()

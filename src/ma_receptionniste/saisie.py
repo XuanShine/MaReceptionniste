@@ -978,6 +978,31 @@ def modifier_reglement(
         return True
 
 
+def supprimer_reglement(
+    reservation_id: int, reglement_id: int, date_reglement: datetime, user_id: int | None = None
+) -> None:
+    with get_session() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        reglement = session.get(Reglement, reglement_id)
+        # Une autre fiche peut avoir supprimé la ligne depuis l'ouverture du dialogue et SQLite peut réutiliser son ID.
+        if (
+            reglement is None
+            or reglement.reservation_id != reservation_id
+            or reglement.date != date_reglement
+        ):
+            raise ReglementInvalide("Ce règlement a changé. Vérifiez la ligne avant de réessayer.")
+        libelle = _libelle_reglement(session, reglement.mode, conserver=True)
+        jour = _en_local(reglement.date).date()
+        _journaliser(
+            session,
+            reservation_id,
+            user_id,
+            f"Règlement supprimé : {libelle} ({format_euros(reglement.montant_centimes)}) le {jour:%d/%m/%Y}",
+        )
+        session.delete(reglement)
+        session.commit()
+
+
 def annuler_reservation(reservation_id: int, user_id: int | None = None) -> None:
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)

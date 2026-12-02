@@ -11,6 +11,7 @@ from ma_receptionniste.db import get_session
 from ma_receptionniste.models import ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.saisie import (
     ajouter_consommation,
+    ajouter_reglement,
     ajouter_sejour,
     creer_chambre,
     creer_client,
@@ -1232,3 +1233,144 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     await user.should_not_see(marker="compteur-ctrl-z")
     user.find(marker="bouton-ctrl-z").click()
     await user.should_see("Aucune modification dans cette session.")
+
+
+async def test_montant_sejour_est_a_cote_du_prix_ttc_par_nuit(user: User) -> None:
+    from ma_receptionniste.pages import fiche as page_fiche
+
+    await _ouvrir_session(user, "ordre-montant-sejour@hotel-panorama.fr")
+    reservation_id = creer_reservation(creer_client("COLONNES", pays="France"))
+    chambre_id = creer_chambre(f"412-{reservation_id}", 1, type_chambre_id=_type_single_bb())
+    sejour_id = ajouter_sejour(
+        reservation_id,
+        chambre_id,
+        date(2026, 7, 1),
+        date(2026, 7, 3),
+        adultes=2,
+        enfants=1,
+        prix_nuit_centimes=6882,
+    )
+
+    titres = [titre for titre, _, _ in page_fiche.COLONNES_LIGNES]
+    assert titres.index("Montant") == titres.index("Prix TTC/nuit") + 1
+    assert page_fiche.GROUPES_LIGNES == ((None, 2), ("Période / Prix", 5), ("Occupation / Taxe", 3), (None, 1))
+
+    await user.open(f"/reservations/{reservation_id}")
+    ligne_affichee = _champ(user, f"ligne-sejour-{sejour_id}")
+    libelles = [element.text for element in ligne_affichee.descendants() if isinstance(element, ui.label)]
+    # Type, Chambre, Nb nuits, Début, Fin, Prix TTC/nuit, Montant, Adultes, Enfants, Taxe de séjour
+    assert libelles == [
+        "Single BB",
+        f"412-{reservation_id}",
+        "2",
+        "01/07/2026",
+        "03/07/2026",
+        "68,82\u00a0€",
+        "137,64\u00a0€",
+        "2",
+        "1",
+        "8,00\u00a0€",
+    ]
+
+    # La ligne de brouillon suit le même ordre : Prix TTC/nuit puis Montant.
+    user.find("Ajouter une nouvelle ligne").click()
+    await user.should_see(marker="prix-nuit-ajout-sejour")
+    prix_nuit = _champ(user, "prix-nuit-ajout-sejour")
+    prix_total = _champ(user, "prix-total-ajout-sejour")
+    td_prix = prix_nuit.parent_slot.parent
+    td_montant = prix_total.parent_slot.parent
+    cellules = list(td_prix.parent_slot.children)
+    assert cellules.index(td_montant) == cellules.index(td_prix) + 1
+
+
+async def test_supprimer_un_sejour_depuis_le_tableau_actualise_la_fiche(user: User) -> None:
+    await _ouvrir_session(user, "suppression-sejour@hotel-panorama.fr")
+    reservation_id = creer_reservation(creer_client("SUPPR SEJOUR", pays="France"))
+    chambre_1 = creer_chambre(f"413-{reservation_id}", 1, type_chambre_id=_type_single_bb())
+    chambre_2 = creer_chambre(f"414-{reservation_id}", 2, type_chambre_id=_type_single_bb())
+    sejour_1 = ajouter_sejour(
+        reservation_id,
+        chambre_1,
+        date(2026, 8, 1),
+        date(2026, 8, 3),
+        prix_nuit_centimes=5000,
+    )
+    sejour_2 = ajouter_sejour(
+        reservation_id,
+        chambre_2,
+        date(2026, 8, 1),
+        date(2026, 8, 2),
+        prix_nuit_centimes=8000,
+    )
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Réservations (2)")
+    bouton = f"supprimer-sejour-{sejour_1}"
+    td_action = _champ(user, bouton).parent_slot.parent
+    assert any(listener.type == "click.stop" for listener in td_action._event_listeners.values())
+
+    user.find(marker=bouton).click()
+    confirmation = "confirmation-suppression-sejour"
+    with user.scope(kind=ui.dialog, marker=confirmation) as dialogue:
+        assert dialogue.value
+        await user.should_see("Supprimer ce séjour ?")
+        user.find(kind=ui.button, content="Retour").click()
+        assert not dialogue.value
+    assert {ligne["id"] for ligne in fiche_sejour(reservation_id)["lignes"]} == {sejour_1, sejour_2}
+
+    user.find(marker=bouton).click()
+    with user.scope(kind=ui.dialog, marker=confirmation) as dialogue:
+        assert dialogue.value
+        user.find(kind=ui.button, content="Supprimer").click()
+    await user.should_see("Séjour supprimé", retries=20)
+    await user.should_see("Réservations (1)")
+    await user.should_not_see(marker=f"ligne-sejour-{sejour_1}")
+    await user.should_see(marker=f"ligne-sejour-{sejour_2}")
+
+    fiche = fiche_sejour(reservation_id)
+    assert [ligne["id"] for ligne in fiche["lignes"]] == [sejour_2]
+    # 1 nuit à 80,00 € + 2,00 € taxe = 82,00 €
+    assert fiche["totaux"].solde == 8200
+    assert fiche["historique"][0]["description"] == (
+        f"Séjour supprimé : chambre 413-{reservation_id} du 01/08/2026 au 03/08/2026"
+    )
+    assert any(f"Séjour - Ch. 413-{reservation_id} - Suppression - " in texte for texte in _entrees_ctrl_z(user))
+
+
+async def test_supprimer_un_reglement_actualise_la_fiche(user: User) -> None:
+    await _ouvrir_session(user, "suppression-reglement@hotel-panorama.fr")
+    reservation_id = creer_reservation(creer_client("SUPPR REGL", pays="France"))
+    chambre_id = creer_chambre(f"415-{reservation_id}", 1, type_chambre_id=_type_single_bb())
+    ajouter_sejour(reservation_id, chambre_id, date(2026, 9, 1), date(2026, 9, 3), prix_nuit_centimes=5000)
+    regl_1 = ajouter_reglement(reservation_id, ModeReglement.carte, 4000)
+    regl_2 = ajouter_reglement(reservation_id, ModeReglement.virement, 3000)
+
+    await user.open(f"/reservations/{reservation_id}")
+    user.find("Règlements (2)").click()
+    bouton = f"supprimer-reglement-{regl_1}"
+    user.find(marker=bouton).click()
+    confirmation = "confirmation-suppression-reglement"
+    with user.scope(kind=ui.dialog, marker=confirmation) as dialogue:
+        assert dialogue.value
+        await user.should_see("Supprimer ce règlement ?")
+        user.find(kind=ui.button, content="Retour").click()
+        assert not dialogue.value
+    assert {ligne["id"] for ligne in fiche_sejour(reservation_id)["reglements"]} == {regl_1, regl_2}
+
+    user.find(marker=bouton).click()
+    with user.scope(kind=ui.dialog, marker=confirmation) as dialogue:
+        assert dialogue.value
+        user.find(kind=ui.button, content="Supprimer").click()
+    await user.should_see("Règlement supprimé", retries=20)
+    await user.should_see("Règlements (1)")
+    await user.should_not_see(marker=f"ligne-reglement-{regl_1}")
+    await user.should_see(marker=f"ligne-reglement-{regl_2}")
+
+    fiche = fiche_sejour(reservation_id)
+    assert [ligne["id"] for ligne in fiche["reglements"]] == [regl_2]
+    # 104,00 € total - 30,00 € réglé = 74,00 € solde
+    assert fiche["totaux"].regle == 3000
+    assert fiche["totaux"].solde == 7400
+    assert _champ(user, "montant-reglement").value == 74.0
+    assert fiche["historique"][0]["description"].startswith("Règlement supprimé : Carte bancaire (40,00\u00a0€) le ")
+    assert any("Règlement - Carte bancaire - Suppression - 40,00\u00a0€" in texte for texte in _entrees_ctrl_z(user))

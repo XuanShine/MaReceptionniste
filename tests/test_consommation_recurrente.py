@@ -12,10 +12,11 @@ from ma_receptionniste.consommation_recurrente import (
     ecrire,
     jours_du_sejour,
     lire,
+    quantites_par_chambre_et_jour,
 )
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Reservation, User
+from ma_receptionniste.models import Consommation, Reservation, User
 from ma_receptionniste.saisie import (
     ProduitInvalide,
     ajouter_consommation,
@@ -187,3 +188,43 @@ def test_le_yaml_suit_la_chambre_et_la_suppression_d_un_produit_non_recurrent(re
     }
     supprimer_consommation(reservation_id, identifiant, fiche["consommations"][0]["date"], reception)
     assert fiche_sejour(reservation_id)["reservation"]["notes_internes"] is None
+
+
+def test_quantites_par_chambre_et_jour_combine_suivi_anciennes_notes_et_lignes() -> None:
+    surlendemain = LENDEMAIN + timedelta(days=1)
+    sejours = [
+        {"chambre_id": 1, "chambre_nom": "12", "date_debut": JOUR, "date_fin": surlendemain},
+        {"chambre_id": 2, "chambre_nom": "13", "date_debut": JOUR, "date_fin": surlendemain},
+    ]
+    note = ecrire(
+        {
+            "Consommation": {
+                "Chambre_12": {"Petit-déjeuner": {JOUR: 2, LENDEMAIN: 2}, "Parking": {LENDEMAIN: 1}},
+            },
+            CLE_SUIVI: {
+                10: {"Chambre_12": [JOUR]},
+                11: {"Chambre_12": [JOUR, LENDEMAIN]},
+            },
+        }
+    )
+    lignes = [
+        Consommation(id=10, reservation_id=1, chambre_id=1, libelle="Petit-déjeuner", quantite=2, quantite_par_jour=2),
+        Consommation(id=11, reservation_id=1, chambre_id=1, libelle="Petit-déjeuner", quantite=2, quantite_par_jour=1),
+        Consommation(id=12, reservation_id=1, chambre_id=2, libelle="Navette", quantite=2, quantite_par_jour=2),
+    ]
+
+    resultat = quantites_par_chambre_et_jour(note, lignes, sejours)
+
+    assert resultat == {
+        "Chambre_12": {
+            "Petit-déjeuner": {JOUR: 3, LENDEMAIN: 1},
+            "Parking": {LENDEMAIN: 1},
+        },
+        "Chambre_13": {
+            "Navette": {JOUR: 2, LENDEMAIN: 2},
+        },
+    }
+    assert quantites_par_chambre_et_jour(EXEMPLE, [], sejours) == {
+        "Chambre_12": {"Petit-déjeuner": {JOUR: 2, LENDEMAIN: 2}}
+    }
+    assert quantites_par_chambre_et_jour("[", lignes, sejours) == {}

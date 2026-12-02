@@ -76,6 +76,7 @@ from ma_receptionniste.saisie import (
     reprendre_dates_consommations,
     reprendre_reservation,
     supprimer_consommation,
+    supprimer_reglement,
     supprimer_sejour,
 )
 from ma_receptionniste.sejours import SejourInvalide, verifier_dates_sejour
@@ -116,13 +117,13 @@ COLONNES_LIGNES: tuple[tuple[str, Callable[[dict], str], str], ...] = (
     ("Début", lambda ligne: date_courte(ligne["date_debut"]), A_GAUCHE),
     ("Fin", lambda ligne: date_courte(ligne["date_fin"]), A_GAUCHE),
     ("Prix TTC/nuit", lambda ligne: format_euros(ligne["prix_nuit_centimes"]), A_DROITE),
+    ("Montant", lambda ligne: format_euros(ligne["montant"]), f"{A_DROITE} font-semibold"),
     ("Adultes", lambda ligne: str(ligne["adultes"]), A_DROITE),
     ("Enfants", lambda ligne: str(ligne["enfants"]), A_DROITE),
     ("Taxe de séjour", lambda ligne: format_euros(ligne["taxe"]), A_DROITE),
-    ("Montant", lambda ligne: format_euros(ligne["montant"]), f"{A_DROITE} font-semibold"),
     ("", lambda _: "", A_DROITE),
 )
-GROUPES_LIGNES = ((None, 2), ("Période / Prix", 4), ("Occupation / Taxe", 3), (None, 2))
+GROUPES_LIGNES = ((None, 2), ("Période / Prix", 5), ("Occupation / Taxe", 3), (None, 1))
 COLONNES_CONSOMMATIONS = (
     ("Date", A_GAUCHE),
     ("Libellé", f"{A_GAUCHE} w-full"),
@@ -133,7 +134,12 @@ COLONNES_CONSOMMATIONS = (
     ("Montant", f"{A_DROITE} font-semibold"),
     ("", A_DROITE),
 )
-COLONNES_REGLEMENTS = (("Date", A_GAUCHE), ("Mode", f"{A_GAUCHE} w-full"), ("Montant", f"{A_DROITE} font-semibold"))
+COLONNES_REGLEMENTS = (
+    ("Date", A_GAUCHE),
+    ("Mode", f"{A_GAUCHE} w-full"),
+    ("Montant", f"{A_DROITE} font-semibold"),
+    ("", A_DROITE),
+)
 COLONNES_HISTORIQUE = (
     ("Date", A_GAUCHE),
     ("Auteur", A_GAUCHE),
@@ -274,9 +280,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     brouillon: BrouillonLigne | None = None
     ajout_en_cours = False
     enregistrement_en_cours = False
+    sejour_a_supprimer: dict | None = None
+    suppression_sejour_en_cours = False
     vente_en_cours = False
     consommation_a_supprimer: dict | None = None
     reglement_en_cours = False
+    reglement_a_supprimer: dict | None = None
     verrou_fiche = asyncio.Lock()
     verrou_consommation = asyncio.Lock()
     verrou_reglement = asyncio.Lock()
@@ -1286,6 +1295,39 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     bouton_reglement.set_enabled(bool(donnees.get("modes_reglement")))
             return rechargee
 
+    def demander_suppression_reglement(ligne: dict) -> None:
+        nonlocal reglement_a_supprimer
+        reglement_a_supprimer = ligne
+        confirmation_suppression_reglement.open()
+
+    async def supprimer_un_reglement() -> None:
+        nonlocal reglement_a_supprimer, reglement_en_cours
+        ligne = reglement_a_supprimer
+        reglement_a_supprimer = None
+        if ligne is None:
+            return
+        if reglement_en_cours:
+            ui.notify("Un règlement est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
+            return
+        reglement_en_cours = True
+        if not bouton_reglement.is_deleted:
+            bouton_reglement.disable()
+        libelle_mode = ligne["libelle_mode"]
+        montant_supprime = ligne["montant_centimes"]
+        try:
+            await run.io_bound(supprimer_reglement, reservation_id, ligne["id"], ligne["date"], user_id)
+        except ReglementInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            await rafraichir_apres_reglements(reconstruire_lignes=True)
+        else:
+            await rafraichir_apres_reglements(reconstruire_lignes=True)
+            tracer("Règlement", libelle_mode, "Suppression", format_euros(montant_supprime))
+            ui.notify("Règlement supprimé", type="positive")
+        finally:
+            reglement_en_cours = False
+            if not bouton_reglement.is_deleted:
+                bouton_reglement.set_enabled(bool(donnees.get("modes_reglement")) and not est_brouillon)
+
     @ui.refreshable
     def reglements() -> None:
         purgeurs_reglements.clear()
@@ -1293,6 +1335,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             donnees["reglements"],
             donnees.get("modes_reglement", {}),
             enregistrer_reglement,
+            demander_suppression_reglement,
             purgeurs_reglements,
         )
 
@@ -1398,6 +1441,37 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 f"({format_euros(avant['montant'])})",
             )
 
+    def demander_suppression_sejour(ligne: dict) -> None:
+        nonlocal sejour_a_supprimer
+        sejour_a_supprimer = ligne
+        confirmation_suppression_sejour.open()
+
+    async def supprimer_un_sejour() -> None:
+        nonlocal sejour_a_supprimer, suppression_sejour_en_cours
+        ligne = sejour_a_supprimer
+        sejour_a_supprimer = None
+        if ligne is None:
+            return
+        if suppression_sejour_en_cours or enregistrement_en_cours:
+            ui.notify("Un séjour est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
+            return
+        suppression_sejour_en_cours = True
+        try:
+            if not est_brouillon:
+                await purger_tout()
+            if est_brouillon:
+                await supprimer_ligne_brouillon(ligne["id"])
+            else:
+                await supprimer_ligne_existante(ligne["id"])
+        except SejourInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            await rafraichir_apres_sejours()
+        else:
+            await rafraichir_apres_sejours()
+            ui.notify("Séjour supprimé", type="positive")
+        finally:
+            suppression_sejour_en_cours = False
+
     async def apres_dialogue_ligne() -> None:
         await rafraichir_apres_sejours()
         if est_brouillon:
@@ -1426,12 +1500,24 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if est_brouillon
             else None
         )
+        confirmation_suppression_sejour = _confirmation(
+            "Supprimer ce séjour ?",
+            "Le total de la réservation sera recalculé.",
+            "Supprimer",
+            supprimer_un_sejour,
+        ).mark("confirmation-suppression-sejour")
         confirmation_suppression_consommation = _confirmation(
             "Supprimer cette consommation ?",
             "Le total de la réservation sera recalculé.",
             "Supprimer",
             supprimer_une_consommation,
         ).mark("confirmation-suppression-consommation")
+        confirmation_suppression_reglement = _confirmation(
+            "Supprimer ce règlement ?",
+            "Le solde de la réservation sera recalculé.",
+            "Supprimer",
+            supprimer_un_reglement,
+        ).mark("confirmation-suppression-reglement")
         confirmation_delier_client = _confirmation(
             "Délier le client ?",
             "La réservation ne sera plus rattachée à aucune fiche client.",
@@ -1478,7 +1564,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         corps_persiste, corps_brouillon, pied_lignes = _tableau_lignes()
 
                         def dessiner_persiste() -> None:
-                            _remplir_persiste(corps_persiste, donnees["lignes"], modifier_ligne, brouillon is None)
+                            _remplir_persiste(
+                                corps_persiste,
+                                donnees["lignes"],
+                                modifier_ligne,
+                                demander_suppression_sejour,
+                                brouillon is None,
+                            )
 
                         def dessiner_pied() -> None:
                             pied_lignes.clear()
@@ -2165,6 +2257,7 @@ def _remplir_persiste(
     corps: ui.element,
     lignes: list[dict],
     modifier: Callable[[dict], Awaitable[None]],
+    demander_suppression: Callable[[dict], None],
     montrer_vide: bool,
 ) -> None:
     corps.clear()
@@ -2179,8 +2272,15 @@ def _remplir_persiste(
                 .on("click", lambda ligne=ligne: modifier(ligne))
                 .mark(f"ligne-sejour-{ligne['id']}")
             ):
-                for _, rendu, classes in COLONNES_LIGNES:
+                for _, rendu, classes in COLONNES_LIGNES[:-1]:
                     _td(rendu(ligne), classes)
+                with ui.element("td").classes(f"{TD} {A_DROITE} align-middle").on("click.stop", js_handler="() => {}"):
+                    (
+                        ui.button(icon="delete", on_click=lambda ligne=ligne: demander_suppression(ligne))
+                        .props('flat dense round color=negative aria-label="Supprimer le séjour"')
+                        .tooltip("Supprimer le séjour")
+                        .mark(f"supprimer-sejour-{ligne['id']}")
+                    )
         if not lignes and montrer_vide:
             _rangee_vide("Aucune ligne de séjour pour l'instant.", len(COLONNES_LIGNES))
 
@@ -2388,6 +2488,7 @@ def _tableau_reglements(
     lignes: list[dict],
     modes: dict[str, str],
     enregistrer: Callable[..., Awaitable[bool]],
+    demander_suppression: Callable[[dict], None],
     purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
     with ui.element("table").classes("w-full text-sm border-collapse"):
@@ -2398,13 +2499,14 @@ def _tableau_reglements(
             if not lignes:
                 _rangee_vide("Aucun règlement.", len(COLONNES_REGLEMENTS))
             for ligne in lignes:
-                _rangee_reglement(ligne, modes, enregistrer, purgeurs)
+                _rangee_reglement(ligne, modes, enregistrer, demander_suppression, purgeurs)
 
 
 def _rangee_reglement(
     ligne: dict,
     modes: dict[str, str],
     enregistrer: Callable[..., Awaitable[bool]],
+    demander_suppression: Callable[[dict], None],
     purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
     identifiant = ligne["id"]
@@ -2426,6 +2528,13 @@ def _rangee_reglement(
                 .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
                 .classes("w-28")
                 .mark(f"montant-reglement-{identifiant}")
+            )
+        with ui.element("td").classes(f"{TD} {A_DROITE} align-middle"):
+            (
+                ui.button(icon="delete", on_click=lambda: demander_suppression(ligne))
+                .props('flat dense round color=negative aria-label="Supprimer le règlement"')
+                .tooltip("Supprimer le règlement")
+                .mark(f"supprimer-reglement-{identifiant}")
             )
 
     async def memoriser(ignorer_date_incomplete: bool, *, silencieux: bool = False) -> None:
@@ -2777,6 +2886,13 @@ def _monter_brouillon(
                 .mark("prix-nuit-ajout-sejour")
             )
         with _cellule_saisie():
+            montant = (
+                _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
+                .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
+                .classes("w-28")
+                .mark("prix-total-ajout-sejour")
+            )
+        with _cellule_saisie():
             adultes = (
                 ui.number(value=DEFAUTS_LIGNE["adultes"], min=0, precision=0, format="%d")
                 .props(PROPS_SAISIE)
@@ -2789,13 +2905,6 @@ def _monter_brouillon(
                 .classes("w-14")
             )
         libelle_taxe = _etiquette_colonne(A_DROITE)
-        with _cellule_saisie():
-            montant = (
-                _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
-                .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
-                .classes("w-28")
-                .mark("prix-total-ajout-sejour")
-            )
         with ui.element("td").classes(f"{TD} align-middle"):
             with ui.row().classes("no-wrap items-center justify-end gap-2"):
                 ui.button("Annuler", on_click=annuler).props("flat color=ardoise")

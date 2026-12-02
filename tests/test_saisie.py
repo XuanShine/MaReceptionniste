@@ -53,6 +53,7 @@ from ma_receptionniste.saisie import (
     reprendre_reservation,
     supprimer_chambre_virtuelle,
     supprimer_occupation_chambre,
+    supprimer_reglement,
     supprimer_sejour,
     supprimer_type_chambre,
 )
@@ -785,3 +786,50 @@ def test_reglement_negatif_a_la_creation_et_a_la_modification(reception: int) ->
     assert fiche["totaux"].regle == -1000
     assert fiche["totaux"].solde == 10400 + 1000
     assert fiche["historique"][0]["description"] == "Règlement modifié : Virement (-10,00\u00a0€) le 21/01/2026"
+
+
+def test_supprimer_un_reglement_recalcule_le_solde_et_journalise(reception: int) -> None:
+    from ma_receptionniste.modes_paiement import definir_mode_paiement_actif
+
+    reservation_id = nouvelle_reservation()
+    autre_reservation_id = nouvelle_reservation()
+    chambre_id = creer_chambre("408", 408)
+    ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, prix_nuit_centimes=5000, user_id=reception)
+    premier_id = ajouter_reglement(reservation_id, ModeReglement.carte, 4000, reception)
+    second_id = ajouter_reglement(reservation_id, ModeReglement.especes, 2500, reception)
+
+    fiche_avant = fiche_sejour(reservation_id)
+    premier = next(item for item in fiche_avant["reglements"] if item["id"] == premier_id)
+    second = next(item for item in fiche_avant["reglements"] if item["id"] == second_id)
+    date_premier = premier["date"]
+    jour_premier = (date_premier if date_premier.tzinfo else date_premier.replace(tzinfo=UTC)).astimezone().date()
+
+    # Refus si la réservation ou la date ne correspondent plus.
+    with pytest.raises(ReglementInvalide):
+        supprimer_reglement(autre_reservation_id, premier_id, premier["date"], reception)
+    with pytest.raises(ReglementInvalide):
+        supprimer_reglement(reservation_id, premier_id, datetime(2025, 1, 1, tzinfo=UTC), reception)
+
+    supprimer_reglement(reservation_id, premier_id, premier["date"], reception)
+    with pytest.raises(ReglementInvalide):
+        supprimer_reglement(reservation_id, premier_id, premier["date"], reception)
+
+    fiche = fiche_sejour(reservation_id)
+    assert [item["id"] for item in fiche["reglements"]] == [second_id]
+    assert fiche["totaux"].regle == 2500
+    assert fiche["totaux"].solde == 10400 - 2500
+    assert fiche["historique"][0]["description"] == (
+        f"Règlement supprimé : Carte bancaire (40,00\u00a0€) le {jour_premier:%d/%m/%Y}"
+    )
+
+    # Un règlement dont le mode a été désactivé reste supprimable avec son libellé.
+    definir_mode_paiement_actif(ModeReglement.especes, False)
+    jour_second = (second["date"] if second["date"].tzinfo else second["date"].replace(tzinfo=UTC)).astimezone().date()
+    supprimer_reglement(reservation_id, second_id, second["date"], reception)
+    fiche = fiche_sejour(reservation_id)
+    assert fiche["reglements"] == []
+    assert fiche["totaux"].regle == 0
+    assert fiche["totaux"].solde == 10400
+    assert fiche["historique"][0]["description"] == (
+        f"Règlement supprimé : Espèces (25,00\u00a0€) le {jour_second:%d/%m/%Y}"
+    )

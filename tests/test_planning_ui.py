@@ -805,3 +805,30 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
     user.find(marker="effacer-produit-recurrent").click()
     await user.should_not_see(marker="effacer-produit-recurrent")
     await user.should_see("📁 Dupont")
+
+
+async def test_entete_du_jour_est_mise_en_evidence_en_degrade_rouge_gris(user: User, base) -> None:
+    from ma_receptionniste.pages.planning import _CSS_PLANNING
+
+    await _connecter(user, base)
+    creer_chambre("101", 1)
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning")
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    debut = date.fromisoformat(conteneur.props["data-debut"])
+    index_aujourdhui = (date.today() - debut).days
+
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    entetes_jours = [element for element in grille.default_slot.children if element.style.get("grid-row") == "2"]
+    assert len(entetes_jours) == int(conteneur.props["data-nb-jours"])
+
+    entete_aujourdhui = entetes_jours[index_aujourdhui]
+    assert "entete-jour-aujourdhui" in entete_aujourdhui.classes
+    assert all("text-white" in label.classes for label in entete_aujourdhui.default_slot.children)
+
+    autres_entetes = [entete for i, entete in enumerate(entetes_jours) if i != index_aujourdhui]
+    assert all("entete-jour-aujourdhui" not in entete.classes for entete in autres_entetes)
+    assert all("text-ardoise" in label.classes for entete in autres_entetes for label in entete.default_slot.children)
+    assert ".entete-jour-aujourdhui" in _CSS_PLANNING
+    assert "linear-gradient(" in _CSS_PLANNING

@@ -23,6 +23,7 @@ from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
 from ma_receptionniste.db import get_session
+from ma_receptionniste.disponibilites_wubook import signaler_modification_disponibilites
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     Totaux,
@@ -43,13 +44,10 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.saisie import (
+    CHAMPS_CLIENT,
     CHAMPS_FICHE,
-    NOM_CLIENT_PASSAGE,
     NOM_PRODUIT_DISCOUNT,
     FicheInvalide,
-    _client_passage,
-    _coordonnees_modifiees,
-    _est_passage,
     _journaliser,
     _valeur_fiche,
     _vide,
@@ -284,9 +282,7 @@ def telecharger_reservations_wubook(
     return len(nouvelles)
 
 
-def _recuperer_plage(
-    client: FetchingReservations, debut: date, fin: date
-) -> dict[int, WubookReservation]:
+def _recuperer_plage(client: FetchingReservations, debut: date, fin: date) -> dict[int, WubookReservation]:
     collectees: dict[int, WubookReservation] = {}
     curseur = debut
     while curseur <= fin:
@@ -415,9 +411,6 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         if session.get(ReservationInternetIgnoree, (rcode, StatutReservationInternet.nouvelle.value)) is not None:
             return None
 
-        client_passage = session.exec(
-            select(Client).where(Client.nom == NOM_CLIENT_PASSAGE).order_by(Client.id)
-        ).first()
         lignes, alerte_repartition = _construire_lignes_sejours(session, reservation)
         total_sejours = sum(ligne["montant"] for ligne in lignes)
         consommations, ecart_centimes = _construire_consommations(session, reservation, total_sejours, lignes)
@@ -439,21 +432,23 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         "rcode": reservation.code,
         "chambres_manquantes": any(ligne["chambre_manquante"] for ligne in lignes),
         "client": {
-            "id": client_passage.id if client_passage is not None else None,
-            "nom": NOM_CLIENT_PASSAGE,
-            "nom_complet": NOM_CLIENT_PASSAGE,
-            "pays": client_passage.pays if client_passage is not None else None,
-            "telephone": client_passage.telephone if client_passage is not None else None,
-            "email": client_passage.email if client_passage is not None else None,
-            "adresse": client_passage.adresse if client_passage is not None else None,
-            "notes_client": client_passage.notes if client_passage is not None else None,
+            "id": None,
+            "nom": "",
+            "nom_complet": "",
+            "pays": None,
+            "telephone": None,
+            "email": None,
+            "adresse": None,
+            "notes_client": None,
         },
         "reservation": {
             "rcode": reservation.code,
             "statut": StatutReservation.confirmee,
             "partenaire": partenaire,
+            "numero_reservation_partenaire": _vide(reservation.channel_reservation_code),
             "nom_occupant": nom_occupant,
-            "type_voiture": None,
+            "telephone_occupant": _vide(reservation.customer_phone),
+            "email_occupant": _vide(reservation.customer_mail),
             "date_facture": None,
             "numero_facture": None,
             "notes": notes,
@@ -506,25 +501,20 @@ def enregistrer_reservation_internet(
             raise ErreurImportInternet("Cette réservation WuBook est ignorée. Réactivez-la pour l'ajouter au planning.")
 
         if client_id is None:
-            cible = _client_passage(session)
+            cible = None
+            if any(_vide(valeurs.get(cle)) is not None for cle in CHAMPS_CLIENT):
+                raise FicheInvalide("Sélectionnez un client pour modifier ses coordonnées")
         else:
             cible = session.get(Client, client_id)
             if cible is None:
                 raise FicheInvalide("Ce client est introuvable")
-            if _est_passage(cible) and _coordonnees_modifiees(cible, valeurs):
-                raise FicheInvalide("Le client CLIENT PASSAGE ne peut pas être modifié")
-            if not _est_passage(cible) and "nom" in valeurs:
-                nom_propre = _vide(valeurs["nom"])
-                if nom_propre == NOM_CLIENT_PASSAGE:
-                    raise FicheInvalide("Le nom CLIENT PASSAGE est réservé")
-                if nom_propre is None:
-                    raise FicheInvalide("Le nom du client est obligatoire")
-            if not _est_passage(cible):
-                for cle, (modele, _) in CHAMPS_FICHE.items():
-                    if modele is Client and cle in valeurs:
-                        attribut = "notes" if cle == "notes_client" else cle
-                        setattr(cible, attribut, _vide(valeurs[cle]))
-                session.add(cible)
+            if "nom" in valeurs and _vide(valeurs["nom"]) is None:
+                raise FicheInvalide("Le nom du client est obligatoire")
+            for cle, (modele, _) in CHAMPS_FICHE.items():
+                if modele is Client and cle in valeurs:
+                    attribut = "notes" if cle == "notes_client" else cle
+                    setattr(cible, attribut, _vide(valeurs[cle]))
+            session.add(cible)
 
         if any(conso["libelle"] == NOM_PRODUIT_DISCOUNT for conso in consommations):
             existe_discount = session.exec(select(Produit).where(Produit.nom == NOM_PRODUIT_DISCOUNT)).first()
@@ -541,12 +531,14 @@ def enregistrer_reservation_internet(
                 session.flush()
 
         reservation = Reservation(
-            client_id=cible.id,
+            client_id=cible.id if cible is not None else None,
             rcode=rcode,
             statut=statut,
             partenaire=_vide(valeurs.get("partenaire")),
+            numero_reservation_partenaire=_vide(valeurs.get("numero_reservation_partenaire")),
             nom_occupant=_vide(valeurs.get("nom_occupant")),
-            type_voiture=_vide(valeurs.get("type_voiture")),
+            telephone_occupant=_vide(valeurs.get("telephone_occupant")),
+            email_occupant=_vide(valeurs.get("email_occupant")),
             notes=_vide(valeurs.get("notes")),
             notes_informatiques=_vide(valeurs.get("notes_informatiques")),
             facturation=_vide(valeurs.get("facturation")),
@@ -597,7 +589,11 @@ def enregistrer_reservation_internet(
         )
         _journaliser(session, reservation.id, user_id, f"Import WuBook (rcode {rcode}{suffixe})")
         session.commit()
-        return reservation.id
+        reservation_id = reservation.id
+    if statut != StatutReservation.annulee:
+        for ligne in sejours:
+            signaler_modification_disponibilites(ligne["date_debut"], ligne["date_fin"])
+    return reservation_id
 
 
 def _nom_canal(id_channel: int) -> str:
@@ -619,8 +615,8 @@ def _noms_chambres_wubook(session: Session) -> dict[int, str]:
             noms[type_chambre.wubook_id] = type_chambre.libelle
     for virtuelle in session.exec(select(ChambreVirtuelle)):
         if virtuelle.wubook_id is not None:
-            noms[virtuelle.wubook_id] = (
-                virtuelle.nom_raccourci.strip() or types_par_id.get(virtuelle.type_chambre_id, "")
+            noms[virtuelle.wubook_id] = virtuelle.nom_raccourci.strip() or types_par_id.get(
+                virtuelle.type_chambre_id, ""
             )
     return noms
 
@@ -647,7 +643,8 @@ def _type_et_chambres_wubook(session: Session, wubook_room_id: int) -> tuple[Typ
         type_chambre, chambres = virtuelle.type_de_chambre, virtuelle.chambres
     else:
         type_chambre = session.exec(
-            select(TypeChambre).options(selectinload(TypeChambre.chambres))
+            select(TypeChambre)
+            .options(selectinload(TypeChambre.chambres))
             .where(TypeChambre.wubook_id == wubook_room_id)
         ).first()
         chambres = type_chambre.chambres if type_chambre is not None else []
@@ -969,9 +966,7 @@ def _construire_notes_informatiques(
         )
     special_offer = reservation.rest.get("special_offer")
     if isinstance(special_offer, dict) and special_offer:
-        lignes.append(
-            f"Offre spéciale : {special_offer.get('name', '')} (-{special_offer.get('discount', 0)} €)"
-        )
+        lignes.append(f"Offre spéciale : {special_offer.get('name', '')} (-{special_offer.get('discount', 0)} €)")
     if ecart_centimes != 0:
         lignes.append(f"Écart compensé par Discount : {format_euros(ecart_centimes)}")
     if alerte_repartition:
@@ -1014,9 +1009,7 @@ def _construire_notes_informatiques(
         extra = anc.get("extracomponents")
         if isinstance(extra, list) and extra:
             details_extra = ", ".join(
-                f"{item.get('description')}: {item.get('amount')}"
-                for item in extra
-                if isinstance(item, dict)
+                f"{item.get('description')}: {item.get('amount')}" for item in extra if isinstance(item, dict)
             )
             if details_extra:
                 morceaux.append(f"taxes_ota=[{details_extra}]")

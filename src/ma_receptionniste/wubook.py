@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import delete, select, update
 
 from ma_receptionniste.db import get_session
+from ma_receptionniste.disponibilites_wubook import signaler_modification_catalogue_disponibilites
 from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, Sejour, TypeChambre
 
 
@@ -103,6 +104,7 @@ def mettre_a_jour_types_wubook() -> tuple[int, int]:
         raise ImportWubookImpossible(
             "Le catalogue Wubook ne respecte pas les contraintes locales. Aucune donnée modifiée."
         ) from erreur
+    signaler_modification_catalogue_disponibilites()
     return len(reels), len(virtuels)
 
 

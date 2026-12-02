@@ -3,12 +3,13 @@
 from datetime import date
 
 import pytest
+import yaml
 from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
-from ma_receptionniste.consommation_recurrente import definir_dates
 from ma_receptionniste.consultations import nom_planning, nuits_entre, planning
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
+from ma_receptionniste.migration_consommations import SUIVI, migrer_consommations
 from ma_receptionniste.models import (
     Chambre,
     Client,
@@ -161,7 +162,10 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
     session.flush()
 
     res_multi = Reservation(client_id=client.id)
-    res_ancienne = Reservation(client_id=client.id)
+    res_ancienne = Reservation(
+        client_id=client.id,
+        notes_internes=yaml.safe_dump({"Consommation": {"Chambre_102": {"Parking": {NUIT_11: 1, nuit_12: 2}}}}),
+    )
     session.add_all([res_multi, res_ancienne])
     session.flush()
 
@@ -198,20 +202,17 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
     session.add_all([pdj_1, pdj_2, pdj_102])
     session.flush()
 
-    definir_dates(pdj_1, {NUIT_10, nuit_12})
-    definir_dates(pdj_2, {nuit_12})
-    definir_dates(pdj_102, {NUIT_10})
-    for jour, quantite in [(NUIT_11, 1), (nuit_12, 2)]:
-        parking = Consommation(
-            reservation_id=res_ancienne.id,
-            chambre_id=c102.id,
-            libelle="Parking",
-            quantite_par_jour=quantite,
-            prix_unitaire_centimes=0,
-        )
-        definir_dates(parking, {jour})
-        session.add(parking)
+    res_multi.notes_internes = yaml.safe_dump(
+        {
+            SUIVI: {
+                pdj_1.id: {"Chambre_101": [NUIT_10, nuit_12]},
+                pdj_2.id: {"Chambre_101": [nuit_12]},
+                pdj_102.id: {"Chambre_102": [NUIT_10]},
+            }
+        }
+    )
     session.commit()
+    migrer_consommations(session.get_bind())
 
     data = planning(session, NUIT_10, depart_13, aujourd_hui=NUIT_10)
 

@@ -28,7 +28,7 @@ def matrice_disponibilites(date_debut: date, date_fin: date) -> dict:
     dates = [date_debut + timedelta(days=index) for index in range((date_fin - date_debut).days)]
     with get_session() as session:
         types = [
-            {"id": type_.id, "libelle": type_.libelle}
+            {"id": type_.id, "libelle": type_.libelle, "wubook_id": type_.wubook_id}
             for type_ in session.exec(select(TypeChambre).order_by(TypeChambre.libelle, TypeChambre.id))
         ]
         libelles = {type_["id"]: type_["libelle"] for type_ in types}

@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -51,6 +52,8 @@ def create_db_and_tables(engine: Engine = engine) -> None:
     SQLModel.metadata.create_all(engine)
     for colonne in ajouter_colonnes_manquantes(engine):
         logger.info("Colonne ajoutée : %s", colonne)
+    _rendre_client_reservation_facultatif(engine)
+    _supprimer_client_passage(engine)
     _preparer_facturation(engine)
     migrer_consommations(engine)
     with engine.begin() as connexion:
@@ -65,6 +68,76 @@ def create_db_and_tables(engine: Engine = engine) -> None:
             insert(CouleurImportance.__table__).on_conflict_do_nothing(),
             [{"code": code, "couleur": couleur} for code, couleur in COULEURS_IMPORTANCE_PAR_DEFAUT.items()],
         )
+
+
+def _rendre_client_reservation_facultatif(engine: Engine) -> None:
+    with engine.connect() as connexion:
+        cles_actives = connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one()
+        # La suppression temporaire de la table ne doit pas déclencher les actions ON DELETE.
+        connexion.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        try:
+            connexion.exec_driver_sql("BEGIN IMMEDIATE")
+            colonnes = inspect(connexion).get_columns("reservation")
+            if any(colonne["name"] == "client_id" and not colonne["nullable"] for colonne in colonnes):
+                schema = connexion.exec_driver_sql(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'reservation'"
+                ).scalar_one()
+                definition, remplacements = re.subn(
+                    r'(?im)([(,]\s*"?client_id"?\s+INTEGER)\s+NOT\s+NULL\b',
+                    r"\1",
+                    schema[schema.index("(") :],
+                )
+                if remplacements != 1:
+                    raise ColonneNonAjoutable("Impossible de rendre reservation.client_id facultatif")
+                objets = (
+                    connexion.exec_driver_sql(
+                        "SELECT sql FROM sqlite_master WHERE tbl_name = 'reservation' "
+                        "AND type IN ('index', 'trigger') AND sql IS NOT NULL"
+                    )
+                    .scalars()
+                    .all()
+                )
+                preparateur = engine.dialect.identifier_preparer
+                noms = ", ".join(preparateur.quote(colonne["name"]) for colonne in colonnes)
+                connexion.exec_driver_sql(f"CREATE TABLE reservation_migration {definition}")
+                connexion.exec_driver_sql(f"INSERT INTO reservation_migration ({noms}) SELECT {noms} FROM reservation")
+                connexion.exec_driver_sql("DROP TABLE reservation")
+                connexion.exec_driver_sql("ALTER TABLE reservation_migration RENAME TO reservation")
+                for sql in objets:
+                    connexion.exec_driver_sql(sql)
+            connexion.commit()
+        except Exception:
+            connexion.rollback()
+            raise
+        finally:
+            if cles_actives:
+                connexion.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+
+def _supprimer_client_passage(engine: Engine) -> None:
+    """Détache les réservations de CLIENT PASSAGE puis supprime cette fiche générique."""
+
+    def _appliquer(connexion) -> None:
+        if not (_table_existe(connexion, "client") and _table_existe(connexion, "reservation")):
+            return
+        ids = (
+            connexion.exec_driver_sql("SELECT id FROM client WHERE trim(nom) = 'CLIENT PASSAGE'")
+            .scalars()
+            .all()
+        )
+        if not ids:
+            return
+        marqueurs = ", ".join("?" for _ in ids)
+        connexion.exec_driver_sql(
+            f"UPDATE reservation SET client_id = NULL WHERE client_id IN ({marqueurs})",
+            tuple(ids),
+        )
+        connexion.exec_driver_sql(
+            f"DELETE FROM client WHERE id IN ({marqueurs})",
+            tuple(ids),
+        )
+
+    _executer_en_transaction(engine, _appliquer)
 
 
 def ajouter_colonnes_manquantes(engine: Engine) -> list[str]:
@@ -107,6 +180,7 @@ def ajouter_colonnes_manquantes(engine: Engine) -> list[str]:
         _ajouter_champs_type_chambre(connexion, ajoutees)
         _archiver_anciennes_cellules_virtuelles(connexion)
         _retirer_tarif_bb(connexion)
+        _retirer_type_voiture(connexion)
         _indexer_les_liens_chambre(connexion)
         if _a_colonne(connexion, "sejour", "type_chambre_id"):
             connexion.exec_driver_sql(
@@ -271,6 +345,11 @@ def _archiver_anciennes_cellules_virtuelles(connexion) -> None:
 def _retirer_tarif_bb(connexion) -> None:
     if _table_existe(connexion, "type_chambre") and _a_colonne(connexion, "type_chambre", "tarif_bb"):
         connexion.exec_driver_sql("ALTER TABLE type_chambre DROP COLUMN tarif_bb")
+
+
+def _retirer_type_voiture(connexion) -> None:
+    if _table_existe(connexion, "reservation") and _a_colonne(connexion, "reservation", "type_voiture"):
+        connexion.exec_driver_sql("ALTER TABLE reservation DROP COLUMN type_voiture")
 
 
 def _indexer_les_liens_chambre(connexion) -> None:

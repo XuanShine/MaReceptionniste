@@ -1786,7 +1786,7 @@ wheels = [
 [[package]]
 name = "wubook"
 version = "0.1.0"
-source = { git = "https://github.com/XuanShine/wubook#de693e64a4e18ff3643ed9506887821970b87148" }
+source = { git = "https://github.com/XuanShine/wubook#cb1d4e0ebf34f6e26838b0628cad10eafd301ba4" }
 dependencies = [
     { name = "fastapi" },
     { name = "loguru" },

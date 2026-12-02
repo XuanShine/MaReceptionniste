@@ -4,6 +4,10 @@ from nicegui import app, ui
 
 from ma_receptionniste.auth import AuthMiddleware
 from ma_receptionniste.db import create_db_and_tables
+from ma_receptionniste.disponibilites_wubook import (
+    arreter_sync_auto_disponibilites,
+    demarrer_sync_auto_disponibilites,
+)
 
 
 def main(reload: bool = False) -> None:
@@ -14,6 +18,8 @@ def main(reload: bool = False) -> None:
 
     appliquer_theme()
     app.on_startup(create_db_and_tables)
+    app.on_startup(demarrer_sync_auto_disponibilites)
+    app.on_shutdown(arreter_sync_auto_disponibilites)
     app.add_middleware(AuthMiddleware)
     ui.run(
         title="Ma Réceptionniste",

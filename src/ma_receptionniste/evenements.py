@@ -6,6 +6,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from ma_receptionniste.db import get_session
+from ma_receptionniste.disponibilites_wubook import signaler_modification_disponibilites
 from ma_receptionniste.models import (
     COULEURS_IMPORTANCE_PAR_DEFAUT,
     LIBELLES_IMPORTANCE,
@@ -148,7 +149,10 @@ def creer_evenement(
         session.add(evenement)
         session.commit()
         assert evenement.id is not None
-        return evenement.id
+        evenement_id = evenement.id
+    if bloquer:
+        signaler_modification_disponibilites(debut, fin + timedelta(days=1))
+    return evenement_id
 
 
 def modifier_evenement(
@@ -186,6 +190,9 @@ def modifier_evenement(
             and ids_actuels == ids_nouveaux
         ):
             return False
+        ancien_debut = evenement.date_debut
+        ancienne_fin = evenement.date_fin
+        ancien_bloquer = bool(evenement.bloquer_reservations)
         evenement.date_debut = debut
         evenement.date_fin = fin
         evenement.importance = niveau
@@ -195,7 +202,11 @@ def modifier_evenement(
         evenement.chambres = chambres
         session.add(evenement)
         session.commit()
-        return True
+    if ancien_bloquer:
+        signaler_modification_disponibilites(ancien_debut, ancienne_fin + timedelta(days=1))
+    if bloquer:
+        signaler_modification_disponibilites(debut, fin + timedelta(days=1))
+    return True
 
 
 def supprimer_evenement(evenement_id: int) -> None:
@@ -203,8 +214,13 @@ def supprimer_evenement(evenement_id: int) -> None:
         evenement = session.get(Evenement, evenement_id)
         if evenement is None:
             raise EvenementInvalide("Cet événement est introuvable")
+        debut = evenement.date_debut
+        fin = evenement.date_fin
+        bloquer = bool(evenement.bloquer_reservations)
         session.delete(evenement)
         session.commit()
+    if bloquer:
+        signaler_modification_disponibilites(debut, fin + timedelta(days=1))
 
 
 def _evenement_dict(evenement: Evenement, couleurs: Mapping[ImportanceEvenement, str]) -> dict:

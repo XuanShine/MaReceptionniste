@@ -42,6 +42,8 @@ class ChangementChambre:
     nouvelle_chambre_nom: str
     date_debut: date
     date_fin: date
+    ancienne_type_chambre_id: int | None = None
+    nouvelle_type_chambre_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,8 @@ def _en_changement(sejour: Sejour, ancienne: Chambre, nouvelle: Chambre) -> Chan
         nouvelle_chambre_nom=nouvelle.nom,
         date_debut=sejour.date_debut,
         date_fin=sejour.date_fin,
+        ancienne_type_chambre_id=ancienne.type_chambre_id,
+        nouvelle_type_chambre_id=nouvelle.type_chambre_id,
     )
 
 

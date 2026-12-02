@@ -4,16 +4,21 @@ import pytest
 from nicegui import ui
 from nicegui.testing import User
 from sqlmodel import Session
+from wubook.updating_availability import RoomDay, SparseUpdate, UpdatingAvailability
 
 from ma_receptionniste.auth import register_user
+from ma_receptionniste.disponibilites_wubook import (
+    etat_sync_disponibilites,
+    signaler_modification_disponibilites,
+)
 from ma_receptionniste.models import Chambre, Client, Reservation, Sejour, TypeChambre
 
 
 @pytest.fixture
 def catalogue_disponibilites(base) -> tuple[int, int]:
     with Session(base) as session:
-        double = TypeChambre(libelle="Double")
-        suite = TypeChambre(libelle="Suite")
+        double = TypeChambre(libelle="Double", wubook_id=101)
+        suite = TypeChambre(libelle="Suite", wubook_id=202)
         client = Client(nom="Occupant")
         session.add_all([double, suite, client])
         session.flush()
@@ -110,3 +115,105 @@ async def test_aucun_type(user: User, base) -> None:
     await _ouvrir(user, base)
     await user.should_see("Aucun type de chambre configuré.")
     await user.should_not_see(marker="tableau-disponibilites")
+
+
+def _valeurs_distantes(dfrom: date, dto: date, par_room: dict[int, int]) -> dict[int, dict[date, RoomDay]]:
+    res: dict[int, dict[date, RoomDay]] = {}
+    for rid, avail in par_room.items():
+        jours: dict[date, RoomDay] = {}
+        jour = dfrom
+        while jour <= dto:
+            jours[jour] = RoomDay(avail=avail, no_ota=0, booked=0)
+            jour += timedelta(days=1)
+        res[rid] = jours
+    return res
+
+
+async def test_upload_wubook_apercu_annulation_puis_confirmation(
+    user: User, base, catalogue_disponibilites, monkeypatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
+    monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    appels_fetch: list[tuple[date, date]] = []
+    appels_sparse: list[SparseUpdate] = []
+
+    def fake_fetch(self, dfrom, dto, rooms=None):
+        appels_fetch.append((dfrom, dto))
+        # Double a 1 dispo aujourd'hui (2 les autres jours) vs 2 sur WuBook ; Suite 0 partout.
+        return _valeurs_distantes(dfrom, dto, {101: 2, 202: 0})
+
+    monkeypatch.setattr(UpdatingAvailability, "fetch_rooms_values", fake_fetch)
+    monkeypatch.setattr(UpdatingAvailability, "update_sparse_avail", lambda self, upd: appels_sparse.append(upd))
+
+    await _ouvrir(user, base)
+    debut = date.today()
+    fin = debut + timedelta(days=2)
+    user.find(marker="disponibilites-debut").clear().type(debut.isoformat())
+    user.find(marker="disponibilites-fin").clear().type(fin.isoformat())
+
+    # Clic Envoyer -> inclut la nuit précédente (veille) et ouvre le dialogue d'aperçu.
+    user.find(marker="envoyer-wubook").click()
+    await user.should_see("Envoyer les disponibilités sur WuBook ?", retries=30)
+    await user.should_see("1 nuit à mettre à jour", retries=30)
+    assert appels_fetch[-1] == (debut - timedelta(days=1), fin - timedelta(days=1))
+
+    # Annulation : aucun envoi.
+    user.find("Annuler").click()
+    assert appels_sparse == []
+
+    # Réouverture + confirmation : envoi effectif + mise à jour de l'état en mémoire.
+    user.find(marker="envoyer-wubook").click()
+    await user.should_see("Confirmer l'envoi", retries=30)
+    user.find(marker="confirmer-upload-wubook").click()
+    await user.should_see("1 nuit envoyée sur WuBook (1 type)", retries=30)
+    assert len(appels_sparse) == 1
+    assert etat_sync_disponibilites().dernier_envoi_le is not None
+    await user.should_see("Dernier envoi WuBook :", retries=30)
+
+
+async def test_upload_wubook_deja_a_jour_et_sync_auto_maintenant(
+    user: User, base, catalogue_disponibilites, monkeypatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
+    monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+    demain = date.today() + timedelta(days=1)
+    signaler_modification_disponibilites(demain, demain + timedelta(days=1))
+
+    monkeypatch.setattr(
+        UpdatingAvailability,
+        "fetch_rooms_values",
+        lambda self, dfrom, dto, rooms=None: _valeurs_distantes(dfrom, dto, {101: 2, 202: 0}),
+    )
+
+    await _ouvrir(user, base)
+    await user.should_see("Synchro auto : 1 jour en attente", retries=30)
+    user.find(marker="wubook-sync-maintenant").click()
+    await user.should_see("WuBook était déjà à jour", retries=30)
+    assert etat_sync_disponibilites().nb_jours_en_attente == 0
+
+    # Période déjà à jour : pas de dialogue.
+    user.find(marker="disponibilites-debut").clear().type(demain.isoformat())
+    user.find(marker="disponibilites-fin").clear().type((demain + timedelta(days=2)).isoformat())
+    user.find(marker="envoyer-wubook").click()
+    await user.should_see("Les disponibilités WuBook sont déjà à jour sur cette période", retries=30)
+
+
+async def test_upload_wubook_desactive_sur_instance_test(
+    user: User, base, catalogue_disponibilites, monkeypatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
+    monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    monkeypatch.setattr(
+        UpdatingAvailability,
+        "fetch_rooms_values",
+        lambda self, *args, **kwargs: pytest.fail("Aucun appel WuBook attendu en mode test"),
+    )
+
+    await _ouvrir(user, base)
+    await user.should_see("envoi WuBook désactivé", retries=30)
+    bouton_wubook = next(iter(user.find(marker="envoyer-wubook").elements))
+    assert bouton_wubook.enabled is False

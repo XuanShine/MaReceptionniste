@@ -1,4 +1,3 @@
-import threading
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -9,6 +8,10 @@ from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
 from ma_receptionniste.db import get_session
+from ma_receptionniste.disponibilites_wubook import (
+    signaler_modification_catalogue_disponibilites,
+    signaler_modification_disponibilites,
+)
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     TAUX_TVA_POUR_MILLE,
@@ -43,23 +46,21 @@ from ma_receptionniste.sejours import (
     verifier_delogements_en_session,
 )
 
-# Réservations sans personne identifiée : un seul client partagé, jamais une fiche individuelle.
-NOM_CLIENT_PASSAGE = "CLIENT PASSAGE"
 NOM_PRODUIT_DISCOUNT = "Discount"
 CHAMPS_CLIENT = ("nom", "pays", "telephone", "email", "adresse", "notes_client")
-# Deux fiches ouvertes en même temps ne doivent pas créer deux clients de passage.
-_VERROU_CLIENT_PASSAGE = threading.Lock()
 
 # Champs du haut de la fiche séjour, dans l'ordre d'affichage et du journal.
 CHAMPS_FICHE: dict[str, tuple[type[Client] | type[Reservation], str]] = {
-    "nom": (Client, "Nom"),
-    "pays": (Client, "Pays de nat."),
     "nom_occupant": (Reservation, "Occupant"),
     "partenaire": (Reservation, "Partenaire"),
+    "numero_reservation_partenaire": (Reservation, "Numéro Partenaire"),
     "statut": (Reservation, "Statut"),
-    "type_voiture": (Reservation, "Type voiture"),
+    "nom": (Client, "Nom"),
+    "pays": (Client, "Pays de nat."),
     "telephone": (Client, "Téléphone"),
+    "telephone_occupant": (Reservation, "Tel. Résa"),
     "email": (Client, "Email"),
+    "email_occupant": (Reservation, "Email Résa"),
     "adresse": (Client, "Adresse"),
     "notes": (Reservation, "Notes"),
     "notes_client": (Client, "Notes Client"),
@@ -320,7 +321,10 @@ def creer_chambre(
         chambre.chambres_virtuelles = virtuelles
         session.add(chambre)
         _commit_liens(session)
-        return chambre.id
+        chambre_id = chambre.id
+    if type_chambre_id is not None:
+        signaler_modification_catalogue_disponibilites()
+    return chambre_id
 
 
 def modifier_etage_chambre(chambre_id: int, etage: int) -> bool:
@@ -353,7 +357,8 @@ def attribuer_type_chambre(chambre_id: int, type_chambre_id: int | None) -> bool
         chambre.type_chambre_id = type_chambre_id
         session.add(chambre)
         _commit_lien(session, "Ce type est introuvable")
-        return True
+    signaler_modification_catalogue_disponibilites()
+    return True
 
 
 def attribuer_chambres_virtuelles(chambre_id: int, chambres_virtuelles_ids: list[int]) -> bool:
@@ -403,11 +408,6 @@ def creer_client(
     pays: str | None = None,
 ) -> int:
     nom_propre = nom.strip()
-    if nom_propre == NOM_CLIENT_PASSAGE:
-        with _VERROU_CLIENT_PASSAGE, get_session() as session:
-            client = _client_passage(session)
-            session.commit()
-            return client.id
     with get_session() as session:
         client = Client(
             nom=nom_propre,
@@ -423,16 +423,7 @@ def creer_client(
 
 
 def creer_reservation(client_id: int | None = None) -> int:
-    if client_id is None:
-        with _VERROU_CLIENT_PASSAGE:
-            return _creer_reservation(None)
-    return _creer_reservation(client_id)
-
-
-def _creer_reservation(client_id: int | None) -> int:
     with get_session() as session:
-        if client_id is None:
-            client_id = _client_passage(session).id
         reservation = Reservation(client_id=client_id)
         session.add(reservation)
         session.commit()
@@ -466,8 +457,12 @@ def ajouter_sejour(
             prix_nuit_centimes=prix_nuit_centimes,
             type_chambre_id=type_chambre_id,
         )
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == reservation_id)).first()
         session.commit()
-        return sejour.id
+        sejour_id = sejour.id
+    if statut != StatutReservation.annulee:
+        signaler_modification_disponibilites(date_debut, date_fin)
+    return sejour_id
 
 
 def _ajouter_sejour_en_session(
@@ -497,7 +492,10 @@ def modifier_sejour(
         if existant is None:
             return
         reservation_id = existant.reservation_id
-        deplacement = {existant.chambre_id: chambre_id}
+        ancien_debut = existant.date_debut
+        ancienne_fin = existant.date_fin
+        ancienne_chambre_id = existant.chambre_id
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == reservation_id)).first()
         sejour = enregistrer_sejour(
             session,
             reservation_id=reservation_id,
@@ -511,9 +509,14 @@ def modifier_sejour(
             type_chambre_id=type_chambre_id,
             sejour_id=sejour_id,
         )
-        _adapter_consommations_au_sejour(session, reservation_id, deplacement)
+        _adapter_consommations_au_sejour(session, reservation_id, {ancienne_chambre_id: chambre_id})
         _journaliser(session, reservation_id, user_id, f"Séjour modifié : {_decrire(session, sejour)}")
         session.commit()
+    if statut != StatutReservation.annulee and (
+        ancien_debut != date_debut or ancienne_fin != date_fin or ancienne_chambre_id != chambre_id
+    ):
+        signaler_modification_disponibilites(ancien_debut, ancienne_fin)
+        signaler_modification_disponibilites(date_debut, date_fin)
 
 
 def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
@@ -521,10 +524,15 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         sejour = session.get(Sejour, sejour_id)
         if sejour is None:
             return
+        debut = sejour.date_debut
+        fin = sejour.date_fin
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == sejour.reservation_id)).first()
         _journaliser(session, sejour.reservation_id, user_id, f"Séjour supprimé : {_decrire(session, sejour)}")
         session.delete(sejour)
         _adapter_consommations_au_sejour(session, sejour.reservation_id)
         session.commit()
+    if statut != StatutReservation.annulee:
+        signaler_modification_disponibilites(debut, fin)
 
 
 def verifier_delogements(deplacements: Mapping[int, int]) -> None:
@@ -558,7 +566,10 @@ def deloger_sejours(deplacements: Mapping[int, int], user_id: int | None = None)
         for reservation_id, chambres in transferts.items():
             _adapter_consommations_au_sejour(session, reservation_id, chambres)
         session.commit()
-        return len(changements)
+    for changement in changements:
+        if changement.ancienne_type_chambre_id != changement.nouvelle_type_chambre_id:
+            signaler_modification_disponibilites(changement.date_debut, changement.date_fin)
+    return len(changements)
 
 
 def _adapter_consommations_au_sejour(
@@ -916,15 +927,45 @@ def modifier_reglement(
         return True
 
 
+def supprimer_reglement(
+    reservation_id: int, reglement_id: int, date_reglement: datetime, user_id: int | None = None
+) -> None:
+    with get_session() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        reglement = session.get(Reglement, reglement_id)
+        # Une autre fiche peut avoir supprimé la ligne depuis l'ouverture du dialogue et SQLite peut réutiliser son ID.
+        if (
+            reglement is None
+            or reglement.reservation_id != reservation_id
+            or reglement.date != date_reglement
+        ):
+            raise ReglementInvalide("Ce règlement a changé. Vérifiez la ligne avant de réessayer.")
+        libelle = _libelle_reglement(session, reglement.mode, conserver=True)
+        jour = _en_local(reglement.date).date()
+        _journaliser(
+            session,
+            reservation_id,
+            user_id,
+            f"Règlement supprimé : {libelle} ({format_euros(reglement.montant_centimes)}) le {jour:%d/%m/%Y}",
+        )
+        session.delete(reglement)
+        session.commit()
+
+
 def annuler_reservation(reservation_id: int, user_id: int | None = None) -> None:
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)
         if reservation is None or reservation.statut == StatutReservation.annulee:
             return
+        plages = list(
+            session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+        )
         reservation.statut = StatutReservation.annulee
         session.add(reservation)
         _journaliser(session, reservation_id, user_id, "Réservation annulée")
         session.commit()
+    for debut, fin in plages:
+        signaler_modification_disponibilites(debut, fin)
 
 
 def reprendre_reservation(reservation_id: int, user_id: int | None) -> None:
@@ -932,10 +973,15 @@ def reprendre_reservation(reservation_id: int, user_id: int | None) -> None:
         reservation = session.get(Reservation, reservation_id)
         if reservation is None or reservation.statut != StatutReservation.annulee:
             return
+        plages = list(
+            session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+        )
         reservation.statut = StatutReservation.confirmee
         session.add(reservation)
         _journaliser(session, reservation_id, user_id, "Réservation reprise")
         session.commit()
+    for debut, fin in plages:
+        signaler_modification_disponibilites(debut, fin)
 
 
 def ajouter_note(reservation_id: int, user_id: int | None, description: str) -> None:
@@ -963,27 +1009,27 @@ def enregistrer_fiche(
             if nouveau_sejour is not None:
                 raise FicheInvalide("Réservation introuvable")
             return []
-        actuel = reservation.client
-        if client_id is None or client_id == actuel.id:
-            cible = actuel
-            changement = False
-        else:
+        cible = reservation.client
+        changement = client_id is not None and client_id != reservation.client_id
+        if changement:
             cible = session.get(Client, client_id)
             if cible is None:
                 raise FicheInvalide("Ce client est introuvable")
             changement = True
         # Les valeurs affichées sont celles du client choisi : les écrire sur l'ancien mélangerait deux personnes.
-        if _est_passage(cible) and _coordonnees_modifiees(cible, valeurs):
-            raise FicheInvalide("Le client CLIENT PASSAGE ne peut pas être modifié")
-        if not _est_passage(cible) and "nom" in valeurs and _vide(valeurs["nom"]) == NOM_CLIENT_PASSAGE:
-            raise FicheInvalide("Le nom CLIENT PASSAGE est réservé")
-        if "nom" in valeurs and _vide(valeurs["nom"]) is None and not _est_passage(cible):
-            raise FicheInvalide("Le nom du client est obligatoire")
+        if cible is not None and "nom" in valeurs:
+            nom = _vide(valeurs["nom"])
+            if nom is None:
+                raise FicheInvalide("Le nom du client est obligatoire")
+        ancien_statut = reservation.statut
         cibles = {Client: cible, Reservation: reservation}
         avant = {
-            cle: getattr(cibles[modele], ATTRIBUTS_FICHE.get(cle, cle)) for cle, (modele, _) in CHAMPS_FICHE.items()
+            cle: getattr(cibles[modele], ATTRIBUTS_FICHE.get(cle, cle)) if cibles[modele] is not None else None
+            for cle, (modele, _) in CHAMPS_FICHE.items()
         }
         modifies = champs_modifies(avant, valeurs)
+        if cible is None and any(cle in CHAMPS_CLIENT for cle in modifies):
+            raise FicheInvalide("Sélectionnez un client pour modifier ses coordonnées")
         if changement:
             reservation.client = cible
             session.add(reservation)
@@ -994,12 +1040,33 @@ def enregistrer_fiche(
         libelles = (["Client"] if changement else []) + [CHAMPS_FICHE[cle][1] for cle in modifies]
         if libelles:
             _journaliser(session, reservation_id, user_id, f"Fiche modifiée : {', '.join(libelles)}")
+        plages_modifiees: list[tuple[date, date]] = []
         if nouveau_sejour is not None:
-            _ajouter_sejour_en_session(session, reservation_id, user_id, **nouveau_sejour)
+            sejour_cree = _ajouter_sejour_en_session(session, reservation_id, user_id, **nouveau_sejour)
             libelles.append("Séjour")
+            if reservation.statut != StatutReservation.annulee:
+                plages_modifiees.append((sejour_cree.date_debut, sejour_cree.date_fin))
+        if ancien_statut != reservation.statut and StatutReservation.annulee in (ancien_statut, reservation.statut):
+            plages_modifiees.extend(
+                session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+            )
         if libelles:
             session.commit()
-        return libelles
+    for debut, fin in plages_modifiees:
+        signaler_modification_disponibilites(debut, fin)
+    return libelles
+
+
+def delier_client(reservation_id: int, user_id: int | None) -> bool:
+    with get_session() as session:
+        reservation = session.get(Reservation, reservation_id)
+        if reservation is None or reservation.client_id is None:
+            return False
+        reservation.client_id = None
+        session.add(reservation)
+        _journaliser(session, reservation_id, user_id, "Fiche modifiée : Client délié")
+        session.commit()
+        return True
 
 
 def facturer(reservation_id: int, user_id: int | None) -> int:
@@ -1019,27 +1086,6 @@ def facturer(reservation_id: int, user_id: int | None) -> int:
         if courante is not None:
             return courante.numero
         raise FacturationImpossible(str(erreur)) from erreur
-
-
-def _client_passage(session: Session) -> Client:
-    client = session.exec(select(Client).where(Client.nom == NOM_CLIENT_PASSAGE).order_by(Client.id)).first()
-    if client is not None:
-        return client
-    client = Client(nom=NOM_CLIENT_PASSAGE)
-    session.add(client)
-    session.flush()
-    return client
-
-
-def _est_passage(client: Client) -> bool:
-    return client.nom.strip() == NOM_CLIENT_PASSAGE
-
-
-def _coordonnees_modifiees(client: Client, valeurs: dict) -> bool:
-    return any(
-        cle in valeurs and _comparable(valeurs[cle]) != _comparable(getattr(client, ATTRIBUTS_FICHE.get(cle, cle)))
-        for cle in CHAMPS_CLIENT
-    )
 
 
 def _journaliser(session: Session, reservation_id: int, user_id: int | None, description: str) -> None:

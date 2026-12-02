@@ -251,14 +251,16 @@ class Reservation(SQLModel, table=True):
     __table_args__ = (Index("uq_reservation_rcode", "rcode", unique=True),)
 
     id: int | None = Field(default=None, primary_key=True)
-    client_id: int = Field(foreign_key="client.id", index=True)
+    client_id: int | None = Field(default=None, foreign_key="client.id", index=True)
     rcode: int | None = None
     statut: StatutReservation = Field(default=StatutReservation.confirmee, sa_type=AutoString)
     date_creation: datetime = Field(default_factory=lambda: datetime.now(UTC))
     partenaire: str | None = None
+    numero_reservation_partenaire: str | None = None
     # Une colonne NOT NULL ajoutée après coup a besoin d'un DEFAULT en base pour les lignes existantes.
     nom_occupant: str | None = None
-    type_voiture: str | None = None
+    telephone_occupant: str | None = None
+    email_occupant: str | None = None
     date_facture: date | None = None
     numero_facture: int | None = None
     notes: str | None = None
@@ -267,7 +269,7 @@ class Reservation(SQLModel, table=True):
     notes_facturation: str | None = None
     facturation: str | None = None
 
-    client: Client = Relationship(back_populates="reservations")
+    client: Client | None = Relationship(back_populates="reservations")
     sejours: list["Sejour"] = Relationship(back_populates="reservation", sa_relationship_kwargs=_LA_BASE_DECIDE)
     consommations: list["Consommation"] = Relationship(
         back_populates="reservation", sa_relationship_kwargs=_LA_BASE_DECIDE

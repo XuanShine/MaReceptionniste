@@ -7,7 +7,7 @@ lève ``NoteIllisible`` et ne doit jamais être réécrite.
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
@@ -130,9 +130,8 @@ class SuiviConsommations:
         ligne.quantite = total
         return modifie
 
-    def yaml(self) -> str:
-        resultat = copy.deepcopy(self.note)
-        totaux = resultat.setdefault("Consommation", {})
+    def totaux_consommation(self) -> dict[str, dict[str, dict[date, int]]]:
+        totaux = copy.deepcopy(self.note.get("Consommation", {}))
         for identifiant, chambres in self.dates.items():
             ligne = self.lignes.get(identifiant)
             if ligne is None:
@@ -142,6 +141,15 @@ class SuiviConsommations:
                 quantites = totaux.setdefault(chambre, {}).setdefault(ligne.libelle, {})
                 for jour in jours:
                     quantites[jour] = quantites.get(jour, 0) + par_jour
+        return totaux
+
+    def yaml(self) -> str:
+        resultat = copy.deepcopy(self.note)
+        totaux = self.totaux_consommation()
+        if totaux:
+            resultat["Consommation"] = totaux
+        else:
+            resultat.pop("Consommation", None)
         if self.dates:
             resultat[CLE_SUIVI] = self.dates
         resultat.pop(CLE_CHAMBRES, None)
@@ -153,6 +161,53 @@ class SuiviConsommations:
         if affectations:
             resultat[CLE_CHAMBRES] = affectations
         return ecrire(resultat)
+
+
+def _nom_chambre_sejour(sejour: object, noms_chambres: Mapping[int, str] | None) -> tuple[int | None, str | None]:
+    identifiant = _champ(sejour, "chambre_id")
+    if identifiant is None:
+        return None, None
+    if noms_chambres is not None:
+        return identifiant, noms_chambres.get(identifiant)
+    if isinstance(sejour, dict):
+        return identifiant, sejour["chambre_nom"]
+    return identifiant, sejour.chambre.nom
+
+
+def quantites_par_chambre_et_jour(
+    note_brute: str | None,
+    consommations: Iterable[Consommation],
+    sejours: Iterable,
+    noms_chambres: Mapping[int, str] | None = None,
+) -> dict[str, dict[str, dict[date, int]]]:
+    """Quantités par chambre (``Chambre_<nom>``), produit et jour pour une réservation.
+
+    Combine le suivi par ligne, les consommations récurrentes non encore initialisées
+    et les anciennes notes ``Consommation``. Une note illisible donne ``{}``.
+    """
+    try:
+        note = lire(note_brute)
+    except NoteIllisible:
+        return {}
+    chambres: dict[int, str] = {}
+    jours: dict[str, set[date]] = {}
+    for sejour in sorted(sejours, key=lambda ligne: _champ(ligne, "date_debut")):
+        chambre_id, nom = _nom_chambre_sejour(sejour, noms_chambres)
+        if chambre_id is None or nom is None:
+            continue
+        chambres.setdefault(chambre_id, nom)
+        jours.setdefault(cle_chambre(nom), set()).update(jours_du_sejour(sejour))
+    suivi = SuiviConsommations.charger(note, consommations, chambres)
+    recurrents_par_jour = {
+        ligne.libelle for ligne in suivi.lignes.values() if ligne.quantite_par_jour is not None
+    }
+    if recurrents_par_jour and any(suivi.note.get("Consommation", {}).values()):
+        suivi.reprendre_anciennes_dates(recurrents_par_jour)
+    for identifiant, ligne in suivi.lignes.items():
+        if ligne.quantite_par_jour is not None and identifiant not in suivi.dates:
+            nom = chambres.get(ligne.chambre_id, next(iter(chambres.values()), None))
+            suivi.selectionner_chambre(identifiant, nom, jours)
+    return suivi.totaux_consommation()
 
 
 def _champ(sejour: object, nom: str) -> date:

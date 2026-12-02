@@ -308,15 +308,17 @@ class Produit(SQLModel, table=True):
     # Millièmes : 200 = 20 %, 100 = 10 %, 55 = 5,5 %, 21 = 2,1 %, 0 = exonéré.
     taux_tva_pour_mille: int = Field(default=100, sa_column_kwargs={"server_default": "100"})
     actif: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
-    # Petit-déjeuner et autres produits notés jour par jour, pas vendus à chaque passage.
-    ponctuel: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    # Petit-déjeuner et autres produits suivis par jour de séjour.
+    recurrent: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
 
 class Consommation(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
+    chambre_id: int | None = Field(default=None, foreign_key="chambre.id", ondelete="SET NULL")
     libelle: str
     quantite: int = 1
+    quantite_par_jour: int | None = None
     # NOT NULL sur une table déjà créée : SQLite n'ajoute la colonne que s'il a un DEFAULT constant.
     prix_unitaire_centimes: int = Field(sa_column_kwargs={"server_default": "0"})
     # Copié à la vente : un changement de taux du produit ne réécrit pas une consommation déjà notée.

@@ -294,7 +294,7 @@ def lister_produits(*, actifs_seulement: bool = False) -> list[Produit]:
             Produit.prix_unitaire_centimes,
             Produit.taux_tva_pour_mille,
             Produit.actif,
-            Produit.ponctuel,
+            Produit.recurrent,
         )
         if actifs_seulement:
             requete = requete.where(Produit.actif.is_(True))
@@ -306,9 +306,9 @@ def lister_produits(*, actifs_seulement: bool = False) -> list[Produit]:
             prix_unitaire_centimes=prix,
             taux_tva_pour_mille=taux,
             actif=bool(actif),
-            ponctuel=bool(ponctuel),
+            recurrent=bool(recurrent),
         )
-        for identifiant, nom, prix, taux, actif, ponctuel in lignes
+        for identifiant, nom, prix, taux, actif, recurrent in lignes
     ]
     copies.sort(key=lambda produit: (produit.nom.casefold(), produit.id or 0))
     return copies
@@ -571,6 +571,8 @@ def fiche_sejour(reservation_id: int) -> dict | None:
             return None
         client = reservation.client
         sejours = sorted(reservation.sejours, key=lambda sejour: (sejour.date_debut, sejour.id))
+        chambres = {sejour.chambre_id for sejour in sejours}
+        premiere_chambre = sejours[0].chambre_id if sejours else None
         consommations = sorted(reservation.consommations, key=lambda consommation: consommation.date)
         reglements = sorted(reservation.reglements, key=lambda reglement: reglement.date)
         modes = modes_en_session(session)
@@ -627,9 +629,11 @@ def fiche_sejour(reservation_id: int) -> dict | None:
             "consommations": [
                 {
                     "id": consommation.id,
+                    "chambre_id": consommation.chambre_id if consommation.chambre_id in chambres else premiere_chambre,
                     "date": consommation.date,
                     "libelle": consommation.libelle,
                     "quantite": consommation.quantite,
+                    "quantite_par_jour": consommation.quantite_par_jour,
                     "prix_unitaire_centimes": consommation.prix_unitaire_centimes,
                     "montant": montant_consommation(consommation),
                 }

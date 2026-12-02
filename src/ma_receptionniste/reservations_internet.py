@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
+from ma_receptionniste.consommation_recurrente import chambres_du_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
@@ -52,6 +53,7 @@ from ma_receptionniste.saisie import (
     _journaliser,
     _valeur_fiche,
     _vide,
+    initialiser_consommations_recurrentes,
 )
 from ma_receptionniste.sejours import (
     INCHANGE,
@@ -534,7 +536,7 @@ def enregistrer_reservation_internet(
                         prix_unitaire_centimes=0,
                         taux_tva_pour_mille=TAUX_TVA_DEFAUT,
                         actif=True,
-                        ponctuel=False,
+                        recurrent=False,
                     )
                 )
                 session.flush()
@@ -567,17 +569,26 @@ def enregistrer_reservation_internet(
                 type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
             )
 
+        session.flush()
+        chambres = chambres_du_sejour(reservation.sejours)
+        premiere_chambre = next(iter(chambres), None)
+        recurrentes = []
         for conso in consommations:
-            session.add(
-                Consommation(
-                    reservation_id=reservation.id,
-                    libelle=conso["libelle"],
-                    quantite=int(conso["quantite"]),
-                    prix_unitaire_centimes=int(conso["prix_unitaire_centimes"]),
-                    taux_tva_pour_mille=int(conso.get("taux_tva_pour_mille", TAUX_TVA_DEFAUT)),
-                    date=conso.get("date") or datetime.now(UTC),
-                )
+            chambre_id = conso.get("chambre_id")
+            ligne = Consommation(
+                reservation_id=reservation.id,
+                chambre_id=chambre_id if chambre_id in chambres else premiere_chambre,
+                libelle=conso["libelle"],
+                quantite=int(conso["quantite"]),
+                quantite_par_jour=conso.get("quantite_par_jour"),
+                prix_unitaire_centimes=int(conso["prix_unitaire_centimes"]),
+                taux_tva_pour_mille=int(conso.get("taux_tva_pour_mille", TAUX_TVA_DEFAUT)),
+                date=conso.get("date") or datetime.now(UTC),
             )
+            session.add(ligne)
+            if ligne.quantite_par_jour is not None:
+                recurrentes.append(ligne)
+        initialiser_consommations_recurrentes(session, reservation, recurrentes)
 
         source = obtenir_reservation_internet(rcode)
         suffixe = (

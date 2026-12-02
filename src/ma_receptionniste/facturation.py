@@ -1017,6 +1017,8 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
             )
         )
     for consommation in sorted(reservation.consommations, key=lambda item: (item.date, item.id or 0)):
+        if consommation.quantite == 0 and consommation.quantite_par_jour is not None:
+            continue
         lignes.append(
             ligne_ttc(
                 CategorieLigne.consommation,

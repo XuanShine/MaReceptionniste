@@ -744,28 +744,49 @@ VALUES (1, 'Petit-déjeuner', 1400, 100, 1);
 """
 
 
-def test_produit_ponctuel_s_ajoute_sur_l_ancien_schema() -> None:
+def test_produit_recurrent_s_ajoute_sur_l_ancien_schema() -> None:
     engine = ancienne_base(ANCIEN_PRODUIT)
 
     ajoutees = ajouter_colonnes_manquantes(engine)
 
-    assert "produit.ponctuel" in ajoutees
-    assert "produit.ponctuel" not in ajouter_colonnes_manquantes(engine)
+    assert "produit.recurrent" in ajoutees
+    assert "produit.recurrent" not in ajouter_colonnes_manquantes(engine)
     with engine.connect() as connexion:
         info = next(
-            ligne for ligne in connexion.exec_driver_sql("PRAGMA table_info('produit')") if ligne[1] == "ponctuel"
+            ligne for ligne in connexion.exec_driver_sql("PRAGMA table_info('produit')") if ligne[1] == "recurrent"
         )
         assert info[3] == 1
         assert str(info[4]) in {"0", "'0'"}
     with Session(engine) as session:
         produit = session.get(Produit, 1)
         assert produit is not None
-        assert produit.ponctuel is False
+        assert produit.recurrent is False
         assert (produit.nom, produit.prix_unitaire_centimes, produit.actif) == ("Petit-déjeuner", 1400, True)
-        produit.ponctuel = True
+        produit.recurrent = True
         session.add(produit)
         session.commit()
-        assert session.get(Produit, 1).ponctuel is True
+        assert session.get(Produit, 1).recurrent is True
+
+
+def test_le_renommage_de_ponctuel_en_recurrent_conserve_le_reglage() -> None:
+    engine = ancienne_base(
+        ANCIEN_PRODUIT
+        + """
+        ALTER TABLE produit ADD COLUMN ponctuel BOOLEAN NOT NULL DEFAULT 0;
+        UPDATE produit SET ponctuel = 1 WHERE id = 1;
+        INSERT INTO produit (id, nom) VALUES (2, 'Café');
+        """
+    )
+
+    assert "produit.recurrent" in ajouter_colonnes_manquantes(engine)
+    assert ajouter_colonnes_manquantes(engine) == []
+    with engine.connect() as connexion:
+        colonnes = {ligne[1] for ligne in connexion.exec_driver_sql("PRAGMA table_info('produit')")}
+        assert "ponctuel" not in colonnes
+        assert "recurrent" in colonnes
+    with Session(engine) as session:
+        assert session.get(Produit, 1).recurrent is True
+        assert session.get(Produit, 2).recurrent is False
 
 
 def test_notes_tempo_devient_notes_informatiques() -> None:

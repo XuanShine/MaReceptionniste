@@ -22,6 +22,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from ma_receptionniste.db import get_session
+from ma_receptionniste.disponibilites_wubook import signaler_modification_disponibilites
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     Totaux,
@@ -283,9 +284,7 @@ def telecharger_reservations_wubook(
     return len(nouvelles)
 
 
-def _recuperer_plage(
-    client: FetchingReservations, debut: date, fin: date
-) -> dict[int, WubookReservation]:
+def _recuperer_plage(client: FetchingReservations, debut: date, fin: date) -> dict[int, WubookReservation]:
     collectees: dict[int, WubookReservation] = {}
     curseur = debut
     while curseur <= fin:
@@ -587,7 +586,11 @@ def enregistrer_reservation_internet(
         )
         _journaliser(session, reservation.id, user_id, f"Import WuBook (rcode {rcode}{suffixe})")
         session.commit()
-        return reservation.id
+        reservation_id = reservation.id
+    if statut != StatutReservation.annulee:
+        for ligne in sejours:
+            signaler_modification_disponibilites(ligne["date_debut"], ligne["date_fin"])
+    return reservation_id
 
 
 def _nom_canal(id_channel: int) -> str:
@@ -609,8 +612,8 @@ def _noms_chambres_wubook(session: Session) -> dict[int, str]:
             noms[type_chambre.wubook_id] = type_chambre.libelle
     for virtuelle in session.exec(select(ChambreVirtuelle)):
         if virtuelle.wubook_id is not None:
-            noms[virtuelle.wubook_id] = (
-                virtuelle.nom_raccourci.strip() or types_par_id.get(virtuelle.type_chambre_id, "")
+            noms[virtuelle.wubook_id] = virtuelle.nom_raccourci.strip() or types_par_id.get(
+                virtuelle.type_chambre_id, ""
             )
     return noms
 
@@ -637,7 +640,8 @@ def _type_et_chambres_wubook(session: Session, wubook_room_id: int) -> tuple[Typ
         type_chambre, chambres = virtuelle.type_de_chambre, virtuelle.chambres
     else:
         type_chambre = session.exec(
-            select(TypeChambre).options(selectinload(TypeChambre.chambres))
+            select(TypeChambre)
+            .options(selectinload(TypeChambre.chambres))
             .where(TypeChambre.wubook_id == wubook_room_id)
         ).first()
         chambres = type_chambre.chambres if type_chambre is not None else []
@@ -952,9 +956,7 @@ def _construire_notes_informatiques(
         )
     special_offer = reservation.rest.get("special_offer")
     if isinstance(special_offer, dict) and special_offer:
-        lignes.append(
-            f"Offre spéciale : {special_offer.get('name', '')} (-{special_offer.get('discount', 0)} €)"
-        )
+        lignes.append(f"Offre spéciale : {special_offer.get('name', '')} (-{special_offer.get('discount', 0)} €)")
     if ecart_centimes != 0:
         lignes.append(f"Écart compensé par Discount : {format_euros(ecart_centimes)}")
     if alerte_repartition:
@@ -997,9 +999,7 @@ def _construire_notes_informatiques(
         extra = anc.get("extracomponents")
         if isinstance(extra, list) and extra:
             details_extra = ", ".join(
-                f"{item.get('description')}: {item.get('amount')}"
-                for item in extra
-                if isinstance(item, dict)
+                f"{item.get('description')}: {item.get('amount')}" for item in extra if isinstance(item, dict)
             )
             if details_extra:
                 morceaux.append(f"taxes_ota=[{details_extra}]")

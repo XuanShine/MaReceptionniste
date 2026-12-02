@@ -10,6 +10,10 @@ from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_ponctuelle import basculer, ecrire, lire, tout_cocher, tout_retirer
 from ma_receptionniste.db import get_session
+from ma_receptionniste.disponibilites_wubook import (
+    signaler_modification_catalogue_disponibilites,
+    signaler_modification_disponibilites,
+)
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     TAUX_TVA_POUR_MILLE,
@@ -100,8 +104,6 @@ class OperationPonctuelle:
     jour: date | None = None
     jours: tuple[date, ...] = ()
     nombre: int | None = None
-
-
 
 
 def creer_type_chambre(
@@ -335,7 +337,10 @@ def creer_chambre(
         chambre.chambres_virtuelles = virtuelles
         session.add(chambre)
         _commit_liens(session)
-        return chambre.id
+        chambre_id = chambre.id
+    if type_chambre_id is not None:
+        signaler_modification_catalogue_disponibilites()
+    return chambre_id
 
 
 def modifier_etage_chambre(chambre_id: int, etage: int) -> bool:
@@ -368,7 +373,8 @@ def attribuer_type_chambre(chambre_id: int, type_chambre_id: int | None) -> bool
         chambre.type_chambre_id = type_chambre_id
         session.add(chambre)
         _commit_lien(session, "Ce type est introuvable")
-        return True
+    signaler_modification_catalogue_disponibilites()
+    return True
 
 
 def attribuer_chambres_virtuelles(chambre_id: int, chambres_virtuelles_ids: list[int]) -> bool:
@@ -481,8 +487,12 @@ def ajouter_sejour(
             prix_nuit_centimes=prix_nuit_centimes,
             type_chambre_id=type_chambre_id,
         )
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == reservation_id)).first()
         session.commit()
-        return sejour.id
+        sejour_id = sejour.id
+    if statut != StatutReservation.annulee:
+        signaler_modification_disponibilites(date_debut, date_fin)
+    return sejour_id
 
 
 def _ajouter_sejour_en_session(
@@ -507,9 +517,14 @@ def modifier_sejour(
     type_chambre_id: Any = INCHANGE,
 ) -> None:
     with get_session() as session:
-        reservation_id = session.exec(select(Sejour.reservation_id).where(Sejour.id == sejour_id)).first()
-        if reservation_id is None:
+        existant = session.get(Sejour, sejour_id)
+        if existant is None:
             return
+        reservation_id = existant.reservation_id
+        ancien_debut = existant.date_debut
+        ancienne_fin = existant.date_fin
+        ancienne_chambre_id = existant.chambre_id
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == reservation_id)).first()
         sejour = enregistrer_sejour(
             session,
             reservation_id=reservation_id,
@@ -525,6 +540,11 @@ def modifier_sejour(
         )
         _journaliser(session, reservation_id, user_id, f"Séjour modifié : {_decrire(session, sejour)}")
         session.commit()
+    if statut != StatutReservation.annulee and (
+        ancien_debut != date_debut or ancienne_fin != date_fin or ancienne_chambre_id != chambre_id
+    ):
+        signaler_modification_disponibilites(ancien_debut, ancienne_fin)
+        signaler_modification_disponibilites(date_debut, date_fin)
 
 
 def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
@@ -532,9 +552,14 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         sejour = session.get(Sejour, sejour_id)
         if sejour is None:
             return
+        debut = sejour.date_debut
+        fin = sejour.date_fin
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == sejour.reservation_id)).first()
         _journaliser(session, sejour.reservation_id, user_id, f"Séjour supprimé : {_decrire(session, sejour)}")
         session.delete(sejour)
         session.commit()
+    if statut != StatutReservation.annulee:
+        signaler_modification_disponibilites(debut, fin)
 
 
 def verifier_delogements(deplacements: Mapping[int, int]) -> None:
@@ -563,12 +588,13 @@ def deloger_sejours(deplacements: Mapping[int, int], user_id: int | None = None)
                 ),
             )
         session.commit()
-        return len(changements)
+    for changement in changements:
+        if changement.ancienne_type_chambre_id != changement.nouvelle_type_chambre_id:
+            signaler_modification_disponibilites(changement.date_debut, changement.date_fin)
+    return len(changements)
 
 
-def modifier_consommation_ponctuelle(
-    reservation_id: int, operation: OperationPonctuelle, user_id: int | None
-) -> None:
+def modifier_consommation_ponctuelle(reservation_id: int, operation: OperationPonctuelle, user_id: int | None) -> None:
     """Lit, modifie et réécrit la note dans la même transaction que le journal.
 
     Une note illisible lève ``NoteIllisible`` avant toute écriture.
@@ -863,10 +889,15 @@ def annuler_reservation(reservation_id: int, user_id: int | None = None) -> None
         reservation = session.get(Reservation, reservation_id)
         if reservation is None or reservation.statut == StatutReservation.annulee:
             return
+        plages = list(
+            session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+        )
         reservation.statut = StatutReservation.annulee
         session.add(reservation)
         _journaliser(session, reservation_id, user_id, "Réservation annulée")
         session.commit()
+    for debut, fin in plages:
+        signaler_modification_disponibilites(debut, fin)
 
 
 def reprendre_reservation(reservation_id: int, user_id: int | None) -> None:
@@ -874,10 +905,15 @@ def reprendre_reservation(reservation_id: int, user_id: int | None) -> None:
         reservation = session.get(Reservation, reservation_id)
         if reservation is None or reservation.statut != StatutReservation.annulee:
             return
+        plages = list(
+            session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+        )
         reservation.statut = StatutReservation.confirmee
         session.add(reservation)
         _journaliser(session, reservation_id, user_id, "Réservation reprise")
         session.commit()
+    for debut, fin in plages:
+        signaler_modification_disponibilites(debut, fin)
 
 
 def ajouter_note(reservation_id: int, user_id: int | None, description: str) -> None:
@@ -921,6 +957,7 @@ def enregistrer_fiche(
             raise FicheInvalide("Le nom CLIENT PASSAGE est réservé")
         if "nom" in valeurs and _vide(valeurs["nom"]) is None and not _est_passage(cible):
             raise FicheInvalide("Le nom du client est obligatoire")
+        ancien_statut = reservation.statut
         cibles = {Client: cible, Reservation: reservation}
         avant = {
             cle: getattr(cibles[modele], ATTRIBUTS_FICHE.get(cle, cle)) for cle, (modele, _) in CHAMPS_FICHE.items()
@@ -936,12 +973,21 @@ def enregistrer_fiche(
         libelles = (["Client"] if changement else []) + [CHAMPS_FICHE[cle][1] for cle in modifies]
         if libelles:
             _journaliser(session, reservation_id, user_id, f"Fiche modifiée : {', '.join(libelles)}")
+        plages_modifiees: list[tuple[date, date]] = []
         if nouveau_sejour is not None:
-            _ajouter_sejour_en_session(session, reservation_id, user_id, **nouveau_sejour)
+            sejour_cree = _ajouter_sejour_en_session(session, reservation_id, user_id, **nouveau_sejour)
             libelles.append("Séjour")
+            if reservation.statut != StatutReservation.annulee:
+                plages_modifiees.append((sejour_cree.date_debut, sejour_cree.date_fin))
+        if ancien_statut != reservation.statut and StatutReservation.annulee in (ancien_statut, reservation.statut):
+            plages_modifiees.extend(
+                session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+            )
         if libelles:
             session.commit()
-        return libelles
+    for debut, fin in plages_modifiees:
+        signaler_modification_disponibilites(debut, fin)
+    return libelles
 
 
 def facturer(reservation_id: int, user_id: int | None) -> int:

@@ -73,6 +73,10 @@ Variables d'environnement :
 | `HOST`         | `127.0.0.1`                       |
 | `PORT`         | `8080`                            |
 | `TAXE_SEJOUR_CENTIMES` | `200` : taxe de séjour par adulte et par nuit, en centimes. Les enfants en sont exonérés. |
+| `WUBOOK_SYNC_AUTO` | `1` (actif dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver) |
+| `WUBOOK_SYNC_DELAI_SECONDES` | `300` : délai d'attente (debounce) avant l'envoi automatique des disponibilités |
+| `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `900` : délai maximal entre la première modification et l'envoi automatique |
+| `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
 
 ## Structure
 
@@ -120,6 +124,23 @@ par `wubook_id` ; celles des types disparus ou sans identifiant Wubook sont reti
 Un catalogue Wubook vide vide aussi le catalogue local. Un échec de récupération, de validation ou d'insertion
 ne modifie aucune donnée locale. Aucun changement n'est envoyé à Wubook.
 La création manuelle de types n'est plus proposée dans l'interface.
+
+## Upload des disponibilités vers WuBook
+
+Depuis **Données → Disponibilités**, le bouton **Envoyer sur WuBook** compare les disponibilités locales
+avec WuBook (`UpdatingAvailability.fetch_rooms_values`), affiche un aperçu des écarts (avec alerte si des
+réservations Internet sont encore en attente), puis n'envoie que le delta (`update_sparse_avail` pour les
+écarts isolés, `update_avail` par tranches sous 15 000 room-days sinon).
+
+- **Une nuit passée incluse** : les envois couvrent jusqu'à `aujourd'hui - 1 jour` (arrivées tardives / audit de nuit)
+  et au maximum l'horizon de 2 ans de WuBook.
+- **Types réels uniquement** : seules les disponibilités des `TypeChambre` liés par `wubook_id` sont envoyées
+  (les chambres virtuelles héritent de leur parent dans WuBook) et le champ `no_ota` n'est jamais modifié.
+- **Synchronisation automatique différée** : chaque modification de séjour, statut annulé/repris, délogement
+  entre types, événement bloquant ou affectation de chambre place les dates touchées dans une file en mémoire,
+  groupée et synchronisée après `WUBOOK_SYNC_DELAI_SECONDES` (5 min par défaut). En mode automatique, les hausses
+  de disponibilité sont retenues sur les nuits couvertes par une réservation Internet en attente afin d'éviter
+  les surréservations.
 
 ## Évolution du schéma
 

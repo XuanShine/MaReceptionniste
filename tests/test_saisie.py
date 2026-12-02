@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
 from ma_receptionniste.consultations import (
+    charger_planning,
     ecran_parametres,
     fiche_sejour,
     libelle_client,
@@ -16,10 +17,14 @@ from ma_receptionniste.consultations import (
     rechercher_clients,
 )
 from ma_receptionniste.db import get_session
-from ma_receptionniste.facturation import IdentiteFacturation, enregistrer_identite
+from ma_receptionniste.facturation import (
+    IdentiteFacturation,
+    destinataire_de_sejour,
+    email_du_sejour,
+    enregistrer_identite,
+)
 from ma_receptionniste.models import FormeJuridique, ModeReglement, RegimeTVA, Reservation, StatutReservation, User
 from ma_receptionniste.saisie import (
-    NOM_CLIENT_PASSAGE,
     CatalogueInvalide,
     FacturationImpossible,
     FicheInvalide,
@@ -71,6 +76,28 @@ def nouvelle_reservation() -> int:
 
 def descriptions(reservation_id: int) -> list[str]:
     return [note["description"] for note in fiche_sejour(reservation_id)["historique"]]
+
+
+def test_reservation_sans_client_consultable_et_modifiable(base) -> None:
+    with Session(base) as session:
+        reservation = Reservation()
+        session.add(reservation)
+        session.commit()
+        reservation_id = reservation.id
+
+    chambre = creer_chambre("101", 1)
+    ajouter_sejour(reservation_id, chambre, ARRIVEE, DEPART)
+    enregistrer_fiche(reservation_id, None, {"nom_occupant": "Martin"})
+
+    assert fiche_sejour(reservation_id)["client"]["id"] is None
+    assert lister_reservations()[0]["client"] == "Martin"
+    assert charger_planning(ARRIVEE, DEPART)["sejours"][0]["nom"] == "Martin"
+    assert destinataire_de_sejour(reservation_id).nom == "Martin"
+    assert email_du_sejour(reservation_id) == ""
+
+    client_id = creer_client("MARTIN")
+    enregistrer_fiche(reservation_id, None, {}, client_id)
+    assert fiche_sejour(reservation_id)["client"]["id"] == client_id
 
 
 def test_affectations_virtuelles_multiples_partagees_et_independantes_du_type(base) -> None:
@@ -132,17 +159,19 @@ def test_enregistrer_fiche_ecrit_et_journalise_les_champs_changes(reception: int
             "nom": "LE CLOEREC",
             "pays": "France",
             "partenaire": "  Booking.com ",
+            "numero_reservation_partenaire": " 5052128670 ",
             "notes": "arrivé : 19h20",
         },
     )
 
-    assert modifies == ["Pays de nat.", "Partenaire", "Notes"]
+    assert modifies == ["Partenaire", "Numéro Partenaire", "Pays de nat.", "Notes"]
     fiche = fiche_sejour(reservation_id)
     assert fiche["client"]["pays"] == "France"
     assert fiche["reservation"]["partenaire"] == "Booking.com"
+    assert fiche["reservation"]["numero_reservation_partenaire"] == "5052128670"
     assert fiche["reservation"]["notes"] == "arrivé : 19h20"
     assert [(note["description"], note["auteur"]) for note in fiche["historique"]] == [
-        ("Fiche modifiée : Pays de nat., Partenaire, Notes", "Réception")
+        ("Fiche modifiée : Partenaire, Numéro Partenaire, Pays de nat., Notes", "Réception")
     ]
 
 
@@ -194,47 +223,33 @@ def _client(reservation_id: int) -> dict:
     return fiche_sejour(reservation_id)["client"]
 
 
-def test_creer_reservation_sans_client_reutilise_client_passage(base) -> None:
+def test_creer_reservation_sans_client_reste_sans_client(base) -> None:
     premiere = creer_reservation()
     seconde = creer_reservation()
 
-    assert _client(premiere)["nom"] == NOM_CLIENT_PASSAGE
-    assert _client(premiere)["id"] == _client(seconde)["id"]
+    assert _client(premiere)["id"] is None
+    assert _client(premiere)["nom"] == ""
+    assert _client(seconde)["id"] is None
     assert premiere != seconde
     assert _client(premiere)["telephone"] is None
 
 
-def test_creer_client_passage_ne_duplique_pas_et_n_ecrit_pas_ses_coordonnees(base) -> None:
-    premiere = creer_reservation()
-    identifiant = _client(premiere)["id"]
-
-    assert creer_client(" CLIENT PASSAGE ", telephone="0600000000", pays="France") == identifiant
-    assert [client["id"] for client in lister_clients() if client["nom"] == NOM_CLIENT_PASSAGE] == [identifiant]
-    assert _client(premiere)["telephone"] is None
-    assert _client(premiere)["pays"] is None
-
-
-def test_client_passage_protege_ses_coordonnees_et_garde_la_reservation(reception: int) -> None:
+def test_reservation_sans_client_refuse_modification_coordonnees_client(reception: int) -> None:
     reservation_id = creer_reservation()
 
-    with pytest.raises(FicheInvalide, match="CLIENT PASSAGE"):
+    with pytest.raises(FicheInvalide, match="Sélectionnez un client"):
         enregistrer_fiche(reservation_id, reception, {"nom": "MARTIN", "telephone": "0600000000"})
-    assert _client(reservation_id)["nom"] == NOM_CLIENT_PASSAGE
+    assert _client(reservation_id)["id"] is None
     assert _client(reservation_id)["telephone"] is None
 
-    assert enregistrer_fiche(reservation_id, reception, {"partenaire": "Direct", "nom": NOM_CLIENT_PASSAGE}) == [
-        "Partenaire"
-    ]
+    assert enregistrer_fiche(reservation_id, reception, {"partenaire": "Direct"}) == ["Partenaire"]
     assert fiche_sejour(reservation_id)["reservation"]["partenaire"] == "Direct"
-    with pytest.raises(FicheInvalide, match="réservé"):
-        enregistrer_fiche(reservation_id, reception, {"nom": NOM_CLIENT_PASSAGE}, client_id=creer_client("MARTIN"))
 
 
 def test_reassocier_journalise_et_ecrit_sur_le_nouveau_client(reception: int) -> None:
     ancien = creer_client("LE CLOEREC", telephone="01", notes="Fidèle", pays="France")
     nouveau = creer_client("MARTIN", telephone="02", notes="Calme", pays="Espagne")
     reservation_id = creer_reservation(ancien)
-    passage_id = _client(creer_reservation())["id"]
 
     assert enregistrer_fiche(reservation_id, reception, {}, client_id=nouveau) == ["Client"]
     assert descriptions(reservation_id) == ["Fiche modifiée : Client"]
@@ -256,48 +271,66 @@ def test_reassocier_journalise_et_ecrit_sur_le_nouveau_client(reception: int) ->
     assert fiche_sejour(reservation_id)["reservation"]["notes"] is None
     assert _client(reservation_id)["id"] == nouveau
 
-    with pytest.raises(FicheInvalide, match="CLIENT PASSAGE"):
-        enregistrer_fiche(reservation_id, reception, {"telephone": "0999", "nom": "MARTIN"}, client_id=passage_id)
-    assert _client(reservation_id)["id"] == nouveau
-    assert _client(creer_reservation())["telephone"] is None
-
-    assert enregistrer_fiche(
-        reservation_id,
-        reception,
-        {"nom": NOM_CLIENT_PASSAGE, "telephone": "", "notes_client": "", "pays": ""},
-        client_id=passage_id,
-    ) == ["Client"]
-    assert _client(reservation_id)["id"] == passage_id
-    assert _client(creer_reservation(nouveau))["telephone"] == "0999"
-
 
 def test_recherche_clients_ignore_casse_et_accents_et_classe_les_proches(base) -> None:
     eleonore = creer_client("Éléonore")
-    martin = creer_client("MARTIN", telephone="01")
+    martin = creer_client("MARTIN", telephone="01", email="martin@hotel.fr")
     homonyme = creer_client("MARTIN", telephone="02")
     martine = creer_client("Martine Dupont", email="martine@hotel.fr")
+    jean_pierre = creer_client("Jean-Pierre Martin", telephone="06 11 22 33 44", email="jp@hotel.fr")
+    moreau = creer_client("Jean-Pierre Moreau")
     dupond = creer_client("Dupond")
     clerc = creer_client("LE CLERC")
     zorro = creer_client("ZORRO")
 
     assert [client["id"] for client in rechercher_clients("  éléonore ")] == [eleonore]
     assert [client["id"] for client in rechercher_clients("ELEONORE")] == [eleonore]
-    assert [client["nom"] for client in rechercher_clients("martin")] == ["MARTIN", "MARTIN", "Martine Dupont"]
+    assert [client["nom"] for client in rechercher_clients("martin")] == [
+        "MARTIN",
+        "MARTIN",
+        "Jean-Pierre Martin",
+        "Martine Dupont",
+    ]
     assert [client["id"] for client in rechercher_clients("martin") if client["nom"] == "MARTIN"] == sorted(
         (martin, homonyme)
     )
     libelles = [libelle_client(client) for client in rechercher_clients("MARTIN") if client["nom"] == "MARTIN"]
-    assert libelles == [f"MARTIN · 01 · n° {martin}", f"MARTIN · 02 · n° {homonyme}"]
+    assert libelles == ["MARTIN - 01 - martin@hotel.fr", "MARTIN - 02"]
+    assert libelle_client(rechercher_clients("éléonore")[0]) == "Éléonore"
+    assert libelle_client(rechercher_clients("Martine Dupont")[0]) == "Martine Dupont - martine@hotel.fr"
 
-    proches = [client["nom"] for client in rechercher_clients("dupont")]
-    assert proches[0] == "Martine Dupont"
-    assert "Dupond" in proches
-    assert "ZORRO" not in proches
+    # Proximité >= 95 % proposée ; en dessous de 95 % exclue.
+    assert [client["id"] for client in rechercher_clients("Jean-Pierre Martine")] == [jean_pierre]
+    assert [client["id"] for client in rechercher_clients("MARTIN Jean-Pierre")] == [jean_pierre]
+    assert [client["id"] for client in rechercher_clients("dupont")] == [martine]
+    assert moreau not in [client["id"] for client in rechercher_clients("Jean-Pierre Martine")]
     assert [client["id"] for client in rechercher_clients("leclerc")] == [clerc]
 
+    # Correspondance par téléphone ou email de la réservation (même si le nom diffère).
+    assert [
+        client["id"] for client in rechercher_clients("Inconnu", telephone="+33 6 11 22 33 44")
+    ] == [jean_pierre]
+    assert [
+        client["id"] for client in rechercher_clients("Inconnu", email="MARTINE@HOTEL.FR")
+    ] == [martine]
+
     vide = rechercher_clients("   ")
-    assert {client["id"] for client in vide} == {eleonore, martin, homonyme, martine, dupond, clerc, zorro}
+    assert {client["id"] for client in vide} == {
+        eleonore,
+        martin,
+        homonyme,
+        martine,
+        jean_pierre,
+        moreau,
+        dupond,
+        clerc,
+        zorro,
+    }
     assert vide == sorted(vide, key=lambda client: (normaliser_nom(client["nom"]), client["id"]))
+
+    # Recherche vide avec tél/email remonte les correspondances en tête.
+    vide_tel = rechercher_clients("", telephone="0611223344")
+    assert vide_tel[0]["id"] == jean_pierre
 
 
 def _identite() -> IdentiteFacturation:

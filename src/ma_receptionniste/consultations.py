@@ -1,3 +1,4 @@
+import re
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -143,7 +144,7 @@ def _sejours_visibles(
     requete = (
         select(Sejour, Reservation, Client)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
-        .join(Client, Client.id == Reservation.client_id)
+        .outerjoin(Client, Client.id == Reservation.client_id)
         .where(Reservation.statut != StatutReservation.annulee)
         .where(Sejour.date_debut < fin)
         .where(Sejour.date_fin > debut)
@@ -167,7 +168,7 @@ def _sejours_visibles(
             "reservation_id": sejour.reservation_id,
             "date_debut": sejour.date_debut,
             "date_fin": sejour.date_fin,
-            "nom": reservation.nom_occupant or sejour.nom_client or client.nom,
+            "nom": reservation.nom_occupant or sejour.nom_client or (client.nom if client else ""),
             "partenaire": reservation.partenaire,
             "statut": StatutReservation(str(reservation.statut)),
             "nuits": nuits_visibles,
@@ -358,6 +359,9 @@ def lire_client(client_id: int) -> dict | None:
         return _client_dict(client) if client is not None else None
 
 
+SEUIL_PROXIMITE_NOM = 0.95
+
+
 def normaliser_nom(nom: str | None) -> str:
     """Minuscules, sans accents ni espaces superflus, pour comparer les noms saisis."""
     decompose = unicodedata.normalize("NFD", (nom or "").casefold())
@@ -365,58 +369,110 @@ def normaliser_nom(nom: str | None) -> str:
     return " ".join(sans_accent.split())
 
 
-def _detail_client(client: dict) -> str | None:
-    for cle in ("telephone", "email", "pays"):
-        texte = client.get(cle)
-        if texte and texte.strip():
-            return texte.strip()
-    return None
+def _normaliser_telephone(telephone: str | None) -> str:
+    brut = (telephone or "").strip()
+    if not brut:
+        return ""
+    chiffres = re.sub(r"\D", "", brut)
+    if not chiffres:
+        return ""
+    if brut.startswith("00"):
+        chiffres = chiffres[2:]
+    if len(chiffres) == 12 and chiffres.startswith("330"):
+        return chiffres[2:]
+    if len(chiffres) == 11 and chiffres.startswith("33"):
+        return "0" + chiffres[2:]
+    return chiffres
+
+
+def _normaliser_email(email: str | None) -> str:
+    return (email or "").strip().casefold()
+
+
+def _mots_alnum(texte: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", texte)
 
 
 def libelle_client(client: dict) -> str:
-    detail = _detail_client(client)
-    identifiant = f"n° {client['id']}"
-    if detail is None:
-        return f"{client['nom']} · {identifiant}"
-    return f"{client['nom']} · {detail} · {identifiant}"
+    morceaux = [
+        texte
+        for cle in ("nom", "telephone", "email")
+        if (texte := (client.get(cle) or "").strip())
+    ]
+    return " - ".join(morceaux)
 
 
 def _proximite(requete: str, nom: str) -> float:
     scores = [SequenceMatcher(None, requete, nom).ratio()]
-    compact_requete = requete.replace(" ", "")
-    compact_nom = nom.replace(" ", "")
+    mots_requete = _mots_alnum(requete)
+    mots_nom = _mots_alnum(nom)
+    compact_requete = "".join(mots_requete)
+    compact_nom = "".join(mots_nom)
     if compact_requete and compact_nom:
         scores.append(SequenceMatcher(None, compact_requete, compact_nom).ratio())
-    scores.extend(SequenceMatcher(None, requete, mot).ratio() for mot in nom.split())
+    if mots_requete and mots_nom:
+        scores.append(SequenceMatcher(None, " ".join(sorted(mots_requete)), " ".join(sorted(mots_nom))).ratio())
     return max(scores)
 
 
-def rechercher_clients(texte: str) -> list[dict]:
-    """Exact, puis contenant, puis noms proches. Une recherche vide renvoie tout le répertoire."""
+def _correspond_contact(client: dict, tel_cible: str, email_cible: str) -> bool:
+    if tel_cible and _normaliser_telephone(client.get("telephone")) == tel_cible:
+        return True
+    if email_cible and _normaliser_email(client.get("email")) == email_cible:
+        return True
+    return False
+
+
+def rechercher_clients(
+    texte: str,
+    *,
+    telephone: str | None = None,
+    email: str | None = None,
+) -> list[dict]:
+    """Exact, contact (tél/email), contenant, puis noms proches (>= 95 %). Recherche vide -> tout le répertoire."""
     clients = lister_clients()
     requete = normaliser_nom(texte)
+    tel_cible = _normaliser_telephone(telephone)
+    email_cible = _normaliser_email(email)
     if not requete:
-        return sorted(clients, key=lambda client: (normaliser_nom(client["nom"]), client["id"]))
+        correspondances = [client for client in clients if _correspond_contact(client, tel_cible, email_cible)]
+        ids_correspondances = {client["id"] for client in correspondances}
+        autres = [client for client in clients if client["id"] not in ids_correspondances]
+        correspondances.sort(key=lambda client: (normaliser_nom(client["nom"]), client["id"]))
+        autres.sort(key=lambda client: (normaliser_nom(client["nom"]), client["id"]))
+        return correspondances + autres
     exacts: list[dict] = []
+    contacts: list[dict] = []
     contenus: list[dict] = []
     proches: list[tuple[float, dict]] = []
-    compact_requete = requete.replace(" ", "")
+    compact_requete = "".join(_mots_alnum(requete))
+    tel_requete = _normaliser_telephone(texte)
+    email_requete = _normaliser_email(texte) if "@" in texte else ""
     for client in clients:
         nom = normaliser_nom(client["nom"])
         if nom == requete:
             exacts.append(client)
             continue
-        compact_nom = nom.replace(" ", "")
+        if _correspond_contact(client, tel_cible, email_cible):
+            contacts.append(client)
+            continue
+        if (tel_requete and len(tel_requete) >= 4 and _normaliser_telephone(client.get("telephone")) == tel_requete) or (
+            email_requete and _normaliser_email(client.get("email")) == email_requete
+        ):
+            contacts.append(client)
+            continue
+        compact_nom = "".join(_mots_alnum(nom))
         if requete in nom or (compact_requete and compact_requete in compact_nom):
             contenus.append(client)
             continue
         score = _proximite(requete, nom)
-        if score >= 0.6:
+        if score >= SEUIL_PROXIMITE_NOM:
             proches.append((score, client))
     exacts.sort(key=lambda client: client["id"])
+    contacts.sort(key=lambda client: (normaliser_nom(client["nom"]), client["id"]))
     contenus.sort(key=lambda client: (normaliser_nom(client["nom"]), client["id"]))
     proches.sort(key=lambda item: (-item[0], normaliser_nom(item[1]["nom"]), item[1]["id"]))
-    return exacts + contenus + [client for _, client in proches]
+    return exacts + contacts + contenus + [client for _, client in proches]
 
 
 def options_chambres(chambres: list[dict] | None = None) -> dict[int, str]:
@@ -485,7 +541,7 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
         noms = list(dict.fromkeys(noms))
     ligne = {
         "id": reservation.id,
-        "client": reservation.nom_occupant or reservation.client.nom,
+        "client": reservation.nom_occupant or (reservation.client.nom if reservation.client else ""),
         "partenaire": reservation.partenaire,
         "chambres": ", ".join(noms),
         "date_debut": debut,
@@ -583,7 +639,7 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
                 Reservation.nom_occupant,
                 Client.nom,
             )
-            .join(Client, Client.id == Reservation.client_id)
+            .outerjoin(Client, Client.id == Reservation.client_id)
             .where(
                 Reservation.numero_facture.is_not(None),
                 ~select(Facture.id).where(Facture.reservation_id == Reservation.id).exists(),
@@ -591,7 +647,13 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
         )
         documents.extend(
             DocumentFacturation(
-                TypeDocument.facture, None, reservation, str(numero), emission, facturation or occupant or client, None
+                TypeDocument.facture,
+                None,
+                reservation,
+                str(numero),
+                emission,
+                facturation or occupant or client or "",
+                None,
             )
             for reservation, numero, emission, facturation, occupant, client in anciens
         )
@@ -620,21 +682,23 @@ def fiche_sejour(reservation_id: int) -> dict | None:
         return {
             "id": reservation.id,
             "client": {
-                "id": client.id,
-                "nom": client.nom,
-                "nom_complet": client.nom,
-                "pays": client.pays,
-                "telephone": client.telephone,
-                "email": client.email,
-                "adresse": client.adresse,
-                "notes_client": client.notes,
+                "id": client.id if client else None,
+                "nom": client.nom if client else "",
+                "nom_complet": client.nom if client else "",
+                "pays": client.pays if client else None,
+                "telephone": client.telephone if client else None,
+                "email": client.email if client else None,
+                "adresse": client.adresse if client else None,
+                "notes_client": client.notes if client else None,
             },
             "reservation": {
                 "rcode": reservation.rcode,
                 "statut": StatutReservation(str(reservation.statut)),
                 "partenaire": reservation.partenaire,
+                "numero_reservation_partenaire": reservation.numero_reservation_partenaire,
                 "nom_occupant": reservation.nom_occupant,
-                "type_voiture": reservation.type_voiture,
+                "telephone_occupant": reservation.telephone_occupant,
+                "email_occupant": reservation.email_occupant,
                 "date_facture": reservation.date_facture,
                 "numero_facture": reservation.numero_facture,
                 "notes": reservation.notes,

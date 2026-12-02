@@ -43,13 +43,10 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.saisie import (
+    CHAMPS_CLIENT,
     CHAMPS_FICHE,
-    NOM_CLIENT_PASSAGE,
     NOM_PRODUIT_DISCOUNT,
     FicheInvalide,
-    _client_passage,
-    _coordonnees_modifiees,
-    _est_passage,
     _journaliser,
     _valeur_fiche,
     _vide,
@@ -416,9 +413,6 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         if session.get(ReservationInternetIgnoree, (rcode, StatutReservationInternet.nouvelle.value)) is not None:
             return None
 
-        client_passage = session.exec(
-            select(Client).where(Client.nom == NOM_CLIENT_PASSAGE).order_by(Client.id)
-        ).first()
         lignes, alerte_repartition = _construire_lignes_sejours(session, reservation)
         total_sejours = sum(ligne["montant"] for ligne in lignes)
         consommations, ecart_centimes = _construire_consommations(session, reservation, total_sejours)
@@ -440,21 +434,23 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         "rcode": reservation.code,
         "chambres_manquantes": any(ligne["chambre_manquante"] for ligne in lignes),
         "client": {
-            "id": client_passage.id if client_passage is not None else None,
-            "nom": NOM_CLIENT_PASSAGE,
-            "nom_complet": NOM_CLIENT_PASSAGE,
-            "pays": client_passage.pays if client_passage is not None else None,
-            "telephone": client_passage.telephone if client_passage is not None else None,
-            "email": client_passage.email if client_passage is not None else None,
-            "adresse": client_passage.adresse if client_passage is not None else None,
-            "notes_client": client_passage.notes if client_passage is not None else None,
+            "id": None,
+            "nom": "",
+            "nom_complet": "",
+            "pays": None,
+            "telephone": None,
+            "email": None,
+            "adresse": None,
+            "notes_client": None,
         },
         "reservation": {
             "rcode": reservation.code,
             "statut": StatutReservation.confirmee,
             "partenaire": partenaire,
+            "numero_reservation_partenaire": _vide(reservation.channel_reservation_code),
             "nom_occupant": nom_occupant,
-            "type_voiture": None,
+            "telephone_occupant": _vide(reservation.customer_phone),
+            "email_occupant": _vide(reservation.customer_mail),
             "date_facture": None,
             "numero_facture": None,
             "notes": notes,
@@ -507,25 +503,20 @@ def enregistrer_reservation_internet(
             raise ErreurImportInternet("Cette réservation WuBook est ignorée. Réactivez-la pour l'ajouter au planning.")
 
         if client_id is None:
-            cible = _client_passage(session)
+            cible = None
+            if any(_vide(valeurs.get(cle)) is not None for cle in CHAMPS_CLIENT):
+                raise FicheInvalide("Sélectionnez un client pour modifier ses coordonnées")
         else:
             cible = session.get(Client, client_id)
             if cible is None:
                 raise FicheInvalide("Ce client est introuvable")
-            if _est_passage(cible) and _coordonnees_modifiees(cible, valeurs):
-                raise FicheInvalide("Le client CLIENT PASSAGE ne peut pas être modifié")
-            if not _est_passage(cible) and "nom" in valeurs:
-                nom_propre = _vide(valeurs["nom"])
-                if nom_propre == NOM_CLIENT_PASSAGE:
-                    raise FicheInvalide("Le nom CLIENT PASSAGE est réservé")
-                if nom_propre is None:
-                    raise FicheInvalide("Le nom du client est obligatoire")
-            if not _est_passage(cible):
-                for cle, (modele, _) in CHAMPS_FICHE.items():
-                    if modele is Client and cle in valeurs:
-                        attribut = "notes" if cle == "notes_client" else cle
-                        setattr(cible, attribut, _vide(valeurs[cle]))
-                session.add(cible)
+            if "nom" in valeurs and _vide(valeurs["nom"]) is None:
+                raise FicheInvalide("Le nom du client est obligatoire")
+            for cle, (modele, _) in CHAMPS_FICHE.items():
+                if modele is Client and cle in valeurs:
+                    attribut = "notes" if cle == "notes_client" else cle
+                    setattr(cible, attribut, _vide(valeurs[cle]))
+            session.add(cible)
 
         if any(conso["libelle"] == NOM_PRODUIT_DISCOUNT for conso in consommations):
             existe_discount = session.exec(select(Produit).where(Produit.nom == NOM_PRODUIT_DISCOUNT)).first()
@@ -542,12 +533,14 @@ def enregistrer_reservation_internet(
                 session.flush()
 
         reservation = Reservation(
-            client_id=cible.id,
+            client_id=cible.id if cible is not None else None,
             rcode=rcode,
             statut=statut,
             partenaire=_vide(valeurs.get("partenaire")),
+            numero_reservation_partenaire=_vide(valeurs.get("numero_reservation_partenaire")),
             nom_occupant=_vide(valeurs.get("nom_occupant")),
-            type_voiture=_vide(valeurs.get("type_voiture")),
+            telephone_occupant=_vide(valeurs.get("telephone_occupant")),
+            email_occupant=_vide(valeurs.get("email_occupant")),
             notes=_vide(valeurs.get("notes")),
             notes_informatiques=_vide(valeurs.get("notes_informatiques")),
             facturation=_vide(valeurs.get("facturation")),

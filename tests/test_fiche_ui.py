@@ -10,7 +10,6 @@ from ma_receptionniste.consultations import ecran_parametres, fiche_sejour, list
 from ma_receptionniste.db import get_session
 from ma_receptionniste.models import ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.saisie import (
-    NOM_CLIENT_PASSAGE,
     ajouter_consommation,
     ajouter_sejour,
     creer_chambre,
@@ -100,6 +99,74 @@ async def test_rcode_s_affiche_sur_la_fiche(user: User) -> None:
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("1793181697")
     assert _champ(user, "rcode-reservation").text == "1793181697"
+
+
+async def test_details_reservation_champs_reorganises(user: User) -> None:
+    await _ouvrir_session(user, "reorg-fiche@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Numéro Partenaire")
+    await user.should_not_see("Type voiture")
+
+    # Saisie et persistance de Numéro Partenaire
+    _champ(user, "numero-partenaire-reservation").set_value("BK-123456")
+    user.find(marker="numero-partenaire-reservation").trigger("blur")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["numero_reservation_partenaire"] == "BK-123456":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["numero_reservation_partenaire"] == "BK-123456"
+
+    # Ordre dans la grille de gauche : Partenaire -> Numéro Partenaire -> Rcode
+    partenaire = _champ(user, "partenaire-reservation")
+    numero_partenaire = _champ(user, "numero-partenaire-reservation")
+    rcode = _champ(user, "rcode-reservation")
+    grille_gauche = partenaire.parent_slot.parent
+    enfants_gauche = list(grille_gauche.default_slot.children)
+    assert enfants_gauche.index(partenaire) < enfants_gauche.index(numero_partenaire) < enfants_gauche.index(rcode)
+
+    # Nom, Pays de nat., Tel. Résa et Email Résa dans l'onglet Contacts
+    nom = _champ(user, "nom-client")
+    pays = _champ(user, "pays-client")
+    telephone = _champ(user, "telephone-client")
+    telephone_resa = _champ(user, "telephone-reservation")
+    email = _champ(user, "email-client")
+    email_resa = _champ(user, "email-reservation")
+    grille_contacts = telephone.parent_slot.parent
+    enfants_contacts = list(grille_contacts.default_slot.children)
+    assert nom.parent_slot.parent is grille_contacts
+    assert pays.parent_slot.parent is grille_contacts
+    assert enfants_contacts.index(telephone_resa) == enfants_contacts.index(telephone) + 1
+    assert enfants_contacts[enfants_contacts.index(telephone_resa) + 1].text == "Tel. Résa"
+    assert enfants_contacts.index(email_resa) == enfants_contacts.index(email) + 1
+    assert enfants_contacts[enfants_contacts.index(email_resa) + 1].text == "Email Résa"
+
+    telephone_resa.set_value("06 11 22 33 44")
+    user.find(marker="telephone-reservation").trigger("blur")
+    email_resa.set_value("resa@example.com")
+    user.find(marker="email-reservation").trigger("blur")
+    for _ in range(40):
+        resa = fiche_sejour(reservation_id)["reservation"]
+        if resa["telephone_occupant"] == "06 11 22 33 44" and resa["email_occupant"] == "resa@example.com":
+            break
+        await asyncio.sleep(0.05)
+    resa = fiche_sejour(reservation_id)["reservation"]
+    assert resa["telephone_occupant"] == "06 11 22 33 44"
+    assert resa["email_occupant"] == "resa@example.com"
+
+    # Date facture et N° facture dans l'onglet Facturation client
+    date_facture = _champ(user, "date-facture")
+    zone_facturation = _champ(user, "facturation-reservation")
+    panneau_facturation = zone_facturation.parent_slot.parent
+    assert any(
+        parent is panneau_facturation
+        for parent in (
+            date_facture.parent_slot.parent,
+            date_facture.parent_slot.parent.parent_slot.parent,
+            date_facture.parent_slot.parent.parent_slot.parent.parent_slot.parent,
+        )
+    )
 
 
 async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
@@ -381,22 +448,69 @@ async def _ligne_reglement(
     raise AssertionError(fiche_sejour(reservation_id)["reglements"][0])
 
 
-async def test_nouvelle_reservation_ouvre_directement_client_passage(user: User) -> None:
+async def test_nouvelle_reservation_sans_client_desactive_les_champs_contacts(user: User) -> None:
     await _ouvrir_session(user, "passage-menu@hotel-panorama.fr")
     user.find("Nouvelle réservation").click()
     await user.should_see("Fiche séjour", retries=30)
-    await user.should_see(NOM_CLIENT_PASSAGE)
-    assert _champ(user, "nom-client").value == NOM_CLIENT_PASSAGE
+    await user.should_see("Aucun client")
+    assert _champ(user, "nom-client").value == ""
     assert _champ(user, "nom-client").enabled is False
+    assert _champ(user, "pays-client").enabled is False
     assert _champ(user, "telephone-client").enabled is False
+    assert _champ(user, "email-client").enabled is False
+    assert _champ(user, "adresse-client").enabled is False
+    assert _champ(user, "delier-client").enabled is False
     assert _champ(user, "notes-client").enabled is False
+    assert _champ(user, "telephone-reservation").enabled is True
+    assert _champ(user, "email-reservation").enabled is True
 
     await user.open("/reservations")
     await user.should_not_see("Ajoutez un client avant de créer une réservation.")
     user.find(marker="creer-reservation").click()
     await user.should_see("Fiche séjour", retries=30)
-    assert _champ(user, "nom-client").value == NOM_CLIENT_PASSAGE
+    assert _champ(user, "nom-client").value == ""
+    assert _champ(user, "nom-client").enabled is False
+    assert _champ(user, "pays-client").enabled is False
     assert _champ(user, "telephone-client").enabled is False
+    assert _champ(user, "email-client").enabled is False
+    assert _champ(user, "adresse-client").enabled is False
+    assert _champ(user, "delier-client").enabled is False
+
+
+async def test_delier_client_avec_confirmation(user: User) -> None:
+    await _ouvrir_session(user, "delier-client@hotel-panorama.fr")
+    client_id = creer_client("MOREAU DELIER", pays="France", telephone="0601020304", email="moreau@hotel.fr")
+    reservation_id = creer_reservation(client_id)
+
+    await user.open(f"/reservations/{reservation_id}")
+    assert _champ(user, "delier-client").enabled is True
+    assert _champ(user, "nom-client").value == "MOREAU DELIER"
+
+    # Annulation dans la fenêtre de confirmation -> rien ne change
+    user.find(marker="delier-client").click()
+    await user.should_see("Délier le client ?", retries=10)
+    with user.scope(kind=ui.dialog, marker="confirmation-delier-client") as dialogue:
+        assert dialogue.value
+        user.find(kind=ui.button, content="Retour").click()
+    assert fiche_sejour(reservation_id)["client"]["id"] == client_id
+
+    # Confirmation -> client délié, champs client vidés et désactivés, fiche client conservée
+    user.find(marker="delier-client").click()
+    await user.should_see("Délier le client ?", retries=10)
+    with user.scope(kind=ui.dialog, marker="confirmation-delier-client") as dialogue:
+        assert dialogue.value
+        user.find(kind=ui.button, content="Délier").click()
+    await user.should_see("Client délié", retries=20)
+
+    assert fiche_sejour(reservation_id)["client"]["id"] is None
+    assert _champ(user, "nom-client").value == ""
+    assert _champ(user, "nom-client").enabled is False
+    assert _champ(user, "pays-client").enabled is False
+    assert _champ(user, "telephone-client").enabled is False
+    assert _champ(user, "email-client").enabled is False
+    assert _champ(user, "adresse-client").enabled is False
+    assert _champ(user, "delier-client").enabled is False
+    assert any(client["id"] == client_id for client in lister_clients())
 
 
 async def test_selection_charge_les_coordonnees_et_enregistre_immediatement(user: User) -> None:
@@ -419,9 +533,9 @@ async def test_selection_charge_les_coordonnees_et_enregistre_immediatement(user
     await user.should_see(f"406-{reservation_id}")
     user.find(marker="partenaire-reservation").type("Expedia")
     user.find(marker="occupant-reservation").type("Bénédicte")
-    user.find(marker="client-sejour").click()
-    user.find(marker="recherche-client").type("zephyrin")
-    await user.should_see("0611223344", retries=20)
+    user.find(marker="loupe-occupant").click()
+    _champ(user, "recherche-client").set_value("zephyrin")
+    await user.should_see("ZÉPHYRIN - 0611223344 - zephyrin@hotel.fr", retries=20)
     user.find(marker=f"resultat-client-{martin}").click()
 
     for _ in range(40):
@@ -458,7 +572,7 @@ async def test_retour_planning_purge_les_modifications_sans_dialogue_d_abandon(u
 
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("LE CLOEREC")
-    user.find(marker="client-sejour").click()
+    user.find(marker="loupe-occupant").click()
     user.find(marker="recherche-client").type("retour")
     await user.should_see("0699001122", retries=20)
     user.find(marker=f"resultat-client-{martin}").click()
@@ -485,7 +599,7 @@ async def test_plus_cree_et_rattache_le_client_tout_de_suite(user: User) -> None
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("LE CLOEREC")
     user.find(marker="partenaire-reservation").type("Direct")
-    user.find(marker="client-sejour").click()
+    user.find(marker="loupe-occupant").click()
     assert _champ(user, "creer-client").enabled is False
     user.find(marker="recherche-client").type("DURAND PLUS")
     await user.should_see("Aucun client ne correspond", retries=20)
@@ -538,9 +652,32 @@ async def test_la_loupe_pre_remplit_la_recherche_avec_l_occupant(user: User) -> 
     assert _champ(user, "recherche-client").value == "ZÉPHYRIN LOUPE"
     await user.should_see(f"resultat-client-{connu}", retries=20)
 
+    # Le champ Client n'est pas cliquable : un clic ne modifie ni ne rouvre la recherche.
     user.find(marker="client-sejour").click()
-    assert not (_champ(user, "recherche-client").value or "").strip()
-    assert _champ(user, "creer-client").enabled is False
+    assert _champ(user, "recherche-client").value == "ZÉPHYRIN LOUPE"
+
+
+async def test_la_loupe_propose_par_nom_proche_telephone_et_email_format_tiret(user: User) -> None:
+    await _ouvrir_session(user, "loupe-suggestions@hotel-panorama.fr")
+    par_nom = creer_client("Jean-Pierre Martin", telephone="0600000001", email="jpm@hotel.fr")
+    par_tel = creer_client("Société ACME", telephone="06 77 88 99 00", email="contact@acme.fr")
+    par_email = creer_client("Marie Bernard", telephone="0600000002", email="resa.pro@hotel.fr")
+    eloigne = creer_client("Jean-Pierre Moreau", telephone="0600000003", email="moreau@hotel.fr")
+    reservation_id = creer_reservation()
+
+    await user.open(f"/reservations/{reservation_id}")
+    _champ(user, "occupant-reservation").set_value("Jean-Pierre Martine")
+    _champ(user, "telephone-reservation").set_value("+33 6 77 88 99 00")
+    _champ(user, "email-reservation").set_value("RESA.PRO@hotel.fr")
+
+    user.find(marker="loupe-occupant").click()
+    await user.should_see("Jean-Pierre Martin - 0600000001 - jpm@hotel.fr", retries=20)
+    await user.should_see("Société ACME - 06 77 88 99 00 - contact@acme.fr", retries=20)
+    await user.should_see("Marie Bernard - 0600000002 - resa.pro@hotel.fr", retries=20)
+    await user.should_see(marker=f"resultat-client-{par_nom}")
+    await user.should_see(marker=f"resultat-client-{par_tel}")
+    await user.should_see(marker=f"resultat-client-{par_email}")
+    await user.should_not_see(marker=f"resultat-client-{eloigne}")
 
 
 async def test_ajouter_un_produit_utilise_une_unite_et_le_prix_du_catalogue(user: User) -> None:
@@ -1025,7 +1162,7 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     assert "qsdf 10:05 - Règlement - Carte bancaire - Mode - Carte bancaire -> Virement" in _entrees_ctrl_z(user)
 
     # 4. Client (y compris homonymes), Adresse multiligne compacte, Statut, Journal, Annulation/Reprise.
-    user.find(marker="client-sejour").click()
+    user.find(marker="loupe-occupant").click()
     user.find(marker="recherche-client").type("HOMONYME")
     await user.should_see(marker=f"resultat-client-{client_a}", retries=20)
     user.find(marker=f"resultat-client-{client_a}").click()
@@ -1033,9 +1170,9 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
         if fiche_sejour(reservation_id)["client"]["id"] == client_a:
             break
         await asyncio.sleep(0.05)
-    assert f"qsdf 10:05 - Client - Fiche - {NOM_CLIENT_PASSAGE} -> HOMONYME" in _entrees_ctrl_z(user)
+    assert "qsdf 10:05 - Client - Fiche - Aucun client -> HOMONYME" in _entrees_ctrl_z(user)
 
-    user.find(marker="client-sejour").click()
+    user.find(marker="loupe-occupant").click()
     await user.should_see(marker=f"resultat-client-{client_b}", retries=20)
     user.find(marker=f"resultat-client-{client_b}").click()
     for _ in range(40):

@@ -13,10 +13,15 @@ services:
           create_host_path: false
     environment:
       - STORAGE_SECRET=${STORAGE_SECRET:?Définissez un secret de session dans STORAGE_SECRET}
+      - APP_ENV=${APP_ENV:-test}
       - SQL_ECHO
       - TAXE_SEJOUR_CENTIMES
       - WUBOOK_TOKEN
       - WUBOOK_LCODE
+      - WUBOOK_SYNC_AUTO
+      - WUBOOK_SYNC_DELAI_SECONDES
+      - WUBOOK_SYNC_DELAI_MAX_SECONDES
+      - WUBOOK_SYNC_HORIZON_JOURS
       - SMTP_HOST
       - SMTP_PORT
       - SMTP_TLS

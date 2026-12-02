@@ -303,7 +303,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
 
     await user.open("/reservations-internet/ajouter/9101")
     await user.should_see("Nouvelle réservation WuBook", retries=20)
-    await user.should_see("CLIENT PASSAGE")
+    await user.should_see("Aucun client")
     await user.should_see("9101")
     await user.should_see("Discount")
 
@@ -335,7 +335,8 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     with Session(base) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9101)).one()
         fiche = fiche_sejour(creee.id)
-    assert fiche["client"]["nom"] == "CLIENT PASSAGE"
+    assert fiche["client"]["id"] is None
+    assert fiche["client"]["nom"] == ""
     assert fiche["reservation"]["nom_occupant"] == "Léa Martin"
     assert {ligne["chambre_nom"] for ligne in fiche["lignes"]} == {"101", "102"}
     attendu = [] if supprimer_discount else [("Discount", -1500)]

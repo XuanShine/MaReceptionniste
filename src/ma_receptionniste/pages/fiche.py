@@ -58,7 +58,6 @@ from ma_receptionniste.reservations_internet import (
 from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
     CHAMPS_FICHE,
-    NOM_CLIENT_PASSAGE,
     NOM_PRODUIT_DISCOUNT,
     FicheInvalide,
     OperationPonctuelle,
@@ -71,6 +70,7 @@ from ma_receptionniste.saisie import (
     annuler_reservation,
     champs_modifies,
     creer_client,
+    delier_client,
     enregistrer_fiche,
     modifier_consommation,
     modifier_consommation_ponctuelle,
@@ -264,7 +264,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     champs: dict[str, ui.element] = {}
     entete_refs: list[EnteteFiche] = []
     historique_ctrl_z: list[EntreeCtrlZ] = []
-    ouvrir_clients: list[Callable[[str], None]] = []
+    ouvrir_clients: list[Callable[..., None]] = []
     brouillon: BrouillonLigne | None = None
     ajout_en_cours = False
     enregistrement_en_cours = False
@@ -316,7 +316,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         vue = entete_refs[0]
         if not vue.titre.is_deleted:
             occupant = (str(valeurs.get("nom_occupant") or "")).strip()
-            nom_affiche = occupant or (str(valeurs.get("nom") or "")).strip() or client_nom
+            nom_affiche = occupant or (str(valeurs.get("nom") or "")).strip() or client_nom or "Aucun client"
             vue.titre.set_text(nom_affiche)
         if not vue.badge_statut.is_deleted:
             _styliser_badge_statut(vue.badge_statut, statut_courant())
@@ -328,15 +328,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if not montant_reglement.is_deleted:
             montant_reglement.value = _euros(max(donnees["totaux"].solde, 0))
 
-    def passage_selectionne() -> bool:
-        return client_nom == NOM_CLIENT_PASSAGE
-
     def verrouiller_client() -> None:
-        passage = passage_selectionne()
+        modifiable = client_id is not None
         for cle in CHAMPS_CLIENT:
             champ = champs.get(cle)
             if champ is not None and not champ.is_deleted:
-                champ.set_enabled(not passage)
+                champ.set_enabled(modifiable)
+        bouton_delier = champs.get("delier_client")
+        if bouton_delier is not None and not bouton_delier.is_deleted:
+            bouton_delier.set_enabled(modifiable)
 
     def synchroniser_valeurs_depuis_champs(cles: Iterable[str]) -> None:
         for cle in cles:
@@ -459,11 +459,46 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if ancien_nom == client_nom:
                 transition = f"{ancien_nom} (n° {ancien_id}) -> {client_nom} (n° {client_id})"
             else:
-                transition = f"{ancien_nom} -> {client_nom}"
+                transition = f"{ancien_nom or 'Aucun client'} -> {client_nom}"
             tracer("Client", "Fiche", transition)
             actualiser_entete()
             await historique.refresh()
             compter()
+
+    async def delier_le_client() -> None:
+        nonlocal donnees, enregistre, client_id, client_nom, enregistre_client_id
+        if client_id is None:
+            return
+        if not est_brouillon:
+            cles_resa = [cle for cle, (modele, _) in CHAMPS_FICHE.items() if modele is Reservation]
+            await sauver_champs_modifies(cles_resa)
+        async with verrou_fiche:
+            if client_id is None:
+                return
+            ancien_nom = client_nom or "Aucun client"
+            client_id = None
+            client_nom = ""
+            for cle in CHAMPS_CLIENT:
+                valeurs[cle] = ""
+                champ = champs.get(cle)
+                if champ is not None and not champ.is_deleted:
+                    champ.set_value("")
+            identite = champs.get("identite")
+            if identite is not None and not identite.is_deleted:
+                identite.set_text(_texte_client(client_nom, client_id))
+            verrouiller_client()
+            if est_brouillon:
+                actualiser_entete()
+                return
+            await run.io_bound(delier_client, reservation_id, user_id)
+            donnees = await run.io_bound(fiche_sejour, reservation_id)
+            enregistre = _champs(donnees)
+            enregistre_client_id = None
+            tracer("Client", "Fiche", f"{ancien_nom} -> Aucun client")
+            actualiser_entete()
+            await historique.refresh()
+            compter()
+            ui.notify("Client délié", type="positive")
 
     async def purger_tout(*, silencieux: bool = False) -> None:
         for purger_conso in list(purgeurs_consommations):
@@ -615,6 +650,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ancien_txt = f"n° {avant_numero}" if avant_numero is not None else "—"
             tracer("Facture", "Numéro", f"{ancien_txt} -> n° {apres_numero}")
         await infos.refresh()
+        await infos_facture.refresh()
         verrouiller_client()
         await actions.refresh()
         await historique.refresh()
@@ -631,6 +667,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         valeurs["statut"] = _valeur_affichee(nouveaux["statut"])
         actualiser_entete()
         await infos.refresh()
+        await infos_facture.refresh()
         verrouiller_client()
         await actions.refresh()
         await historique.refresh()
@@ -855,20 +892,32 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             cible = champs.get("statut") or ui.context.client
             background_tasks.create(sauver_champ("statut"), context=cible)
 
+    def ouvrir_recherche_client() -> None:
+        synchroniser_valeurs_depuis_champs(("nom_occupant", "telephone_occupant", "email_occupant"))
+        ouvrir_clients[0](
+            (str(valeurs.get("nom_occupant") or "")).strip(),
+            telephone=(str(valeurs.get("telephone_occupant") or "")).strip() or None,
+            email=(str(valeurs.get("email_occupant") or "")).strip() or None,
+        )
+
     @ui.refreshable
     def infos() -> None:
         champs.update(
             _infos(
                 donnees,
                 valeurs,
-                ouvrir_clients[0],
+                ouvrir_recherche_client,
+                confirmation_delier_client.open,
                 client_nom,
                 client_id,
-                consulter_facture,
                 sauver_champ,
                 quand_statut_change,
             )
         )
+
+    @ui.refreshable
+    def infos_facture() -> None:
+        _infos_facture(donnees["reservation"], consulter_facture)
 
     async def enregistrer_consommation(
         ligne: dict,
@@ -1521,6 +1570,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             "Supprimer",
             supprimer_une_consommation,
         ).mark("confirmation-suppression-consommation")
+        confirmation_delier_client = _confirmation(
+            "Délier le client ?",
+            "La réservation ne sera plus rattachée à aucune fiche client.",
+            "Délier",
+            delier_le_client,
+        ).mark("confirmation-delier-client")
         ouvrir_clients.append(_dialogue_clients(appliquer_client))
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
             vue_entete = _entete(
@@ -1539,6 +1594,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     champs.update(
                         _onglets_contacts(
                             valeurs,
+                            infos_facture,
                             sauver_champ,
                             lambda _: sauver_champs_modifies(),
                         )
@@ -1913,9 +1969,9 @@ def _entete(
     with ui.row().classes("w-full items-center gap-4 px-6 py-4 border-b border-slate-200 no-wrap"):
         with ui.column().classes("gap-1"):
             with ui.row().classes("items-center gap-3"):
-                titre = ui.label(fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"]).classes(
-                    "text-2xl font-semibold leading-tight"
-                )
+                titre = ui.label(
+                    fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"] or "Aucun client"
+                ).classes("text-2xl font-semibold leading-tight")
                 etiquette = ui.badge().mark("badge-statut")
                 _styliser_badge_statut(etiquette, statut)
             sous_titre = ui.label(_texte_details_entete(fiche)).classes("text-sm text-ardoise")
@@ -1959,30 +2015,22 @@ def _entete(
 
 
 def _texte_client(nom: str, identifiant: int | None) -> str:
-    return nom if identifiant is None else f"{nom} · n° {identifiant}"
+    return (nom or "Aucun client") if identifiant is None else f"{nom} · n° {identifiant}"
 
 
 def _infos(
     fiche: dict,
     valeurs: dict,
-    ouvrir_client: Callable[[str], None],
+    ouvrir_client: Callable[[], None],
+    demander_delier_client: Callable[[], None],
     nom_client: str,
-    identifiant: int,
-    consulter_facture: Callable[[], Awaitable[None]],
+    identifiant: int | None,
     sauver_champ: Callable[[str], Awaitable[None]],
     on_statut_change: Callable[[object], None] | None = None,
 ) -> dict[str, ui.element]:
     reservation = fiche["reservation"]
     resultat: dict[str, ui.element] = {}
-    with ui.grid().classes("w-full gap-x-4 gap-y-2 items-center").style("grid-template-columns: 7rem 1fr"):
-        _libelle("Nom")
-        nom = (
-            ui.input(placeholder="Nom")
-            .bind_value(valeurs, "nom")
-            .on("blur", lambda: sauver_champ("nom"))
-            .on("keydown.enter", lambda: sauver_champ("nom"))
-            .mark("nom-client")
-        )
+    with ui.grid().classes("w-full gap-x-4 gap-y-2 items-center").style("grid-template-columns: 8.5rem 1fr"):
         _libelle(CHAMPS_FICHE["nom_occupant"][1])
         with ui.row().classes("w-full no-wrap items-center gap-1"):
             occupant = (
@@ -1996,31 +2044,27 @@ def _infos(
             loupe = (
                 ui.button(
                     icon="search",
-                    on_click=lambda: ouvrir_client((valeurs.get("nom_occupant") or "").strip()),
+                    on_click=ouvrir_client,
                 )
                 .props("flat round dense")
                 .mark("loupe-occupant")
             )
             loupe.tooltip("Rechercher ce nom")
         _libelle("Client")
-        with (
-            ui.row()
-            .classes(
-                "h-10 w-full items-center gap-2 px-3 rounded bg-slate-50 cursor-pointer hover:bg-primary-pale no-wrap"
+        with ui.row().classes("w-full no-wrap items-center gap-1"):
+            with (
+                ui.row()
+                .classes("h-10 flex-1 min-w-0 items-center px-3 rounded bg-slate-50 no-wrap")
+                .mark("client-sejour")
+            ):
+                identite = ui.label(_texte_client(nom_client, identifiant)).classes("text-sm text-slate-700 truncate")
+            bouton_delier = (
+                ui.button(icon="close", on_click=demander_delier_client)
+                .props('flat round dense color=negative aria-label="Délier le client"')
+                .mark("delier-client")
             )
-            .on("click", lambda: ouvrir_client(""))
-            .mark("client-sejour")
-        ):
-            identite = ui.label(_texte_client(nom_client, identifiant)).classes("text-sm text-slate-700 truncate")
-            ui.icon("expand_more", size="1.1rem").classes("text-ardoise")
-        _libelle(CHAMPS_FICHE["pays"][1])
-        pays = (
-            ui.input(autocomplete=PAYS_COURANTS)
-            .bind_value(valeurs, "pays")
-            .on("blur", lambda: sauver_champ("pays"))
-            .on("keydown.enter", lambda: sauver_champ("pays"))
-            .mark("pays-client")
-        )
+            bouton_delier.tooltip("Délier le client")
+            bouton_delier.set_enabled(identifiant is not None)
         _libelle(CHAMPS_FICHE["partenaire"][1])
         partenaire = (
             ui.input(autocomplete=PARTENAIRES)
@@ -2029,6 +2073,16 @@ def _infos(
             .on("keydown.enter", lambda: sauver_champ("partenaire"))
             .mark("partenaire-reservation")
         )
+        _libelle(CHAMPS_FICHE["numero_reservation_partenaire"][1])
+        numero_partenaire = (
+            ui.input()
+            .bind_value(valeurs, "numero_reservation_partenaire")
+            .on("blur", lambda: sauver_champ("numero_reservation_partenaire"))
+            .on("keydown.enter", lambda: sauver_champ("numero_reservation_partenaire"))
+            .mark("numero-partenaire-reservation")
+        )
+        _libelle("Rcode")
+        _lecture(str(reservation["rcode"]) if reservation["rcode"] is not None else "—").mark("rcode-reservation")
         _libelle("Statut")
         if reservation["statut"] == StatutReservation.annulee:
             badge(STATUT_SEJOUR[StatutReservation.annulee].libelle, "negative")
@@ -2043,16 +2097,24 @@ def _infos(
                     on_statut_change(evenement.value)
 
             select_statut.on_value_change(_quand_statut_change)
-        _libelle(CHAMPS_FICHE["type_voiture"][1])
-        voiture = (
-            ui.input()
-            .bind_value(valeurs, "type_voiture")
-            .on("blur", lambda: sauver_champ("type_voiture"))
-            .on("keydown.enter", lambda: sauver_champ("type_voiture"))
-            .mark("voiture-reservation")
-        )
+    resultat.update(
+        {
+            "nom_occupant": occupant,
+            "partenaire": partenaire,
+            "numero_reservation_partenaire": numero_partenaire,
+            "identite": identite,
+            "delier_client": bouton_delier,
+        }
+    )
+    return resultat
+
+
+def _infos_facture(reservation: dict, consulter_facture: Callable[[], Awaitable[None]]) -> None:
+    with ui.grid().classes("w-full gap-x-4 gap-y-2 items-center mb-3").style(
+        "grid-template-columns: 7rem 1fr 7rem 1fr"
+    ):
         _libelle("Date facture")
-        _lecture(date_courte(reservation["date_facture"]) or "—")
+        _lecture(date_courte(reservation["date_facture"]) or "—").mark("date-facture")
         _libelle("N° facture")
         if reservation["numero_facture"]:
             ui.button(str(reservation["numero_facture"]), on_click=consulter_facture).props(
@@ -2060,23 +2122,11 @@ def _infos(
             ).mark("numero-facture")
         else:
             _lecture("—")
-        _libelle("Rcode")
-        _lecture(str(reservation["rcode"]) if reservation["rcode"] is not None else "—").mark("rcode-reservation")
-    resultat.update(
-        {
-            "nom": nom,
-            "nom_occupant": occupant,
-            "pays": pays,
-            "partenaire": partenaire,
-            "type_voiture": voiture,
-            "identite": identite,
-        }
-    )
-    return resultat
 
 
 def _onglets_contacts(
     valeurs: dict,
+    infos_facture: Callable[[], None],
     sauver_champ: Callable[[str], Awaitable[None]],
     sur_changement_onglet: Callable[[object], Awaitable[bool]],
 ) -> dict[str, ui.element]:
@@ -2092,7 +2142,29 @@ def _onglets_contacts(
         onglets.on_value_change(sur_changement_onglet)
         with ui.tab_panels(onglets, value=ouvert, animated=False).classes("w-full"):
             with ui.tab_panel("contacts").classes("p-4"):
-                with ui.grid().classes("w-full gap-x-4 gap-y-2 items-start").style("grid-template-columns: 6rem 1fr"):
+                with (
+                    ui.grid()
+                    .classes("w-full gap-x-4 gap-y-2 items-start")
+                    .style("grid-template-columns: 7rem 1fr 1fr auto")
+                ):
+                    _libelle("Nom")
+                    nom = (
+                        ui.input(placeholder="Nom")
+                        .bind_value(valeurs, "nom")
+                        .on("blur", lambda: sauver_champ("nom"))
+                        .on("keydown.enter", lambda: sauver_champ("nom"))
+                        .classes("col-span-3")
+                        .mark("nom-client")
+                    )
+                    _libelle(CHAMPS_FICHE["pays"][1])
+                    pays = (
+                        ui.input(autocomplete=PAYS_COURANTS)
+                        .bind_value(valeurs, "pays")
+                        .on("blur", lambda: sauver_champ("pays"))
+                        .on("keydown.enter", lambda: sauver_champ("pays"))
+                        .classes("col-span-3")
+                        .mark("pays-client")
+                    )
                     _libelle(CHAMPS_FICHE["telephone"][1])
                     telephone = (
                         ui.input()
@@ -2101,6 +2173,14 @@ def _onglets_contacts(
                         .on("keydown.enter", lambda: sauver_champ("telephone"))
                         .mark("telephone-client")
                     )
+                    telephone_occupant = (
+                        ui.input()
+                        .bind_value(valeurs, "telephone_occupant")
+                        .on("blur", lambda: sauver_champ("telephone_occupant"))
+                        .on("keydown.enter", lambda: sauver_champ("telephone_occupant"))
+                        .mark("telephone-reservation")
+                    )
+                    _libelle(CHAMPS_FICHE["telephone_occupant"][1])
                     _libelle(CHAMPS_FICHE["email"][1])
                     email = (
                         ui.input()
@@ -2109,22 +2189,33 @@ def _onglets_contacts(
                         .on("keydown.enter", lambda: sauver_champ("email"))
                         .mark("email-client")
                     )
+                    email_occupant = (
+                        ui.input()
+                        .bind_value(valeurs, "email_occupant")
+                        .on("blur", lambda: sauver_champ("email_occupant"))
+                        .on("keydown.enter", lambda: sauver_champ("email_occupant"))
+                        .mark("email-reservation")
+                    )
+                    _libelle(CHAMPS_FICHE["email_occupant"][1])
                     _libelle(CHAMPS_FICHE["adresse"][1])
                     adresse = (
                         ui.textarea()
                         .bind_value(valeurs, "adresse")
                         .on("blur", lambda: sauver_champ("adresse"))
                         .props("rows=4")
+                        .classes("col-span-3")
                         .mark("adresse-client")
                     )
             zones: dict[str, ui.textarea] = {}
             for cle in ONGLETS_TEXTE:
                 with ui.tab_panel(cle).classes("p-3"):
+                    if cle == "facturation":
+                        infos_facture()
                     zones[cle] = (
                         ui.textarea()
                         .bind_value(valeurs, cle)
                         .on("blur", lambda cle=cle: sauver_champ(cle))
-                        .props("rows=12")
+                        .props("rows=10" if cle == "facturation" else "rows=12")
                         .classes("w-full")
                         .on_value_change(lambda evenement, onglet=pastilles[cle]: _pastille(onglet, evenement.value))
                     )
@@ -2134,8 +2225,12 @@ def _onglets_contacts(
             zones["facturation"].mark("facturation-reservation")
             zones["notes_informatiques"].mark("notes-informatiques")
     return {
+        "nom": nom,
+        "pays": pays,
         "telephone": telephone,
+        "telephone_occupant": telephone_occupant,
         "email": email,
+        "email_occupant": email_occupant,
         "adresse": adresse,
         **zones,
     }
@@ -2146,7 +2241,7 @@ def _pastille(onglet: ui.tab, texte: str | None) -> None:
 
 
 def _libelle(texte: str) -> None:
-    ui.label(texte).classes("text-sm text-ardoise leading-10")
+    ui.label(texte).classes("text-sm text-ardoise leading-10 whitespace-nowrap")
 
 
 def _lecture(texte: str) -> ui.label:
@@ -2849,11 +2944,12 @@ def _monter_brouillon(
     return ligne
 
 
-def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[[str], None]:
+def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[..., None]:
     generation = 0
     creation_en_cours = False
+    contexte_ouverture: tuple[str, str | None, str | None] = ("", None, None)
 
-    with ui.dialog() as dialogue, ui.card().classes("w-[32rem] gap-3 p-5"):
+    with ui.dialog() as dialogue, ui.card().classes("w-[38rem] max-w-[95vw] gap-3 p-5"):
         ui.label("Choisir un client").classes("text-base font-semibold")
         with ui.row().classes("w-full items-center no-wrap gap-2"):
             recherche = (
@@ -2894,7 +2990,14 @@ def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[
         generation += 1
         courant = generation
         texte = recherche.value or ""
-        trouves = await run.io_bound(rechercher_clients, texte)
+        initial, telephone, email = contexte_ouverture
+        utiliser_contexte = texte == initial or not texte.strip()
+        trouves = await run.io_bound(
+            rechercher_clients,
+            texte,
+            telephone=telephone if utiliser_contexte else None,
+            email=email if utiliser_contexte else None,
+        )
         if courant != generation or liste.is_deleted:
             return
         afficher(trouves)
@@ -2925,7 +3028,9 @@ def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[
         ui.notify("Client créé", type="positive")
         await appliquer(client)
 
-    def ouvrir(texte: str = "") -> None:
+    def ouvrir(texte: str = "", *, telephone: str | None = None, email: str | None = None) -> None:
+        nonlocal contexte_ouverture
+        contexte_ouverture = (texte, telephone, email)
         dialogue.open()
         if (recherche.value or "") != texte:
             recherche.set_value(texte)

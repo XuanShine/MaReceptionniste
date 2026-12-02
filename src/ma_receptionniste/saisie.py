@@ -1,4 +1,3 @@
-import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -44,23 +43,21 @@ from ma_receptionniste.sejours import (
     verifier_delogements_en_session,
 )
 
-# Réservations sans personne identifiée : un seul client partagé, jamais une fiche individuelle.
-NOM_CLIENT_PASSAGE = "CLIENT PASSAGE"
 NOM_PRODUIT_DISCOUNT = "Discount"
 CHAMPS_CLIENT = ("nom", "pays", "telephone", "email", "adresse", "notes_client")
-# Deux fiches ouvertes en même temps ne doivent pas créer deux clients de passage.
-_VERROU_CLIENT_PASSAGE = threading.Lock()
 
 # Champs du haut de la fiche séjour, dans l'ordre d'affichage et du journal.
 CHAMPS_FICHE: dict[str, tuple[type[Client] | type[Reservation], str]] = {
-    "nom": (Client, "Nom"),
-    "pays": (Client, "Pays de nat."),
     "nom_occupant": (Reservation, "Occupant"),
     "partenaire": (Reservation, "Partenaire"),
+    "numero_reservation_partenaire": (Reservation, "Numéro Partenaire"),
     "statut": (Reservation, "Statut"),
-    "type_voiture": (Reservation, "Type voiture"),
+    "nom": (Client, "Nom"),
+    "pays": (Client, "Pays de nat."),
     "telephone": (Client, "Téléphone"),
+    "telephone_occupant": (Reservation, "Tel. Résa"),
     "email": (Client, "Email"),
+    "email_occupant": (Reservation, "Email Résa"),
     "adresse": (Client, "Adresse"),
     "notes": (Reservation, "Notes"),
     "notes_client": (Client, "Notes Client"),
@@ -418,11 +415,6 @@ def creer_client(
     pays: str | None = None,
 ) -> int:
     nom_propre = nom.strip()
-    if nom_propre == NOM_CLIENT_PASSAGE:
-        with _VERROU_CLIENT_PASSAGE, get_session() as session:
-            client = _client_passage(session)
-            session.commit()
-            return client.id
     with get_session() as session:
         client = Client(
             nom=nom_propre,
@@ -438,16 +430,7 @@ def creer_client(
 
 
 def creer_reservation(client_id: int | None = None) -> int:
-    if client_id is None:
-        with _VERROU_CLIENT_PASSAGE:
-            return _creer_reservation(None)
-    return _creer_reservation(client_id)
-
-
-def _creer_reservation(client_id: int | None) -> int:
     with get_session() as session:
-        if client_id is None:
-            client_id = _client_passage(session).id
         reservation = Reservation(client_id=client_id)
         session.add(reservation)
         session.commit()
@@ -905,27 +888,26 @@ def enregistrer_fiche(
             if nouveau_sejour is not None:
                 raise FicheInvalide("Réservation introuvable")
             return []
-        actuel = reservation.client
-        if client_id is None or client_id == actuel.id:
-            cible = actuel
-            changement = False
-        else:
+        cible = reservation.client
+        changement = client_id is not None and client_id != reservation.client_id
+        if changement:
             cible = session.get(Client, client_id)
             if cible is None:
                 raise FicheInvalide("Ce client est introuvable")
             changement = True
         # Les valeurs affichées sont celles du client choisi : les écrire sur l'ancien mélangerait deux personnes.
-        if _est_passage(cible) and _coordonnees_modifiees(cible, valeurs):
-            raise FicheInvalide("Le client CLIENT PASSAGE ne peut pas être modifié")
-        if not _est_passage(cible) and "nom" in valeurs and _vide(valeurs["nom"]) == NOM_CLIENT_PASSAGE:
-            raise FicheInvalide("Le nom CLIENT PASSAGE est réservé")
-        if "nom" in valeurs and _vide(valeurs["nom"]) is None and not _est_passage(cible):
-            raise FicheInvalide("Le nom du client est obligatoire")
+        if cible is not None and "nom" in valeurs:
+            nom = _vide(valeurs["nom"])
+            if nom is None:
+                raise FicheInvalide("Le nom du client est obligatoire")
         cibles = {Client: cible, Reservation: reservation}
         avant = {
-            cle: getattr(cibles[modele], ATTRIBUTS_FICHE.get(cle, cle)) for cle, (modele, _) in CHAMPS_FICHE.items()
+            cle: getattr(cibles[modele], ATTRIBUTS_FICHE.get(cle, cle)) if cibles[modele] is not None else None
+            for cle, (modele, _) in CHAMPS_FICHE.items()
         }
         modifies = champs_modifies(avant, valeurs)
+        if cible is None and any(cle in CHAMPS_CLIENT for cle in modifies):
+            raise FicheInvalide("Sélectionnez un client pour modifier ses coordonnées")
         if changement:
             reservation.client = cible
             session.add(reservation)
@@ -942,6 +924,18 @@ def enregistrer_fiche(
         if libelles:
             session.commit()
         return libelles
+
+
+def delier_client(reservation_id: int, user_id: int | None) -> bool:
+    with get_session() as session:
+        reservation = session.get(Reservation, reservation_id)
+        if reservation is None or reservation.client_id is None:
+            return False
+        reservation.client_id = None
+        session.add(reservation)
+        _journaliser(session, reservation_id, user_id, "Fiche modifiée : Client délié")
+        session.commit()
+        return True
 
 
 def facturer(reservation_id: int, user_id: int | None) -> int:
@@ -961,27 +955,6 @@ def facturer(reservation_id: int, user_id: int | None) -> int:
         if courante is not None:
             return courante.numero
         raise FacturationImpossible(str(erreur)) from erreur
-
-
-def _client_passage(session: Session) -> Client:
-    client = session.exec(select(Client).where(Client.nom == NOM_CLIENT_PASSAGE).order_by(Client.id)).first()
-    if client is not None:
-        return client
-    client = Client(nom=NOM_CLIENT_PASSAGE)
-    session.add(client)
-    session.flush()
-    return client
-
-
-def _est_passage(client: Client) -> bool:
-    return client.nom.strip() == NOM_CLIENT_PASSAGE
-
-
-def _coordonnees_modifiees(client: Client, valeurs: dict) -> bool:
-    return any(
-        cle in valeurs and _comparable(valeurs[cle]) != _comparable(getattr(client, ATTRIBUTS_FICHE.get(cle, cle)))
-        for cle in CHAMPS_CLIENT
-    )
 
 
 def _journaliser(session: Session, reservation_id: int, user_id: int | None, description: str) -> None:

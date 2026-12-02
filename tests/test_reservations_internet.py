@@ -538,7 +538,8 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
     brouillon_direct = preparer_brouillon_internet(8101)
     assert brouillon_direct is not None
     assert brouillon_direct["id"] is None
-    assert brouillon_direct["client"]["nom"] == "CLIENT PASSAGE"
+    assert brouillon_direct["client"]["id"] is None
+    assert brouillon_direct["client"]["nom"] == ""
     assert brouillon_direct["reservation"]["rcode"] == 8101
     assert brouillon_direct["reservation"]["statut"] == StatutReservation.confirmee
     assert brouillon_direct["reservation"]["partenaire"] == "Direct"
@@ -665,7 +666,8 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
     )
 
     fiche = fiche_sejour(res_id)
-    assert fiche["client"]["nom"] == "CLIENT PASSAGE"
+    assert fiche["client"]["id"] is None
+    assert fiche["client"]["nom"] == ""
     assert fiche["reservation"]["rcode"] == 8201
     assert [(ligne["chambre_id"], ligne["prix_nuit_centimes"]) for ligne in fiche["lignes"]] == [(chambre_id, 6000)]
     assert [(c["libelle"], c["montant"]) for c in fiche["consommations"]] == [("Discount", -2000)]

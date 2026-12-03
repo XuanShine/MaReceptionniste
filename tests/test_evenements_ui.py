@@ -79,22 +79,27 @@ async def test_page_evenements_creation_edition_suppression_et_couleurs(user: Us
     await user.should_see("Toutes les chambres")
     await user.should_see("Ascenseur en révision")
 
-    # Changement de la couleur d'importance « Attention » puis retour par défaut.
+    # Renommage du niveau existant et personnalisation de sa couleur.
+    _champ(user, "nom-importance-attention").set_value("Vigilance")
     _champ(user, "couleur-importance-attention").set_value("#f59e0b")
     user.find(marker="enregistrer-couleur-attention").click()
-    await user.should_see("Couleur enregistrée pour « Attention »")
+    await user.should_see("Importance « Vigilance » enregistrée")
+    assert _champ(user, "evenement-importance").options["attention"] == "Vigilance"
+    assert _champ(user, "importance-edition").options["attention"] == "Vigilance"
+    assert lister_evenements()[0]["importance_label"] == "Vigilance"
     couleurs = {c["code"]: c["couleur"] for c in lister_couleurs_importance()}
     assert couleurs[ImportanceEvenement.attention] == "#f59e0b"
 
     user.find(marker="defaut-couleur-attention").click()
-    await user.should_see("Couleur par défaut rétablie pour « Attention »")
+    await user.should_see("Couleur par défaut rétablie")
     couleurs = {c["code"]: c["couleur"] for c in lister_couleurs_importance()}
     assert couleurs[ImportanceEvenement.attention] == COULEURS_IMPORTANCE_PAR_DEFAUT["attention"]
+    assert _champ(user, "nom-importance-attention").value == "Vigilance"
 
     # Filtre de recherche et suppression.
     _champ(user, "recherche-evenement").set_value("introuvable")
     await user.should_see("Aucun événement ne correspond à la recherche.")
-    _champ(user, "recherche-evenement").set_value("ascenseur")
+    _champ(user, "recherche-evenement").set_value("vigilance")
     await user.should_see(marker=f"ligne-evenement-{ev_id}")
 
     user.find(marker=f"supprimer-evenement-{ev_id}").click()
@@ -111,9 +116,10 @@ async def test_planning_colore_les_cases_par_importance_et_affiche_l_infobulle(u
 
     await _ouvrir(user)
     await user.open("/evenements")
+    _champ(user, "nom-importance-bloquant").set_value("Fermeture")
     _champ(user, "couleur-importance-bloquant").set_value("#ef4444")
     user.find(marker="enregistrer-couleur-bloquant").click()
-    await user.should_see("Couleur enregistrée pour « Bloquant »")
+    await user.should_see("Importance « Fermeture » enregistrée")
 
     # Sur 101 : un événement Informative et un événement Bloquant le même jour -> Bloquant prioritaire.
     creer_evenement(
@@ -151,5 +157,6 @@ async def test_planning_colore_les_cases_par_importance_et_affiche_l_infobulle(u
 
     # Les infobulles contiennent les détails de blocage et les notes.
     await user.should_see(kind=ui.tooltip, content="Réparation serrure")
+    await user.should_see(kind=ui.tooltip, content="Fermeture")
     await user.should_see(kind=ui.tooltip, content="Réservations bloquées")
     await user.should_see(kind=ui.tooltip, content="Marché de Noël")

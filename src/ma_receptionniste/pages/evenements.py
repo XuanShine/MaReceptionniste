@@ -8,8 +8,8 @@ from ma_receptionniste.evenements import (
     creer_evenement,
     lister_couleurs_importance,
     lister_evenements,
-    modifier_couleur_importance,
     modifier_evenement,
+    modifier_importance,
     supprimer_evenement,
 )
 from ma_receptionniste.models import LIBELLES_IMPORTANCE, ImportanceEvenement
@@ -19,7 +19,6 @@ from ma_receptionniste.pages.theme import date_courte
 _COLONNES_EVENEMENTS = "grid-template-columns: 14rem minmax(10rem, 1.2fr) 9rem 8rem minmax(12rem, 1.6fr) 12rem;"
 _ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise"
 _CELLULE = "px-4 py-2.5 min-h-11 flex items-center"
-_OPTIONS_IMPORTANCE = {imp.value: LIBELLES_IMPORTANCE[imp] for imp in ImportanceEvenement}
 
 
 def couleur_texte_lisible(hex_couleur: str) -> str:
@@ -79,6 +78,11 @@ async def evenements_page() -> None:
     evenement_edite: int | None = None
     synchronisation_edition = False
 
+    def options_importance() -> dict[str, str]:
+        return {imp.value: libelle for imp, libelle in LIBELLES_IMPORTANCE.items()} | {
+            item["code"].value: item["libelle"] for item in couleurs_importance
+        }
+
     def correspondants() -> list[dict]:
         requete = " ".join(recherche_texte.casefold().split())
         if not requete:
@@ -106,7 +110,7 @@ async def evenements_page() -> None:
 
     def pastille_importance(libelle: str, couleur: str) -> None:
         texte = couleur_texte_lisible(couleur)
-        ui.label(libelle).classes("px-2.5 py-0.5 rounded text-xs font-semibold").style(
+        ui.label(libelle).classes("px-2.5 py-0.5 rounded text-xs font-semibold [overflow-wrap:anywhere]").style(
             f"background-color: {couleur}; color: {texte};"
         )
 
@@ -191,7 +195,12 @@ async def evenements_page() -> None:
                     .style(f"background-color: {couleur_actuelle};")
                     .mark(f"apercu-importance-{code}")
                 )
-                ui.label(libelle).classes("text-sm font-medium")
+                champ_libelle = (
+                    ui.input("Nom", value=libelle)
+                    .props("dense outlined")
+                    .classes("w-48")
+                    .mark(f"nom-importance-{code}")
+                )
 
             with ui.row().classes("items-center gap-2"):
                 champ_couleur = (
@@ -208,15 +217,15 @@ async def evenements_page() -> None:
 
                 champ_couleur.on_value_change(maj_apercu)
 
-                async def sauver_couleur(code=code, libelle=libelle, champ=champ_couleur) -> None:
-                    await appliquer_couleur(code, libelle, champ.value or "")
+                async def sauver_importance() -> None:
+                    await appliquer_importance(code, champ_couleur.value or "", libelle=champ_libelle.value or "")
 
-                async def retablir_defaut(code=code, libelle=libelle, defaut=couleur_defaut) -> None:
-                    await appliquer_couleur(code, libelle, defaut, reinitialisation=True)
+                async def retablir_defaut() -> None:
+                    await appliquer_importance(code, couleur_defaut)
 
-                ui.button("Enregistrer", on_click=sauver_couleur).props("dense").mark(f"enregistrer-couleur-{code}")
+                ui.button("Enregistrer", on_click=sauver_importance).props("dense").mark(f"enregistrer-couleur-{code}")
                 bouton_defaut = (
-                    ui.button("Par défaut", on_click=retablir_defaut)
+                    ui.button("Couleur par défaut", on_click=retablir_defaut)
                     .props("flat dense color=ardoise")
                     .mark(f"defaut-couleur-{code}")
                 )
@@ -231,31 +240,28 @@ async def evenements_page() -> None:
             liste_evenements = lus_ev
         if lus_coul is not None:
             couleurs_importance = lus_coul
+        options = options_importance()
+        importance.set_options(options)
+        importance_edition.set_options(options)
         await tableau_evenements.refresh()
         await panneau_importances.refresh()
 
-    async def appliquer_couleur(
-        code: str,
-        libelle: str,
-        couleur: str,
-        *,
-        reinitialisation: bool = False,
-    ) -> None:
+    async def appliquer_importance(code: str, couleur: str, *, libelle: str | None = None) -> None:
         nonlocal ecriture
         if ecriture:
             return
         ecriture = True
         try:
-            modifie = await run.io_bound(modifier_couleur_importance, code, couleur)
+            modifie = await run.io_bound(modifier_importance, code, couleur, libelle=libelle)
         except EvenementInvalide as erreur:
             ui.notify(str(erreur), type="warning")
         else:
             await recharger_tout()
             if modifie:
                 message = (
-                    f"Couleur par défaut rétablie pour « {libelle} »"
-                    if reinitialisation
-                    else f"Couleur enregistrée pour « {libelle} »"
+                    "Couleur par défaut rétablie"
+                    if libelle is None
+                    else f"Importance « {libelle.strip()} » enregistrée"
                 )
                 ui.notify(message, type="positive")
         finally:
@@ -375,7 +381,7 @@ async def evenements_page() -> None:
                 debut_edition = ui.input("Date de début").props("type=date").classes("flex-1").mark("debut-edition")
                 fin_edition = ui.input("Date de fin (incluse)").props("type=date").classes("flex-1").mark("fin-edition")
             importance_edition = (
-                ui.select(_OPTIONS_IMPORTANCE, label="Importance").classes("w-full").mark("importance-edition")
+                ui.select(options_importance(), label="Importance").classes("w-full").mark("importance-edition")
             )
             toutes_edition = ui.checkbox("Toutes les chambres").mark("toutes-chambres-edition")
             chambres_edition = (
@@ -427,7 +433,7 @@ async def evenements_page() -> None:
                 )
                 importance = (
                     ui.select(
-                        _OPTIONS_IMPORTANCE,
+                        options_importance(),
                         label="Importance",
                         value=ImportanceEvenement.bloquant.value,
                     )
@@ -483,7 +489,5 @@ async def evenements_page() -> None:
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
             with ui.column().classes("w-full px-4 py-3 gap-0.5"):
                 ui.label("Gestion de l'importance").classes("text-sm font-semibold")
-                ui.label("Personnalisez la couleur affichée sur les cases du planning pour chaque niveau.").classes(
-                    "text-xs text-ardoise"
-                )
+                ui.label("Personnalisez le nom et la couleur de chaque niveau.").classes("text-xs text-ardoise")
             panneau_importances()

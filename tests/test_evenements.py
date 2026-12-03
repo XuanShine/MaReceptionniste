@@ -13,6 +13,7 @@ from ma_receptionniste.evenements import (
     lister_evenements,
     modifier_couleur_importance,
     modifier_evenement,
+    modifier_importance,
     supprimer_evenement,
 )
 from ma_receptionniste.models import (
@@ -157,7 +158,7 @@ def test_crud_evenements_bornes_incluses_et_validations(base) -> None:
     assert restant["chambres_noms"] == ["102"]
 
 
-def test_couleurs_importance_personnalisation_et_idempotence_migration(base) -> None:
+def test_importance_personnalisation_et_idempotence_migration(base) -> None:
     couleurs = lister_couleurs_importance()
     assert [c["code"] for c in couleurs] == [
         ImportanceEvenement.bloquant,
@@ -173,11 +174,23 @@ def test_couleurs_importance_personnalisation_et_idempotence_migration(base) -> 
     assert modifier_couleur_importance(ImportanceEvenement.bloquant, "#E11D48") is True
     assert modifier_couleur_importance(ImportanceEvenement.bloquant, "#e11d48") is False
 
-    # Réexécuter create_db_and_tables ne doit jamais écraser une couleur personnalisée.
+    # Une base de l'ancienne version conserve sa couleur et retrouve le nom par défaut.
+    with base.begin() as connexion:
+        connexion.exec_driver_sql("ALTER TABLE couleur_importance DROP COLUMN libelle")
     create_db_and_tables(base)
-    apres = {c["code"]: c["couleur"] for c in lister_couleurs_importance()}
-    assert apres[ImportanceEvenement.bloquant] == "#e11d48"
-    assert apres[ImportanceEvenement.attention] == COULEURS_IMPORTANCE_PAR_DEFAUT["attention"]
+    assert lister_couleurs_importance()[0]["libelle"] == "Bloquant"
+    assert lister_couleurs_importance()[0]["couleur"] == "#e11d48"
+
+    with pytest.raises(EvenementInvalide, match="Renseignez un nom"):
+        modifier_importance(ImportanceEvenement.bloquant, "#ffffff", libelle=" ")
+    assert lister_couleurs_importance()[0]["couleur"] == "#e11d48"
+    assert modifier_importance(ImportanceEvenement.bloquant, "#e11d48", libelle="  Prioritaire  ")
+
+    create_db_and_tables(base)
+    apres = lister_couleurs_importance()
+    assert apres[0]["libelle"] == "Prioritaire"
+    assert apres[0]["couleur"] == "#e11d48"
+    assert apres[1]["couleur"] == COULEURS_IMPORTANCE_PAR_DEFAUT["attention"]
 
 
 def test_blocage_souple_autorise_manuel_et_exclut_attribution_auto_wubook(base) -> None:

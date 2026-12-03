@@ -21,7 +21,7 @@ _MOTIF_COULEUR_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class EvenementInvalide(ValueError):
-    """Un événement ou une couleur d'importance est refusé."""
+    """Un événement ou un réglage d'importance est refusé."""
 
 
 def _exiger_dates(date_debut: date, date_fin: date) -> tuple[date, date]:
@@ -88,13 +88,22 @@ def couleurs_importance_en_session(session: Session) -> dict[ImportanceEvenement
     return couleurs
 
 
+def _libelles_importance_en_session(session: Session) -> dict[ImportanceEvenement, str]:
+    libelles = LIBELLES_IMPORTANCE.copy()
+    for code, libelle in session.exec(select(CouleurImportance.code, CouleurImportance.libelle)):
+        if code in libelles and libelle:
+            libelles[code] = libelle
+    return libelles
+
+
 def lister_couleurs_importance() -> list[dict]:
     with get_session() as session:
         couleurs = couleurs_importance_en_session(session)
+        libelles = _libelles_importance_en_session(session)
     return [
         {
             "code": importance,
-            "libelle": LIBELLES_IMPORTANCE[importance],
+            "libelle": libelles[importance],
             "couleur": couleurs[importance],
             "couleur_defaut": COULEURS_IMPORTANCE_PAR_DEFAUT[importance.value],
         }
@@ -103,19 +112,29 @@ def lister_couleurs_importance() -> list[dict]:
 
 
 def modifier_couleur_importance(code: ImportanceEvenement | str, couleur: str) -> bool:
+    return modifier_importance(code, couleur)
+
+
+def modifier_importance(code: ImportanceEvenement | str, couleur: str, *, libelle: str | None = None) -> bool:
     importance = _exiger_importance(code)
-    propre = _exiger_couleur(couleur)
+    couleur = _exiger_couleur(couleur)
+    if libelle is not None:
+        libelle = libelle.strip()
+        if not libelle:
+            raise EvenementInvalide("Renseignez un nom pour ce niveau d’importance")
     with get_session() as session:
-        actuelles = couleurs_importance_en_session(session)
         ligne = session.get(CouleurImportance, importance.value)
-        if actuelles[importance] == propre and ligne is not None:
-            return False
-        modifie = actuelles[importance] != propre
+        couleur_actuelle = (ligne.couleur if ligne else None) or ""
+        if not _MOTIF_COULEUR_HEX.match(couleur_actuelle):
+            couleur_actuelle = COULEURS_IMPORTANCE_PAR_DEFAUT[importance.value]
+        libelle_actuel = (ligne.libelle if ligne else None) or LIBELLES_IMPORTANCE[importance]
+        modifie = couleur_actuelle.lower() != couleur or (libelle is not None and libelle != libelle_actuel)
         if ligne is None:
-            session.add(CouleurImportance(code=importance, couleur=propre))
-        else:
-            ligne.couleur = propre
-            session.add(ligne)
+            session.add(CouleurImportance(code=importance, couleur=couleur, libelle=libelle))
+        elif modifie:
+            ligne.couleur = couleur
+            if libelle is not None:
+                ligne.libelle = libelle
         session.commit()
         return modifie
 
@@ -223,7 +242,11 @@ def supprimer_evenement(evenement_id: int) -> None:
         signaler_modification_disponibilites(debut, fin + timedelta(days=1))
 
 
-def _evenement_dict(evenement: Evenement, couleurs: Mapping[ImportanceEvenement, str]) -> dict:
+def _evenement_dict(
+    evenement: Evenement,
+    couleurs: Mapping[ImportanceEvenement, str],
+    libelles: Mapping[ImportanceEvenement, str],
+) -> dict:
     niveau = ImportanceEvenement(str(evenement.importance))
     chambres_triees = sorted(evenement.chambres, key=lambda c: (c.position, c.nom, c.id or 0))
     return {
@@ -231,7 +254,7 @@ def _evenement_dict(evenement: Evenement, couleurs: Mapping[ImportanceEvenement,
         "date_debut": evenement.date_debut,
         "date_fin": evenement.date_fin,
         "importance": niveau,
-        "importance_label": LIBELLES_IMPORTANCE[niveau],
+        "importance_label": libelles[niveau],
         "rang": RANG_IMPORTANCE[niveau],
         "couleur": couleurs[niveau],
         "note": evenement.note,
@@ -245,12 +268,13 @@ def _evenement_dict(evenement: Evenement, couleurs: Mapping[ImportanceEvenement,
 def lister_evenements() -> list[dict]:
     with get_session() as session:
         couleurs = couleurs_importance_en_session(session)
+        libelles = _libelles_importance_en_session(session)
         evenements = session.exec(
             select(Evenement)
             .options(selectinload(Evenement.chambres))
             .order_by(Evenement.date_debut.desc(), Evenement.date_fin.desc(), Evenement.id.desc())
         ).all()
-        return [_evenement_dict(evenement, couleurs) for evenement in evenements]
+        return [_evenement_dict(evenement, couleurs, libelles) for evenement in evenements]
 
 
 def jours_evenement_entre(debut_ev: date, fin_ev_incluse: date, debut_fenetre: date, fin_fenetre: date) -> list[date]:
@@ -274,6 +298,7 @@ def evenements_visibles_en_session(
     if fin <= debut:
         return []
     palette = couleurs_importance_en_session(session) if couleurs is None else couleurs
+    libelles = _libelles_importance_en_session(session)
     requete = (
         select(Evenement)
         .options(selectinload(Evenement.chambres))
@@ -283,7 +308,7 @@ def evenements_visibles_en_session(
     )
     visibles: list[dict] = []
     for evenement in session.exec(requete):
-        ligne = _evenement_dict(evenement, palette)
+        ligne = _evenement_dict(evenement, palette, libelles)
         ligne["jours"] = jours_evenement_entre(evenement.date_debut, evenement.date_fin, debut, fin)
         visibles.append(ligne)
     return visibles

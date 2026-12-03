@@ -225,6 +225,7 @@ class CouleurImportance(SQLModel, table=True):
 
     code: ImportanceEvenement = Field(primary_key=True, sa_type=AutoString)
     couleur: str
+    libelle: str | None = None
 
 
 class Evenement(SQLModel, table=True):

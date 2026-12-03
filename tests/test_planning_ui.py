@@ -373,7 +373,7 @@ async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base
     debut = date.fromisoformat(conteneur.props["data-debut"])
     assert debut == aujourd_hui - timedelta(days=30)
     assert debut + timedelta(days=int(conteneur.props["data-nb-jours"]) - 1) == aujourd_hui + timedelta(days=90)
-    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == aujourd_hui - timedelta(days=3)
+    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == aujourd_hui - timedelta(days=1)
     cellule = _cellule_sejour(user, sejour_id)
     assert cellule.style["grid-column"].endswith(" / span 15")
 
@@ -594,7 +594,7 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
     await user.should_see(marker="conteneur-planning")
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     debut = date.fromisoformat(conteneur.props["data-debut"])
-    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=3)
+    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=1)
     assert conteneur.props["data-ancre-offset"] == "0"
     assert conteneur.props["data-scroll-top"] == "0"
 

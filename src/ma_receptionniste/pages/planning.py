@@ -457,7 +457,7 @@ async def planning() -> None:
     aujourd_hui = date.today()
     debut_fenetre = aujourd_hui - timedelta(days=30)
     fin_fenetre = aujourd_hui + timedelta(days=91)  # Borne exclue, pour afficher J+90.
-    jour_ancre = aujourd_hui - timedelta(days=3)
+    jour_ancre = aujourd_hui - timedelta(days=1)
     offset_px = 0
     scroll_top: int | float = 0
     zoom = _zoom_memorise()

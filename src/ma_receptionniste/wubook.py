@@ -8,6 +8,7 @@ from handling_rooms import HandlingRooms, Room
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import delete, select, update
+from wubook import Wubook
 
 from ma_receptionniste.db import get_session
 from ma_receptionniste.disponibilites_wubook import signaler_modification_catalogue_disponibilites
@@ -16,6 +17,42 @@ from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVi
 
 class ImportWubookImpossible(ValueError):
     """L'import a échoué ; le catalogue local reste inchangé."""
+
+
+def lister_supplements_wubook() -> list[tuple[int, str]]:
+    """Lit les identifiants et noms des suppléments dans le catalogue distant."""
+    token = os.environ.get("WUBOOK_TOKEN", "").strip()
+    try:
+        lcode = int(os.environ.get("WUBOOK_LCODE", ""))
+    except ValueError:
+        lcode = 0
+    if not token or not 1 <= lcode <= 2**31 - 1:
+        raise ImportWubookImpossible("Configurez WUBOOK_TOKEN et WUBOOK_LCODE pour lister les suppléments WuBook.")
+
+    try:
+        with Wubook().server as serveur:
+            reponse = serveur.fetch_opportunities(token, lcode)
+    except (OSError, XmlRpcError) as erreur:
+        raise ImportWubookImpossible("Impossible de récupérer les suppléments WuBook.") from erreur
+
+    if not isinstance(reponse, (list, tuple)) or len(reponse) != 2 or reponse[0] != 0:
+        raise ImportWubookImpossible("Impossible de récupérer les suppléments WuBook.")
+
+    donnees = reponse[1]
+    message = "La liste des suppléments reçue de WuBook est invalide."
+    if not isinstance(donnees, list):
+        raise ImportWubookImpossible(message)
+    supplements = []
+    for ligne in donnees:
+        if not isinstance(ligne, dict) or ligne.get("extra") not in (0, 1):
+            raise ImportWubookImpossible(message)
+        if ligne["extra"] == 0:
+            continue
+        identifiant, nom = ligne.get("oid"), ligne.get("name")
+        if type(identifiant) is not int or identifiant <= 0 or not isinstance(nom, str) or not nom.strip():
+            raise ImportWubookImpossible(message)
+        supplements.append((identifiant, nom.strip()))
+    return sorted(supplements, key=lambda ligne: (ligne[1].casefold(), ligne[0]))
 
 
 def mettre_a_jour_types_wubook() -> tuple[int, int]:

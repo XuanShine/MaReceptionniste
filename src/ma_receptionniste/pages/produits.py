@@ -12,6 +12,7 @@ from ma_receptionniste.saisie import (
     definir_produit_actif,
     modifier_produit,
 )
+from ma_receptionniste.wubook import ImportWubookImpossible, lister_supplements_wubook
 
 _COLONNES = "grid-template-columns: minmax(12rem, 1fr) 8rem 6rem 6rem 8rem 9rem 7rem 14rem;"
 _ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise"
@@ -261,7 +262,40 @@ async def produits() -> None:
         finally:
             ecriture = False
 
+    async def lister_ids_wubook() -> None:
+        bouton_lister_wubook.props("loading")
+        try:
+            supplements = await run.io_bound(lister_supplements_wubook)
+        except ImportWubookImpossible as erreur:
+            ui.notify(str(erreur), type="warning")
+        else:
+            if supplements is not None:
+                tableau_wubook.rows = [{"id": identifiant, "nom": nom} for identifiant, nom in supplements]
+                dialogue_wubook.open()
+        finally:
+            bouton_lister_wubook.props(remove="loading")
+
     with page("/produits", "Produits"):
+        with (
+            ui.dialog().mark("dialogue-supplements-wubook") as dialogue_wubook,
+            ui.card().classes("w-[36rem] gap-3 p-5"),
+        ):
+            ui.label("Suppléments WuBook").classes("text-base font-semibold")
+            tableau_wubook = (
+                ui.table(
+                    columns=[
+                        {"name": "nom", "label": "Produit", "field": "nom", "align": "left"},
+                        {"name": "id", "label": "ID WuBook", "field": "id", "align": "right"},
+                    ],
+                    rows=[],
+                    row_key="id",
+                    pagination=0,
+                )
+                .classes("w-full max-h-[60vh] select-text")
+                .mark("supplements-wubook")
+            )
+            tableau_wubook.props["no-data-label"] = "Aucun supplément WuBook"
+            ui.button("Fermer", on_click=dialogue_wubook.close).props("flat").classes("self-end")
         with ui.dialog() as dialogue, ui.card().classes("w-[28rem] gap-3 p-5"):
             ui.label("Modifier le produit").classes("text-base font-semibold")
             nom_edition = ui.input("Nom").mark("nom-edition")
@@ -274,7 +308,13 @@ async def produits() -> None:
                 ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
                 bouton_enregistrer = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-produit")
         with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-            ui.label("Nouveau produit").classes("text-sm font-semibold")
+            with ui.row().classes("w-full items-center justify-between"):
+                ui.label("Nouveau produit").classes("text-sm font-semibold")
+                bouton_lister_wubook = (
+                    ui.button("Lister ID produit Channel Manager", icon="list", on_click=lister_ids_wubook)
+                    .props("outline")
+                    .mark("lister-produits-wubook")
+                )
             with ui.row().classes("w-full items-end gap-3"):
                 nom = ui.input("Nom").classes("w-80").mark("nom-produit")
                 prix = _champ_prix("Prix TTC").classes("w-36").mark("prix-produit")

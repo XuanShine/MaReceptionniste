@@ -1,3 +1,8 @@
+import asyncio
+from contextlib import nullcontext
+from importlib import import_module
+from types import SimpleNamespace
+
 from nicegui import ui
 from nicegui.testing import User
 
@@ -33,6 +38,38 @@ async def test_le_menu_ouvre_la_page_produits(user: User) -> None:
     await user.open("/produits")
     await user.should_see("Nouveau produit", retries=20)
     await user.should_see("Rechercher un produit…")
+
+
+async def test_lister_les_supplements_wubook_et_leurs_ids(user: User, monkeypatch) -> None:
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+
+    def fetch_opportunities(token, lcode):
+        assert (token, lcode) == ("token-test", 123456)
+        return [
+            0,
+            [
+                {"oid": 42, "name": "Petit-déjeuner", "extra": 1, "active": 0},
+                {"oid": 12, "name": "Remise", "extra": 0, "active": 1},
+                {"oid": 24, "name": "Parking", "extra": 1, "active": 1},
+            ],
+        ]
+
+    serveur = SimpleNamespace(fetch_opportunities=fetch_opportunities)
+    module_wubook = import_module("ma_receptionniste.wubook")
+    monkeypatch.setattr(module_wubook, "Wubook", lambda: SimpleNamespace(server=nullcontext(serveur)))
+
+    await _ouvrir(user)
+    await user.open("/produits")
+    user.find("Lister ID produit Channel Manager").click()
+    dialogue = _champ(user, "dialogue-supplements-wubook")
+    async with asyncio.timeout(2):
+        while not dialogue.value:
+            await asyncio.sleep(0.02)
+    assert _champ(user, "supplements-wubook").rows == [
+        {"id": 24, "nom": "Parking"},
+        {"id": 42, "nom": "Petit-déjeuner"},
+    ]
 
 
 async def test_creer_rechercher_modifier_et_desactiver_un_produit(user: User) -> None:

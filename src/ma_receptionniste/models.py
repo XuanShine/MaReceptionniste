@@ -305,6 +305,8 @@ class Sejour(SQLModel, table=True):
 
 
 class Produit(SQLModel, table=True):
+    __table_args__ = (Index("uq_produit_wubook_addon_id", "wubook_addon_id", unique=True),)
+
     # Pas de lien vers Consommation : une vente copie le nom et le prix acceptés.
     id: int | None = Field(default=None, primary_key=True)
     nom: str = Field(unique=True)
@@ -314,6 +316,8 @@ class Produit(SQLModel, table=True):
     actif: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
     # Petit-déjeuner et autres produits suivis par jour de séjour.
     recurrent: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    wubook_addon_id: int | None = None
+    wubook_quantite_par_jour: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
 
 class ConsommationDate(SQLModel, table=True):

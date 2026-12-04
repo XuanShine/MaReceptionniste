@@ -84,6 +84,25 @@ def test_le_produit_recurrent_est_conserve_quand_on_modifie_le_prix(base) -> Non
     assert not modifier_produit(identifiant, "Petit-déjeuner", 1500, recurrent=False)
 
 
+def test_la_liaison_wubook_est_facultative_unique_et_modifiable(base) -> None:
+    cafe = creer_produit("Café", 200, wubook_addon_id=" 42 ")
+    the = creer_produit("Thé", 300)
+    assert modifier_produit(cafe, "Café", 250)
+    assert lister_produits()[0].wubook_addon_id == 42
+
+    with pytest.raises(ProduitInvalide, match="déjà lié"):
+        creer_produit("Chocolat", 300, wubook_addon_id=42)
+    with pytest.raises(ProduitInvalide, match="déjà lié"):
+        modifier_produit(the, "Thé", 300, wubook_addon_id=42)
+    for valeur in ("2.5", 0, -1, True, 2**63):
+        with pytest.raises(ProduitInvalide, match="entier positif"):
+            modifier_produit(the, "Thé", 300, wubook_addon_id=valeur)
+
+    assert modifier_produit(cafe, "Café", 250, wubook_addon_id=None)
+    assert modifier_produit(the, "Thé", 300, wubook_addon_id=42)
+    assert [produit.wubook_addon_id for produit in lister_produits()] == [None, 42]
+
+
 def test_le_taux_de_tva_est_enregistre_et_un_taux_inconnu_est_refuse(base) -> None:
     with pytest.raises(ProduitInvalide, match="pas reconnu"):
         creer_produit("Café", 100, taux_tva_pour_mille=12)

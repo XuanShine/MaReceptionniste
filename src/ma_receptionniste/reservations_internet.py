@@ -789,7 +789,11 @@ def _construire_consommations(
     total_sejours_centimes: int,
     sejours: list[dict],
 ) -> tuple[list[dict], int]:
-    produits_par_nom = {produit.nom.strip().lower(): produit for produit in session.exec(select(Produit))}
+    produits = session.exec(select(Produit)).all()
+    produits_par_nom = {produit.nom.strip().lower(): produit for produit in produits}
+    produits_par_addon = {
+        produit.wubook_addon_id: produit for produit in produits if produit.wubook_addon_id is not None
+    }
     maintenant = datetime.now(UTC)
     consommations: list[dict] = []
     prochain_id = -1
@@ -802,15 +806,15 @@ def _construire_consommations(
                 if not isinstance(addon, dict) or addon.get("price") is None:
                     continue
                 total_centimes = round(float(addon["price"]) * 100)
-                number = max(int(addon.get("number") or 1), 1)
-                qte_demandee = number * nuits_totales if addon.get("perday") else number
+                quantite_wubook = max(int(addon.get("number") or 1), 1)
+                libelle, taux_tva, recurrent, par_jour = _resoudre_addon(addon, produits_par_nom, produits_par_addon)
+                qte_demandee = quantite_wubook * nuits_totales if par_jour else quantite_wubook
                 if total_centimes % qte_demandee == 0:
                     quantite = qte_demandee
                     pu = total_centimes // qte_demandee
                 else:
                     quantite = 1
                     pu = total_centimes
-                libelle, taux_tva = _resoudre_addon(addon, produits_par_nom)
                 ligne = {
                     "id": prochain_id,
                     "date": maintenant,
@@ -820,13 +824,12 @@ def _construire_consommations(
                     "taux_tva_pour_mille": taux_tva,
                     "montant": quantite * pu,
                 }
-                produit = produits_par_nom.get(libelle.lower())
-                if addon.get("perday") and produit is not None and produit.recurrent and quantite == qte_demandee:
+                if par_jour and recurrent and quantite == qte_demandee:
                     # WuBook fournit le total du séjour. Préserver ce montant lors de la répartition.
                     chambre_id = next(iter(chambres_du_sejour(sejours)), None)
                     dates = jours_par_chambre(sejours).get(chambre_id, set())
                     if len(dates) == nuits_totales:
-                        ligne.update(chambre_id=chambre_id, quantite_par_jour=number, dates=sorted(dates))
+                        ligne.update(chambre_id=chambre_id, quantite_par_jour=quantite_wubook, dates=sorted(dates))
                 consommations.append(ligne)
                 prochain_id -= 1
 
@@ -851,19 +854,22 @@ def _construire_consommations(
     return consommations, ecart
 
 
-def _resoudre_addon(addon: dict, produits_par_nom: dict[str, Produit]) -> tuple[str, int]:
+def _resoudre_addon(
+    addon: dict, produits_par_nom: dict[str, Produit], produits_par_addon: dict[int, Produit]
+) -> tuple[str, int, bool, bool]:
+    nom_defaut = str(addon.get("name") or "Supplément").strip() or "Supplément"
+    taux_defaut = TAUX_TVA_DEFAUT
     addon_id = addon.get("id")
-    if isinstance(addon_id, int) and addon_id in ADDONS_WUBOOK_PRODUITS:
-        nom_defaut, taux_defaut = ADDONS_WUBOOK_PRODUITS[addon_id]
-        produit = produits_par_nom.get(nom_defaut.lower())
+    if type(addon_id) is int:
+        produit = produits_par_addon.get(addon_id)
         if produit is not None:
-            return produit.nom, produit.taux_tva_pour_mille
-        return nom_defaut, taux_defaut
-    nom_brut = str(addon.get("name") or "Supplément").strip() or "Supplément"
-    produit = produits_par_nom.get(nom_brut.lower())
+            return produit.nom, produit.taux_tva_pour_mille, produit.recurrent, produit.wubook_quantite_par_jour
+        nom_defaut, taux_defaut = ADDONS_WUBOOK_PRODUITS.get(addon_id, (nom_defaut, taux_defaut))
+    produit = produits_par_nom.get(nom_defaut.lower())
+    par_jour = bool(addon.get("perday"))
     if produit is not None:
-        return produit.nom, produit.taux_tva_pour_mille
-    return nom_brut, TAUX_TVA_DEFAUT
+        return produit.nom, produit.taux_tva_pour_mille, produit.recurrent, par_jour
+    return nom_defaut, taux_defaut, False, par_jour
 
 
 def _code_pension(jour: BookedDay) -> str:

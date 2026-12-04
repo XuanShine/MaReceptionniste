@@ -418,7 +418,7 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
         session.add(Produit(nom="Petit-Déjeuner", prix_unitaire_centimes=1000, taux_tva_pour_mille=100, recurrent=True))
         session.commit()
 
-    # Réservation Direct avec 2 nuits à prix différents, 2 extras (1 par jour + 1 global) et remise Discount
+    # Réservation directe avec deux nuits, deux petits-déjeuners par jour et un parking pour le séjour.
     payload_direct = _payload_wubook(
         code=8101,
         status=1,
@@ -455,7 +455,7 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
                 }
             ],
             "addons_list": [
-                {"id": 25344, "name": "Petit-Déjeuner Continental (total)", "number": 1, "perday": 1, "price": 20.0},
+                {"id": 25344, "name": "Petit-Déjeuner Continental (total)", "number": 2, "perday": 1, "price": 20.0},
                 {"id": 31344, "name": "Parking", "number": 1, "perday": 0, "price": 10.0},
             ],
         },
@@ -562,16 +562,43 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
         (c["libelle"], c["quantite"], c["prix_unitaire_centimes"], c["montant"])
         for c in brouillon_direct["consommations"]
     ] == [
-        ("Petit-Déjeuner", 2, 1000, 2000),
+        ("Petit-Déjeuner", 4, 500, 2000),
         ("Parking", 1, 1000, 1000),
         ("Discount", 1, -2500, -2500),
     ]
     petit_dejeuner = brouillon_direct["consommations"][0]
-    assert petit_dejeuner["quantite_par_jour"] == 1
+    assert petit_dejeuner["quantite_par_jour"] == 2
     assert petit_dejeuner["dates"] == [aujourd_hui, aujourd_hui + timedelta(days=1)]
     assert brouillon_direct["totaux"].hebergement == 13000
     assert brouillon_direct["totaux"].consommations == 500
     assert brouillon_direct["totaux"].taxe_sejour == 800
+
+    with Session(base) as session:
+        session.add(
+            Produit(
+                nom="Petit-déjeuner buffet",
+                prix_unitaire_centimes=1500,
+                taux_tva_pour_mille=55,
+                recurrent=True,
+                wubook_addon_id=25344,
+                wubook_quantite_par_jour=True,
+            )
+        )
+        session.commit()
+    supplement_lie = preparer_brouillon_internet(8101)["consommations"][0]
+    assert supplement_lie["libelle"] == "Petit-déjeuner buffet"
+    assert supplement_lie["taux_tva_pour_mille"] == 55
+    assert (supplement_lie["quantite"], supplement_lie["prix_unitaire_centimes"]) == (4, 500)
+    assert supplement_lie["dates"] == petit_dejeuner["dates"]
+
+    with Session(base) as session:
+        produit_lie = session.exec(select(Produit).where(Produit.wubook_addon_id == 25344)).one()
+        produit_lie.wubook_quantite_par_jour = False
+        session.commit()
+    supplement_total = preparer_brouillon_internet(8101)["consommations"][0]
+    assert (supplement_total["quantite"], supplement_total["prix_unitaire_centimes"]) == (2, 1000)
+    assert supplement_total["montant"] == supplement_lie["montant"] == 2000
+    assert "dates" not in supplement_total
 
     # Rien écrit en base avant confirmation
     with Session(base) as session:

@@ -13,7 +13,7 @@ from ma_receptionniste.saisie import (
     modifier_produit,
 )
 
-_COLONNES = "grid-template-columns: minmax(12rem, 1fr) 8rem 6rem 6rem 7rem 14rem;"
+_COLONNES = "grid-template-columns: minmax(12rem, 1fr) 8rem 6rem 6rem 8rem 9rem 7rem 14rem;"
 _ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise"
 _CELLULE = "px-4 h-11 flex items-center"
 _ESPACE_FINE = "\u202f"
@@ -96,6 +96,8 @@ async def produits() -> None:
                 ("Prix TTC", " justify-end"),
                 ("TVA", " justify-end"),
                 ("Récurrent", ""),
+                ("ID WuBook", ""),
+                ("Qté/jour WuBook", ""),
                 ("État", ""),
                 ("", ""),
             ):
@@ -119,6 +121,10 @@ async def produits() -> None:
                 f"tva-produit-{produit.id}"
             )
             ui.label("Oui" if produit.recurrent else "—").classes(_CELLULE).mark(f"recurrent-etat-{produit.id}")
+            ui.label(str(produit.wubook_addon_id or "—")).classes(_CELLULE).mark(f"wubook-addon-id-{produit.id}")
+            ui.label("Oui" if produit.wubook_quantite_par_jour else "—").classes(_CELLULE).mark(
+                f"wubook-par-jour-{produit.id}"
+            )
             with ui.element("div").classes(_CELLULE):
                 if produit.actif:
                     badge("Actif", "positive")
@@ -153,6 +159,8 @@ async def produits() -> None:
         prix_edition.set_value(_euros(produit.prix_unitaire_centimes))
         tva_edition.set_value(produit.taux_tva_pour_mille)
         recurrent_edition.set_value(bool(produit.recurrent))
+        wubook_edition.set_value(str(produit.wubook_addon_id or ""))
+        wubook_par_jour_edition.set_value(produit.wubook_quantite_par_jour)
         dialogue.open()
 
     async def ajouter() -> None:
@@ -174,7 +182,13 @@ async def produits() -> None:
         bouton_creer.disable()
         try:
             await run.io_bound(
-                creer_produit, nom.value, montant, taux_tva_pour_mille=taux, recurrent=bool(recurrent.value)
+                creer_produit,
+                nom.value,
+                montant,
+                taux_tva_pour_mille=taux,
+                recurrent=bool(recurrent.value),
+                wubook_addon_id=wubook.value,
+                wubook_quantite_par_jour=bool(wubook_par_jour.value),
             )
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
@@ -183,6 +197,8 @@ async def produits() -> None:
             prix.set_value(None)
             tva.set_value(TAUX_TVA_DEFAUT)
             recurrent.set_value(False)
+            wubook.set_value("")
+            wubook_par_jour.set_value(False)
             await recharger_catalogue()
             ui.notify("Produit ajouté", type="positive")
         finally:
@@ -214,6 +230,8 @@ async def produits() -> None:
                 montant,
                 taux_tva_pour_mille=taux,
                 recurrent=bool(recurrent_edition.value),
+                wubook_addon_id=wubook_edition.value,
+                wubook_quantite_par_jour=bool(wubook_par_jour_edition.value),
             )
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
@@ -249,6 +267,8 @@ async def produits() -> None:
             nom_edition = ui.input("Nom").mark("nom-edition")
             prix_edition = _champ_prix("Prix TTC").mark("prix-edition")
             tva_edition = _champ_tva().mark("tva-edition")
+            wubook_edition = ui.input("ID du supplément WuBook").props("inputmode=numeric").mark("wubook-edition")
+            wubook_par_jour_edition = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-edition")
             recurrent_edition = ui.checkbox("Récurrent").mark("recurrent-edition")
             with ui.row().classes("w-full justify-end gap-2 pt-2"):
                 ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
@@ -259,7 +279,14 @@ async def produits() -> None:
                 nom = ui.input("Nom").classes("w-80").mark("nom-produit")
                 prix = _champ_prix("Prix TTC").classes("w-36").mark("prix-produit")
                 tva = _champ_tva().mark("tva-produit")
+                wubook = (
+                    ui.input("ID du supplément WuBook")
+                    .props("inputmode=numeric")
+                    .classes("w-52")
+                    .mark("wubook-produit")
+                )
                 recurrent = ui.checkbox("Récurrent").mark("recurrent-produit")
+                wubook_par_jour = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-produit")
                 bouton_creer = ui.button("Ajouter le produit", icon="add", on_click=ajouter).mark("creer-produit")
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 overflow-x-auto"):
             with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):

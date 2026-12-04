@@ -187,6 +187,10 @@ def ajouter_colonnes_manquantes(engine: Engine) -> list[str]:
                 "CREATE INDEX IF NOT EXISTS ix_sejour_type_chambre_id ON sejour (type_chambre_id)"
             )
         _indexer_rcode(connexion)
+        if _a_colonne(connexion, "produit", "wubook_addon_id"):
+            connexion.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_produit_wubook_addon_id ON produit (wubook_addon_id)"
+            )
 
     _executer_en_transaction(engine, _appliquer)
     return ajoutees

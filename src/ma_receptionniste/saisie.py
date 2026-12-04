@@ -675,10 +675,13 @@ def creer_produit(
     *,
     taux_tva_pour_mille: int = TAUX_TVA_DEFAUT,
     recurrent: bool = False,
+    wubook_addon_id: int | str | None = None,
+    wubook_quantite_par_jour: bool = False,
 ) -> int:
     propre = _exiger_nom_produit(nom)
     prix = _exiger_centimes(prix_unitaire_centimes)
     taux = _exiger_taux_tva(taux_tva_pour_mille)
+    addon_id = _exiger_id_supplement_wubook(wubook_addon_id)
     with get_session() as session:
         if _produit_nom_pris(session, propre):
             raise ProduitInvalide("Ce produit existe déjà")
@@ -688,6 +691,8 @@ def creer_produit(
             taux_tva_pour_mille=taux,
             actif=True,
             recurrent=bool(recurrent),
+            wubook_addon_id=addon_id,
+            wubook_quantite_par_jour=wubook_quantite_par_jour,
         )
         session.add(produit)
         _commit_produit(session)
@@ -701,6 +706,8 @@ def modifier_produit(
     *,
     taux_tva_pour_mille: int = TAUX_TVA_DEFAUT,
     recurrent: bool | None = None,
+    wubook_addon_id: Any = INCHANGE,
+    wubook_quantite_par_jour: bool | None = None,
 ) -> bool:
     propre = _exiger_nom_produit(nom)
     prix = _exiger_centimes(prix_unitaire_centimes)
@@ -711,11 +718,17 @@ def modifier_produit(
             raise ProduitInvalide("Ce produit est introuvable")
         # None laisse le drapeau tel quel : un ancien appel qui ne connaît pas « récurrent » ne l'efface pas.
         voulu = bool(produit.recurrent) if recurrent is None else bool(recurrent)
+        addon_id = (
+            produit.wubook_addon_id if wubook_addon_id is INCHANGE else _exiger_id_supplement_wubook(wubook_addon_id)
+        )
+        par_jour = produit.wubook_quantite_par_jour if wubook_quantite_par_jour is None else wubook_quantite_par_jour
         if (
             produit.nom == propre
             and produit.prix_unitaire_centimes == prix
             and produit.taux_tva_pour_mille == taux
             and bool(produit.recurrent) == voulu
+            and produit.wubook_addon_id == addon_id
+            and produit.wubook_quantite_par_jour == par_jour
         ):
             return False
         if produit.nom != propre and _produit_nom_pris(session, propre, sauf=produit_id):
@@ -724,6 +737,8 @@ def modifier_produit(
         produit.prix_unitaire_centimes = prix
         produit.taux_tva_pour_mille = taux
         produit.recurrent = voulu
+        produit.wubook_addon_id = addon_id
+        produit.wubook_quantite_par_jour = par_jour
         session.add(produit)
         _commit_produit(session)
         return True
@@ -1128,6 +1143,22 @@ def _exiger_nom_produit(nom: str | None) -> str:
     return propre
 
 
+def _exiger_id_supplement_wubook(valeur: int | str | None) -> int | None:
+    if isinstance(valeur, str):
+        texte = _vide(valeur)
+        if texte is None:
+            return None
+        if texte.isascii() and texte.isdecimal():
+            chiffres = texte.lstrip("0")
+            if len(chiffres) <= 19:
+                valeur = int(chiffres or "0")
+    if valeur is None:
+        return None
+    if isinstance(valeur, bool) or not isinstance(valeur, int) or not 1 <= valeur <= 2**63 - 1:
+        raise ProduitInvalide("L’identifiant du supplément WuBook doit être un entier positif")
+    return valeur
+
+
 def _exiger_centimes_entiers(prix: int) -> int:
     if isinstance(prix, bool) or not isinstance(prix, int):
         raise ProduitInvalide("Le prix doit être un entier de centimes")
@@ -1222,6 +1253,8 @@ def _commit_produit(session: Session) -> None:
     except IntegrityError as erreur:
         session.rollback()
         if _nom_sqlite(erreur) == "SQLITE_CONSTRAINT_UNIQUE":
+            if "produit.wubook_addon_id" in str(erreur.orig):
+                raise ProduitInvalide("Cet identifiant de supplément WuBook est déjà lié à un produit") from erreur
             raise ProduitInvalide("Ce produit existe déjà") from erreur
         raise
 

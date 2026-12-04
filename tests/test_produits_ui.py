@@ -99,18 +99,30 @@ async def test_la_case_recurrent_est_enregistree(user: User) -> None:
     _champ(user, "nom-produit").set_value("Brunch page")
     _champ(user, "prix-produit").set_value(9)
     _champ(user, "recurrent-produit").set_value(True)
+    _champ(user, "wubook-produit").set_value("25344")
+    _champ(user, "wubook-par-jour-produit").set_value(True)
     user.find(marker="creer-produit").click()
     await user.should_see("Produit ajouté")
 
     brunch = next(produit for produit in lister_produits() if produit.nom == "Brunch page")
     assert brunch.recurrent is True
+    assert brunch.wubook_addon_id == 25344
+    assert brunch.wubook_quantite_par_jour is True
     await user.should_see(f"recurrent-etat-{brunch.id}")
     assert _champ(user, f"recurrent-etat-{brunch.id}").text == "Oui"
+    assert _champ(user, f"wubook-addon-id-{brunch.id}").text == "25344"
+    assert _champ(user, f"wubook-par-jour-{brunch.id}").text == "Oui"
 
     user.find(marker=f"modifier-produit-{brunch.id}").click()
     assert _champ(user, "recurrent-edition").value is True
+    assert _champ(user, "wubook-edition").value == "25344"
+    assert _champ(user, "wubook-par-jour-edition").value is True
     _champ(user, "recurrent-edition").set_value(False)
+    _champ(user, "wubook-edition").set_value("")
+    _champ(user, "wubook-par-jour-edition").set_value(False)
     user.find(marker="enregistrer-produit").click()
     await user.should_see("Produit modifié")
     assert next(produit for produit in lister_produits() if produit.id == brunch.id).recurrent is False
+    assert next(produit for produit in lister_produits() if produit.id == brunch.id).wubook_addon_id is None
+    assert _champ(user, f"wubook-par-jour-{brunch.id}").text == "—"
     assert _champ(user, f"recurrent-etat-{brunch.id}").text == "—"

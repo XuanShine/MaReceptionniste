@@ -323,6 +323,8 @@ def lister_produits(*, actifs_seulement: bool = False) -> list[Produit]:
             Produit.taux_tva_pour_mille,
             Produit.actif,
             Produit.recurrent,
+            Produit.wubook_addon_id,
+            Produit.wubook_quantite_par_jour,
         )
         if actifs_seulement:
             requete = requete.where(Produit.actif.is_(True))
@@ -335,8 +337,10 @@ def lister_produits(*, actifs_seulement: bool = False) -> list[Produit]:
             taux_tva_pour_mille=taux,
             actif=bool(actif),
             recurrent=bool(recurrent),
+            wubook_addon_id=addon_id,
+            wubook_quantite_par_jour=par_jour,
         )
-        for identifiant, nom, prix, taux, actif, recurrent in lignes
+        for identifiant, nom, prix, taux, actif, recurrent, addon_id, par_jour in lignes
     ]
     copies.sort(key=lambda produit: (produit.nom.casefold(), produit.id or 0))
     return copies

@@ -828,6 +828,24 @@ def test_produit_recurrent_s_ajoute_sur_l_ancien_schema() -> None:
         assert session.get(Produit, 1).recurrent is True
 
 
+def test_identifiant_supplement_wubook_sur_un_ancien_catalogue() -> None:
+    engine = ancienne_base(ANCIEN_PRODUIT)
+
+    ajoutees = ajouter_colonnes_manquantes(engine)
+    assert "produit.wubook_addon_id" in ajoutees
+    assert "produit.wubook_quantite_par_jour" in ajoutees
+    assert ajouter_colonnes_manquantes(engine) == []
+    with Session(engine) as session:
+        produit = session.get(Produit, 1)
+        assert produit.wubook_addon_id is None
+        assert produit.wubook_quantite_par_jour is False
+        produit.wubook_addon_id = 25344
+        session.commit()
+        session.add(Produit(nom="Autre produit", prix_unitaire_centimes=500, wubook_addon_id=25344))
+        with pytest.raises(IntegrityError, match="produit.wubook_addon_id"):
+            session.commit()
+
+
 def test_le_renommage_de_ponctuel_en_recurrent_conserve_le_reglage() -> None:
     engine = ancienne_base(
         ANCIEN_PRODUIT

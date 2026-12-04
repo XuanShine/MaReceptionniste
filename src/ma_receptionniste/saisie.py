@@ -4,7 +4,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
 from ma_receptionniste.db import get_session
@@ -298,9 +298,16 @@ def supprimer_occupation_chambre(occupation_chambre_id: int) -> None:
         _commit_utilise(session, "Cette occupation est utilisée par une chambre")
 
 
+def _verrouiller_ordre_chambres(session: Session) -> None:
+    connexion = session.connection()
+    if connexion.dialect.name == "sqlite":
+        # L'ordre doit encore être le même entre sa lecture et son écriture.
+        connexion.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def creer_chambre(
     nom: str,
-    position: int,
+    position: int | None = None,
     *,
     type_chambre_id: int | None = None,
     occupation_chambre_id: int | None = None,
@@ -309,6 +316,10 @@ def creer_chambre(
 ) -> int:
     etage = _exiger_etage(etage)
     with get_session() as session:
+        if position is None:
+            _verrouiller_ordre_chambres(session)
+            derniere_position = session.exec(select(func.max(Chambre.position))).one()
+            position = 1 if derniere_position is None else derniere_position + 1
         _exiger_liens(session, type_chambre_id, occupation_chambre_id)
         virtuelles = _exiger_chambres_virtuelles(session, chambres_virtuelles_ids or [])
         chambre = Chambre(
@@ -325,6 +336,30 @@ def creer_chambre(
     if type_chambre_id is not None:
         signaler_modification_catalogue_disponibilites()
     return chambre_id
+
+
+def reordonner_chambres(ordre: list[int], ordre_affiche: tuple[int, ...]) -> bool:
+    if (
+        len(ordre) != len(ordre_affiche)
+        or any(type(identifiant) is not int for identifiant in ordre)
+        or set(ordre) != set(ordre_affiche)
+    ):
+        raise CatalogueInvalide("L'ordre des chambres est invalide")
+
+    with get_session() as session:
+        _verrouiller_ordre_chambres(session)
+        chambres = session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom)).all()
+        ordre_actuel = tuple(chambre.id for chambre in chambres)
+        if ordre_actuel == tuple(ordre):
+            return False
+        if ordre_actuel != ordre_affiche:
+            raise CatalogueInvalide("La liste des chambres a changé. Recommencez le déplacement.")
+
+        par_id = {chambre.id: chambre for chambre in chambres}
+        for position, identifiant in enumerate(ordre, start=1):
+            par_id[identifiant].position = position
+        session.commit()
+        return True
 
 
 def modifier_etage_chambre(chambre_id: int, etage: int) -> bool:

@@ -1,9 +1,10 @@
+import logging
 from asyncio import Lock
 from datetime import date, timedelta
 
 from fastapi.responses import RedirectResponse
-from nicegui import app, run, ui
-from sqlalchemy.exc import IntegrityError
+from nicegui import app, events, run, ui
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
@@ -43,6 +44,7 @@ from ma_receptionniste.saisie import (
     enregistrer_type_chambre,
     modifier_etage_chambre,
     modifier_occupation_chambre,
+    reordonner_chambres,
     supprimer_chambre_virtuelle,
     supprimer_occupation_chambre,
     supprimer_type_chambre,
@@ -67,7 +69,81 @@ _ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise border-b border-slate-20
 _CELLULE = "px-4 h-11 flex items-center border-b border-slate-100"
 _COLONNES_TYPES = "grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 1fr) 7rem 7rem 9rem 8rem 8rem 11rem 12rem;"
 _COLONNES_OCCUPATIONS = "grid-template-columns: 8rem 1fr 8rem;"
-_COLONNES_CHAMBRES = "grid-template-columns: 5rem 8rem 6rem 1fr 1.5fr 1fr 9rem 11rem;"
+_COLONNES_CHAMBRES = "grid-template-columns: 6rem 8rem 6rem minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr) 9rem 11rem;"
+_LOGGER = logging.getLogger(__name__)
+
+_CSS_ORDRE_CHAMBRES = """
+[data-chambre-en-deplacement] { opacity: 0.5; }
+[data-insertion-chambre="avant"] { box-shadow: inset 0 3px var(--q-primary); }
+[data-insertion-chambre="apres"] { box-shadow: inset 0 -3px var(--q-primary); }
+"""
+
+_JS_DEBUT_DEPLACEMENT_CHAMBRE = """(e) => {
+    const poignee = e.target.closest('[data-poignee-chambre]');
+    if (!poignee) return;
+    if (e.currentTarget.dataset.enregistrementOrdre) {
+        e.preventDefault();
+        return;
+    }
+    const ligne = poignee.closest('[data-chambre-ordre]');
+    ligne.dataset.chambreEnDeplacement = '';
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', ligne.dataset.chambreOrdre);
+}"""
+
+_JS_SURVOL_DEPLACEMENT_CHAMBRE = """(e) => {
+    const liste = e.currentTarget;
+    if (!liste.querySelector('[data-chambre-en-deplacement]')) return;
+    const cible = e.target.closest('[data-chambre-ordre]');
+    if (!cible) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    liste.querySelector('[data-insertion-chambre]')?.removeAttribute('data-insertion-chambre');
+    if (cible.hasAttribute('data-chambre-en-deplacement')) return;
+    const boite = cible.getBoundingClientRect();
+    cible.dataset.insertionChambre = e.clientY < boite.top + boite.height / 2 ? 'avant' : 'apres';
+}"""
+
+_JS_FIN_DEPLACEMENT_CHAMBRE = """(e) => {
+    const liste = e.currentTarget;
+    if (e.type === 'dragleave' && liste.contains(e.relatedTarget)) return;
+    liste.querySelector('[data-insertion-chambre]')?.removeAttribute('data-insertion-chambre');
+    if (e.type === 'dragend') {
+        liste.querySelector('[data-chambre-en-deplacement]')?.removeAttribute('data-chambre-en-deplacement');
+    }
+}"""
+
+_JS_DEPOT_CHAMBRE = """(e) => {
+    const liste = e.currentTarget;
+    const source = liste.querySelector('[data-chambre-en-deplacement]');
+    const cible = e.target.closest('[data-insertion-chambre]');
+    if (!source || !cible) return;
+    e.preventDefault();
+    const lignes = Array.from(liste.children);
+    const precedent = lignes.indexOf(source);
+    lignes.splice(precedent, 1);
+    const suivant = lignes.indexOf(cible) + (cible.dataset.insertionChambre === 'apres' ? 1 : 0);
+    if (precedent === suivant) return;
+    lignes.splice(suivant, 0, source);
+    liste.dataset.enregistrementOrdre = '1';
+    emit({ordre: lignes.map(ligne => Number(ligne.dataset.chambreOrdre))});
+}"""
+
+_JS_DEPLACEMENT_CHAMBRE_CLAVIER = """(e) => {
+    const poignee = e.target.closest('[data-poignee-chambre]');
+    if (!poignee || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const liste = e.currentTarget;
+    if (liste.dataset.enregistrementOrdre) return;
+    const lignes = Array.from(liste.children);
+    const source = poignee.closest('[data-chambre-ordre]');
+    const precedent = lignes.indexOf(source);
+    const suivant = precedent + (e.key === 'ArrowUp' ? -1 : 1);
+    if (suivant < 0 || suivant >= lignes.length) return;
+    [lignes[precedent], lignes[suivant]] = [lignes[suivant], lignes[precedent]];
+    liste.dataset.enregistrementOrdre = '1';
+    emit({ordre: lignes.map(ligne => Number(ligne.dataset.chambreOrdre)), focus: Number(source.dataset.chambreOrdre)});
+}"""
 
 
 def _lien(valeur: int | str | None) -> int | None:
@@ -173,6 +249,7 @@ async def modes_de_paiement() -> None:
 
 @ui.page(CHEMIN_GESTION_CHAMBRES)
 async def parametres() -> None:
+    ui.add_css(_CSS_ORDRE_CHAMBRES, shared=False)
     disponibilites: dict[int, ui.label] = {}
     verrou_disponibilites = Lock()
 
@@ -202,7 +279,6 @@ async def parametres() -> None:
         virtuelles_nouvelle.set_options(
             options_virtuelles, value=[valeur for valeur in virtuelles_nouvelle.value if valeur in options_virtuelles]
         )
-        position.value = ecran["position"]
         for slot in (slot_types, slot_occupations, slot_chambres):
             slot.clear()
         disponibilites.clear()
@@ -457,6 +533,29 @@ async def parametres() -> None:
 
     def _chambres(ecran: dict) -> None:
         chambres = ecran["chambres"]
+        ordre_affiche = tuple(chambre["id"] for chambre in chambres)
+
+        async def enregistrer_ordre(evenement: events.GenericEventArguments) -> None:
+            args = evenement.args if isinstance(evenement.args, dict) else {}
+            ordre = args.get("ordre")
+            focus = args.get("focus")
+            try:
+                if not isinstance(ordre, list):
+                    raise CatalogueInvalide("L'ordre des chambres est invalide")
+                if await run.io_bound(reordonner_chambres, ordre, ordre_affiche):
+                    ui.notify("Ordre des chambres enregistré", type="positive")
+            except CatalogueInvalide as erreur:
+                ui.notify(str(erreur), type="warning")
+            except SQLAlchemyError:
+                _LOGGER.exception("Impossible d'enregistrer l'ordre des chambres")
+                ui.notify("Impossible d'enregistrer l'ordre des chambres", type="negative")
+            await corps.refresh()
+            if type(focus) is int and focus in ordre_affiche:
+                selecteur = f'[data-poignee-chambre="{focus}"]'
+                evenement.client.run_javascript(
+                    f"requestAnimationFrame(() => document.querySelector('{selecteur}')?.focus())"
+                )
+
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 overflow-x-auto"):
             if not chambres:
                 etat_vide("bed", "Aucune chambre. Ajoutez la première avec le formulaire ci-dessus.")
@@ -464,15 +563,49 @@ async def parametres() -> None:
             options_types = _options_types(ecran["types"])
             options_occupations = _options_occupations(ecran["occupations"])
             options_virtuelles = _options_virtuelles(ecran["virtuelles"])
-            with ui.element("div").classes("grid w-full min-w-[75rem] text-sm").style(_COLONNES_CHAMBRES):
-                for titre in ("Position", "Chambre", "Étage", "Type", "Chambres virtuelles", "Occupation", "État", ""):
-                    ui.label(titre).classes(_ENTETE)
-                for chambre in chambres:
-                    _ligne_chambre(chambre, options_types, options_occupations, options_virtuelles)
+            with ui.element("div").classes("w-full min-w-[75rem] text-sm"):
+                with ui.element("div").classes("grid").style(_COLONNES_CHAMBRES):
+                    for titre in (
+                        "Position",
+                        "Chambre",
+                        "Étage",
+                        "Type",
+                        "Chambres virtuelles",
+                        "Occupation",
+                        "État",
+                        "",
+                    ):
+                        ui.label(titre).classes(_ENTETE)
+                with ui.element("div").mark("ordre-chambres") as liste:
+                    for chambre in chambres:
+                        with (
+                            ui.element("div")
+                            .classes("grid")
+                            .style(_COLONNES_CHAMBRES)
+                            .props(f'data-chambre-ordre="{chambre["id"]}"')
+                        ):
+                            _ligne_chambre(chambre, options_types, options_occupations, options_virtuelles)
+                liste.on("dragstart", js_handler=_JS_DEBUT_DEPLACEMENT_CHAMBRE)
+                liste.on("dragover", js_handler=_JS_SURVOL_DEPLACEMENT_CHAMBRE)
+                liste.on("dragleave", js_handler=_JS_FIN_DEPLACEMENT_CHAMBRE)
+                liste.on("dragend", js_handler=_JS_FIN_DEPLACEMENT_CHAMBRE)
+                liste.on("drop", enregistrer_ordre, args=["ordre"], js_handler=_JS_DEPOT_CHAMBRE)
+                liste.on(
+                    "keydown", enregistrer_ordre, args=["ordre", "focus"], js_handler=_JS_DEPLACEMENT_CHAMBRE_CLAVIER
+                )
 
     def _ligne_chambre(chambre: dict, options_types: dict, options_occupations: dict, options_virtuelles: dict) -> None:
         prete = chambre["etat"] == "pret"
-        ui.label(str(chambre["position"])).classes(f"{_CELLULE} tabular-nums text-ardoise")
+        with ui.element("div").classes(f"{_CELLULE} gap-1 !px-2 tabular-nums text-ardoise"):
+            with (
+                ui.element("button")
+                .props(f'type=button draggable=true data-poignee-chambre="{chambre["id"]}"')
+                .props('title="Glisser ou utiliser les flèches haut et bas"')
+                .classes("flex h-7 w-7 shrink-0 items-center justify-center rounded cursor-grab hover:bg-slate-100")
+            ) as poignee:
+                poignee.props["aria-label"] = f"Déplacer la chambre {chambre['nom']} avec les flèches haut et bas"
+                ui.icon("drag_indicator", size="xs").props("aria-hidden=true").classes("pointer-events-none")
+            ui.label(str(chambre["position"]))
         ui.label(chambre["nom"]).classes(f"{_CELLULE} font-semibold tabular-nums")
         with ui.element("div").classes(_CELLULE):
             etage = (
@@ -605,7 +738,6 @@ async def parametres() -> None:
             chambre_id = await run.io_bound(
                 creer_chambre,
                 nom.value,
-                int(position.value or 0),
                 type_chambre_id=_lien(type_nouvelle.value),
                 occupation_chambre_id=_lien(occupation_nouvelle.value),
                 etage=etage_nouveau.value,
@@ -680,7 +812,6 @@ async def parametres() -> None:
                         .mark("virtuelles-nouvelle-chambre")
                     )
                     occupation_nouvelle = ui.select({None: "Aucune"}, label="Occupation", value=None).classes("w-56")
-                    position = ui.number("Position", value=1, min=0, precision=0).classes("w-32")
                     etage_nouveau = (
                         ui.number("Étage", value=0, precision=0, step=1).classes("w-24").mark("etage-nouvelle-chambre")
                     )

@@ -7,10 +7,10 @@ from nicegui.testing import User
 from sqlmodel import Session
 
 from ma_receptionniste.auth import register_user
-from ma_receptionniste.consultations import ecran_parametres, fiche_sejour
+from ma_receptionniste.consultations import charger_planning, ecran_parametres, fiche_sejour
 from ma_receptionniste.models import Chambre, ChambreVirtuelle, Client, Reservation, Sejour, TypeChambre
 from ma_receptionniste.modes_paiement import lister_modes_paiement
-from ma_receptionniste.saisie import creer_reservation
+from ma_receptionniste.saisie import creer_chambre, creer_reservation, reordonner_chambres
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
@@ -259,13 +259,47 @@ async def test_etage_chambre_modifiable(user: User, base, catalogue_parametres, 
 
 
 async def test_creation_chambre_avec_etage(user: User, base) -> None:
+    creer_chambre("301", 20)
     await _ouvrir_parametres(user, base)
     with user.scope(marker="ajout-chambre"):
         user.find("Nom ou numéro *").type("202")
         user.find(marker="etage-nouvelle-chambre").clear().type("2")
         user.find("Ajouter").click()
     await user.should_see("Chambre ajoutée")
-    assert ecran_parametres()["chambres"][0]["etage"] == 2
+    ancienne, nouvelle = ecran_parametres()["chambres"]
+    assert ancienne["nom"] == "301"
+    assert (nouvelle["nom"], nouvelle["etage"], nouvelle["position"]) == ("202", 2, 21)
+
+
+async def test_deplacer_chambre_renumerote_et_met_a_jour_le_planning(user: User, base) -> None:
+    a = creer_chambre("101", 0)
+    b = creer_chambre("102", 20)
+    c = creer_chambre("103", 20)
+    await _ouvrir_parametres(user, base)
+
+    user.find(marker="ordre-chambres").trigger("drop", args={"ordre": [c, a, b]})
+    await user.should_see("Ordre des chambres enregistré")
+    await user.open(CHEMIN_GESTION_CHAMBRES)
+
+    liste = next(iter(user.find(marker="ordre-chambres").elements))
+    lignes = liste.default_slot.children
+    assert [ligne.props["data-chambre-ordre"] for ligne in lignes] == [str(c), str(a), str(b)]
+    jour = date.today()
+    chambres = charger_planning(jour, jour)["chambres"]
+    assert [(chambre["id"], chambre["position"]) for chambre in chambres] == [(c, 1), (a, 2), (b, 3)]
+
+
+async def test_depot_depuis_une_liste_perimee_recharge_l_ordre(user: User, base) -> None:
+    a, b, c = [creer_chambre(nom) for nom in ("101", "102", "103")]
+    await _ouvrir_parametres(user, base)
+    reordonner_chambres([b, a, c], (a, b, c))
+
+    user.find(marker="ordre-chambres").trigger("drop", args={"ordre": [c, a, b]})
+    await user.should_see("La liste des chambres a changé. Recommencez le déplacement.")
+
+    liste = next(iter(user.find(marker="ordre-chambres").elements))
+    lignes = liste.default_slot.children
+    assert [ligne.props["data-chambre-ordre"] for ligne in lignes] == [str(b), str(a), str(c)]
 
 
 async def test_creation_virtuelle_avec_description(user: User, base, catalogue_parametres) -> None:

@@ -139,6 +139,8 @@ async def reservations_internet() -> None:
         ligne = evenement.args
         if ligne.get("statut_cle") == StatutReservationInternet.nouvelle.value:
             ui.navigate.to(f"{CHEMIN_RESERVATIONS_INTERNET}/ajouter/{ligne['rcode']}")
+        elif ligne.get("statut_cle") == StatutReservationInternet.modification.value:
+            ui.navigate.to(f"{CHEMIN_RESERVATIONS_INTERNET}/modifier/{ligne['rcode']}")
         else:
             ui.notify("Cette action sera disponible dans une prochaine étape")
 

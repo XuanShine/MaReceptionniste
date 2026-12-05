@@ -238,13 +238,28 @@ async def fiche(reservation_id: int) -> None:
 
 @ui.page(f"{CHEMIN_RESERVATIONS_INTERNET}/ajouter/{{rcode}}")
 async def fiche_ajout_internet(rcode: int) -> None:
+    await _ouvrir_import_internet(rcode, modification=False)
+
+
+@ui.page(f"{CHEMIN_RESERVATIONS_INTERNET}/modifier/{{rcode}}")
+async def fiche_modifier_internet(rcode: int) -> None:
+    await _ouvrir_import_internet(rcode, modification=True)
+
+
+async def _ouvrir_import_internet(rcode: int, *, modification: bool) -> None:
     fermer_reservation()
-    donnees = await run.io_bound(preparer_brouillon_internet, rcode)
+    traitement = "à la modification" if modification else "à l'ajout"
+    message = f"La réservation WuBook n° {rcode} n'est pas disponible {traitement}."
+    try:
+        donnees = await run.io_bound(preparer_brouillon_internet, rcode, modification=modification)
+    except ErreurImportInternet as erreur:
+        donnees = None
+        message = str(erreur)
     if donnees is None:
         with page(CHEMIN_RESERVATIONS_INTERNET, "Fiche séjour"):
             etat_vide(
                 "search_off",
-                f"La réservation WuBook n° {rcode} n'est pas disponible à l'ajout.",
+                message,
                 "Voir les réservations Internet",
                 CHEMIN_RESERVATIONS_INTERNET,
             )
@@ -257,6 +272,10 @@ async def fiche_ajout_internet(rcode: int) -> None:
 
 async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) -> None:
     est_brouillon = rcode_brouillon is not None
+    modification_internet = donnees.get("modification_internet")
+    modifie_dossier = modification_internet is not None and modification_internet.dossier is not None
+    consommations_conservees = donnees.get("consommations_conservees", [])
+    consommations_a_remplacer: set[int] = set()
     reservation_id = donnees["id"]
     user_id = app.storage.user.get("user_id")
     auteur_session = (app.storage.user.get("nom") or "").strip() or "—"
@@ -331,7 +350,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             montant_reglement.value = _euros(max(donnees["totaux"].solde, 0))
 
     def verrouiller_client() -> None:
-        modifiable = client_id is not None
+        modifiable = client_id is not None and not modifie_dossier
         for cle in CHAMPS_CLIENT:
             champ = champs.get(cle)
             if champ is not None and not champ.is_deleted:
@@ -531,21 +550,23 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 ligne["dates"] = sorted(disponibles.intersection(ligne.get("dates", disponibles)))
                 ligne["quantite"] = ligne["quantite_par_jour"] * len(ligne["dates"])
                 ligne["montant"] = ligne["quantite"] * ligne["prix_unitaire_centimes"]
-        conso_total = sum(ligne["montant"] for ligne in conso_lignes)
+        conservees = [ligne for ligne in consommations_conservees if ligne["id"] not in consommations_a_remplacer]
+        conso_total = sum(ligne["montant"] for ligne in conso_lignes + conservees)
+        regle = sum(ligne["montant_centimes"] for ligne in donnees["reglements"])
         total = hebergement + taxe + conso_total
         donnees["totaux"] = Totaux(
             hebergement=hebergement,
             taxe_sejour=taxe,
             consommations=conso_total,
             total=total,
-            regle=0,
-            solde=total,
+            regle=regle,
+            solde=total - regle,
         )
         donnees["compteurs"] = {
             "reservations": len(lignes_sejour),
-            "consommations": len(conso_lignes),
-            "reglements": 0,
-            "modifications": 0,
+            "consommations": len(conso_lignes) + len(conservees),
+            "reglements": len(donnees["reglements"]),
+            "modifications": len(donnees["historique"]),
         }
 
     async def recharger_donnees() -> None:
@@ -605,10 +626,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 enregistrer_reservation_internet,
                 rcode_brouillon,
                 user_id,
-                {**valeurs, "ancillary": donnees["ancillary"]},
+                {**valeurs, "ancillary": donnees["ancillary"], "notes_wubook": donnees.get("notes_wubook")},
                 client_id,
                 lignes,
                 list(donnees["consommations"]),
+                modification=modification_internet,
+                consommations_a_remplacer=frozenset(consommations_a_remplacer),
             )
         except (ErreurImportInternet, FicheInvalide, SejourInvalide) as erreur:
             ui.notify(str(erreur), type="warning")
@@ -622,7 +645,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         try:
             resultat = await sauver_brouillon_internet()
             if resultat is not None:
-                ui.notify("Réservation enregistrée", type="positive")
+                ui.notify("Réservation modifiée" if modifie_dossier else "Réservation enregistrée", type="positive")
                 if resultat.avertissement:
                     app.storage.user[f"{_CLE_AVERTISSEMENT_IMPORT}:{resultat.reservation_id}"] = resultat.avertissement
                 ui.navigate.to(f"/reservations/{resultat.reservation_id}")
@@ -890,6 +913,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 quand_statut_change,
             )
         )
+        if modifie_dossier:
+            champs["rechercher_client"].disable()
+            verrouiller_client()
 
     @ui.refreshable
     def infos_facture() -> None:
@@ -1438,6 +1464,16 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if est_brouillon:
             await ouvrir_prochaine_chambre_manquante(alerte=False)
 
+    async def remplacer_consommation(identifiant: int, remplacer: bool) -> None:
+        if remplacer:
+            consommations_a_remplacer.add(identifiant)
+        else:
+            consommations_a_remplacer.discard(identifiant)
+        await rafraichir_apres_consommations(reconstruire_lignes=False)
+
+    if modifie_dossier:
+        _recalculer_brouillon()
+
     with page(CHEMIN_RESERVATIONS_INTERNET if est_brouillon else ACTIF_DETAIL, "Fiche séjour"):
         ouvrir_ligne = _dialogue_ligne(
             user_id,
@@ -1454,7 +1490,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         confirmation_abandon = (
             _confirmation(
                 "Abandonner l'import ?",
-                "La réservation n'a pas encore été enregistrée en base.",
+                "Les modifications WuBook seront abandonnées." if modifie_dossier
+                else "La réservation n'a pas encore été enregistrée en base.",
                 "Abandonner",
                 partir,
             )
@@ -1496,6 +1533,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             entete_refs.append(vue_entete)
             champs["badge_statut"] = vue_entete.badge_statut
             rafraichir_ctrl_z()
+            if modifie_dossier:
+                ancien_rcode = modification_internet.dossier[1]
+                with ui.column().classes("w-full gap-1 px-6 py-3 bg-amber-50"):
+                    ui.label(f"Modification WuBook · {ancien_rcode} → {rcode_brouillon}").classes("font-medium")
+                    if any(ligne["origine_inconnue"] for ligne in consommations_conservees):
+                        ui.label("Vérifiez les lignes à reprendre dans l’onglet Consommations.").classes("text-sm")
             with ui.element("div").classes("w-full grid grid-cols-12 gap-6 px-6 py-5"):
                 with ui.column().classes("col-span-5 gap-0"):
                     infos()
@@ -1510,6 +1553,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         )
                     )
             verrouiller_client()
+            if modifie_dossier:
+                champs["notes_informatiques"].props("readonly")
+                champs["facturation"].props("readonly")
 
             with ui.column().classes("w-full gap-0 border-t border-slate-200"):
                 with (
@@ -1642,6 +1688,25 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         dessiner_pied()
                     with ui.tab_panel("consommations").classes("p-0 overflow-x-auto"):
                         consommations()
+                        if consommations_conservees:
+                            with ui.column().classes("w-full gap-1 px-5 py-3 border-t border-slate-200"):
+                                ui.label("Consommations du dossier existant").classes("font-medium")
+                                if any(ligne["origine_inconnue"] for ligne in consommations_conservees):
+                                    ui.label(
+                                        "Cochez les lignes qui provenaient de l’ancienne réservation WuBook. "
+                                        "La confirmation les remplacera par les suppléments affichés ci-dessus."
+                                    ).classes("text-sm")
+                                for ligne in consommations_conservees:
+                                    libelle = f'{ligne["libelle"]} · {format_euros(ligne["montant"])}'
+                                    if ligne["origine_inconnue"]:
+                                        ui.checkbox(
+                                            libelle,
+                                            on_change=lambda e, identifiant=ligne["id"]: remplacer_consommation(
+                                                identifiant, e.value
+                                            ),
+                                        )
+                                    else:
+                                        ui.label(libelle).classes("text-sm")
                         with _barre_saisie():
                             produit_choisi = (
                                 ui.select(
@@ -1997,6 +2062,7 @@ def _infos(
     resultat.update(
         {
             "nom_occupant": occupant,
+            "rechercher_client": loupe,
             "partenaire": partenaire,
             "numero_reservation_partenaire": numero_partenaire,
             "identite": identite,

@@ -941,11 +941,11 @@ async def test_parametres_affiche_la_taxe_et_reprend_l_ancienne_adresse(user: Us
     await user.should_see("par adulte et par nuit")
 
     await user.open("/chambres")
-    await user.should_see("Gestions Chambre")
+    await user.should_see("Gestion des chambres")
     await user.should_see("Types de chambre")
 
     await user.open("/parametres")
-    await user.should_see("Gestions Chambre")
+    await user.should_see("Gestion des chambres")
     await user.should_see("Chambres")
 
 

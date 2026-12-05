@@ -243,7 +243,7 @@ def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> Non
 
 @ui.page(CHEMIN_MODES_PAIEMENT)
 async def modes_de_paiement() -> None:
-    with page(CHEMIN_MODES_PAIEMENT, "Modes de paiements"):
+    with page(CHEMIN_MODES_PAIEMENT, "Modes de paiement"):
         await carte_modes_paiement()
 
 
@@ -310,7 +310,7 @@ async def parametres() -> None:
     def _types(types: list[dict]) -> None:
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 overflow-x-auto"):
             if not types:
-                etat_vide("category", "Aucun type. Importez les types de chambres de Wubook avec le bouton ci-dessus.")
+                etat_vide("category", "Aucun type. Importez les types de chambres de WuBook avec le bouton ci-dessus.")
                 return
             with ui.element("div").classes("grid w-full min-w-[94rem] text-sm").style(_COLONNES_TYPES):
                 for titre, classes in (
@@ -703,7 +703,9 @@ async def parametres() -> None:
             type_nouvelle.set_value(None)
             await corps.refresh()
             ui.notify(
-                f"{nombre_types} types de chambres et {nombre_virtuelles} chambres virtuelles importés",
+                f"{nombre_types} type{'s' if nombre_types != 1 else ''} de chambres et "
+                f"{nombre_virtuelles} chambre{'s' if nombre_virtuelles != 1 else ''} virtuelle"
+                f"{'s' if nombre_virtuelles != 1 else ''} importés",
                 type="positive",
             )
         except ImportWubookImpossible as erreur:
@@ -759,32 +761,32 @@ async def parametres() -> None:
         await corps.refresh()
         ui.notify("Chambre ajoutée", type="positive")
 
-    with page(CHEMIN_GESTION_CHAMBRES, "Gestions Chambre"):
+    with page(CHEMIN_GESTION_CHAMBRES, "Gestion des chambres"):
         with ui.column().classes("w-full gap-3"):
             with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
                 ui.label("Types de chambre").classes("text-sm font-semibold")
                 ui.label(
-                    "La mise à jour remplace tous les types et toutes les chambres virtuelles par les données Wubook."
+                    "La mise à jour remplace tous les types et toutes les chambres virtuelles par les données WuBook."
                 ).classes("text-sm text-ardoise")
                 with ui.dialog().props("persistent") as confirmation_import, ui.card().classes("max-w-xl"):
                     ui.label("Remplacer le catalogue local ?").classes("text-lg font-semibold")
                     ui.label(
                         "Les types de chambres et les chambres virtuelles existants seront supprimés puis "
-                        "remplacés par ceux de Wubook. Les modifications locales seront écrasées."
+                        "remplacés par ceux de WuBook. Les modifications locales seront écrasées."
                     )
                     ui.label(
                         "Les chambres physiques sont conservées. Leurs affectations sont rétablies par wubook_id ; "
-                        "un type absent de Wubook ou sans wubook_id sera désaffecté."
+                        "un type absent de WuBook ou sans wubook_id sera désaffecté."
                     )
                     ui.label(
                         "Les affectations des chambres virtuelles sont rétablies par wubook_id ; "
-                        "celles absentes de Wubook ou sans wubook_id seront désaffectées."
+                        "celles absentes de WuBook ou sans wubook_id seront désaffectées."
                     )
                     with ui.row().classes("w-full justify-end"):
                         ui.button("Annuler", on_click=confirmation_import.close).props("flat")
                         bouton_confirmer = ui.button("Remplacer et importer", on_click=importer_types)
                 bouton_import = ui.button(
-                    "Mettre à jour les types de chambres de Wubook", icon="sync", on_click=confirmation_import.open
+                    "Mettre à jour les types de chambres de WuBook", icon="sync", on_click=confirmation_import.open
                 )
             slot_types = ui.column().classes("w-full")
         with ui.column().classes("w-full gap-3"):

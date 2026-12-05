@@ -102,17 +102,20 @@ def chambre_libre(
     chambre_id: int,
     date_debut: date,
     date_fin: date,
+    *,
+    reservation_exclue_id: int | None = None,
 ) -> bool:
-    occupation = session.exec(
+    occupations = (
         select(Sejour.id)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .where(Sejour.chambre_id == chambre_id)
         .where(Reservation.statut != StatutReservation.annulee)
         .where(Sejour.date_debut < date_fin)
         .where(Sejour.date_fin > date_debut)
-        .limit(1)
-    ).first()
-    if occupation is not None:
+    )
+    if reservation_exclue_id is not None:
+        occupations = occupations.where(Sejour.reservation_id != reservation_exclue_id)
+    if session.exec(occupations.limit(1)).first() is not None:
         return False
     blocage = session.exec(
         select(Evenement.id)

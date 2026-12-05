@@ -311,6 +311,97 @@ def test_telecharger_et_lister_filtre_dates_planning_et_resout_chambres(base, mo
     assert obtenir_reservation_internet(999999) is None
 
 
+def test_modifier_remonte_une_version_hors_cache_et_revalide_la_chambre(base, monkeypatch) -> None:
+    debut = date.today()
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        dossier = Reservation(rcode=9301)
+        session.add_all([double, dossier])
+        session.flush()
+        chambre = Chambre(nom="101", type_chambre_id=double.id)
+        autre = Chambre(nom="102", position=2, type_chambre_id=double.id)
+        session.add_all([chambre, autre])
+        session.flush()
+        dossier_id, chambre_id, autre_id = dossier.id, chambre.id, autre.id
+        session.add(Sejour(
+            reservation_id=dossier_id, chambre_id=chambre_id, date_debut=debut, date_fin=debut + timedelta(days=2),
+        ))
+        session.commit()
+
+    courante = _resa_wubook(code=9303, arrival=debut + timedelta(days=1), modified_reservations=[9302])
+    intermediaire = _resa_wubook(code=9302, status=5, was_modified=1, modified_reservations=[9301])
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations, "fetch_bookings", lambda *args, **kwargs: DatedBatch(reservations=(courante,))
+    )
+    lectures = []
+
+    def lire_version(_client, code):
+        lectures.append(code)
+        return intermediaire
+
+    monkeypatch.setattr(FetchingReservations, "fetch_booking", lire_version)
+    periodes = []
+    monkeypatch.setattr(
+        reservations_internet, "signaler_modification_disponibilites", lambda *dates: periodes.append(dates)
+    )
+    telecharger_reservations_wubook(aujourd_hui=debut, horizon_jours=5)
+
+    brouillon = preparer_brouillon_internet(9303, modification=True)
+    assert lectures == [9302]
+    assert brouillon["id"] == dossier_id
+    assert brouillon["lignes"][0]["chambre_id"] == chambre_id
+
+    def confirmer():
+        return enregistrer_reservation_internet(
+            9303, None, brouillon["reservation"], None, brouillon["lignes"], brouillon["consommations"],
+            modification=brouillon["modification_internet"],
+        )
+
+    with Session(base) as session:
+        autre_dossier = Reservation()
+        session.add(autre_dossier)
+        session.flush()
+        session.add(Sejour(
+            reservation_id=autre_dossier.id, chambre_id=chambre_id,
+            date_debut=debut + timedelta(days=2), date_fin=debut + timedelta(days=4),
+        ))
+        session.commit()
+    with pytest.raises(ErreurImportInternet, match="chambre 101 est indisponible"):
+        confirmer()
+    assert fiche_sejour(dossier_id)["reservation"]["rcode"] == 9301
+    assert periodes == []
+
+    brouillon["lignes"][0]["chambre_id"] = autre_id
+    assert confirmer().reservation_id == dossier_id
+    assert confirmer().reservation_id == dossier_id
+    fiche = fiche_sejour(dossier_id)
+    assert fiche["reservation"]["rcode"] == 9303
+    assert fiche["reservation"]["notes_informatiques"].count("9301 → 9303") == 1
+    assert fiche["lignes"][0]["chambre_id"] == autre_id
+    assert len(fiche["historique"]) == 1
+    assert periodes == [(debut, debut + timedelta(days=2)), (courante.arrival, courante.departure)]
+
+
+def test_une_recherche_wubook_en_echec_ne_propose_pas_de_creer_un_dossier(base, monkeypatch) -> None:
+    nouvelle = _resa_wubook(code=9352, modified_reservations=[9351])
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations, "fetch_bookings", lambda *args, **kwargs: DatedBatch(reservations=(nouvelle,))
+    )
+
+    def lecture_en_echec(*args):
+        raise ConnectionError("Hors ligne")
+
+    monkeypatch.setattr(FetchingReservations, "fetch_booking", lecture_en_echec)
+    telecharger_reservations_wubook(horizon_jours=5)
+    with pytest.raises(ErreurImportInternet, match="n’a pas pu être vérifiée"):
+        preparer_brouillon_internet(9352, modification=True)
+    assert [ligne["rcode"] for ligne in lister_reservations_internet()[0]] == [9352]
+
+
 def test_ignorer_survit_au_rechargement_du_cache_et_laisse_apparaitre_une_annulation(base, monkeypatch) -> None:
     rcode = 7251
     nouvelle = StatutReservationInternet.nouvelle

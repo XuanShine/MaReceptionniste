@@ -65,7 +65,7 @@ def mettre_a_jour_types_wubook() -> tuple[int, int]:
     try:
         rooms = client.fetch_rooms()
     except (OSError, XmlRpcError, ValidationError) as erreur:
-        raise ImportWubookImpossible("Impossible de récupérer les chambres Wubook. Aucune donnée modifiée.") from erreur
+        raise ImportWubookImpossible("Impossible de récupérer les chambres WuBook. Aucune donnée modifiée.") from erreur
     finally:
         # Le context manager du paquet libère le token et dépend de returnCode, absent ici.
         client.server("close")()
@@ -139,7 +139,7 @@ def mettre_a_jour_types_wubook() -> tuple[int, int]:
             session.commit()
     except IntegrityError as erreur:
         raise ImportWubookImpossible(
-            "Le catalogue Wubook ne respecte pas les contraintes locales. Aucune donnée modifiée."
+            "Le catalogue WuBook ne respecte pas les contraintes locales. Aucune donnée modifiée."
         ) from erreur
     signaler_modification_catalogue_disponibilites()
     return len(reels), len(virtuels)
@@ -149,7 +149,7 @@ def _refuser_affectations_ambigues(identifiants, affectations) -> None:
     occurrences = Counter(identifiant for identifiant in identifiants if identifiant is not None)
     if any(identifiant is not None and occurrences[identifiant] > 1 for identifiant in affectations):
         raise ImportWubookImpossible(
-            "Des affectations possèdent un identifiant Wubook ambigu dans le catalogue local. Aucune donnée modifiée."
+            "Des affectations possèdent un identifiant WuBook ambigu dans le catalogue local. Aucune donnée modifiée."
         )
 
 
@@ -169,7 +169,7 @@ def _valider_catalogue(rooms: list[Room]) -> None:
             or (room.virtual and room.subroom not in parents)
             or (not room.virtual and libelle in libelles)
         ):
-            raise ImportWubookImpossible("Le catalogue Wubook est incohérent. Aucune donnée modifiée.")
+            raise ImportWubookImpossible("Le catalogue WuBook est incohérent. Aucune donnée modifiée.")
         ids.add(room.id)
         raccourcis.add(raccourci)
         if not room.virtual:

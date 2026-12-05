@@ -94,8 +94,8 @@ async def test_le_menu_regroupe_donnees_et_parametres(user: User, base) -> None:
     await user.should_see("Détails Réservation")
     await user.should_see("Données")
     await user.should_see("Informations de l'hôtel")
-    await user.should_see("Modes de paiements")
-    await user.should_see("Gestions Chambre")
+    await user.should_see("Modes de paiement")
+    await user.should_see("Gestion des chambres")
     await user.should_not_see("Détail Réservation")
 
 
@@ -184,14 +184,14 @@ async def test_import_demande_confirmation_et_rafraichit_la_page(user: User, bas
     await user.should_not_see("Nom raccourci")
     await user.should_not_see("Prix par défaut")
     await user.should_see("Aucun type. Importez")
-    user.find("Mettre à jour les types de chambres de Wubook").click()
+    user.find("Mettre à jour les types de chambres de WuBook").click()
     await user.should_see("Remplacer le catalogue local ?")
     assert appels == []
     user.find("Annuler").click()
     assert appels == []
-    user.find("Mettre à jour les types de chambres de Wubook").click()
+    user.find("Mettre à jour les types de chambres de WuBook").click()
     user.find("Remplacer et importer").click()
-    await user.should_see("1 types de chambres et 0 chambres virtuelles importés")
+    await user.should_see("1 type de chambres et 0 chambres virtuelles importés")
     await user.should_see("Type importé")
     await user.should_see("54321")
     assert appels == [True]
@@ -206,7 +206,7 @@ async def test_echec_import_affiche_une_erreur_et_permet_de_reessayer(user: User
 
     monkeypatch.setattr("ma_receptionniste.pages.parametres.mettre_a_jour_types_wubook", echouer)
     await _ouvrir_parametres(user, base)
-    user.find("Mettre à jour les types de chambres de Wubook").click()
+    user.find("Mettre à jour les types de chambres de WuBook").click()
     user.find("Remplacer et importer").click()
     await user.should_see("Wubook indisponible (essai 1), catalogue conservé")
     user.find("Remplacer et importer").click()

@@ -176,8 +176,8 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
         (CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel", "apartment", CHEMIN_INFORMATIONS_HOTEL),
         (CHEMIN_FACTURATION, "Facturation", "receipt_long", CHEMIN_FACTURATION),
         (CHEMIN_TAXE_SEJOUR, "Taxe de séjour", "account_balance", CHEMIN_TAXE_SEJOUR),
-        (CHEMIN_MODES_PAIEMENT, "Modes de paiements", "payments", CHEMIN_MODES_PAIEMENT),
-        (CHEMIN_GESTION_CHAMBRES, "Gestions Chambre", "bed", CHEMIN_GESTION_CHAMBRES),
+        (CHEMIN_MODES_PAIEMENT, "Modes de paiement", "payments", CHEMIN_MODES_PAIEMENT),
+        (CHEMIN_GESTION_CHAMBRES, "Gestion des chambres", "bed", CHEMIN_GESTION_CHAMBRES),
     )
 
 

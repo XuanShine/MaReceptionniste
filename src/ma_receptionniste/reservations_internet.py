@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+from itertools import zip_longest
 from xmlrpc.client import Error as XmlRpcError
 
 from fetching_reservations import (
@@ -24,6 +25,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
+from ma_receptionniste.consultations import STATUT_SEJOUR, fiche_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.disponibilites_wubook import signaler_modification_disponibilites
 from ma_receptionniste.facturation import (
@@ -31,6 +33,7 @@ from ma_receptionniste.facturation import (
     Totaux,
     centimes,
     format_euros,
+    montant_consommation,
     montant_ligne,
     nuits,
     taxe_sejour,
@@ -44,6 +47,7 @@ from ma_receptionniste.models import (
     Reglement,
     Reservation,
     ReservationInternetIgnoree,
+    Sejour,
     StatutReservation,
     TypeChambre,
 )
@@ -71,6 +75,15 @@ _LOGGER = logging.getLogger(__name__)
 
 _CANAL_BOOKING = 2
 _ADDON_PETIT_DEJEUNER = 25344
+_CHAMPS_MODIFICATION_WUBOOK = (
+    "statut",
+    "partenaire",
+    "numero_reservation_partenaire",
+    "nom_occupant",
+    "telephone_occupant",
+    "email_occupant",
+    "notes",
+)
 
 CANAUX_WUBOOK = {
     0: "Direct",
@@ -110,6 +123,14 @@ class ErreurImportInternet(ValueError):
 class ResultatImportInternet:
     reservation_id: int
     avertissement: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModificationInternet:
+    source: WubookReservation
+    codes_remplaces: tuple[int, ...]
+    dossier: tuple[int, int] | None
+    etat_dossier: tuple | None
 
 
 class StatutReservationInternet(StrEnum):
@@ -267,6 +288,8 @@ class _ClientWubook(FetchingReservations):
         payload = super()._call(method, args)
         if method == "fetch_bookings" and isinstance(payload, list):
             return [_assainir_payload_wubook(item) for item in payload]
+        if method == "fetch_booking":
+            return _assainir_payload_wubook(payload)
         return payload
 
 
@@ -294,7 +317,7 @@ def telecharger_reservations_wubook(
         _LOGGER.exception("Échec du téléchargement des réservations WuBook")
         detail = _resumer_erreur_wubook(erreur, secret=token)
         raise ImportWubookImpossible(
-            f"Impossible de télécharger les réservations Wubook ({detail}). Le cache précédent est conservé."
+            f"Impossible de télécharger les réservations WuBook ({detail}). Le cache précédent est conservé."
         ) from erreur
     finally:
         try:
@@ -425,26 +448,113 @@ def lister_reservations_internet(
     return lignes, telecharge_le
 
 
-def preparer_brouillon_internet(rcode: int) -> dict | None:
+def _codes_remplaces(source: WubookReservation, codes_locaux: set[int]) -> tuple[int, ...]:
+    codes: list[int] = []
+    vus = {source.code}
+    precedent = source.modification.replaces
+    client = None
+    try:
+        while precedent is not None:
+            if precedent in vus:
+                raise ErreurImportInternet("La chaîne des modifications WuBook est incohérente.")
+            vus.add(precedent)
+            codes.append(precedent)
+            if precedent in codes_locaux:
+                break
+            ancienne = obtenir_reservation_internet(precedent)
+            if ancienne is None:
+                if client is None:
+                    token = os.environ.get("WUBOOK_TOKEN")
+                    lcode = os.environ.get("WUBOOK_LCODE")
+                    if not token or not lcode:
+                        raise ErreurImportInternet(
+                            "Configurez les identifiants WuBook pour vérifier la réservation d’origine."
+                        )
+                    client = _ClientWubook()
+                    client.token = token
+                    client.lcode = lcode
+                ancienne = client.fetch_booking(precedent)
+            if ancienne.code != precedent:
+                raise ErreurImportInternet("WuBook a renvoyé un code différent de la réservation recherchée.")
+            precedent = ancienne.modification.replaces
+            # WuBook fait pointer la version d'origine remplacée vers son propre code.
+            if ancienne.modification.superseded and precedent == ancienne.code:
+                break
+    except ErreurImportInternet:
+        raise
+    except (OSError, XmlRpcError, ValueError) as erreur:
+        raise ErreurImportInternet(
+            "La réservation d’origine n’a pas pu être vérifiée auprès de WuBook. Réessayez."
+        ) from erreur
+    finally:
+        if client is not None:
+            try:
+                client.server("close")()
+            except Exception:
+                pass
+    return tuple(codes)
+
+
+def _dossier_remplace(session: Session, codes: tuple[int, ...]) -> tuple[int, int] | None:
+    if not codes:
+        return None
+    dossiers = {
+        rcode: identifiant
+        for rcode, identifiant in session.exec(select(Reservation.rcode, Reservation.id).where(Reservation.rcode.in_(codes)))
+    }
+    return next(((dossiers[code], code) for code in codes if code in dossiers), None)
+
+
+def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> dict | None:
     reservation = obtenir_reservation_internet(rcode)
     if reservation is None:
         return None
+    statut = StatutReservationInternet.modification if modification else StatutReservationInternet.nouvelle
     with get_session() as session:
         existante = session.exec(select(Reservation).where(Reservation.rcode == rcode)).first()
         if existante is not None:
             return {"deja_importee_id": existante.id}
-        if classer_reservation_wubook(reservation) != StatutReservationInternet.nouvelle:
+        if classer_reservation_wubook(reservation) != statut:
             return None
-        if session.get(ReservationInternetIgnoree, (rcode, StatutReservationInternet.nouvelle.value)) is not None:
+        if session.get(ReservationInternetIgnoree, (rcode, statut.value)) is not None:
             return None
+        codes_locaux = set()
+        if modification:
+            codes_locaux = set(session.exec(select(Reservation.rcode).where(Reservation.rcode.is_not(None))))
 
+    contexte = None
+    fiche = None
+    consommations_conservees = []
+    codes = _codes_remplaces(reservation, codes_locaux) if modification else ()
+    with get_session() as session:
+        ancienne = None
+        if modification:
+            dossier = _dossier_remplace(session, codes)
+            etat = None
+            if dossier is not None:
+                ancienne = session.get(Reservation, dossier[0])
+                if ancienne is None:
+                    raise ErreurImportInternet("Le dossier d’origine a changé. Rouvrez la modification.")
+                etat = _etat_dossier(ancienne)
+                fiche = fiche_sejour(dossier[0])
+                if fiche is None:
+                    raise ErreurImportInternet("Le dossier d’origine a changé. Rouvrez la modification.")
+                origines = {conso.id: conso.importee_wubook for conso in ancienne.consommations}
+                consommations_conservees = [
+                    {**ligne, "origine_inconnue": origines[ligne["id"]] is None}
+                    for ligne in fiche["consommations"]
+                    if not origines[ligne["id"]]
+                ]
+            contexte = ModificationInternet(reservation, codes, dossier, etat)
         produits = session.exec(select(Produit)).all()
         produits_par_nom = {produit.nom.strip().lower(): produit for produit in produits}
         produits_par_addon = {
             produit.wubook_addon_id: produit for produit in produits if produit.wubook_addon_id is not None
         }
         libelle, taux_tva, _, _ = _resoudre_addon({"id": _ADDON_PETIT_DEJEUNER}, produits_par_nom, produits_par_addon)
-        lignes, alerte_repartition = _construire_lignes_sejours(session, reservation, (libelle, taux_tva))
+        lignes, alerte_repartition = _construire_lignes_sejours(
+            session, reservation, (libelle, taux_tva), ancienne=ancienne
+        )
         total_sejours = sum(ligne["montant"] for ligne in lignes)
         consommations, ecart_centimes = _construire_consommations(
             reservation, total_sejours, lignes, produits_par_nom, produits_par_addon
@@ -467,7 +577,7 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
     ancillary = {}
     if isinstance(paiement, dict) and "Amount" in paiement:
         ancillary["Payment"] = {"Amount": paiement["Amount"]}
-    return {
+    donnees = {
         "id": None,
         "rcode": reservation.code,
         "ancillary": ancillary,
@@ -519,6 +629,169 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
             solde=total,
         ),
     }
+    if contexte is not None:
+        donnees["modification_internet"] = contexte
+    if fiche is not None:
+        donnees.update(
+            id=fiche["id"],
+            client=fiche["client"],
+            reglements=fiche["reglements"],
+            historique=fiche["historique"],
+            consommations_conservees=consommations_conservees,
+            notes_wubook=donnees["reservation"]["notes_informatiques"],
+        )
+        champs_wubook = donnees["reservation"]
+        donnees["reservation"] = {
+            **fiche["reservation"],
+            **{cle: champs_wubook[cle] for cle in _CHAMPS_MODIFICATION_WUBOOK},
+        }
+        ancien_statut = fiche["reservation"]["statut"]
+        if ancien_statut in (StatutReservation.en_cours, StatutReservation.parti):
+            donnees["reservation"]["statut"] = ancien_statut
+        donnees["statut_sejour"] = donnees["reservation"]["statut"]
+        notes_existantes = fiche["reservation"]["notes"]
+        if notes_existantes and notes != notes_existantes:
+            donnees["reservation"]["notes"] = _joindre_notes(
+                notes_existantes,
+                f"Notes WuBook · {rcode}\n{notes}" if notes else None,
+            )
+    return donnees
+
+
+def _etat_dossier(reservation: Reservation) -> tuple:
+    return (
+        reservation.client_id,
+        tuple(getattr(reservation, cle) for cle in _CHAMPS_MODIFICATION_WUBOOK),
+        tuple(ligne.model_dump() for ligne in sorted(reservation.sejours, key=lambda ligne: ligne.id)),
+        tuple(
+            (ligne.model_dump(), tuple(jour.date for jour in ligne.dates))
+            for ligne in sorted(reservation.consommations, key=lambda ligne: ligne.id)
+        ),
+    )
+
+
+def _enregistrer_client_import(session: Session, client_id: int | None, valeurs: dict) -> Client | None:
+    if client_id is None:
+        if any(_vide(valeurs.get(cle)) is not None for cle in CHAMPS_CLIENT):
+            raise FicheInvalide("Sélectionnez un client pour modifier ses coordonnées")
+        return None
+    client = session.get(Client, client_id)
+    if client is None:
+        raise FicheInvalide("Ce client est introuvable")
+    if "nom" in valeurs and _vide(valeurs["nom"]) is None:
+        raise FicheInvalide("Le nom du client est obligatoire")
+    for cle in CHAMPS_CLIENT:
+        if cle in valeurs:
+            attribut = "notes" if cle == "notes_client" else cle
+            setattr(client, attribut, _vide(valeurs[cle]))
+    return client
+
+
+def _verifier_chambres_modification(
+    session: Session, sejours: list[dict], reservation_id: int | None
+) -> None:
+    occupations: dict[int, list[tuple[date, date]]] = {}
+    if not sejours:
+        raise ErreurImportInternet("Ajoutez au moins une ligne de séjour.")
+    for ligne in sejours:
+        chambre_id = int(ligne["chambre_id"])
+        debut, fin = ligne["date_debut"], ligne["date_fin"]
+        periodes = occupations.setdefault(chambre_id, [])
+        if not chambre_libre(session, chambre_id, debut, fin, reservation_exclue_id=reservation_id) or any(
+            periodes_se_chevauchent(debut, fin, autre_debut, autre_fin) for autre_debut, autre_fin in periodes
+        ):
+            chambre = session.get(Chambre, chambre_id)
+            nom = chambre.nom if chambre is not None else chambre_id
+            raise ErreurImportInternet(
+                f"La chambre {nom} est indisponible du {debut:%d/%m/%Y} au {fin:%d/%m/%Y}. "
+                "Choisissez une autre chambre."
+            )
+        periodes.append((debut, fin))
+
+
+def _joindre_notes(*blocs: str | None) -> str | None:
+    return "\n\n".join(bloc for bloc in blocs if bloc) or None
+
+
+def _note_modification_wubook(
+    session: Session,
+    reservation: Reservation,
+    champs: dict,
+    anciens_sejours: list[Sejour],
+    nouveaux_sejours: list[dict],
+    anciens_supplements: list[Consommation],
+    nouveaux_supplements: list[dict],
+) -> str:
+    maintenant = datetime.now().astimezone()
+    lignes = [f"Modification WuBook du {maintenant:%d/%m/%Y à %H:%M} · {reservation.rcode} → {champs['rcode']}"]
+    for cle in _CHAMPS_MODIFICATION_WUBOOK:
+        ancien, nouveau = getattr(reservation, cle), champs[cle]
+        if ancien == nouveau:
+            continue
+        libelle = CHAMPS_FICHE[cle][1]
+        if cle == "notes":
+            lignes.append("Notes de réservation actualisées")
+        elif cle == "statut":
+            lignes.append(f"{libelle} : {STATUT_SEJOUR[ancien].libelle} → {STATUT_SEJOUR[nouveau].libelle}")
+        else:
+            lignes.append(f"{libelle} : {ancien or '—'} → {nouveau or '—'}")
+
+    def decrire_sejour(
+        chambre_id: int, type_id: int | None, debut: date, fin: date, prix: int,
+        adultes: int, enfants: int, nom_occupant: str | None,
+    ) -> str:
+        chambre = session.get(Chambre, chambre_id)
+        nom = chambre.nom if chambre is not None else chambre_id
+        type_chambre = session.get(TypeChambre, type_id) if type_id is not None else None
+        type_affiche = f" ({type_chambre.libelle})" if type_chambre is not None else ""
+        occupant = f" · {nom_occupant}" if nom_occupant else ""
+        return (f"{nom}{type_affiche} · {debut:%d/%m/%Y} → {fin:%d/%m/%Y} · {format_euros(prix)}/nuit"
+                f" · Adultes {adultes}, enfants {enfants}{occupant}")
+
+    def decrire_supplement(libelle: str, quantite: int, montant: int, dates: list[date]) -> str:
+        jours = f" · {', '.join(jour.strftime('%d/%m/%Y') for jour in dates)}" if dates else ""
+        return f"{libelle} × {quantite} · {format_euros(montant)}{jours}"
+
+    def comparer(libelle: str, anciens: Counter[str], nouveaux: Counter[str]) -> None:
+        lignes.extend(f"{libelle} avant : {texte}" for texte in (anciens - nouveaux).elements())
+        lignes.extend(f"{libelle} après : {texte}" for texte in (nouveaux - anciens).elements())
+
+    comparer(
+        "Séjour",
+        Counter(
+            decrire_sejour(
+                s.chambre_id, s.type_chambre_id, s.date_debut, s.date_fin,
+                s.prix_nuit_centimes, s.adultes, s.enfants, s.nom_client,
+            )
+            for s in anciens_sejours
+        ),
+        Counter(
+            decrire_sejour(
+                s["chambre_id"], s.get("type_chambre_id"), s["date_debut"], s["date_fin"], s["prix_nuit_centimes"],
+                int(s["adultes"]), int(s["enfants"]), _vide(s.get("nom_client")),
+            )
+            for s in nouveaux_sejours
+        ),
+    )
+    comparer(
+        "Supplément",
+        Counter(
+            decrire_supplement(
+                ligne.libelle, ligne.quantite, montant_consommation(ligne), [jour.date for jour in ligne.dates]
+            )
+            for ligne in anciens_supplements
+        ),
+        Counter(
+            decrire_supplement(ligne["libelle"], ligne["quantite"], ligne["montant"], ligne.get("dates", []))
+            for ligne in nouveaux_supplements
+        ),
+    )
+    return "\n".join(lignes)
+
+
+def _montant_deja_regle_ota(session: Session, reservation: Reservation) -> int:
+    modes_ota = {mode.code for mode in modes_en_session(session) if mode.ota}
+    return sum(reglement.montant_centimes for reglement in reservation.reglements if reglement.mode in modes_ota)
 
 
 def enregistrer_reservation_internet(
@@ -528,6 +801,9 @@ def enregistrer_reservation_internet(
     client_id: int | None,
     sejours: list[dict],
     consommations: list[dict],
+    *,
+    modification: ModificationInternet | None = None,
+    consommations_a_remplacer: frozenset[int] = frozenset(),
 ) -> ResultatImportInternet:
     if any(ligne.get("chambre_id") is None for ligne in sejours):
         raise ErreurImportInternet("Choisissez une chambre pour chaque ligne de séjour")
@@ -551,29 +827,68 @@ def enregistrer_reservation_internet(
             if montant_ota is None:
                 avertissement = "WuBook n’a pas fourni de montant payé à Booking.com en euros. Vérifiez le règlement."
 
+    statut_internet = StatutReservationInternet.modification if modification else StatutReservationInternet.nouvelle
+    anciennes_periodes: set[tuple[date, date]] = set()
     with get_session() as session:
         # Sérialise la confirmation et l'action Ignorer, même depuis deux sessions de réception.
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        if session.exec(select(Reservation).where(Reservation.rcode == rcode)).first() is not None:
+        existante = session.exec(select(Reservation).where(Reservation.rcode == rcode)).first()
+        if existante is not None:
+            if modification and (modification.dossier is None or existante.id == modification.dossier[0]):
+                return ResultatImportInternet(existante.id)
             raise ErreurImportInternet("Cette réservation WuBook est déjà dans le planning")
-        if session.get(ReservationInternetIgnoree, (rcode, StatutReservationInternet.nouvelle.value)) is not None:
-            raise ErreurImportInternet("Cette réservation WuBook est ignorée. Réactivez-la pour l'ajouter au planning.")
+        if session.get(ReservationInternetIgnoree, (rcode, statut_internet.value)) is not None:
+            raise ErreurImportInternet("Cette réservation WuBook est ignorée. Réactivez-la avant de la traiter.")
 
-        if client_id is None:
-            cible = None
-            if any(_vide(valeurs.get(cle)) is not None for cle in CHAMPS_CLIENT):
-                raise FicheInvalide("Sélectionnez un client pour modifier ses coordonnées")
+        dossier = None
+        if modification is not None:
+            if obtenir_reservation_internet(rcode) != modification.source:
+                raise ErreurImportInternet("La version WuBook a changé. Rouvrez la modification.")
+            dossier = _dossier_remplace(session, modification.codes_remplaces)
+            if dossier != modification.dossier:
+                raise ErreurImportInternet("Le dossier d’origine a changé. Rouvrez la modification.")
+            _verifier_chambres_modification(session, sejours, dossier[0] if dossier else None)
+
+        champs_reservation = {cle: _vide(valeurs.get(cle)) for cle in _CHAMPS_MODIFICATION_WUBOOK if cle != "statut"}
+        champs_reservation.update(rcode=rcode, statut=statut)
+        anciennes_lignes = []
+        consos_remplacees = []
+        if dossier is not None:
+            reservation = session.get(Reservation, dossier[0])
+            if _etat_dossier(reservation) != modification.etat_dossier:
+                raise ErreurImportInternet("La fiche a été modifiée depuis son ouverture. Rouvrez la modification.")
+            anciennes_lignes = sorted(reservation.sejours, key=lambda ligne: (ligne.date_debut, ligne.id))
+            if reservation.statut != StatutReservation.annulee:
+                anciennes_periodes = {(sejour.date_debut, sejour.date_fin) for sejour in anciennes_lignes}
+            consos_remplacees = [
+                ligne for ligne in reservation.consommations
+                if ligne.importee_wubook or (ligne.importee_wubook is None and ligne.id in consommations_a_remplacer)
+            ]
+            note = _note_modification_wubook(
+                session, reservation, champs_reservation, anciennes_lignes, sejours, consos_remplacees, consommations
+            )
+            montant_deja_regle = _montant_deja_regle_ota(session, reservation) if montant_ota is not None else None
+            if montant_ota is not None and montant_ota != montant_deja_regle:
+                avertissement = (
+                    f"{origine_ota} indique {format_euros(montant_ota)} payés. "
+                    f"Montant OTA enregistré : {format_euros(montant_deja_regle or 0)}. Vérifiez le règlement."
+                )
+            notes_wubook = _notes_informatiques_avec_paiement(valeurs.get("notes_wubook"), paiement)
+            champs_reservation["notes_informatiques"] = _joindre_notes(
+                reservation.notes_informatiques, note, notes_wubook, avertissement
+            )
+            for cle, valeur in champs_reservation.items():
+                setattr(reservation, cle, valeur)
         else:
-            cible = session.get(Client, client_id)
-            if cible is None:
-                raise FicheInvalide("Ce client est introuvable")
-            if "nom" in valeurs and _vide(valeurs["nom"]) is None:
-                raise FicheInvalide("Le nom du client est obligatoire")
-            for cle, (modele, _) in CHAMPS_FICHE.items():
-                if modele is Client and cle in valeurs:
-                    attribut = "notes" if cle == "notes_client" else cle
-                    setattr(cible, attribut, _vide(valeurs[cle]))
-            session.add(cible)
+            cible = _enregistrer_client_import(session, client_id, valeurs)
+            reservation = Reservation(
+                client_id=cible.id if cible is not None else None,
+                notes_informatiques=_notes_informatiques_avec_paiement(valeurs.get("notes_informatiques"), paiement),
+                facturation=_vide(valeurs.get("facturation")),
+                **champs_reservation,
+            )
+            session.add(reservation)
+            session.flush()
 
         if any(conso["libelle"] == NOM_PRODUIT_DISCOUNT for conso in consommations):
             existe_discount = session.exec(select(Produit).where(Produit.nom == NOM_PRODUIT_DISCOUNT)).first()
@@ -589,45 +904,39 @@ def enregistrer_reservation_internet(
                 )
                 session.flush()
 
-        reservation = Reservation(
-            client_id=cible.id if cible is not None else None,
-            rcode=rcode,
-            statut=statut,
-            partenaire=_vide(valeurs.get("partenaire")),
-            numero_reservation_partenaire=_vide(valeurs.get("numero_reservation_partenaire")),
-            nom_occupant=_vide(valeurs.get("nom_occupant")),
-            telephone_occupant=_vide(valeurs.get("telephone_occupant")),
-            email_occupant=_vide(valeurs.get("email_occupant")),
-            notes=_vide(valeurs.get("notes")),
-            notes_informatiques=_notes_informatiques_avec_paiement(valeurs.get("notes_informatiques"), paiement),
-            facturation=_vide(valeurs.get("facturation")),
-        )
-        session.add(reservation)
-        session.flush()
-
-        for ligne in sejours:
-            enregistrer_sejour(
-                session,
-                reservation_id=reservation.id,
-                chambre_id=int(ligne["chambre_id"]),
-                date_debut=ligne["date_debut"],
-                date_fin=ligne["date_fin"],
-                nom_client=_vide(ligne.get("nom_client")),
-                adultes=int(ligne["adultes"]),
-                enfants=int(ligne["enfants"]),
-                prix_nuit_centimes=int(ligne["prix_nuit_centimes"]),
-                type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
+        nouveaux_sejours = []
+        for ancienne_ligne, ligne in zip_longest(anciennes_lignes, sejours):
+            if ligne is None:
+                session.delete(ancienne_ligne)
+                continue
+            nouveaux_sejours.append(
+                enregistrer_sejour(
+                    session,
+                    reservation_id=reservation.id,
+                    chambre_id=int(ligne["chambre_id"]),
+                    date_debut=ligne["date_debut"],
+                    date_fin=ligne["date_fin"],
+                    nom_client=_vide(ligne.get("nom_client")),
+                    adultes=int(ligne["adultes"]),
+                    enfants=int(ligne["enfants"]),
+                    prix_nuit_centimes=int(ligne["prix_nuit_centimes"]),
+                    type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
+                    sejour_id=ancienne_ligne.id if ancienne_ligne else None,
+                )
             )
 
+        for ligne in consos_remplacees:
+            session.delete(ligne)
         session.flush()
-        chambres = chambres_du_sejour(reservation.sejours)
+        chambres = chambres_du_sejour(nouveaux_sejours)
         premiere_chambre = next(iter(chambres), None)
-        jours = jours_par_chambre(reservation.sejours)
+        jours = jours_par_chambre(nouveaux_sejours)
         for conso in consommations:
             chambre_id = conso.get("chambre_id")
             ligne = Consommation(
                 reservation_id=reservation.id,
                 chambre_id=chambre_id if chambre_id in chambres else premiere_chambre,
+                importee_wubook=conso.get("importee_wubook", False),
                 libelle=conso["libelle"],
                 quantite=int(conso["quantite"]),
                 quantite_par_jour=conso.get("quantite_par_jour"),
@@ -645,14 +954,18 @@ def enregistrer_reservation_internet(
             if source is not None and source.received_at is not None
             else ""
         )
-        _journaliser(session, reservation.id, user_id, f"Import WuBook (rcode {rcode}{suffixe})")
-        if montant_ota is not None and montant_ota > 0:
+        if dossier is not None:
+            _journaliser(session, reservation.id, user_id, f"Modification WuBook (rcode {dossier[1]} → {rcode})")
+        else:
+            _journaliser(session, reservation.id, user_id, f"Import WuBook (rcode {rcode}{suffixe})")
+        if dossier is None and montant_ota is not None and montant_ota > 0:
             avertissement = _enregistrer_reglement_ota(session, reservation.id, user_id, montant_ota, origine_ota)
         session.commit()
         reservation_id = reservation.id
     if statut != StatutReservation.annulee:
-        for ligne in sejours:
-            signaler_modification_disponibilites(ligne["date_debut"], ligne["date_fin"])
+        anciennes_periodes.update((ligne["date_debut"], ligne["date_fin"]) for ligne in sejours)
+    for debut, fin in sorted(anciennes_periodes):
+        signaler_modification_disponibilites(debut, fin)
     return ResultatImportInternet(reservation_id, avertissement)
 
 
@@ -856,6 +1169,8 @@ def _construire_lignes_sejours(
     session: Session,
     reservation: WubookReservation,
     produit_petit_dejeuner: tuple[str, int],
+    *,
+    ancienne: Reservation | None = None,
 ) -> tuple[list[dict], bool]:
     if reservation.booked_rooms:
         chambres_reservees = list(reservation.booked_rooms)
@@ -872,6 +1187,7 @@ def _construire_lignes_sejours(
     lignes: list[dict] = []
     alerte_repartition = False
     prochain_id = -1
+    chambres_precedentes = chambres_du_sejour(ancienne.sejours) if ancienne is not None else {}
 
     for index, booked_room in enumerate(chambres_reservees):
         paliers = _paliers_chambre(reservation, booked_room)
@@ -888,10 +1204,13 @@ def _construire_lignes_sejours(
 
         type_chambre, candidates = _type_et_chambres_wubook(session, booked_room.room_id)
         chambre_choisie: Chambre | None = None
-        for candidate in candidates:
+        for candidate in sorted(candidates, key=lambda chambre: chambre.id not in chambres_precedentes):
             if candidate.id is None:
                 continue
-            if not chambre_libre(session, candidate.id, debut_chambre, fin_chambre):
+            if not chambre_libre(
+                session, candidate.id, debut_chambre, fin_chambre,
+                reservation_exclue_id=ancienne.id if ancienne is not None else None,
+            ):
                 continue
             if any(
                 cid == candidate.id and periodes_se_chevauchent(debut_chambre, fin_chambre, d1, d2)
@@ -977,6 +1296,7 @@ def actualiser_petits_dejeuners_inclus(sejours: list[dict], consommations: list[
                 "taux_tva_pour_mille": taux_tva,
                 "montant": 0,
                 "petit_dejeuner_inclus": True,
+                "importee_wubook": True,
             }
         )
         prochain_id -= 1
@@ -1019,6 +1339,7 @@ def _construire_consommations(
                     "prix_unitaire_centimes": pu,
                     "taux_tva_pour_mille": taux_tva,
                     "montant": quantite * pu,
+                    "importee_wubook": True,
                 }
                 if par_jour and recurrent and quantite == qte_demandee:
                     # WuBook fournit le total du séjour. Préserver ce montant lors de la répartition.
@@ -1044,6 +1365,7 @@ def _construire_consommations(
                 "prix_unitaire_centimes": ecart,
                 "taux_tva_pour_mille": taux_discount,
                 "montant": ecart,
+                "importee_wubook": True,
             }
         )
 

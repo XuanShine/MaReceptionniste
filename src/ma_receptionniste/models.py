@@ -329,6 +329,8 @@ class Consommation(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
     chambre_id: int | None = Field(default=None, foreign_key="chambre.id", ondelete="SET NULL")
+    # NULL pour les lignes historiques dont l'origine n'a jamais été enregistrée.
+    importee_wubook: bool | None = False
     libelle: str
     quantite: int = 1
     quantite_par_jour: int | None = None

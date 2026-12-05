@@ -14,8 +14,10 @@ from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import (
     Chambre,
     Client,
+    Consommation,
     ModePaiement,
     Produit,
+    Reglement,
     Reservation,
     Sejour,
     StatutReservation,
@@ -281,6 +283,113 @@ async def test_ignorer_afficher_et_reactiver_une_reservation_internet(user: User
     assert (ligne_reactivee["rcode"], ligne_reactivee["ignoree"], ligne_reactivee["action_label"]) == (
         9401, False, "Ajouter"
     )
+
+
+@pytest.mark.parametrize("dossier_existant", [True, False])
+async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypatch, dossier_existant: bool) -> None:
+    debut = date.today()
+    with Session(base_import) as session:
+        register_user(session, "modification@hotel-panorama.fr", "Réception", "panorama-modification")
+        client = Client(nom="Client entreprise")
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add_all([client, double])
+        session.flush()
+        chambre_101 = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        chambre_102 = Chambre(nom="102", position=2, type_chambre_id=double.id)
+        session.add_all([chambre_101, chambre_102])
+        session.flush()
+        client_id, chambre_102_id = client.id, chambre_102.id
+        if dossier_existant:
+            ancienne = Reservation(
+                client_id=client_id, rcode=9501, nom_occupant="Ancien occupant",
+                notes="Demande réception", notes_informatiques="Note existante",
+            )
+            session.add(ancienne)
+            session.flush()
+            ancienne_id = ancienne.id
+            session.add_all([
+                Sejour(
+                    reservation_id=ancienne_id, chambre_id=chambre_102_id, type_chambre_id=double.id,
+                    date_debut=debut, date_fin=debut + timedelta(days=2), prix_nuit_centimes=5000,
+                ),
+                Consommation(reservation_id=ancienne_id, libelle="Boisson", prix_unitaire_centimes=400),
+                Consommation(reservation_id=ancienne_id, libelle="Ancien supplément", importee_wubook=True,
+                             prix_unitaire_centimes=1000),
+                Consommation(reservation_id=ancienne_id, libelle="Ancien extra", importee_wubook=None,
+                             prix_unitaire_centimes=1500),
+                Reglement(reservation_id=ancienne_id, mode="carte", montant_centimes=2000),
+            ])
+        session.commit()
+
+    version_originale = _payload(
+        code=9501, status=5, arrival=debut, customer_name="Ancien", customer_surname="Occupant",
+        was_modified=1, modified_reservations=[9501],
+    )
+    version_modifiee = _payload(
+        code=9502, status=1, arrival=debut + timedelta(days=1), customer_name="Nouvel",
+        customer_surname="Occupant", modified_reservations=[9501], amount=140.0,
+    )
+    for jour in version_modifiee["booked_rooms"][0]["roomdays"]:
+        jour["price"] = 75
+    version_modifiee["customer_phone"] = "0123456789"
+    lot = DatedBatch(
+        reservations=tuple(_reservation("fetch_bookings", r) for r in (version_originale, version_modifiee))
+    )
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", lambda *args, **kwargs: lot)
+
+    await user.open("/login")
+    user.find("Email").type("modification@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-modification")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+    tableau = user.find(ui.table)
+    ligne = next(iter(tableau.elements)).rows[0]
+    assert ligne["action_label"] == "Modifier"
+    tableau.trigger("actionReservation", args=ligne)
+
+    if dossier_existant:
+        await user.should_see("Modification WuBook · 9501 → 9502", retries=20)
+        await user.should_see("Client entreprise")
+        assert not next(iter(user.find(marker="loupe-occupant").elements)).enabled
+        user.find("Consommations (3)").click()
+        user.find(kind=ui.checkbox, content="Ancien extra").click()
+        await user.should_see("Consommations (2)")
+    else:
+        await user.should_see("Nouvelle réservation WuBook", retries=20)
+    with Session(base_import) as session:
+        assert session.exec(select(Reservation).where(Reservation.rcode == 9502)).first() is None
+
+    user.find("Confirmer").click()
+    await user.should_see("Réservation modifiée" if dossier_existant else "Réservation enregistrée", retries=20)
+    with Session(base_import) as session:
+        dossier = session.exec(select(Reservation)).one()
+        assert dossier.rcode == 9502
+        assert dossier.nom_occupant == "Nouvel Occupant"
+        assert dossier.telephone_occupant == "0123456789"
+        assert dossier.sejours[0].date_debut == debut + timedelta(days=1)
+        assert dossier.sejours[0].prix_nuit_centimes == 7500
+        if dossier_existant:
+            assert dossier.id == ancienne_id
+            assert dossier.client_id == client_id
+            assert dossier.client.nom == "Client entreprise"
+            assert dossier.sejours[0].chambre_id == chambre_102_id
+            assert dossier.notes.startswith("Demande réception")
+            assert dossier.notes_informatiques.startswith("Note existante\n\n")
+            assert "9501 → 9502" in dossier.notes_informatiques
+            assert "Ancien occupant → Nouvel Occupant" in dossier.notes_informatiques
+            assert "Ancien supplément" in dossier.notes_informatiques
+            assert [r.montant_centimes for r in dossier.reglements] == [2000]
+            assert {c.libelle for c in dossier.consommations} == {"Boisson", "Discount"}
+        else:
+            assert dossier.client_id is None
+        assert next(c for c in dossier.consommations if c.libelle == "Discount").importee_wubook
+    await user.open("/reservations-internet")
+    await user.should_see("Aucune réservation Internet en attente.", retries=20)
 
 
 @pytest.mark.parametrize("supprimer_discount", [False, True])

@@ -5,7 +5,7 @@ from ma_receptionniste.consultations import DocumentFacturation, lister_document
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import TypeDocument
 from ma_receptionniste.pages.composants.facture import afficher_devis, afficher_facture
-from ma_receptionniste.pages.layout import CHEMIN_DEVIS_FACTURES, etat_vide, page
+from ma_receptionniste.pages.layout import CHEMIN_DEVIS_FACTURES, CHEMIN_FACTURATION, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte
 
 COLONNES = [
@@ -38,6 +38,7 @@ def _ligne(document: DocumentFacturation) -> dict:
 async def devis_factures() -> None:
     documents = await run.io_bound(lister_documents_facturation)
     with page(CHEMIN_DEVIS_FACTURES, "Devis/Facture"):
+        ui.link("Modèles de document", CHEMIN_FACTURATION).classes("self-end text-sm text-primary hover:underline")
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
             if not documents:
                 etat_vide("receipt_long", "Aucun devis ni facture enregistré.")

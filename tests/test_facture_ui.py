@@ -3,7 +3,9 @@ import subprocess
 from datetime import UTC, date, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
+from io import BytesIO
 from uuid import uuid4
+from zipfile import ZipFile
 
 from nicegui import ui
 from nicegui.testing import User
@@ -23,7 +25,7 @@ from ma_receptionniste.facturation import (
     preparer_apercu,
 )
 from ma_receptionniste.facturation_email import enregistrer_modele_email
-from ma_receptionniste.facturation_pdf import archiver_devis
+from ma_receptionniste.facturation_pdf import TYPE_MIME_ODT, archiver_devis, generer_pdf, generer_pdf_apercu
 from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA, Reservation, TypeDocument
 from ma_receptionniste.saisie import (
     ajouter_sejour,
@@ -102,6 +104,84 @@ async def _ouvrir(user: User, email: str, reservation_id: int) -> None:
     await user.should_see("Aujourd'hui", retries=30)
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("Facturer")
+
+
+async def test_remplacer_les_modeles_odt_depuis_les_parametres(base, user: User) -> None:
+    def modifier_modele(odt: bytes, ancien: bytes, nouveau: bytes) -> bytes:
+        sortie = BytesIO()
+        with ZipFile(BytesIO(odt)) as source, ZipFile(sortie, "w") as archive:
+            for entree in source.infolist():
+                donnees = source.read(entree)
+                if entree.filename == "content.xml":
+                    assert ancien in donnees
+                    donnees = donnees.replace(ancien, nouveau)
+                archive.writestr(entree, donnees)
+        return sortie.getvalue()
+
+    def texte_pdf(pdf: bytes) -> str:
+        return subprocess.run(
+            ["pdftotext", "-layout", "-", "-"], input=pdf, capture_output=True, check=True, timeout=5
+        ).stdout.decode()
+
+    async def uploader(document: TypeDocument, contenu: bytes) -> None:
+        depot = _champ(user, f"deposer-modele-odt-{document.name}")
+        reponse = await user.http_client.post(
+            depot.props["url"], files={"fichier": ("modele.odt", contenu, TYPE_MIME_ODT)}
+        )
+        assert reponse.status_code == 200
+
+    async def telecharger(document: TypeDocument, *, origine: bool = False) -> bytes:
+        bouton = "telecharger-modele-origine" if origine else "telecharger-modele-odt"
+        user.find(marker=f"{bouton}-{document.name}").click()
+        fichier = await user.download.next(timeout=5)
+        assert fichier.headers["content-type"] == TYPE_MIME_ODT
+        return fichier.content
+
+    _identite()
+    email = "modeles-ui@hotel-panorama.fr"
+    reservation_id = _sejour("MODÈLE PERSONNALISÉ", email)
+    enregistrer_fiche(reservation_id, None, {"nom_occupant": "MODÈLE PERSONNALISÉ"})
+    ancien_devis = archiver_devis(reservation_id)
+
+    await _ouvrir(user, email, reservation_id)
+    await user.open("/devis-factures")
+    await user.should_see("Modèles de document")
+    await user.open("/parametres/facturation")
+    facture, devis = TypeDocument.facture, TypeDocument.devis
+    origine_facture = await telecharger(facture)
+    origine_devis = await telecharger(devis)
+
+    modele_facture = modifier_modele(origine_facture, b"FACTURE", b"F-CLIENT")
+    await uploader(facture, modele_facture)
+    await user.should_see("Modèle de facture enregistré.", retries=120)
+    modele_devis = modifier_modele(origine_devis, b"DEVIS PROFORMA", b"DEVIS CLIENT")
+    await uploader(devis, modele_devis)
+    await user.should_see("Modèle de devis enregistré.", retries=120)
+
+    await user.open("/parametres/facturation")
+    assert await telecharger(facture) == modele_facture
+    assert await telecharger(devis) == modele_devis
+    assert await telecharger(facture, origine=True) == origine_facture
+
+    invalide = modifier_modele(modele_facture, b"{{ client.nom }}", b"{{ client.champ_inconnu }}")
+    await uploader(facture, invalide)
+    await user.should_see("Des champs automatiques ont été modifiés.", retries=120)
+    assert await telecharger(facture) == modele_facture
+
+    apercu = preparer_apercu(reservation_id, destinataire_de_sejour(reservation_id))
+    assert "F-CLIENT" in texte_pdf(generer_pdf_apercu(apercu))
+    facture_emise = emettre_facture(apercu, uuid4())
+    facture_archivage = generer_pdf(facture_emise.id).read_bytes()
+    assert "F-CLIENT" in texte_pdf(facture_archivage)
+    assert "DEVIS CLIENT" in texte_pdf(archiver_devis(reservation_id).pdf)
+    archive = await user.http_client.get(f"/devis/{ancien_devis.id}.pdf")
+    assert archive.content == ancien_devis.pdf
+    assert "DEVIS PROFORMA" in texte_pdf(archive.content)
+
+    await uploader(facture, origine_facture)
+    await user.should_not_see(marker="telecharger-modele-origine-facture", retries=120)
+    assert await telecharger(facture) == origine_facture
+    assert generer_pdf(facture_emise.id).read_bytes() == facture_archivage
 
 
 async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(base, user: User, monkeypatch) -> None:

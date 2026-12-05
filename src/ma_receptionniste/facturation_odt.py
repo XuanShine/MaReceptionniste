@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 if TYPE_CHECKING:
     from ma_receptionniste.facturation import ApercuFacture, Devis, Facture
 
 AVERTISSEMENT_APERCU = "Aperçu — facture non émise"
 ACOMPTES = "Acomptes déjà facturés : aucun."
+_CHAMP_ODT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}text-input"
+_INSTRUCTION_JINJA = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.DOTALL)
 
 
 class LigneODT(TypedDict):
@@ -116,7 +122,13 @@ def contexte_devis(devis: Devis) -> ContexteFactureODT:
     return contexte
 
 
-def rendre_odt(contexte: ContexteFactureODT, destination: Path, modele: Path | None = None) -> Path:
+def rendre_odt(
+    contexte: ContexteFactureODT,
+    destination: Path,
+    modele: Path | None = None,
+    *,
+    reference: Path | None = None,
+) -> Path:
     """Remplit le modèle. Les montants sont déjà formatés. Un champ omis est une erreur."""
     from ma_receptionniste.facturation import PdfIndisponible
 
@@ -134,13 +146,40 @@ def rendre_odt(contexte: ContexteFactureODT, destination: Path, modele: Path | N
         moteur = get_odt_renderer(media_path=source.parent, env=environnement)
         destination.parent.mkdir(parents=True, exist_ok=True)
         with ODTTemplate(source) as template:
-            moteur.render(template, context=dict(contexte))
+            if reference is None:
+                moteur.render(template, context=dict(contexte))
+            else:
+                with ZipFile(reference) as archive:
+                    signatures = []
+                    for nom in ("content.xml", "styles.xml"):
+                        champs = ElementTree.fromstring(archive.read(nom)).iter(_CHAMP_ODT)
+                        signatures.append(_signature_jinja(" ".join(champ.text or "" for champ in champs)))
+                attendues = iter(signatures)
+                rendre = moteur.render_func
+
+                def rendre_personnalise(xml: str, valeurs: dict) -> str:
+                    if _signature_jinja(xml) != next(attendues):
+                        raise PdfIndisponible("Des champs automatiques ont été modifiés. Reprenez le modèle d’origine.")
+                    return rendre(xml, valeurs)
+
+                moteur.render_func = rendre_personnalise
+                # Les images sont déjà intégrées à l’ODT. Le rendu standard peut lire un fichier local
+                # désigné par le nom d’un cadre d’image.
+                template.content = moteur.render_xml(template.content, dict(contexte))
+                template.styles = moteur.render_xml(template.styles, dict(contexte))
             template.pack(destination)
     except PdfIndisponible:
         raise
     except Exception as erreur:
         raise PdfIndisponible(f"Le modèle {source.name} n'a pas pu être rempli.") from erreur
     return destination
+
+
+def _signature_jinja(xml: str) -> tuple[list[str], Counter[str]]:
+    instructions = _INSTRUCTION_JINJA.findall(xml)
+    controles = [instruction for instruction in instructions if not instruction.startswith("{{")]
+    variables = Counter(instruction for instruction in instructions if instruction.startswith("{{"))
+    return controles, variables
 
 
 def convertir_pdf(odt: Path, dossier_sortie: Path) -> Path:

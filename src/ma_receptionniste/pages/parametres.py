@@ -1,20 +1,29 @@
 import logging
 from asyncio import Lock
 from datetime import date, timedelta
+from typing import Literal
 
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from nicegui import app, events, run, ui
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from ma_receptionniste.auth import current_user
 from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
-from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, format_euros
+from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, PdfIndisponible, format_euros
 from ma_receptionniste.facturation_email import (
     VARIABLES_EMAIL,
     ModeleEmail,
     ModeleEmailInvalide,
     enregistrer_modele_email,
     lire_modele_email,
+)
+from ma_receptionniste.facturation_pdf import (
+    TAILLE_MAX_MODELE_ODT,
+    TYPE_MIME_ODT,
+    enregistrer_modele_odt,
+    modele_odt_actif,
+    modele_odt_origine,
 )
 from ma_receptionniste.models import TypeDocument
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
@@ -200,11 +209,35 @@ def taxe_de_sejour() -> None:
         _carte_taxe()
 
 
+@app.get(f"{CHEMIN_FACTURATION}/modeles/{{type_document}}.odt")
+def telecharger_modele_odt(type_document: Literal["facture", "devis"], origine: bool = False) -> Response:
+    document = TypeDocument[type_document]
+    modele = modele_odt_origine(document) if origine else modele_odt_actif(document)
+    try:
+        contenu = modele.read_bytes()
+    except FileNotFoundError:
+        contenu = modele_odt_origine(document).read_bytes()
+    return Response(
+        contenu,
+        media_type=TYPE_MIME_ODT,
+        headers={"Content-Disposition": f'attachment; filename="{modele.name}"'},
+    )
+
+
 @ui.page(CHEMIN_FACTURATION)
 async def parametres_facturation() -> None:
     facture = await run.io_bound(lire_modele_email, TypeDocument.facture)
     devis = await run.io_bound(lire_modele_email, TypeDocument.devis)
     with page(CHEMIN_FACTURATION, "Facturation"):
+        with ui.column().classes("w-full gap-2"):
+            ui.label("Modèles de document LibreOffice").classes("text-base font-semibold")
+            ui.label(
+                "Téléchargez le modèle actif et modifiez sa mise en page dans LibreOffice Writer. "
+                "Conservez les champs automatiques, puis déposez le fichier .odt."
+            ).classes("text-sm text-ardoise")
+        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
+            _carte_modele_odt(TypeDocument.facture)
+            _carte_modele_odt(TypeDocument.devis)
         with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
             _carte_modele_email(TypeDocument.facture, facture)
             _carte_modele_email(TypeDocument.devis, devis)
@@ -215,6 +248,76 @@ async def parametres_facturation() -> None:
                 with ui.row().classes("items-center gap-2 text-sm"):
                     ui.label(f"{{{{ {variable} }}}}").classes("font-mono")
                     ui.label(libelle).classes("text-ardoise")
+
+
+def _carte_modele_odt(document: TypeDocument) -> None:
+    origine = modele_odt_origine(document)
+    url = f"{CHEMIN_FACTURATION}/modeles/{document.name}.odt"
+
+    def actualiser() -> None:
+        personnalise = modele_odt_actif(document) != origine
+        etat.set_text("Modèle personnalisé actif" if personnalise else "Modèle d’origine actif")
+        bouton_origine.set_visibility(personnalise)
+
+    def rejeter() -> None:
+        ui.notify("Choisissez un fichier .odt de 5 Mo maximum.", type="warning")
+
+    async def deposer(e: events.UploadEventArguments) -> None:
+        if current_user() is None:
+            ui.notify("Reconnectez-vous pour modifier le modèle.", type="warning")
+            return
+        if not e.file.name.lower().endswith(".odt") or e.file.size() > TAILLE_MAX_MODELE_ODT:
+            rejeter()
+            depot.reset()
+            return
+
+        depot.disable()
+        etat.set_text("Vérification du modèle et génération du PDF…")
+        try:
+            await run.io_bound(enregistrer_modele_odt, document, await e.file.read())
+        except PdfIndisponible as erreur:
+            ui.notify(str(erreur), type="negative")
+        except OSError:
+            _LOGGER.exception("Échec de l’enregistrement du modèle ODT de %s", document.value)
+            ui.notify("Le modèle n’a pas pu être enregistré.", type="negative")
+        else:
+            ui.notify(f"Modèle de {document.value.lower()} enregistré.", type="positive")
+        finally:
+            actualiser()
+            depot.reset()
+            depot.enable()
+
+    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
+        ui.label(f"Modèle de {document.value.lower()}").classes("text-sm font-semibold")
+        etat = ui.label().classes("text-sm text-ardoise")
+        with ui.row().classes("items-center gap-2"):
+            ui.button(
+                "Télécharger le modèle actif",
+                icon="download",
+                on_click=lambda: ui.download.from_url(url, filename=origine.name),
+            ).props("flat").mark(f"telecharger-modele-odt-{document.name}")
+            bouton_origine = (
+                ui.button(
+                    "Télécharger l’original",
+                    on_click=lambda: ui.download.from_url(f"{url}?origine=true", filename=origine.name),
+                )
+                .props("flat")
+                .tooltip("Redéposez ce fichier pour rétablir le modèle d’origine.")
+                .mark(f"telecharger-modele-origine-{document.name}")
+            )
+        depot = (
+            ui.upload(
+                label="Déposer et activer un fichier .odt",
+                auto_upload=True,
+                max_file_size=TAILLE_MAX_MODELE_ODT,
+                on_upload=deposer,
+                on_rejected=rejeter,
+            )
+            .props("accept=.odt flat bordered")
+            .classes("w-full")
+            .mark(f"deposer-modele-odt-{document.name}")
+        )
+        actualiser()
 
 
 def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> None:

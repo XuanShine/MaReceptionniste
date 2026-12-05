@@ -17,9 +17,10 @@ async def carte_modes_paiement() -> None:
     ecriture = False
 
     async def enregistrer() -> None:
+        valeur_libelle, valeur_ota = libelle.value or "", ota.value
         await appliquer(
-            lambda: enregistrer_mode_paiement(libelle.value or "", code=mode_edite),
-            "Mode de paiement ajouté" if mode_edite is None else "Mode de paiement renommé",
+            lambda: enregistrer_mode_paiement(valeur_libelle, code=mode_edite, ota=valeur_ota),
+            "Mode de paiement ajouté" if mode_edite is None else "Mode de paiement modifié",
             fermer_dialogue=True,
         )
 
@@ -48,8 +49,9 @@ async def carte_modes_paiement() -> None:
         if ecriture:
             return
         mode_edite = mode.code if mode else None
-        titre.set_text("Renommer le mode de paiement" if mode else "Ajouter un mode de paiement")
+        titre.set_text("Modifier le mode de paiement" if mode else "Ajouter un mode de paiement")
         libelle.set_value(mode.libelle if mode else "")
+        ota.set_value(mode.ota if mode else False)
         dialogue.open()
 
     @ui.refreshable
@@ -73,8 +75,10 @@ async def carte_modes_paiement() -> None:
                     badge("Actif", "positive")
                 else:
                     badge("Inactif", "ardoise")
+                if mode.ota:
+                    badge("OTA", "ardoise")
             with ui.row().classes("gap-1"):
-                ui.button("Renommer", on_click=lambda: ouvrir(mode)).props("flat dense")
+                ui.button("Modifier", on_click=lambda: ouvrir(mode)).props("flat dense")
                 ui.button("Désactiver" if mode.actif else "Réactiver", on_click=basculer).props(
                     "flat dense color=ardoise"
                 )
@@ -82,6 +86,7 @@ async def carte_modes_paiement() -> None:
     with ui.dialog().props("persistent") as dialogue, ui.card().classes("w-full max-w-sm"):
         titre = ui.label().classes("text-lg font-semibold")
         libelle = ui.input("Libellé").props("autofocus").classes("w-full").on("keydown.enter", enregistrer)
+        ota = ui.checkbox("OTA").mark("champ-mode-paiement-ota")
         with ui.row().classes("w-full justify-end"):
             bouton_annuler = ui.button("Annuler", on_click=dialogue.close).props("flat")
             bouton_enregistrer = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-mode-paiement")

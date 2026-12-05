@@ -126,10 +126,14 @@ async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, bas
 
     await user.open(CHEMIN_MODES_PAIEMENT)
     with user.scope(marker=f"mode-paiement-{code}"):
-        user.find("Renommer").click()
+        user.find("Modifier").click()
+    ota = next(iter(user.find(marker="champ-mode-paiement-ota").elements))
+    assert ota.value is False
+    ota.set_value(True)
     user.find("Libellé", kind=ui.input).clear().type("Chèques vacances ANCV")
     user.find(marker="enregistrer-mode-paiement").click()
-    await user.should_see("Mode de paiement renommé")
+    await user.should_see("Mode de paiement modifié")
+    assert next(mode for mode in lister_modes_paiement() if mode.code == code).ota is True
     with user.scope(marker=f"mode-paiement-{code}"):
         user.find("Désactiver").click()
     await user.should_see("Mode de paiement désactivé")
@@ -148,6 +152,17 @@ async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, bas
 
     await user.open(CHEMIN_MODES_PAIEMENT)
     with user.scope(marker=f"mode-paiement-{code}"):
+        await user.should_see("OTA")
+        user.find("Modifier").click()
+    ota = next(iter(user.find(marker="champ-mode-paiement-ota").elements))
+    assert ota.value is True
+    ota.set_value(False)
+    user.notify.messages.clear()
+    user.find(marker="enregistrer-mode-paiement").click()
+    await user.should_see("Mode de paiement modifié")
+    assert next(mode for mode in lister_modes_paiement() if mode.code == code).ota is False
+    with user.scope(marker=f"mode-paiement-{code}"):
+        await user.should_not_see("OTA")
         user.find("Réactiver").click()
     await user.should_see("Mode de paiement réactivé")
     await user.open(chemin)

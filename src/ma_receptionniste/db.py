@@ -47,6 +47,7 @@ def create_db_and_tables(engine: Engine = engine) -> None:
         LIBELLES_MODES_PAR_DEFAUT,
         CouleurImportance,
         ModePaiement,
+        ModeReglement,
     )
 
     SQLModel.metadata.create_all(engine)
@@ -60,7 +61,13 @@ def create_db_and_tables(engine: Engine = engine) -> None:
         connexion.execute(
             insert(ModePaiement.__table__).on_conflict_do_nothing(),
             [
-                {"code": code, "libelle": libelle, "cle_libelle": libelle.casefold(), "actif": True}
+                {
+                    "code": code,
+                    "libelle": libelle,
+                    "cle_libelle": libelle.casefold(),
+                    "actif": True,
+                    "ota": code == ModeReglement.ota.value,
+                }
                 for code, libelle in LIBELLES_MODES_PAR_DEFAUT.items()
             ],
         )

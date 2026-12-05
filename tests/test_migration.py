@@ -17,6 +17,7 @@ from ma_receptionniste.models import (
     ChambreVirtuelle,
     Client,
     Consommation,
+    ModePaiement,
     ModeReglement,
     OccupationChambre,
     Produit,
@@ -894,4 +895,33 @@ def test_notes_tempo_devient_notes_informatiques() -> None:
     assert "reservation.rcode" in ajoutees
     assert "uq_reservation_rcode" in _index(engine, "reservation")
     assert ajouter_colonnes_manquantes(engine) == []
+
+
+@pytest.mark.parametrize("ancien_schema", [False, True])
+def test_le_mode_ota_est_initialise_sans_modifier_les_modes_existants(ancien_schema: bool) -> None:
+    engine = ancienne_base(
+        """
+        CREATE TABLE mode_paiement (
+            code VARCHAR PRIMARY KEY, libelle VARCHAR NOT NULL, cle_libelle VARCHAR NOT NULL UNIQUE,
+            actif BOOLEAN NOT NULL
+        );
+        INSERT INTO mode_paiement VALUES ('ota', 'Reversement plateforme', 'reversement plateforme', 0);
+        """
+        if ancien_schema
+        else ""
+    )
+    create_db_and_tables(engine)
+    with Session(engine) as session:
+        mode = session.get(ModePaiement, ModeReglement.ota)
+        assert mode.ota is (not ancien_schema)
+        assert session.get(ModePaiement, ModeReglement.carte).ota is False
+        if ancien_schema:
+            assert mode.libelle == "Reversement plateforme"
+            assert mode.actif is False
+        mode.ota = ancien_schema
+        session.commit()
+
+    create_db_and_tables(engine)
+    with Session(engine) as session:
+        assert session.get(ModePaiement, ModeReglement.ota).ota is ancien_schema
 

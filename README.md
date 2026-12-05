@@ -79,6 +79,7 @@ Variables d'environnement :
 | `WUBOOK_SYNC_DELAI_SECONDES` | `300` : délai d'attente (debounce) avant l'envoi automatique des disponibilités |
 | `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `900` : délai maximal entre la première modification et l'envoi automatique |
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
+| `BOOKING_CONNECTIVITY_CLIENT_ID` et `BOOKING_CONNECTIVITY_CLIENT_SECRET` | Facultatifs. Identifiants d'un compte machine ayant accès à l'API Payments de Booking.com pour l'établissement. Ils permettent de récupérer les montants à la confirmation d'un import Booking.com prépayé. |
 
 ## Structure
 

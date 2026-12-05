@@ -354,6 +354,7 @@ class ModePaiement(SQLModel, table=True):
     libelle: str
     cle_libelle: str = Field(unique=True)
     actif: bool = True
+    ota: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
 
 class Reglement(SQLModel, table=True):

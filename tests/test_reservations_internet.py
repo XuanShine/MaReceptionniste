@@ -14,9 +14,10 @@ from fetching_reservations import (
 )
 from sqlmodel import Session, select
 
+from ma_receptionniste import paiements_booking, reservations_internet
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
-from ma_receptionniste.facturation import destinataire_de_sejour, emettre_facture, preparer_apercu
+from ma_receptionniste.facturation import destinataire_de_sejour, emettre_facture, format_euros, preparer_apercu
 from ma_receptionniste.models import (
     Chambre,
     ChambreChambreVirtuelle,
@@ -24,6 +25,8 @@ from ma_receptionniste.models import (
     Client,
     Consommation,
     IdentiteFacturation,
+    ModePaiement,
+    ModeReglement,
     Produit,
     RegimeTVA,
     Reservation,
@@ -617,10 +620,33 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
         ("101", 2, 0, None),
         ("102", 1, 1, "Paul Invité"),
     ]
-    assert brouillon_booking["consommations"] == []
+    [petit_dejeuner] = brouillon_booking["consommations"]
+    assert petit_dejeuner["chambre_id"] == brouillon_booking["lignes"][0]["chambre_id"]
+    assert petit_dejeuner["libelle"] == "Petit-déjeuner buffet"
+    assert petit_dejeuner["taux_tva_pour_mille"] == 55
+    assert petit_dejeuner["quantite_par_jour"] == 2
+    assert petit_dejeuner["quantite"] == 4
+    assert petit_dejeuner["dates"] == [aujourd_hui + timedelta(days=5), aujourd_hui + timedelta(days=6)]
+    assert petit_dejeuner["prix_unitaire_centimes"] == petit_dejeuner["montant"] == 0
     assert "Booking.com : 5052128670" in brouillon_booking["reservation"]["notes"]
     assert "Double Petit-déjeuner inclus" in brouillon_booking["reservation"]["notes"].splitlines()
     assert brouillon_booking["reservation"]["notes_informatiques"].count("board=") == 1
+
+    def confirmer_booking() -> int:
+        return enregistrer_reservation_internet(
+            8102, None, {}, None, brouillon_booking["lignes"], brouillon_booking["consommations"]
+        ).reservation_id
+
+    res_id = confirmer_booking()
+    with pytest.raises(ErreurImportInternet, match="déjà dans le planning"):
+        confirmer_booking()
+    fiche = fiche_sejour(res_id)
+    [consommation] = fiche["consommations"]
+    assert consommation["chambre_id"] == petit_dejeuner["chambre_id"]
+    assert consommation["dates"] == petit_dejeuner["dates"]
+    assert consommation["quantite"] == petit_dejeuner["quantite"]
+    assert consommation["montant"] == 0
+    assert fiche["totaux"].total == brouillon_booking["totaux"].total
 
 
 def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypatch) -> None:
@@ -693,7 +719,7 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
         brouillon["client"]["id"],
         brouillon["lignes"],
         brouillon["consommations"],
-    )
+    ).reservation_id
 
     fiche = fiche_sejour(res_id)
     assert fiche["client"]["id"] is None
@@ -739,10 +765,122 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
     ligne = {**brouillon_sans_chambre["lignes"][0], "chambre_id": chambre_id}
     second_id = enregistrer_reservation_internet(
         8202, user_id, valeurs, None, [ligne, {**ligne, "nom_client": "Autre occupant"}], []
-    )
+    ).reservation_id
     seconde_fiche = fiche_sejour(second_id)
     assert seconde_fiche["reservation"]["rcode"] == 8202
     assert [sejour["chambre_id"] for sejour in seconde_fiche["lignes"]] == [chambre_id, chambre_id]
+
+
+@pytest.mark.parametrize(
+    ("devise", "mode_ota", "avertissement"),
+    [
+        ("EUR", True, None),
+        ("EUR", False, "Aucun mode de paiement OTA actif"),
+        ("USD", True, "Le montant payé à Booking.com est indisponible en euros"),
+        (None, True, "L’accès à l’API de paiement Booking.com n’est pas configuré"),
+    ],
+)
+def test_import_booking_enregistre_seulement_un_montant_verifie(base, monkeypatch, devise, mode_ota, avertissement):
+    aujourd_hui = date.today()
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.get(ModePaiement, ModeReglement.ota).ota = mode_ota
+        session.commit()
+
+    payload = _payload_wubook(
+        code=8210,
+        status=1,
+        arrival=aujourd_hui,
+        departure=aujourd_hui + timedelta(days=2),
+        id_channel=2,
+        extra={"channel_reservation_code": "5678901234", "channel_data": {"pay_model": "merchant"}},
+    )
+    resa = _reservation("fetch_bookings", payload)
+    monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lambda _: resa)
+    if devise is None:
+        monkeypatch.delenv("BOOKING_CONNECTIVITY_CLIENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_ID", "compte-test-booking")
+        monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_SECRET", "secret-test-booking")
+        monkeypatch.setattr(
+            paiements_booking,
+            "_requete_json",
+            lambda *args, donnees=None, **kwargs: (
+                {"jwt": "jeton-test"}
+                if donnees is not None
+                else {
+                    "data": {
+                        "reservation_id": "5678901234",
+                        "total_price_of_reservation": {
+                            "total_amount_paid": {"value": "12000", "decimals": "2", "currency": devise},
+                            "total_amount_to_collect_at_property": {"value": "0", "decimals": 0, "currency": "EUR"},
+                        },
+                    }
+                }
+            ),
+        )
+    brouillon = preparer_brouillon_internet(8210)
+    resultat = enregistrer_reservation_internet(8210, None, {}, None, brouillon["lignes"], brouillon["consommations"])
+    fiche = fiche_sejour(resultat.reservation_id)
+    if avertissement is None:
+        assert resultat.avertissement is None
+        [reglement] = fiche["reglements"]
+        assert (reglement["mode"], reglement["montant_centimes"]) == (ModeReglement.ota, 12000)
+    else:
+        assert avertissement in resultat.avertissement
+        assert fiche["reglements"] == []
+    notes = fiche["reservation"]["notes_informatiques"]
+    if devise == "EUR":
+        assert f"Payé à Booking.com : {format_euros(12000)}" in notes
+    if devise is not None:
+        assert f"À encaisser sur place : {format_euros(0)}" in notes
+
+
+@pytest.mark.parametrize(
+    ("canal", "devise", "acompte", "ota_actif", "montant_attendu", "avertissement"),
+    [
+        (0, "EUR", 50.25, True, 5025, None),
+        (0, "EUR", "", True, None, None),
+        (0, "EUR", "50.25", False, None, "Aucun mode de paiement OTA actif"),
+        (0, "USD", 50.25, True, None, "Vérifiez le règlement"),
+        (2, "EUR", 50.25, True, None, None),
+    ],
+)
+def test_import_wubook_enregistre_l_acompte_en_ota(
+    base, monkeypatch, canal, devise, acompte, ota_actif, montant_attendu, avertissement
+) -> None:
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.get(ModePaiement, ModeReglement.ota).actif = ota_actif
+        session.commit()
+
+    payload = _payload_wubook(code=8211, id_channel=canal, extra={"currency": devise, "payment_gateway_fee": acompte})
+    resa = _reservation("fetch_bookings", payload)
+    monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lambda _: resa)
+    brouillon = preparer_brouillon_internet(8211)
+    resultat = enregistrer_reservation_internet(8211, None, {}, None, brouillon["lignes"], brouillon["consommations"])
+    fiche = fiche_sejour(resultat.reservation_id)
+
+    if avertissement:
+        assert avertissement in resultat.avertissement
+    else:
+        assert resultat.avertissement is None
+    if montant_attendu is None:
+        assert fiche["reglements"] == []
+        return
+
+    with pytest.raises(ErreurImportInternet, match="déjà dans le planning"):
+        enregistrer_reservation_internet(8211, None, {}, None, brouillon["lignes"], brouillon["consommations"])
+    fiche = fiche_sejour(resultat.reservation_id)
+    [reglement] = fiche["reglements"]
+    assert (reglement["mode"], reglement["montant_centimes"]) == (ModeReglement.ota, montant_attendu)
+    assert fiche["totaux"].solde == fiche["totaux"].total - montant_attendu
 
 
 def test_chambre_virtuelle_resout_chambres_liees(base, monkeypatch) -> None:

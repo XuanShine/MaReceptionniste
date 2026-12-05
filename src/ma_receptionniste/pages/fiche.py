@@ -42,6 +42,8 @@ from ma_receptionniste.pages.layout import (
 from ma_receptionniste.pages.theme import JOURS, date_courte, date_heure, heure_locale
 from ma_receptionniste.reservations_internet import (
     ErreurImportInternet,
+    ResultatImportInternet,
+    actualiser_petits_dejeuners_inclus,
     enregistrer_reservation_internet,
     preparer_brouillon_internet,
 )
@@ -78,6 +80,7 @@ enregistrer_routes_pdf()
 logger = logging.getLogger(__name__)
 
 PARTENAIRES = ["Booking.com", "Expedia", "Airbnb", "Direct", "Téléphone", "Site web", "Agence de voyage"]
+_CLE_AVERTISSEMENT_IMPORT = "avertissement_import_internet"
 ONGLETS_TEXTE = ("notes", "notes_client", "facturation", "notes_informatiques")
 ONGLETS_COMPTES = {
     "reservations": "Réservations",
@@ -228,6 +231,9 @@ async def fiche(reservation_id: int) -> None:
         return
     ouvrir_reservation(reservation_id)
     await _monter_fiche(donnees)
+    avertissement = app.storage.user.pop(f"{_CLE_AVERTISSEMENT_IMPORT}:{reservation_id}", None)
+    if avertissement:
+        ui.notify(avertissement, type="warning")
 
 
 @ui.page(f"{CHEMIN_RESERVATIONS_INTERNET}/ajouter/{{rcode}}")
@@ -506,7 +512,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
     def _recalculer_brouillon() -> None:
         lignes_sejour = donnees["lignes"]
-        conso_lignes = donnees["consommations"]
+        conso_lignes = actualiser_petits_dejeuners_inclus(lignes_sejour, donnees["consommations"])
+        donnees["consommations"] = conso_lignes
         donnees["debut"] = min((ligne["date_debut"] for ligne in lignes_sejour), default=None)
         donnees["fin"] = max((ligne["date_fin"] for ligne in lignes_sejour), default=None)
         hebergement = sum(ligne["montant"] for ligne in lignes_sejour)
@@ -515,6 +522,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         premiere = next(iter(chambres), None)
         jours = jours_par_chambre(lignes_sejour)
         for ligne in conso_lignes:
+            if ligne.get("petit_dejeuner_inclus"):
+                continue
             if ligne.get("chambre_id") not in chambres:
                 ligne["chambre_id"] = premiere
             if ligne.get("quantite_par_jour") is not None:
@@ -550,8 +559,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await recharger_donnees()
         actualiser_entete()
         dessiner_persiste()
-        if donnees["consommations"]:
-            await consommations.refresh()
+        await consommations.refresh()
         await totaux.refresh()
         await historique.refresh()
         compter()
@@ -585,7 +593,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await ouvrir_ligne(manquante)
         return True
 
-    async def sauver_brouillon_internet() -> int | None:
+    async def sauver_brouillon_internet() -> ResultatImportInternet | None:
         if await ouvrir_prochaine_chambre_manquante(alerte=True):
             return None
         try:
@@ -612,10 +620,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             return
         enregistrement_en_cours = True
         try:
-            nouveau_id = await sauver_brouillon_internet()
-            if nouveau_id is not None:
+            resultat = await sauver_brouillon_internet()
+            if resultat is not None:
                 ui.notify("Réservation enregistrée", type="positive")
-                ui.navigate.to(f"/reservations/{nouveau_id}")
+                if resultat.avertissement:
+                    app.storage.user[f"{_CLE_AVERTISSEMENT_IMPORT}:{resultat.reservation_id}"] = resultat.avertissement
+                ui.navigate.to(f"/reservations/{resultat.reservation_id}")
         finally:
             enregistrement_en_cours = False
 
@@ -1054,6 +1064,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 if not lignes:
                     _rangee_vide("Aucune consommation.", len(COLONNES_CONSOMMATIONS))
                 for ligne in lignes:
+                    if ligne.get("petit_dejeuner_inclus"):
+                        _rangee_petit_dejeuner_inclus(ligne, chambres)
+                        continue
                     recurrent = ligne.get("quantite_par_jour") is not None
                     suivi = _suivi_consommation if recurrent else None
                     _rangee_consommation(
@@ -2238,6 +2251,23 @@ def _lien_ajout(ajouter: Callable[[], Awaitable[None]]) -> None:
             with ui.row().classes("items-center gap-1"):
                 ui.icon("add", size="1.1rem")
                 ui.label("Ajouter une nouvelle ligne").on("click", ajouter)
+
+
+def _rangee_petit_dejeuner_inclus(ligne: dict, chambres: dict[int, str]) -> None:
+    valeurs = (
+        date_courte(heure_locale(ligne["date"])),
+        f"{ligne['libelle']} (inclus)",
+        chambres.get(ligne["chambre_id"], "À choisir"),
+        str(ligne["quantite_par_jour"]),
+        str(ligne["quantite"]),
+        format_euros(ligne["prix_unitaire_centimes"]),
+        format_euros(ligne["montant"]),
+        "",
+    )
+    with ui.element("tr").mark("petit-dejeuner-inclus") as rangee:
+        rangee.props["title"] = "Nuits avec petit-déjeuner inclus : " + ", ".join(map(date_courte, ligne["dates"]))
+        for (_, classes), texte in zip(COLONNES_CONSOMMATIONS, valeurs, strict=True):
+            _td(texte, classes)
 
 
 def _rangee_consommation(

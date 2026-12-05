@@ -24,7 +24,7 @@ def libelles_modes(modes: list[ModePaiement]) -> dict[str, str]:
     return {**LIBELLES_MODES_PAR_DEFAUT, **{mode.code: mode.libelle for mode in modes}}
 
 
-def enregistrer_mode_paiement(libelle: str, *, code: str | None = None) -> None:
+def enregistrer_mode_paiement(libelle: str, *, code: str | None = None, ota: bool | None = None) -> None:
     propre = " ".join(libelle.split())
     if not propre:
         raise ModePaiementInvalide("Le libellé est obligatoire")
@@ -36,6 +36,8 @@ def enregistrer_mode_paiement(libelle: str, *, code: str | None = None) -> None:
             mode = _exiger_mode(session, code)
             mode.libelle = propre
             mode.cle_libelle = cle
+        if ota is not None:
+            mode.ota = ota
         session.add(mode)
         try:
             session.commit()

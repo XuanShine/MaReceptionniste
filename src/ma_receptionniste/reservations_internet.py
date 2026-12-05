@@ -3,6 +3,7 @@ import math
 import os
 import threading
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from xmlrpc.client import Error as XmlRpcError
@@ -27,6 +28,7 @@ from ma_receptionniste.disponibilites_wubook import signaler_modification_dispon
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     Totaux,
+    centimes,
     format_euros,
     montant_ligne,
     nuits,
@@ -38,11 +40,14 @@ from ma_receptionniste.models import (
     Client,
     Consommation,
     Produit,
+    Reglement,
     Reservation,
     ReservationInternetIgnoree,
     StatutReservation,
     TypeChambre,
 )
+from ma_receptionniste.modes_paiement import modes_en_session
+from ma_receptionniste.paiements_booking import PaiementBooking, PaiementBookingIndisponible, lire_paiement_booking
 from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
     CHAMPS_FICHE,
@@ -64,15 +69,18 @@ _FENETRE_JOURS = 60
 HORIZON_JOURS_DEFAUT = 365
 _LOGGER = logging.getLogger(__name__)
 
+_CANAL_BOOKING = 2
+_ADDON_PETIT_DEJEUNER = 25344
+
 CANAUX_WUBOOK = {
     0: "Direct",
     1: "Expedia",
-    2: "Booking.com",
+    _CANAL_BOOKING: "Booking.com",
     43: "Airbnb",
 }
 
 ADDONS_WUBOOK_PRODUITS: dict[int, tuple[str, int]] = {
-    25344: ("Petit-Déjeuner", 100),
+    _ADDON_PETIT_DEJEUNER: ("Petit-Déjeuner", 100),
     31344: ("Parking", 200),
     25635: ("Animal", 100),
     31373: ("Plateau d'accueil", 100),
@@ -81,8 +89,21 @@ ADDONS_WUBOOK_PRODUITS: dict[int, tuple[str, int]] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class _PetitDejeunerInclus:
+    index_chambre: int
+    nuits: frozenset[date]
+    produit: tuple[str, int]
+
+
 class ErreurImportInternet(ValueError):
     """Une réservation Internet ne peut pas être enregistrée en base."""
+
+
+@dataclass(frozen=True, slots=True)
+class ResultatImportInternet:
+    reservation_id: int
+    avertissement: str | None = None
 
 
 class StatutReservationInternet(StrEnum):
@@ -411,9 +432,18 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
         if session.get(ReservationInternetIgnoree, (rcode, StatutReservationInternet.nouvelle.value)) is not None:
             return None
 
-        lignes, alerte_repartition = _construire_lignes_sejours(session, reservation)
+        produits = session.exec(select(Produit)).all()
+        produits_par_nom = {produit.nom.strip().lower(): produit for produit in produits}
+        produits_par_addon = {
+            produit.wubook_addon_id: produit for produit in produits if produit.wubook_addon_id is not None
+        }
+        libelle, taux_tva, _, _ = _resoudre_addon({"id": _ADDON_PETIT_DEJEUNER}, produits_par_nom, produits_par_addon)
+        lignes, alerte_repartition = _construire_lignes_sejours(session, reservation, (libelle, taux_tva))
         total_sejours = sum(ligne["montant"] for ligne in lignes)
-        consommations, ecart_centimes = _construire_consommations(session, reservation, total_sejours, lignes)
+        consommations, ecart_centimes = _construire_consommations(
+            reservation, total_sejours, lignes, produits_par_nom, produits_par_addon
+        )
+        consommations = actualiser_petits_dejeuners_inclus(lignes, consommations)
 
     partenaire = _nom_canal(reservation.id_channel)
     nom_occupant = _nom_client_wubook(reservation)
@@ -487,10 +517,34 @@ def enregistrer_reservation_internet(
     client_id: int | None,
     sejours: list[dict],
     consommations: list[dict],
-) -> int:
+) -> ResultatImportInternet:
     if any(ligne.get("chambre_id") is None for ligne in sejours):
         raise ErreurImportInternet("Choisissez une chambre pour chaque ligne de séjour")
+    consommations = actualiser_petits_dejeuners_inclus(sejours, consommations)
     statut = _valeur_fiche("statut", valeurs.get("statut") or StatutReservation.confirmee.value)
+    source = obtenir_reservation_internet(rcode)
+    paiement: PaiementBooking | None = None
+    montant_ota: int | None = None
+    origine_ota = "WuBook"
+    avertissement: str | None = None
+    if source is not None and source.id_channel == 0 and statut != StatutReservation.annulee:
+        montant_ota = _montant_paye_wubook(source)
+        if montant_ota is not None and source.currency != "EUR":
+            montant_ota = None
+            avertissement = "Le paiement en ligne WuBook n’est pas renseigné en euros. Vérifiez le règlement."
+    elif source is not None and source.id_channel == _CANAL_BOOKING and statut != StatutReservation.annulee:
+        origine_ota = "Booking.com"
+        canal = source.channel_data
+        if canal is not None and (canal.paymodel or canal.rest.get("pay_model")) == "merchant":
+            try:
+                # La requête réseau précède la transaction d'écriture SQLite.
+                paiement = lire_paiement_booking(source.channel_reservation_code.strip())
+            except PaiementBookingIndisponible as erreur:
+                avertissement = str(erreur)
+            else:
+                montant_ota = paiement.paye_centimes
+                if montant_ota is None:
+                    avertissement = "Le montant payé à Booking.com est indisponible en euros. Vérifiez le règlement."
 
     with get_session() as session:
         # Sérialise la confirmation et l'action Ignorer, même depuis deux sessions de réception.
@@ -540,7 +594,7 @@ def enregistrer_reservation_internet(
             telephone_occupant=_vide(valeurs.get("telephone_occupant")),
             email_occupant=_vide(valeurs.get("email_occupant")),
             notes=_vide(valeurs.get("notes")),
-            notes_informatiques=_vide(valeurs.get("notes_informatiques")),
+            notes_informatiques=_notes_informatiques_avec_paiement(valeurs.get("notes_informatiques"), paiement),
             facturation=_vide(valeurs.get("facturation")),
         )
         session.add(reservation)
@@ -581,19 +635,59 @@ def enregistrer_reservation_internet(
                 disponibles = jours.get(ligne.chambre_id, set())
                 definir_dates(ligne, disponibles.intersection(conso.get("dates", disponibles)))
 
-        source = obtenir_reservation_internet(rcode)
         suffixe = (
             f", reçue le {source.received_at:%d/%m/%Y %H:%M:%S}"
             if source is not None and source.received_at is not None
             else ""
         )
         _journaliser(session, reservation.id, user_id, f"Import WuBook (rcode {rcode}{suffixe})")
+        if montant_ota is not None and montant_ota > 0:
+            avertissement = _enregistrer_reglement_ota(session, reservation.id, user_id, montant_ota, origine_ota)
         session.commit()
         reservation_id = reservation.id
     if statut != StatutReservation.annulee:
         for ligne in sejours:
             signaler_modification_disponibilites(ligne["date_debut"], ligne["date_fin"])
-    return reservation_id
+    return ResultatImportInternet(reservation_id, avertissement)
+
+
+def _notes_informatiques_avec_paiement(notes: str | None, paiement: PaiementBooking | None) -> str | None:
+    notes = _vide(notes)
+    if paiement is None:
+        return notes
+    lignes = [notes] if notes is not None else []
+    for libelle, montant in (
+        ("Payé à Booking.com", paiement.paye_centimes),
+        ("À encaisser sur place", paiement.a_encaisser_centimes),
+    ):
+        valeur = format_euros(montant) if montant is not None else "montant indisponible en euros"
+        lignes.append(f"{libelle} : {valeur}")
+    return "\n".join(lignes)
+
+
+def _montant_paye_wubook(reservation: WubookReservation) -> int | None:
+    valeur = reservation.rest.get("payment_gateway_fee")
+    if isinstance(valeur, bool) or not isinstance(valeur, (int, float, str)):
+        return None
+    try:
+        montant = centimes(valeur)
+    except (ArithmeticError, ValueError):
+        return None
+    return montant if 0 < montant <= 2**63 - 1 else None
+
+
+def _enregistrer_reglement_ota(
+    session: Session, reservation_id: int, user_id: int | None, montant: int, origine: str
+) -> str | None:
+    modes_ota = [mode for mode in modes_en_session(session) if mode.actif and mode.ota]
+    if not modes_ota:
+        return f"Aucun mode de paiement OTA actif. Le règlement {origine} reste à saisir."
+    mode = modes_ota[0]
+    session.add(Reglement(reservation_id=reservation_id, mode=mode.code, montant_centimes=montant))
+    _journaliser(session, reservation_id, user_id, f"Règlement {mode.libelle} : {format_euros(montant)} ({origine})")
+    if len(modes_ota) > 1:
+        return f"Plusieurs modes de paiement sont cochés OTA. Le règlement a été enregistré avec « {mode.libelle} »."
+    return None
 
 
 def _nom_canal(id_channel: int) -> str:
@@ -702,6 +796,7 @@ def _occupation_chambre(
 def _construire_lignes_sejours(
     session: Session,
     reservation: WubookReservation,
+    produit_petit_dejeuner: tuple[str, int],
 ) -> tuple[list[dict], bool]:
     if reservation.booked_rooms:
         chambres_reservees = list(reservation.booked_rooms)
@@ -757,43 +852,85 @@ def _construire_lignes_sejours(
             chambre_nom = "À choisir"
             manquante = True
 
+        nuits_avec_petit_dejeuner = (
+            frozenset(jour.day for jour in booked_room.days if _code_pension(jour).lower() == "bb")
+            if reservation.id_channel == _CANAL_BOOKING
+            else frozenset()
+        )
         for debut, fin, prix_nuit in paliers:
             nb_nuits = nuits(debut, fin)
-            lignes.append(
-                {
-                    "id": prochain_id,
-                    "chambre_id": chambre_id,
-                    "chambre_nom": chambre_nom,
-                    "type_chambre_id": type_chambre.id if type_chambre is not None else None,
-                    "type_chambre": type_chambre.libelle if type_chambre is not None else None,
-                    "chambre_manquante": manquante,
-                    "date_debut": debut,
-                    "date_fin": fin,
-                    "nuits": nb_nuits,
-                    "prix_nuit_centimes": prix_nuit,
-                    "adultes": adultes,
-                    "enfants": enfants,
-                    "nom_client": guest_name,
-                    "taxe": taxe_sejour(adultes, nb_nuits),
-                    "montant": montant_ligne(prix_nuit, nb_nuits),
-                }
-            )
+            ligne = {
+                "id": prochain_id,
+                "chambre_id": chambre_id,
+                "chambre_nom": chambre_nom,
+                "type_chambre_id": type_chambre.id if type_chambre is not None else None,
+                "type_chambre": type_chambre.libelle if type_chambre is not None else None,
+                "chambre_manquante": manquante,
+                "date_debut": debut,
+                "date_fin": fin,
+                "nuits": nb_nuits,
+                "prix_nuit_centimes": prix_nuit,
+                "adultes": adultes,
+                "enfants": enfants,
+                "nom_client": guest_name,
+                "taxe": taxe_sejour(adultes, nb_nuits),
+                "montant": montant_ligne(prix_nuit, nb_nuits),
+            }
+            dates = frozenset(jour for jour in nuits_avec_petit_dejeuner if debut <= jour < fin)
+            if dates:
+                ligne["pension_booking"] = _PetitDejeunerInclus(index, dates, produit_petit_dejeuner)
+            lignes.append(ligne)
             prochain_id -= 1
 
     return lignes, alerte_repartition
 
 
+def actualiser_petits_dejeuners_inclus(sejours: list[dict], consommations: list[dict]) -> list[dict]:
+    """Rattache les nuits réservées aux chambres et occupations du brouillon."""
+    lignes = [ligne for ligne in consommations if not ligne.get("petit_dejeuner_inclus")]
+    groupes: dict[tuple[int, int | None, int, tuple[str, int]], set[date]] = {}
+    for sejour in sejours:
+        pension = sejour.get("pension_booking")
+        if pension is None:
+            continue
+        nombre = sejour["adultes"] + sejour["enfants"]
+        dates = {jour for jour in pension.nuits if sejour["date_debut"] <= jour < sejour["date_fin"]}
+        if nombre > 0 and dates:
+            cle = (pension.index_chambre, sejour["chambre_id"], nombre, pension.produit)
+            groupes.setdefault(cle, set()).update(dates)
+
+    if not groupes:
+        return lignes
+
+    prochain_id = min((ligne["id"] for ligne in lignes), default=0) - 1
+    maintenant = datetime.now(UTC)
+    for (_, chambre_id, nombre, (libelle, taux_tva)), dates in groupes.items():
+        lignes.append(
+            {
+                "id": prochain_id,
+                "date": maintenant,
+                "libelle": libelle,
+                "chambre_id": chambre_id,
+                "quantite_par_jour": nombre,
+                "quantite": nombre * len(dates),
+                "dates": sorted(dates),
+                "prix_unitaire_centimes": 0,
+                "taux_tva_pour_mille": taux_tva,
+                "montant": 0,
+                "petit_dejeuner_inclus": True,
+            }
+        )
+        prochain_id -= 1
+    return lignes
+
+
 def _construire_consommations(
-    session: Session,
     reservation: WubookReservation,
     total_sejours_centimes: int,
     sejours: list[dict],
+    produits_par_nom: dict[str, Produit],
+    produits_par_addon: dict[int, Produit],
 ) -> tuple[list[dict], int]:
-    produits = session.exec(select(Produit)).all()
-    produits_par_nom = {produit.nom.strip().lower(): produit for produit in produits}
-    produits_par_addon = {
-        produit.wubook_addon_id: produit for produit in produits if produit.wubook_addon_id is not None
-    }
     maintenant = datetime.now(UTC)
     consommations: list[dict] = []
     prochain_id = -1
@@ -935,9 +1072,14 @@ def _construire_notes(reservation: WubookReservation, partenaire: str) -> str | 
         infos_tarif.append("Petit-déjeuner inclus")
     lignes.extend(infos_tarif)
 
-    paiement = reservation.rest.get("payment_gateway_fee")
-    if isinstance(paiement, (int, float)) and not isinstance(paiement, bool) and paiement > 0:
-        lignes.append(f"Payé en ligne : {format_euros(round(float(paiement) * 100))}")
+    paiement = _montant_paye_wubook(reservation)
+    if paiement is not None:
+        montant = (
+            format_euros(paiement)
+            if reservation.currency == "EUR"
+            else f"{reservation.rest['payment_gateway_fee']} ({reservation.currency or 'devise non renseignée'})"
+        )
+        lignes.append(f"Payé en ligne : {montant}")
 
     remarques = reservation.customer_notes.strip()
     if remarques:

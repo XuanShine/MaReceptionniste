@@ -4,11 +4,23 @@ import pytest
 from fetching_reservations import DatedBatch, FetchingReservations, _reservation
 from nicegui import ui
 from nicegui.testing import User
-from sqlmodel import Session, select
+from sqlalchemy import event
+from sqlmodel import Session, create_engine, select
 
+from ma_receptionniste import db, paiements_booking
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
-from ma_receptionniste.models import Chambre, Client, Produit, Reservation, Sejour, StatutReservation, TypeChambre
+from ma_receptionniste.facturation import format_euros
+from ma_receptionniste.models import (
+    Chambre,
+    Client,
+    ModePaiement,
+    Produit,
+    Reservation,
+    Sejour,
+    StatutReservation,
+    TypeChambre,
+)
 from ma_receptionniste.reservations_internet import vider_cache_reservations_internet
 
 
@@ -17,6 +29,22 @@ def nettoyer_cache():
     vider_cache_reservations_internet()
     yield
     vider_cache_reservations_internet()
+
+
+@pytest.fixture
+def base_import(base, tmp_path, monkeypatch):
+    # Le changement d'onglet peut lire le catalogue pendant la confirmation de l'import.
+    # Comme en production, les sessions doivent utiliser des connexions SQLite distinctes.
+    engine = create_engine(f"sqlite:///{tmp_path / 'import.sqlite3'}")
+
+    @event.listens_for(engine, "connect")
+    def activer_cles_etrangeres(connexion, _) -> None:
+        connexion.execute("PRAGMA foreign_keys=ON")
+
+    db.create_db_and_tables(engine)
+    monkeypatch.setattr(db, "engine", engine)
+    yield engine
+    engine.dispose()
 
 
 def _payload(
@@ -370,10 +398,10 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
 
 @pytest.mark.parametrize("numero", ["101", "301"])
 async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_type(
-    user: User, base, monkeypatch, numero: str
+    user: User, base_import, monkeypatch, numero: str
 ) -> None:
     aujourd_hui = date.today()
-    with Session(base) as session:
+    with Session(base_import) as session:
         register_user(session, "manuel@hotel-panorama.fr", "Réception", "panorama-manuel")
         double = TypeChambre(libelle="Double", wubook_id=329039)
         suite = TypeChambre(libelle="Suite", wubook_id=469743)
@@ -398,16 +426,17 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
         session.commit()
         chambre_id = chambre_double.id if numero == "101" else chambre_suite.id
 
-    resa = _reservation(
-        "fetch_bookings",
-        _payload(code=9201, status=1, arrival=aujourd_hui, customer_name="Paul", customer_surname="Surclasse"),
-    )
+    payload = _payload(code=9201, status=1, arrival=aujourd_hui, customer_name="Paul", customer_surname="Surclasse")
+    chambre_wubook = payload["booked_rooms"][0]
+    chambre_wubook["ancillary"] = {"guests_adults": 1, "guests_children": 1}
+    chambre_wubook["roomdays"][0]["board_code"] = "nb"
+    chambre_wubook["roomdays"][1]["board_code"] = "bb"
     monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
     monkeypatch.setenv("WUBOOK_LCODE", "123456")
     monkeypatch.setattr(
         FetchingReservations,
-        "fetch_bookings",
-        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(resa,)),
+        "_call",
+        lambda self, method, args: [payload],
     )
 
     await user.open("/login")
@@ -426,17 +455,106 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
 
     chambre_select = next(iter(user.find(marker="chambre-dialogue-ligne").elements))
     chambre_select.set_value(chambre_id)
+    next(iter(user.find(kind=ui.number, content="Adultes").elements)).set_value(2)
     user.find(marker="enregistrer-ligne").click()
     await user.should_see("Ligne modifiée", retries=20)
+
+    user.find("Consommations (1)").click()
+    with user.scope(marker="petit-dejeuner-inclus"):
+        await user.should_see("Petit-Déjeuner (inclus)")
+        await user.should_see(numero)
+        assert [label.text for label in user.find(ui.label).elements].count("3") == 2
 
     user.find("Confirmer").click()
     await user.should_see("Réservation enregistrée", retries=20)
     await user.should_see("Réservation n° 2", retries=20)
 
-    with Session(base) as session:
+    with Session(base_import) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9201)).one()
         fiche = fiche_sejour(creee.id)
     assert fiche["lignes"][0]["chambre_id"] == chambre_id
     assert fiche["lignes"][0]["chambre_nom"] == numero
     assert fiche["lignes"][0]["type_chambre"] == "Double"
+    [petit_dejeuner] = fiche["consommations"]
+    assert petit_dejeuner["chambre_id"] == chambre_id
+    assert petit_dejeuner["quantite"] == petit_dejeuner["quantite_par_jour"] == 3
+    assert petit_dejeuner["dates"] == [aujourd_hui + timedelta(days=1)]
+    assert petit_dejeuner["prix_unitaire_centimes"] == 0
+
+
+async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(
+    user: User, base_import, monkeypatch
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base_import) as session:
+        register_user(session, "ota@hotel-panorama.fr", "Réception", "panorama-ota")
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.add_all(
+            [
+                ModePaiement(code="z", libelle="ZZ OTA", cle_libelle="zz ota", ota=True),
+                ModePaiement(code="a", libelle="AA Booking", cle_libelle="aa booking", ota=True),
+                ModePaiement(code="0", libelle="00 Inactif", cle_libelle="00 inactif", ota=True, actif=False),
+            ]
+        )
+        session.commit()
+
+    payload = _payload(code=9202, status=1, arrival=aujourd_hui, customer_name="Paul", customer_surname="Test")
+    payload["channel_reservation_code"] = "5123456789"
+    payload["channel_data"] = {"paymodel": "merchant"}
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
+    monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_ID", "client-test-ota")
+    monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_SECRET", "secret-test-ota")
+
+    def repondre_booking(hote, chemin, *, donnees=None, jeton=None):
+        if donnees is not None:
+            assert hote == "connectivity-authentication.booking.com"
+            assert chemin == "/token-based-authentication/exchange"
+            return {"jwt": "jeton-test"}
+        assert hote == "payments-api.booking.com"
+        assert chemin == "/connectivity-payments/reservations/5123456789"
+        assert jeton == "jeton-test"
+        return {
+            "data": {
+                "reservation_id": "5123456789",
+                "total_price_of_reservation": {
+                    "total_amount_paid": {"value": "10000", "decimals": 2, "currency": "EUR"},
+                    "total_amount_to_collect_at_property": {"value": "40", "decimals": 1, "currency": "EUR"},
+                },
+            }
+        }
+
+    monkeypatch.setattr(paiements_booking, "_requete_json", repondre_booking)
+    await user.open("/login")
+    user.find("Email").type("ota@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-ota")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+    await user.open("/reservations-internet/ajouter/9202")
+    await user.should_see("Nouvelle réservation WuBook")
+    user.find("Confirmer").click()
+    avertissement = "Plusieurs modes de paiement sont cochés OTA. Le règlement a été enregistré avec « AA Booking »."
+    await user.should_see("Réservation n° 1", retries=20)
+    await user.should_see(avertissement)
+
+    fiche = fiche_sejour(1)
+    [reglement] = fiche["reglements"]
+    assert (reglement["mode"], reglement["montant_centimes"]) == ("a", 10000)
+    notes = fiche["reservation"]["notes_informatiques"]
+    assert "Dates WuBook" in notes
+    assert f"Payé à Booking.com : {format_euros(10000)}" in notes
+    assert f"À encaisser sur place : {format_euros(400)}" in notes
+
+    user.notify.messages.clear()
+    await user.open("/reservations-internet/ajouter/9202")
+    await user.should_see("Réservation n° 1", retries=20)
+    await user.should_not_see(avertissement)
+    assert len(fiche_sejour(1)["reglements"]) == 1
 

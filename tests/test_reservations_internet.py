@@ -14,7 +14,7 @@ from fetching_reservations import (
 )
 from sqlmodel import Session, select
 
-from ma_receptionniste import paiements_booking, reservations_internet
+from ma_receptionniste import reservations_internet
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.facturation import destinataire_de_sejour, emettre_facture, format_euros, preparer_apercu
@@ -772,15 +772,21 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
 
 
 @pytest.mark.parametrize(
-    ("devise", "mode_ota", "avertissement"),
+    ("modele", "mode_ota", "montant", "annulee", "paye_centimes", "avertissement"),
     [
-        ("EUR", True, None),
-        ("EUR", False, "Aucun mode de paiement OTA actif"),
-        ("USD", True, "Le montant payé à Booking.com est indisponible en euros"),
-        (None, True, "L’accès à l’API de paiement Booking.com n’est pas configuré"),
+        ("merchant", True, "223.21 EUR", False, 22321, None),
+        ("merchant", False, "223.21 EUR", False, 22321, "Aucun mode de paiement OTA actif"),
+        ("merchant", True, "223.21 USD", False, None, "WuBook n’a pas fourni de montant payé"),
+        ("merchant", True, "invalide EUR", False, None, "WuBook n’a pas fourni de montant payé"),
+        ("merchant", True, "0.00 EUR", False, None, "WuBook n’a pas fourni de montant payé"),
+        ("merchant", True, None, False, None, "WuBook n’a pas fourni de montant payé"),
+        ("merchant", True, "223.21 EUR", True, None, None),
+        ("agency", True, "223.21 EUR", False, None, None),
     ],
 )
-def test_import_booking_enregistre_seulement_un_montant_verifie(base, monkeypatch, devise, mode_ota, avertissement):
+def test_import_booking_enregistre_le_montant_fourni_par_wubook(
+    base, monkeypatch, modele, mode_ota, montant, annulee, paye_centimes, avertissement
+) -> None:
     aujourd_hui = date.today()
     with Session(base) as session:
         double = TypeChambre(libelle="Double", wubook_id=329039)
@@ -790,53 +796,49 @@ def test_import_booking_enregistre_seulement_un_montant_verifie(base, monkeypatc
         session.get(ModePaiement, ModeReglement.ota).ota = mode_ota
         session.commit()
 
+    paiement = {"Type": "payment on Booking.com", "Payout": "BankTransfer"}
+    if montant is not None:
+        paiement["Amount"] = montant
     payload = _payload_wubook(
         code=8210,
         status=1,
         arrival=aujourd_hui,
         departure=aujourd_hui + timedelta(days=2),
         id_channel=2,
-        extra={"channel_reservation_code": "5678901234", "channel_data": {"pay_model": "merchant"}},
+        extra={
+            "currency": "EUR",
+            "channel_data": {"pay_model": modele},
+            "total_amount_paid": 120.0,
+            "ancillary": {"Payment": paiement},
+        },
     )
     resa = _reservation("fetch_bookings", payload)
     monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lambda _: resa)
-    if devise is None:
-        monkeypatch.delenv("BOOKING_CONNECTIVITY_CLIENT_ID", raising=False)
-    else:
-        monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_ID", "compte-test-booking")
-        monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_SECRET", "secret-test-booking")
-        monkeypatch.setattr(
-            paiements_booking,
-            "_requete_json",
-            lambda *args, donnees=None, **kwargs: (
-                {"jwt": "jeton-test"}
-                if donnees is not None
-                else {
-                    "data": {
-                        "reservation_id": "5678901234",
-                        "total_price_of_reservation": {
-                            "total_amount_paid": {"value": "12000", "decimals": "2", "currency": devise},
-                            "total_amount_to_collect_at_property": {"value": "0", "decimals": 0, "currency": "EUR"},
-                        },
-                    }
-                }
-            ),
-        )
     brouillon = preparer_brouillon_internet(8210)
-    resultat = enregistrer_reservation_internet(8210, None, {}, None, brouillon["lignes"], brouillon["consommations"])
+    assert brouillon["ancillary"] == ({"Payment": {"Amount": montant}} if montant is not None else {})
+    valeurs = {"ancillary": brouillon["ancillary"]}
+    if annulee:
+        valeurs["statut"] = StatutReservation.annulee.value
+    resultat = enregistrer_reservation_internet(
+        8210, None, valeurs, None, brouillon["lignes"], brouillon["consommations"]
+    )
     fiche = fiche_sejour(resultat.reservation_id)
-    if avertissement is None:
-        assert resultat.avertissement is None
-        [reglement] = fiche["reglements"]
-        assert (reglement["mode"], reglement["montant_centimes"]) == (ModeReglement.ota, 12000)
-    else:
+    if avertissement:
         assert avertissement in resultat.avertissement
+    else:
+        assert resultat.avertissement is None
+
+    if paye_centimes is not None and mode_ota:
+        [reglement] = fiche["reglements"]
+        assert (reglement["mode"], reglement["montant_centimes"]) == (ModeReglement.ota, paye_centimes)
+    else:
         assert fiche["reglements"] == []
-    notes = fiche["reservation"]["notes_informatiques"]
-    if devise == "EUR":
-        assert f"Payé à Booking.com : {format_euros(12000)}" in notes
-    if devise is not None:
-        assert f"À encaisser sur place : {format_euros(0)}" in notes
+    notes = fiche["reservation"]["notes_informatiques"] or ""
+    if paye_centimes is not None:
+        assert f"Payé à Booking.com : {format_euros(paye_centimes)}" in notes
+    else:
+        assert "Payé à Booking.com" not in notes
+    assert "À encaisser sur place" not in notes
 
 
 @pytest.mark.parametrize(

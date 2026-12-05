@@ -7,7 +7,7 @@ from nicegui.testing import User
 from sqlalchemy import event
 from sqlmodel import Session, create_engine, select
 
-from ma_receptionniste import db, paiements_booking
+from ma_receptionniste import db
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.facturation import format_euros
@@ -503,32 +503,14 @@ async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(
 
     payload = _payload(code=9202, status=1, arrival=aujourd_hui, customer_name="Paul", customer_surname="Test")
     payload["channel_reservation_code"] = "5123456789"
-    payload["channel_data"] = {"paymodel": "merchant"}
+    payload["channel_data"] = {
+        "pay_model": "merchant",
+        "total_amount_to_collect_at_property": {"value": "40", "decimals": 1, "currency": "EUR"},
+    }
+    payload["ancillary"] = {"Payment": {"Amount": "96.25 EUR"}}
     monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
     monkeypatch.setenv("WUBOOK_LCODE", "123456")
     monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
-    monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_ID", "client-test-ota")
-    monkeypatch.setenv("BOOKING_CONNECTIVITY_CLIENT_SECRET", "secret-test-ota")
-
-    def repondre_booking(hote, chemin, *, donnees=None, jeton=None):
-        if donnees is not None:
-            assert hote == "connectivity-authentication.booking.com"
-            assert chemin == "/token-based-authentication/exchange"
-            return {"jwt": "jeton-test"}
-        assert hote == "payments-api.booking.com"
-        assert chemin == "/connectivity-payments/reservations/5123456789"
-        assert jeton == "jeton-test"
-        return {
-            "data": {
-                "reservation_id": "5123456789",
-                "total_price_of_reservation": {
-                    "total_amount_paid": {"value": "10000", "decimals": 2, "currency": "EUR"},
-                    "total_amount_to_collect_at_property": {"value": "40", "decimals": 1, "currency": "EUR"},
-                },
-            }
-        }
-
-    monkeypatch.setattr(paiements_booking, "_requete_json", repondre_booking)
     await user.open("/login")
     user.find("Email").type("ota@hotel-panorama.fr")
     user.find("Mot de passe").type("panorama-ota")
@@ -546,10 +528,10 @@ async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(
 
     fiche = fiche_sejour(1)
     [reglement] = fiche["reglements"]
-    assert (reglement["mode"], reglement["montant_centimes"]) == ("a", 10000)
+    assert (reglement["mode"], reglement["montant_centimes"]) == ("a", 9625)
     notes = fiche["reservation"]["notes_informatiques"]
     assert "Dates WuBook" in notes
-    assert f"Payé à Booking.com : {format_euros(10000)}" in notes
+    assert f"Payé à Booking.com : {format_euros(9625)}" in notes
     assert f"À encaisser sur place : {format_euros(400)}" in notes
 
     user.notify.messages.clear()

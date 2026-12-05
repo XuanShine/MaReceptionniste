@@ -1,6 +1,7 @@
 import logging
 import math
 import os
+import re
 import threading
 from collections import Counter
 from dataclasses import dataclass
@@ -47,7 +48,6 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.modes_paiement import modes_en_session
-from ma_receptionniste.paiements_booking import PaiementBooking, PaiementBookingIndisponible, lire_paiement_booking
 from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
     CHAMPS_FICHE,
@@ -94,6 +94,12 @@ class _PetitDejeunerInclus:
     index_chambre: int
     nuits: frozenset[date]
     produit: tuple[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _PaiementBookingWubook:
+    paye_centimes: int | None
+    a_encaisser_centimes: int | None
 
 
 class ErreurImportInternet(ValueError):
@@ -457,9 +463,14 @@ def preparer_brouillon_internet(rcode: int) -> dict | None:
     taxe_totale = sum(ligne["taxe"] for ligne in lignes)
     total_conso = sum(conso["montant"] for conso in consommations)
     total = hebergement + taxe_totale + total_conso
+    paiement = reservation.ancillary.get("Payment") if reservation.id_channel == _CANAL_BOOKING else None
+    ancillary = {}
+    if isinstance(paiement, dict) and "Amount" in paiement:
+        ancillary["Payment"] = {"Amount": paiement["Amount"]}
     return {
         "id": None,
         "rcode": reservation.code,
+        "ancillary": ancillary,
         "chambres_manquantes": any(ligne["chambre_manquante"] for ligne in lignes),
         "client": {
             "id": None,
@@ -523,7 +534,7 @@ def enregistrer_reservation_internet(
     consommations = actualiser_petits_dejeuners_inclus(sejours, consommations)
     statut = _valeur_fiche("statut", valeurs.get("statut") or StatutReservation.confirmee.value)
     source = obtenir_reservation_internet(rcode)
-    paiement: PaiementBooking | None = None
+    paiement: _PaiementBookingWubook | None = None
     montant_ota: int | None = None
     origine_ota = "WuBook"
     avertissement: str | None = None
@@ -534,17 +545,11 @@ def enregistrer_reservation_internet(
             avertissement = "Le paiement en ligne WuBook n’est pas renseigné en euros. Vérifiez le règlement."
     elif source is not None and source.id_channel == _CANAL_BOOKING and statut != StatutReservation.annulee:
         origine_ota = "Booking.com"
-        canal = source.channel_data
-        if canal is not None and (canal.paymodel or canal.rest.get("pay_model")) == "merchant":
-            try:
-                # La requête réseau précède la transaction d'écriture SQLite.
-                paiement = lire_paiement_booking(source.channel_reservation_code.strip())
-            except PaiementBookingIndisponible as erreur:
-                avertissement = str(erreur)
-            else:
-                montant_ota = paiement.paye_centimes
-                if montant_ota is None:
-                    avertissement = "Le montant payé à Booking.com est indisponible en euros. Vérifiez le règlement."
+        paiement = _paiement_booking_wubook(source, valeurs)
+        if paiement is not None:
+            montant_ota = paiement.paye_centimes
+            if montant_ota is None:
+                avertissement = "WuBook n’a pas fourni de montant payé à Booking.com en euros. Vérifiez le règlement."
 
     with get_session() as session:
         # Sérialise la confirmation et l'action Ignorer, même depuis deux sessions de réception.
@@ -651,29 +656,83 @@ def enregistrer_reservation_internet(
     return ResultatImportInternet(reservation_id, avertissement)
 
 
-def _notes_informatiques_avec_paiement(notes: str | None, paiement: PaiementBooking | None) -> str | None:
+def _paiement_booking_wubook(reservation: WubookReservation, valeurs: dict) -> _PaiementBookingWubook | None:
+    canal = reservation.channel_data
+    if canal is None or (canal.paymodel or canal.rest.get("pay_model")) != "merchant":
+        return None
+    return _PaiementBookingWubook(
+        paye_centimes=_montant_paye_booking(valeurs),
+        a_encaisser_centimes=_montant_a_encaisser_booking(reservation),
+    )
+
+
+def _montant_paye_booking(valeurs: dict) -> int | None:
+    ancillary = valeurs.get("ancillary")
+    paiement = ancillary.get("Payment") if isinstance(ancillary, dict) else None
+    valeur = paiement.get("Amount") if isinstance(paiement, dict) else None
+    if not isinstance(valeur, str):
+        return None
+    montant_euros = re.fullmatch(r"([0-9]+(?:\.[0-9]{1,2})?)\s+EUR", valeur.strip())
+    if montant_euros is None:
+        return None
+    montant = _montant_en_centimes(montant_euros[1])
+    return montant if montant is not None and montant > 0 else None
+
+
+def _montant_a_encaisser_booking(reservation: WubookReservation) -> int | None:
+    canal = reservation.channel_data
+    ancillary = reservation.ancillary
+    champ = "total_amount_to_collect_at_property"
+    for bloc in (canal.rest if canal is not None else {}, reservation.rest, ancillary, ancillary.get("Payment")):
+        if not isinstance(bloc, dict):
+            continue
+        if champ in bloc:
+            return _montant_booking_en_centimes(bloc[champ], reservation.currency)
+        prix = bloc.get("total_price_of_reservation")
+        if isinstance(prix, dict) and champ in prix:
+            return _montant_booking_en_centimes(prix[champ], reservation.currency)
+    return None
+
+
+def _montant_booking_en_centimes(valeur: object, devise: str | None) -> int | None:
+    if not isinstance(valeur, dict):
+        return _montant_en_centimes(valeur) if devise == "EUR" else None
+    if valeur.get("currency") != "EUR":
+        return None
+    nombre, decimales = str(valeur.get("value")), str(valeur.get("decimals"))
+    if len(nombre) > 17 or not nombre.removeprefix("-").isascii() or not nombre.removeprefix("-").isdecimal():
+        return None
+    if decimales not in "0123456789" or len(decimales) != 1:
+        return None
+    montant, reste = divmod(int(nombre) * 100, 10 ** int(decimales))
+    return montant if reste == 0 and abs(montant) <= 2**63 - 1 else None
+
+
+def _notes_informatiques_avec_paiement(notes: str | None, paiement: _PaiementBookingWubook | None) -> str | None:
     notes = _vide(notes)
     if paiement is None:
         return notes
     lignes = [notes] if notes is not None else []
-    for libelle, montant in (
-        ("Payé à Booking.com", paiement.paye_centimes),
-        ("À encaisser sur place", paiement.a_encaisser_centimes),
-    ):
-        valeur = format_euros(montant) if montant is not None else "montant indisponible en euros"
-        lignes.append(f"{libelle} : {valeur}")
-    return "\n".join(lignes)
+    if paiement.paye_centimes is not None:
+        lignes.append(f"Payé à Booking.com : {format_euros(paiement.paye_centimes)}")
+    if paiement.a_encaisser_centimes is not None:
+        lignes.append(f"À encaisser sur place : {format_euros(paiement.a_encaisser_centimes)}")
+    return "\n".join(lignes) or None
 
 
 def _montant_paye_wubook(reservation: WubookReservation) -> int | None:
-    valeur = reservation.rest.get("payment_gateway_fee")
+    montant = _montant_en_centimes(reservation.rest.get("payment_gateway_fee"))
+    return montant if montant is not None and montant > 0 else None
+
+
+def _montant_en_centimes(valeur: object) -> int | None:
     if isinstance(valeur, bool) or not isinstance(valeur, (int, float, str)):
         return None
     try:
         montant = centimes(valeur)
     except (ArithmeticError, ValueError):
         return None
-    return montant if 0 < montant <= 2**63 - 1 else None
+    return montant if abs(montant) <= 2**63 - 1 else None
 
 
 def _enregistrer_reglement_ota(

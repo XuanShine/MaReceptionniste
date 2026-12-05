@@ -17,6 +17,7 @@ wheels/
 *.sqlite3
 *.sqlite3-*
 data/
+/resa_fake2.json
 .env
 .nicegui/
 .pytest_cache/

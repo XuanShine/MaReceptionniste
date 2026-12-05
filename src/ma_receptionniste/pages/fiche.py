@@ -605,7 +605,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 enregistrer_reservation_internet,
                 rcode_brouillon,
                 user_id,
-                dict(valeurs),
+                {**valeurs, "ancillary": donnees["ancillary"]},
                 client_id,
                 lignes,
                 list(donnees["consommations"]),

@@ -5,7 +5,7 @@ from fetching_reservations import DatedBatch, FetchingReservations, _reservation
 from nicegui import ui
 from nicegui.testing import User
 from sqlalchemy import event
-from sqlmodel import Session, create_engine, select
+from sqlmodel import Session, create_engine, select, update
 
 from ma_receptionniste import db
 from ma_receptionniste.auth import register_user
@@ -307,6 +307,9 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
             session.add(ancienne)
             session.flush()
             ancienne_id = ancienne.id
+            extra_historique = Consommation(
+                reservation_id=ancienne_id, libelle="Ancien extra", prix_unitaire_centimes=1500
+            )
             session.add_all([
                 Sejour(
                     reservation_id=ancienne_id, chambre_id=chambre_102_id, type_chambre_id=double.id,
@@ -315,10 +318,12 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
                 Consommation(reservation_id=ancienne_id, libelle="Boisson", prix_unitaire_centimes=400),
                 Consommation(reservation_id=ancienne_id, libelle="Ancien supplément", importee_wubook=True,
                              prix_unitaire_centimes=1000),
-                Consommation(reservation_id=ancienne_id, libelle="Ancien extra", importee_wubook=None,
-                             prix_unitaire_centimes=1500),
+                extra_historique,
                 Reglement(reservation_id=ancienne_id, mode="carte", montant_centimes=2000),
             ])
+            session.flush()
+            extra_id = extra_historique.id
+            session.exec(update(Consommation).where(Consommation.id == extra_id).values(importee_wubook=None))
         session.commit()
 
     version_originale = _payload(
@@ -356,8 +361,11 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
         await user.should_see("Modification WuBook · 9501 → 9502", retries=20)
         await user.should_see("Client entreprise")
         assert not next(iter(user.find(marker="loupe-occupant").elements)).enabled
+        user.find("Règlements (1)").click()
+        await user.should_see("20,00")
+        await user.should_not_see(marker="supprimer-reglement-1")
         user.find("Consommations (3)").click()
-        user.find(kind=ui.checkbox, content="Ancien extra").click()
+        user.find(marker=f"reprendre-consommation-{extra_id}").click()
         await user.should_see("Consommations (2)")
     else:
         await user.should_see("Nouvelle réservation WuBook", retries=20)
@@ -380,9 +388,18 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
             assert dossier.sejours[0].chambre_id == chambre_102_id
             assert dossier.notes.startswith("Demande réception")
             assert dossier.notes_informatiques.startswith("Note existante\n\n")
-            assert "9501 → 9502" in dossier.notes_informatiques
-            assert "Ancien occupant → Nouvel Occupant" in dossier.notes_informatiques
-            assert "Ancien supplément" in dossier.notes_informatiques
+            notes = dossier.notes_informatiques.splitlines()
+            arrivee = debut + timedelta(days=1)
+            ancien_depart = debut + timedelta(days=2)
+            nouveau_depart = debut + timedelta(days=3)
+            assert any("9501 → 9502" in ligne for ligne in notes)
+            assert "Nom du client WuBook (occupant) : Ancien occupant → Nouvel Occupant" in notes
+            assert "Téléphone de l’occupant : — → 0123456789" in notes
+            assert f"Date d’arrivée : {debut:%d/%m/%Y} → {arrivee:%d/%m/%Y}" in notes
+            assert f"Date de départ : {ancien_depart:%d/%m/%Y} → {nouveau_depart:%d/%m/%Y}" in notes
+            assert f"Tarif par nuit : {format_euros(5000)} → {format_euros(7500)}" in notes
+            assert f"Supplément Ancien supplément : quantité 1, total {format_euros(1000)} → —" in notes
+            assert not any(ligne.startswith("Chambre :") for ligne in notes)
             assert [r.montant_centimes for r in dossier.reglements] == [2000]
             assert {c.libelle for c in dossier.consommations} == {"Boisson", "Discount"}
         else:

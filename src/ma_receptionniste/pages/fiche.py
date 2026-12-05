@@ -1321,6 +1321,20 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     @ui.refreshable
     def reglements() -> None:
         purgeurs_reglements.clear()
+        if modifie_dossier:
+            _tableau(
+                COLONNES_REGLEMENTS[:-1],
+                [
+                    [
+                        date_courte(heure_locale(ligne["date"])),
+                        ligne["libelle_mode"],
+                        format_euros(ligne["montant_centimes"]),
+                    ]
+                    for ligne in donnees["reglements"]
+                ],
+                "Aucun règlement enregistré.",
+            )
+            return
         _tableau_reglements(
             donnees["reglements"],
             donnees.get("modes_reglement", {}),
@@ -1490,7 +1504,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         confirmation_abandon = (
             _confirmation(
                 "Abandonner l'import ?",
-                "Les modifications WuBook seront abandonnées." if modifie_dossier
+                "Les modifications WuBook seront abandonnées."
+                if modifie_dossier
                 else "La réservation n'a pas encore été enregistrée en base.",
                 "Abandonner",
                 partir,
@@ -1697,14 +1712,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                         "La confirmation les remplacera par les suppléments affichés ci-dessus."
                                     ).classes("text-sm")
                                 for ligne in consommations_conservees:
-                                    libelle = f'{ligne["libelle"]} · {format_euros(ligne["montant"])}'
+                                    libelle = f"{ligne['libelle']} · {format_euros(ligne['montant'])}"
                                     if ligne["origine_inconnue"]:
                                         ui.checkbox(
                                             libelle,
                                             on_change=lambda e, identifiant=ligne["id"]: remplacer_consommation(
                                                 identifiant, e.value
                                             ),
-                                        )
+                                        ).mark(f"reprendre-consommation-{ligne['id']}")
                                     else:
                                         ui.label(libelle).classes("text-sm")
                         with _barre_saisie():

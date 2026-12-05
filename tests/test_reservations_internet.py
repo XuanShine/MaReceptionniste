@@ -183,6 +183,30 @@ def test_client_wubook_assainit_fount_timestamps_vcc_et_modifications_multiples(
     assert resa_numerique.fount == 42
 
 
+@pytest.mark.parametrize("reponse_liste", [False, True])
+def test_client_wubook_lit_une_reservation_remplacee_par_code(reponse_liste: bool) -> None:
+    code = 1790000001
+    ancienne = _payload_wubook(
+        code=code, status=5, was_modified=1, modified_reservations=[code], extra={"fount": "Site web"}
+    )
+
+    class FauxServeur:
+        def fetch_booking(self, token: str, lcode: str, rcode: int, ancillary: int):
+            assert rcode == code
+            return 0, [ancienne] if reponse_liste else ancienne
+
+    client = _ClientWubook()
+    client.token = "token-test"
+    client.lcode = "123456"
+    client.server = FauxServeur()
+
+    reservation = client.fetch_booking(code)
+    assert reservation.code == code
+    assert reservation.modification.superseded
+    assert reservation.modification.replaces == code
+    assert reservation.fount is None
+
+
 def test_classification_des_statuts_wubook() -> None:
     assert classer_reservation_wubook(_resa_wubook(status=1)) == StatutReservationInternet.nouvelle
     assert classer_reservation_wubook(_resa_wubook(status=4)) == StatutReservationInternet.nouvelle
@@ -318,7 +342,7 @@ def test_modifier_remonte_une_version_hors_cache_et_revalide_la_chambre(base, mo
         dossier = Reservation(rcode=9301)
         session.add_all([double, dossier])
         session.flush()
-        chambre = Chambre(nom="101", type_chambre_id=double.id)
+        chambre = Chambre(nom="101", position=1, type_chambre_id=double.id)
         autre = Chambre(nom="102", position=2, type_chambre_id=double.id)
         session.add_all([chambre, autre])
         session.flush()

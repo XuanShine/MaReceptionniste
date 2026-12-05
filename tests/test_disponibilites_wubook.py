@@ -291,15 +291,17 @@ def test_erreur_distant_masque_le_token(base, catalogue_wubook, env_wubook, monk
     assert "***" in str(exc_info.value)
 
 
+@pytest.mark.parametrize("modification", [Modification(), Modification(replaces=888000)], ids=["nouvelle", "modifiee"])
 def test_sync_auto_collecte_les_modifications_et_protege_contre_surreservation_ota(
-    base, catalogue_wubook, env_wubook, monkeypatch
+    base, catalogue_wubook, env_wubook, monkeypatch, modification
 ):
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
     monkeypatch.setenv("WUBOOK_SYNC_DELAI_SECONDES", "300")
 
     # Simule une réservation Internet en attente le jour J+1 sur Double (non encore importée en local).
-    j1 = AUJOURD_HUI + timedelta(days=1)
-    j2 = AUJOURD_HUI + timedelta(days=2)
+    aujourd_hui = date.today()
+    j1 = aujourd_hui + timedelta(days=1)
+    j2 = aujourd_hui + timedelta(days=2)
     res_ota = WubookReservation(
         code=888001,
         status=ReservationStatus.CONFIRMED,
@@ -310,7 +312,7 @@ def test_sync_auto_collecte_les_modifications_et_protege_contre_surreservation_o
         customer_name="Alice",
         customer_surname="OTA",
         room_ids=(101,),
-        modification=Modification(),
+        modification=modification,
     )
     with ri._VERROU_CACHE:
         ri._cache_reservations[888001] = res_ota
@@ -332,7 +334,7 @@ def test_sync_auto_collecte_les_modifications_et_protege_contre_surreservation_o
     monkeypatch.setattr(UpdatingAvailability, "update_sparse_avail", lambda self, update: envoyes.append(update))
 
     # Forcer l'exécution auto : Suite baisse (1 -> 0) est envoyée, Double hausse (1 -> 2) est bloquée !
-    resultats = executer_sync_auto_en_attente(forcer=True, aujourd_hui=AUJOURD_HUI)
+    resultats = executer_sync_auto_en_attente(forcer=True, aujourd_hui=aujourd_hui)
     assert len(resultats) == 1
     assert resultats[0].nb_nuits_modifiees == 1
     assert resultats[0].nb_hausses_reportees_ota == 1

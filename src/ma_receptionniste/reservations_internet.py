@@ -289,6 +289,9 @@ class _ClientWubook(FetchingReservations):
         if method == "fetch_bookings" and isinstance(payload, list):
             return [_assainir_payload_wubook(item) for item in payload]
         if method == "fetch_booking":
+            # WuBook peut renvoyer une liste à un élément pour une recherche par code.
+            if isinstance(payload, list) and len(payload) == 1:
+                payload = payload[0]
             return _assainir_payload_wubook(payload)
         return payload
 
@@ -500,7 +503,9 @@ def _dossier_remplace(session: Session, codes: tuple[int, ...]) -> tuple[int, in
         return None
     dossiers = {
         rcode: identifiant
-        for rcode, identifiant in session.exec(select(Reservation.rcode, Reservation.id).where(Reservation.rcode.in_(codes)))
+        for rcode, identifiant in session.exec(
+            select(Reservation.rcode, Reservation.id).where(Reservation.rcode.in_(codes))
+        )
     }
     return next(((dossiers[code], code) for code in codes if code in dossiers), None)
 
@@ -644,6 +649,7 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
         donnees["reservation"] = {
             **fiche["reservation"],
             **{cle: champs_wubook[cle] for cle in _CHAMPS_MODIFICATION_WUBOOK},
+            "rcode": rcode,
         }
         ancien_statut = fiche["reservation"]["statut"]
         if ancien_statut in (StatutReservation.en_cours, StatutReservation.parti):
@@ -687,9 +693,7 @@ def _enregistrer_client_import(session: Session, client_id: int | None, valeurs:
     return client
 
 
-def _verifier_chambres_modification(
-    session: Session, sejours: list[dict], reservation_id: int | None
-) -> None:
+def _verifier_chambres_modification(session: Session, sejours: list[dict], reservation_id: int | None) -> None:
     occupations: dict[int, list[tuple[date, date]]] = {}
     if not sejours:
         raise ErreurImportInternet("Ajoutez au moins une ligne de séjour.")
@@ -724,11 +728,16 @@ def _note_modification_wubook(
 ) -> str:
     maintenant = datetime.now().astimezone()
     lignes = [f"Modification WuBook du {maintenant:%d/%m/%Y à %H:%M} · {reservation.rcode} → {champs['rcode']}"]
+    libelles_occupant = {
+        "nom_occupant": "Nom du client WuBook (occupant)",
+        "telephone_occupant": "Téléphone de l’occupant",
+        "email_occupant": "E-mail de l’occupant",
+    }
     for cle in _CHAMPS_MODIFICATION_WUBOOK:
         ancien, nouveau = getattr(reservation, cle), champs[cle]
         if ancien == nouveau:
             continue
-        libelle = CHAMPS_FICHE[cle][1]
+        libelle = libelles_occupant.get(cle, CHAMPS_FICHE[cle][1])
         if cle == "notes":
             lignes.append("Notes de réservation actualisées")
         elif cle == "statut":
@@ -736,56 +745,69 @@ def _note_modification_wubook(
         else:
             lignes.append(f"{libelle} : {ancien or '—'} → {nouveau or '—'}")
 
-    def decrire_sejour(
-        chambre_id: int, type_id: int | None, debut: date, fin: date, prix: int,
-        adultes: int, enfants: int, nom_occupant: str | None,
-    ) -> str:
+    def decrire_sejour(ligne: dict) -> dict[str, str]:
+        chambre_id = ligne["chambre_id"]
+        type_id = ligne.get("type_chambre_id")
         chambre = session.get(Chambre, chambre_id)
-        nom = chambre.nom if chambre is not None else chambre_id
         type_chambre = session.get(TypeChambre, type_id) if type_id is not None else None
-        type_affiche = f" ({type_chambre.libelle})" if type_chambre is not None else ""
-        occupant = f" · {nom_occupant}" if nom_occupant else ""
-        return (f"{nom}{type_affiche} · {debut:%d/%m/%Y} → {fin:%d/%m/%Y} · {format_euros(prix)}/nuit"
-                f" · Adultes {adultes}, enfants {enfants}{occupant}")
+        return {
+            "Date d’arrivée": f"{ligne['date_debut']:%d/%m/%Y}",
+            "Date de départ": f"{ligne['date_fin']:%d/%m/%Y}",
+            "Chambre": chambre.nom if chambre is not None else str(chambre_id),
+            "Type de chambre": type_chambre.libelle if type_chambre is not None else "—",
+            "Tarif par nuit": format_euros(ligne["prix_nuit_centimes"]),
+            "Nombre d’adultes": str(int(ligne["adultes"])),
+            "Nombre d’enfants": str(int(ligne["enfants"])),
+            "Nom sur le séjour": _vide(ligne.get("nom_client")) or "—",
+        }
 
-    def decrire_supplement(libelle: str, quantite: int, montant: int, dates: list[date]) -> str:
+    def decrire_supplement(quantite: int, montant: int, dates: list[date]) -> str:
         jours = f" · {', '.join(jour.strftime('%d/%m/%Y') for jour in dates)}" if dates else ""
-        return f"{libelle} × {quantite} · {format_euros(montant)}{jours}"
+        return f"quantité {quantite}, total {format_euros(montant)}{jours}"
 
-    def comparer(libelle: str, anciens: Counter[str], nouveaux: Counter[str]) -> None:
-        lignes.extend(f"{libelle} avant : {texte}" for texte in (anciens - nouveaux).elements())
-        lignes.extend(f"{libelle} après : {texte}" for texte in (nouveaux - anciens).elements())
+    plusieurs_sejours = max(len(anciens_sejours), len(nouveaux_sejours)) > 1
+    avant_sejours = []
+    apres_sejours = [decrire_sejour(sejour) for sejour in nouveaux_sejours]
+    for sejour in anciens_sejours:
+        avant = decrire_sejour(sejour.model_dump())
+        if avant in apres_sejours:
+            apres_sejours.remove(avant)
+        else:
+            avant_sejours.append(avant)
 
-    comparer(
-        "Séjour",
-        Counter(
-            decrire_sejour(
-                s.chambre_id, s.type_chambre_id, s.date_debut, s.date_fin,
-                s.prix_nuit_centimes, s.adultes, s.enfants, s.nom_client,
-            )
-            for s in anciens_sejours
-        ),
-        Counter(
-            decrire_sejour(
-                s["chambre_id"], s.get("type_chambre_id"), s["date_debut"], s["date_fin"], s["prix_nuit_centimes"],
-                int(s["adultes"]), int(s["enfants"]), _vide(s.get("nom_client")),
-            )
-            for s in nouveaux_sejours
-        ),
+    for avant, apres in zip_longest(avant_sejours, apres_sejours, fillvalue={}):
+        if not avant:
+            lignes.append(f"Séjour ajouté · chambre {apres['Chambre']}")
+        elif not apres:
+            lignes.append(f"Séjour supprimé · chambre {avant['Chambre']}")
+        elif plusieurs_sejours:
+            lignes.append(f"Séjour · chambre d’origine {avant['Chambre']}")
+        for libelle in avant or apres:
+            ancienne_valeur = avant.get(libelle, "—")
+            nouvelle_valeur = apres.get(libelle, "—")
+            if ancienne_valeur != nouvelle_valeur:
+                lignes.append(f"{libelle} : {ancienne_valeur} → {nouvelle_valeur}")
+
+    avant_supplements = Counter(
+        (
+            ligne.libelle,
+            decrire_supplement(ligne.quantite, montant_consommation(ligne), [jour.date for jour in ligne.dates]),
+        )
+        for ligne in anciens_supplements
     )
-    comparer(
-        "Supplément",
-        Counter(
-            decrire_supplement(
-                ligne.libelle, ligne.quantite, montant_consommation(ligne), [jour.date for jour in ligne.dates]
-            )
-            for ligne in anciens_supplements
-        ),
-        Counter(
-            decrire_supplement(ligne["libelle"], ligne["quantite"], ligne["montant"], ligne.get("dates", []))
-            for ligne in nouveaux_supplements
-        ),
+    apres_supplements = Counter(
+        (
+            ligne["libelle"],
+            decrire_supplement(ligne["quantite"], ligne["montant"], ligne.get("dates", [])),
+        )
+        for ligne in nouveaux_supplements
     )
+    retraits = list((avant_supplements - apres_supplements).elements())
+    ajouts = list((apres_supplements - avant_supplements).elements())
+    for libelle in dict.fromkeys(nom for nom, _ in retraits + ajouts):
+        detail_avant = " / ".join(texte for nom, texte in retraits if nom == libelle)
+        detail_apres = " / ".join(texte for nom, texte in ajouts if nom == libelle)
+        lignes.append(f"Supplément {libelle} : {detail_avant or '—'} → {detail_apres or '—'}")
     return "\n".join(lignes)
 
 
@@ -861,7 +883,8 @@ def enregistrer_reservation_internet(
             if reservation.statut != StatutReservation.annulee:
                 anciennes_periodes = {(sejour.date_debut, sejour.date_fin) for sejour in anciennes_lignes}
             consos_remplacees = [
-                ligne for ligne in reservation.consommations
+                ligne
+                for ligne in reservation.consommations
                 if ligne.importee_wubook or (ligne.importee_wubook is None and ligne.id in consommations_a_remplacer)
             ]
             note = _note_modification_wubook(
@@ -1208,7 +1231,10 @@ def _construire_lignes_sejours(
             if candidate.id is None:
                 continue
             if not chambre_libre(
-                session, candidate.id, debut_chambre, fin_chambre,
+                session,
+                candidate.id,
+                debut_chambre,
+                fin_chambre,
                 reservation_exclue_id=ancienne.id if ancienne is not None else None,
             ):
                 continue

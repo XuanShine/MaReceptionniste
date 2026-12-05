@@ -76,8 +76,8 @@ Variables d'environnement :
 | `TAXE_SEJOUR_CENTIMES` | `200` : taxe de séjour par adulte et par nuit, en centimes. Les enfants en sont exonérés. |
 | `APP_ENV` | `test` par défaut : seul `prod` (ou `production`) autorise l'envoi des disponibilités sur WuBook |
 | `WUBOOK_SYNC_AUTO` | `1` (actif en `APP_ENV=prod` dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver) |
-| `WUBOOK_SYNC_DELAI_SECONDES` | `300` : délai d'attente (debounce) avant l'envoi automatique des disponibilités |
-| `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `900` : délai maximal entre la première modification et l'envoi automatique |
+| `WUBOOK_SYNC_DELAI_SECONDES` | `600` : délai d'attente après la dernière modification |
+| `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `600` : délai maximal entre la première modification et l'envoi automatique |
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
 
 ## Structure
@@ -143,7 +143,7 @@ réservations Internet sont encore en attente), puis n'envoie que le delta (`upd
   (les chambres virtuelles héritent de leur parent dans WuBook) et le champ `no_ota` n'est jamais modifié.
 - **Synchronisation automatique différée** : chaque modification de séjour, statut annulé/repris, délogement
   entre types, événement bloquant ou affectation de chambre place les dates touchées dans une file en mémoire,
-  groupée et synchronisée après `WUBOOK_SYNC_DELAI_SECONDES` (5 min par défaut). En mode automatique, les hausses
+  traitée par lots 10 minutes après la première modification avec les réglages par défaut. En mode automatique, les hausses
   de disponibilité sont retenues sur les nuits couvertes par une réservation Internet en attente afin d'éviter
   les surréservations.
 

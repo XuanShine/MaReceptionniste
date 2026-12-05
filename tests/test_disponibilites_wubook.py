@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from types import SimpleNamespace
 from xmlrpc.client import Fault
 
 import pytest
@@ -289,6 +290,22 @@ def test_erreur_distant_masque_le_token(base, catalogue_wubook, env_wubook, monk
         preparer_upload_disponibilites_wubook(VEILLE, AUJOURD_HUI + timedelta(days=2), aujourd_hui=AUJOURD_HUI)
     assert "token-secret-xyz" not in str(exc_info.value)
     assert "***" in str(exc_info.value)
+
+
+def test_sync_auto_groupe_les_modifications_sur_dix_minutes(env_wubook, monkeypatch):
+    monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+    monkeypatch.delenv("WUBOOK_SYNC_DELAI_SECONDES", raising=False)
+    monkeypatch.delenv("WUBOOK_SYNC_DELAI_MAX_SECONDES", raising=False)
+    secondes = 0
+    monkeypatch.setattr(dw, "time", SimpleNamespace(monotonic=lambda: secondes))
+
+    signaler_modification_disponibilites(VEILLE, AUJOURD_HUI, aujourd_hui=AUJOURD_HUI)
+    secondes = 599
+    assert sync_auto_due() is False
+    signaler_modification_disponibilites(AUJOURD_HUI, AUJOURD_HUI + timedelta(days=1), aujourd_hui=AUJOURD_HUI)
+    assert sync_auto_due() is False
+    secondes = 600
+    assert sync_auto_due() is True
 
 
 @pytest.mark.parametrize("modification", [Modification(), Modification(replaces=888000)], ids=["nouvelle", "modifiee"])

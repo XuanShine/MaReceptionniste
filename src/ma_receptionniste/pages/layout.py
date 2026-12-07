@@ -5,7 +5,8 @@ from weakref import WeakKeyDictionary
 
 from nicegui import Client, app, run, ui
 
-from ma_receptionniste.auth import logout_user
+from ma_receptionniste.auth import current_user
+from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.saisie import creer_reservation
 
@@ -20,6 +21,7 @@ CHEMIN_FACTURATION = "/parametres/facturation"
 CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
 CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
+CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
 NOM_ETABLISSEMENT = "Hôtel Panorama"
 _CLE_MENU = "menu_etat"
 _CLE_LARGEUR_MENU = "menu_largeur"
@@ -171,7 +173,7 @@ def _entrees_donnees() -> tuple[_Entree, ...]:
 
 
 def _entrees_parametres() -> tuple[_Entree, ...]:
-    return (
+    entrees = (
         ("/produits", "Produits", "inventory_2", "/produits"),
         (CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel", "apartment", CHEMIN_INFORMATIONS_HOTEL),
         (CHEMIN_FACTURATION, "Facturation", "receipt_long", CHEMIN_FACTURATION),
@@ -179,6 +181,10 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
         (CHEMIN_MODES_PAIEMENT, "Modes de paiement", "payments", CHEMIN_MODES_PAIEMENT),
         (CHEMIN_GESTION_CHAMBRES, "Gestion des chambres", "bed", CHEMIN_GESTION_CHAMBRES),
     )
+    compte = current_user()
+    if compte is not None and compte.est_admin:
+        entrees += ((CHEMIN_UTILISATEURS, "Utilisateurs", "manage_accounts", CHEMIN_UTILISATEURS),)
+    return entrees
 
 
 @contextmanager
@@ -194,7 +200,8 @@ def page(
     ui.query("body").classes("bg-fond")
     if pleine_largeur:
         ui.query(".nicegui-content").classes("p-0")
-    _menu(actif, toujours_visible=not afficher_entete)
+    releve = Releve(ui.context.client.request.state.session_reception)
+    _menu(actif, releve, toujours_visible=not afficher_entete)
     classes_conteneur = "w-full px-2 py-2 gap-2" if pleine_largeur else "w-full max-w-[1400px] mx-auto px-6 py-4 gap-4"
     with ui.column().classes(classes_conteneur):
         if afficher_entete:
@@ -220,14 +227,10 @@ def etat_vide(icone: str, phrase: str, action: str | None = None, cible: str | N
             ui.link(action, cible).classes("text-sm text-primary font-medium no-underline hover:underline")
 
 
-def _menu(actif: str, *, toujours_visible: bool = False) -> None:
+def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None:
     nom = app.storage.user.get("nom", "")
     if toujours_visible and _menu_cache():
         _definir_etat_menu(_largeur_menu())
-
-    def deconnexion() -> None:
-        logout_user()
-        ui.navigate.to("/login")
 
     reduit = _menu_reduit()
     tiroir = (
@@ -295,8 +298,15 @@ def _menu(actif: str, *, toujours_visible: bool = False) -> None:
                 if est_reduit and nom:
                     avatar.tooltip(nom)
                 if not est_reduit:
-                    ui.label(nom).classes("text-sm truncate flex-1")
-                ui.button(icon="logout", on_click=deconnexion).props("flat round dense color=ardoise").tooltip(
+                    ui.label(nom).classes("text-sm truncate flex-1").mark("utilisateur-actif")
+                changer = (
+                    ui.button(icon="switch_account", on_click=releve.ouvrir)
+                    .props("flat round dense color=ardoise")
+                    .mark("changer-utilisateur")
+                )
+                changer.props["aria-label"] = "Changer d’utilisateur"
+                changer.tooltip("Changer d’utilisateur")
+                ui.button(icon="logout", on_click=releve.deconnecter).props("flat round dense color=ardoise").tooltip(
                     "Se déconnecter"
                 )
 

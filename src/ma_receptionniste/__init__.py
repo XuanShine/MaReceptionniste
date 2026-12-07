@@ -14,6 +14,7 @@ def main(reload: bool = False) -> None:
     # Importer les pages enregistre leurs routes. Le faire ici, et non à l'import du paquet,
     # laisse la simulation de test de NiceGUI les réenregistrer après avoir vidé le routeur.
     from ma_receptionniste import pages  # noqa: F401
+    from ma_receptionniste.pages.composants.releve import enregistrer_controle_evenements
     from ma_receptionniste.pages.theme import appliquer_theme
 
     appliquer_theme()
@@ -21,6 +22,7 @@ def main(reload: bool = False) -> None:
     app.on_startup(demarrer_sync_auto_disponibilites)
     app.on_shutdown(arreter_sync_auto_disponibilites)
     app.add_middleware(AuthMiddleware)
+    enregistrer_controle_evenements()
     ui.run(
         title="Ma Réceptionniste",
         language="fr",

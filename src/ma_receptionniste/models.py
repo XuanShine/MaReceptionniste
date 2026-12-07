@@ -110,8 +110,19 @@ class User(SQLModel, table=True):
     nom: str
     password_hash: str
     cree_le: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    est_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    code_pin_hash: str | None = None
 
     historiques: list["Historique"] = Relationship(back_populates="user", sa_relationship_kwargs=_LA_BASE_DECIDE)
+
+
+class TentativesReleve(SQLModel, table=True):
+    __tablename__ = "tentatives_releve"
+
+    cle: str = Field(primary_key=True)
+    echecs: int = 0
+    expire_le: float = Field(index=True)
 
 
 class Client(SQLModel, table=True):

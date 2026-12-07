@@ -411,10 +411,10 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
 
 @pytest.mark.parametrize("supprimer_discount", [False, True])
 async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
-    user: User, base, monkeypatch, supprimer_discount: bool
+    user: User, base_import, monkeypatch, supprimer_discount: bool
 ) -> None:
     aujourd_hui = date.today()
-    with Session(base) as session:
+    with Session(base_import) as session:
         register_user(session, "ajout@hotel-panorama.fr", "Réception", "panorama-ajout")
         double = TypeChambre(libelle="Double", wubook_id=329039)
         session.add(double)
@@ -471,7 +471,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     await user.should_see("Abandonner l'import ?", retries=10)
     user.find(kind=ui.button, content="Abandonner").click()
     await user.should_see("1 réservation en attente", retries=20)
-    with Session(base) as session:
+    with Session(base_import) as session:
         assert session.exec(select(Reservation).where(Reservation.rcode == 9101)).first() is None
 
     # Revenir et Confirmer -> enregistre en base et ouvre la fiche créée
@@ -505,7 +505,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     await user.should_see("Réservation enregistrée", retries=20)
     await user.should_see("Réservation n° 1", retries=20)
 
-    with Session(base) as session:
+    with Session(base_import) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9101)).one()
         fiche = fiche_sejour(creee.id)
     assert fiche["client"]["id"] is None

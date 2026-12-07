@@ -7,7 +7,7 @@ from fastapi.responses import RedirectResponse, Response
 from nicegui import app, events, run, ui
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from ma_receptionniste.auth import current_user
+from ma_receptionniste.auth import autoriser_page, current_user, lire_session
 from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, PdfIndisponible, format_euros
@@ -263,9 +263,6 @@ def _carte_modele_odt(document: TypeDocument) -> None:
         ui.notify("Choisissez un fichier .odt de 5 Mo maximum.", type="warning")
 
     async def deposer(e: events.UploadEventArguments) -> None:
-        if current_user() is None:
-            ui.notify("Reconnectez-vous pour modifier le modèle.", type="warning")
-            return
         if not e.file.name.lower().endswith(".odt") or e.file.size() > TAILLE_MAX_MODELE_ODT:
             rejeter()
             depot.reset()
@@ -274,7 +271,12 @@ def _carte_modele_odt(document: TypeDocument) -> None:
         depot.disable()
         etat.set_text("Vérification du modèle et génération du PDF…")
         try:
-            await run.io_bound(enregistrer_modele_odt, document, await e.file.read())
+            contenu = await e.file.read()
+            session = lire_session()
+            if session is None or not autoriser_page(e.client.request, session) or current_user() is None:
+                ui.notify("Reconnectez-vous pour modifier le modèle.", type="warning")
+                return
+            await run.io_bound(enregistrer_modele_odt, document, contenu)
         except PdfIndisponible as erreur:
             ui.notify(str(erreur), type="negative")
         except OSError:

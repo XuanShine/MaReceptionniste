@@ -38,6 +38,23 @@ Ouvrez `http://<adresse-du-serveur>:8080` depuis un poste du réseau de l'hôtel
 Pour changer le port publié, définissez `APP_PORT`. La base SQLite, les PDF archivés et les sessions
 persistent dans `data/`. Pour utiliser un autre dossier, définissez `APP_DATA_DIR`.
 
+## Configurer les utilisateurs
+
+Sur une installation existante, donnez le rôle administrateur à un compte actif. Avec Docker Compose,
+remplacez `EMAIL` par l'adresse de ce compte.
+
+```bash
+docker compose exec receptionniste python -m ma_receptionniste.comptes promouvoir EMAIL
+```
+
+Sur une base vide, créez le premier administrateur avec `python -m ma_receptionniste.comptes creer EMAIL "Nom"`
+dans le conteneur. La commande demande le mot de passe. Pour une installation locale, lancez les mêmes commandes avec
+`uv run` et le même `DATABASE_URL` que l'application.
+
+Connectez-vous avec l'e-mail et le mot de passe, puis ouvrez **Paramètres → Utilisateurs** pour gérer les comptes
+et leurs codes à quatre chiffres. La configuration des codes utilise `STORAGE_SECRET`. Conservez cette valeur pour
+que les codes continuent de fonctionner après un redémarrage. Après un remplacement de cette valeur, redéfinissez les codes.
+
 ## Développement
 
 ```bash

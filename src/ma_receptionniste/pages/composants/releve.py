@@ -1,0 +1,230 @@
+from collections import Counter
+from dataclasses import dataclass
+
+from nicegui import Client, app, core, run, ui
+from sqlmodel import select
+
+from ma_receptionniste.auth import (
+    SessionReception,
+    adresse_auth,
+    cible_locale,
+    confirmer_releve,
+    current_user,
+    lire_session,
+    logout_user,
+)
+from ma_receptionniste.comptes import IdentifiantsInvalides, TentativesBloquees, compte_desactive, verifier_releve
+from ma_receptionniste.db import get_session
+from ma_receptionniste.models import User
+
+_CLE_RELEVE = "releve"
+
+
+@dataclass(frozen=True)
+class _Profil:
+    id: int
+    nom: str
+    email: str
+    code_configure: bool
+
+
+def _profils() -> list[_Profil]:
+    with get_session() as session:
+        requete = (
+            select(User.id, User.nom, User.email, User.code_pin_hash.is_not(None))
+            .where(User.actif.is_(True))
+            .order_by(User.nom, User.email)
+        )
+        return [_Profil(*ligne) for ligne in session.exec(requete)]
+
+
+class Releve:
+    def __init__(self, etat: SessionReception, *, destination: str | None = None) -> None:
+        self.etat_montage = etat
+        self.destination = destination
+        self.client = ui.context.client
+        self.depart = False
+        self.verification = False
+        self.verrouillee = False
+        self.compte_revoque = False
+        self.minuteur: ui.timer | None = None
+        self.navigateur = app.storage.browser["id"]
+        self.client.storage[_CLE_RELEVE] = self
+
+        with ui.dialog().props("persistent no-shake").mark("dialogue-releve") as self.dialogue:
+            with ui.card().classes("w-full min-h-0 items-center justify-center p-0"):
+                with ui.column().classes("w-full max-w-[30rem] gap-4 p-6"):
+                    self.titre = ui.label("Changer d’utilisateur").classes("text-xl font-semibold")
+                    self.contenu = ui.column().classes("w-full min-h-0 gap-3")
+                    with ui.row().classes("w-full justify-between"):
+                        self.annuler = ui.button("Annuler", on_click=self._annuler).props("flat")
+                        ui.button("Se déconnecter", on_click=self.deconnecter).props("flat")
+
+        self.dialogue.bind_visibility_from(self.dialogue, "value")
+        compte_desactive.subscribe(self._invalider_compte)
+        self.client.on_connect(self._surveiller)
+
+    def _invalider_compte(self, user_id: int) -> None:
+        if self.etat_montage.user_id == user_id:
+            self.compte_revoque = True
+
+    def _surveiller(self) -> None:
+        self.synchroniser()
+        if self.minuteur is None:
+            self.minuteur = ui.timer(1.0, self.synchroniser, immediate=False)
+
+    def ouvrir(self) -> None:
+        etat = self.synchroniser()
+        if etat is not None and not self.dialogue.value:
+            self._lister()
+            self.dialogue.open()
+
+    def synchroniser(self) -> SessionReception | None:
+        if self.depart:
+            return None
+        etat = lire_session()
+        if etat is None:
+            self.deconnecter()
+            return None
+        if etat.generation != self.etat_montage.generation or (self.destination and not etat.verrouillee):
+            self._revenir()
+            return None
+        if self.compte_revoque:
+            self.deconnecter()
+            return None
+
+        if etat.verrouillee != self.verrouillee:
+            self.verrouillee = etat.verrouillee
+            self.dialogue.props.set_bool("maximized", self.verrouillee)
+            self.titre.set_text("Session verrouillée" if self.verrouillee else "Changer d’utilisateur")
+            self.annuler.set_visibility(not self.verrouillee)
+            if not self.verrouillee:
+                self.dialogue.close()
+                self.contenu.clear()
+
+        if self.verrouillee and not self.dialogue.value:
+            self._lister()
+            self.dialogue.open()
+        return etat
+
+    def autorise_evenement(self, element_id: int) -> bool:
+        etat = self.synchroniser()
+        if etat is None:
+            return False
+        if current_user(ignorer_echeance=True) is None:
+            self.deconnecter()
+            return False
+        if not self.dialogue.value:
+            return not etat.verrouillee
+        return any(element.id == element_id for element in self.dialogue.descendants(include_self=True))
+
+    def _lister(self) -> None:
+        self.contenu.clear()
+        profils = _profils()
+        occurrences = Counter(profil.nom for profil in profils)
+        with self.contenu:
+            with ui.column().classes("w-full max-h-[45dvh] overflow-y-auto gap-2"):
+                for profil in profils:
+                    libelle = profil.nom if occurrences[profil.nom] == 1 else f"{profil.nom} · {profil.email}"
+                    ui.button(libelle, on_click=lambda p=profil: self._choisir(p)).props(
+                        "outline no-caps align=left"
+                    ).classes("w-full")
+
+    def _choisir(self, profil: _Profil) -> None:
+        self.contenu.clear()
+        changement = profil.id != self.etat_montage.user_id
+        with self.contenu:
+            ui.label(profil.nom).classes("font-semibold")
+            if changement:
+                ui.label("Les onglets seront rechargés et les saisies non enregistrées seront perdues.").classes(
+                    "text-sm"
+                )
+            champ = ui.input("Code à 4 chiffres" if profil.code_configure else "Mot de passe", password=True).classes(
+                "w-full"
+            )
+            if profil.code_configure:
+                champ.props("inputmode=numeric maxlength=4 autocomplete=off")
+            erreur = ui.label().classes("text-sm text-negative").props('role="status"')
+
+            async def valider() -> None:
+                if self.verification or not self.dialogue.value:
+                    return
+                avant = self.synchroniser()
+                if avant is None or champ.is_deleted:
+                    return
+                secret = champ.value or ""
+                if not secret:
+                    erreur.set_text("Saisissez le code." if profil.code_configure else "Saisissez le mot de passe.")
+                    return
+                self.verification = True
+                bouton.disable()
+                champ.set_value("")
+                try:
+                    compte = await run.io_bound(verifier_releve, self.navigateur, profil.id, secret)
+                except IdentifiantsInvalides:
+                    if not erreur.is_deleted:
+                        erreur.set_text("Code incorrect." if profil.code_configure else "Mot de passe incorrect.")
+                except TentativesBloquees:
+                    if not erreur.is_deleted:
+                        erreur.set_text("Trop de tentatives. Réessayez dans quelques minutes.")
+                else:
+                    if compte is None or self.compte_revoque or champ.is_deleted or not self.dialogue.value:
+                        return
+                    if confirmer_releve(avant, compte):
+                        if changement or self.destination:
+                            self._revenir()
+                        else:
+                            self.dialogue.close()
+                            self.contenu.clear()
+                    else:
+                        self.synchroniser()
+                finally:
+                    self.verification = False
+                    if not bouton.is_deleted:
+                        bouton.enable()
+
+            with ui.row().classes("w-full items-center justify-end"):
+                ui.button("Choisir un autre utilisateur", on_click=self._lister).props("flat no-caps")
+                bouton = ui.button("Changer et recharger" if changement else "Reprendre la session", on_click=valider)
+            champ.on("keydown.enter", valider)
+            champ.run_method("focus")
+
+    def _annuler(self) -> None:
+        etat = self.synchroniser()
+        if etat is not None and not etat.verrouillee:
+            self.dialogue.close()
+            self.contenu.clear()
+
+    def _revenir(self) -> None:
+        self.depart = True
+        ui.navigate.to(self.destination or cible_locale(self.client.request))
+
+    def deconnecter(self) -> None:
+        self.depart = True
+        logout_user()
+        ui.navigate.to(adresse_auth("/login", self.destination or cible_locale(self.client.request)))
+
+
+def enregistrer_controle_evenements() -> None:
+    @core.sio.on("event")
+    def distribuer(sid: str, message: dict) -> None:
+        if not isinstance(message, dict) or not isinstance(message.get("id"), int):
+            return
+        client_id = message.get("client_id")
+        if not isinstance(client_id, str) or client_id not in core.sio.rooms(sid):
+            return
+        client = Client.instances.get(client_id)
+        if client is None or not client.has_socket_connection:
+            return
+        environ = core.sio.get_environ(sid) or {}
+        navigateur = environ.get("asgi.scope", {}).get("session", {}).get("id")
+        if navigateur != client.request.session["id"]:
+            return
+        with client:
+            releve = client.storage.get(_CLE_RELEVE)
+            if releve is None:
+                if client.request.url.path != "/login" or lire_session() is not None:
+                    return
+            elif not releve.autorise_evenement(message.get("id")):
+                return
+            client.handle_event(message)

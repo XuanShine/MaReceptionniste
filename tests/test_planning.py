@@ -139,9 +139,12 @@ def test_le_nom_du_bloc_porte_le_symbole_du_statut() -> None:
     nom = "LE CLOEREC Benedicte"
     assert nom_planning(nom, StatutReservation.option_devis) == f"📄 {nom}"
     assert nom_planning(nom, StatutReservation.confirmee) == f"📁 {nom}"
-    assert nom_planning(nom, StatutReservation.en_cours) == f"▶️ {nom}"
+    assert nom_planning(nom, StatutReservation.en_cours) == nom
     assert nom_planning(nom, StatutReservation.parti) == f"👋 {nom}"
     assert nom_planning(nom, StatutReservation.annulee) == nom
+    assert nom_planning(nom, StatutReservation.confirmee, arrive=True) == f"▶️ {nom}"
+    assert nom_planning(nom, StatutReservation.en_cours, arrive=True) == f"▶️ {nom}"
+    assert nom_planning(nom, StatutReservation.parti, arrive=True) == f"👋 {nom}"
 
 
 def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(session: Session) -> None:

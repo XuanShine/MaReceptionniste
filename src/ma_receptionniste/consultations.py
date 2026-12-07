@@ -53,9 +53,16 @@ STATUT_SEJOUR = {
 }
 
 
-def nom_planning(nom: str, statut: StatutReservation) -> str:
-    """Nom d'un séjour sur le planning, précédé du symbole de son statut."""
-    symbole = STATUT_SEJOUR[statut].symbole
+def nom_planning(nom: str, statut: StatutReservation, *, arrive: bool = False) -> str:
+    """Nom d'un séjour sur le planning. ▶️ suit l'arrivée du séjour, pas le statut de la réservation."""
+    if statut == StatutReservation.parti:
+        symbole = STATUT_SEJOUR[statut].symbole
+    elif arrive:
+        symbole = STATUT_SEJOUR[StatutReservation.en_cours].symbole
+    elif statut == StatutReservation.en_cours:
+        symbole = ""
+    else:
+        symbole = STATUT_SEJOUR[statut].symbole
     return f"{symbole} {nom}" if symbole else nom
 
 
@@ -171,6 +178,7 @@ def _sejours_visibles(
             "nom": reservation.nom_occupant or sejour.nom_client or (client.nom if client else ""),
             "partenaire": reservation.partenaire,
             "statut": StatutReservation(str(reservation.statut)),
+            "arrive": bool(sejour.arrive),
             "nuits": nuits_visibles,
         }
         if avec_reglement:

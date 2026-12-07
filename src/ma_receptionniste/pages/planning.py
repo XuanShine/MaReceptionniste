@@ -2,6 +2,7 @@ from asyncio import Lock
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from datetime import date, timedelta
+from itertools import pairwise
 
 from nicegui import app, events, run, ui
 
@@ -1110,6 +1111,12 @@ def _ligne(
                 case_ev.props(f'data-chambre-id="{chambre["id"]}"')
             with case_ev:
                 ui.tooltip(segment["infobulle"]).classes("whitespace-pre-line")
+        jonctions = {
+            suivant["date_debut"]
+            for precedent, suivant in pairwise(sejours)
+            if precedent["reservation_id"] == suivant["reservation_id"]
+            and precedent["date_fin"] == suivant["date_debut"]
+        }
         for sejour in sejours:
             nuits = sejour["nuits"]
             colonne = (nuits[0] - jours[0]).days + 2
@@ -1131,6 +1138,8 @@ def _ligne(
                 evenements_recouverts=ev_recouverts,
                 produit_recurrent=produit_recurrent,
                 couleur_produit=couleur_produit,
+                joint_a_gauche=sejour["date_debut"] in jonctions,
+                joint_a_droite=sejour["date_fin"] in jonctions,
             )
 
 
@@ -1145,7 +1154,7 @@ def _bloc_produit_recurrent(
     evenements_recouverts: list[dict] | None = None,
 ) -> None:
     nuits = sejour["nuits"]
-    nom = nom_planning(sejour["nom"], sejour["statut"])
+    nom = nom_planning(sejour["nom"], sejour["statut"], arrive=bool(sejour.get("arrive")))
     libelle_reglement = "Réservation réglée" if sejour["reservation_reglee"] else "Reste à régler"
     periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
     quantites_jour = sejour.get("produits_recurrents", {}).get(produit_recurrent, {})
@@ -1240,6 +1249,8 @@ def _bloc(
     evenements_recouverts: list[dict] | None = None,
     produit_recurrent: str | None = None,
     couleur_produit: tuple[str, str] | None = None,
+    joint_a_gauche: bool = False,
+    joint_a_droite: bool = False,
 ) -> None:
     if produit_recurrent is not None and couleur_produit is not None:
         _bloc_produit_recurrent(
@@ -1252,15 +1263,19 @@ def _bloc(
             evenements_recouverts=evenements_recouverts,
         )
         return
-    nom = nom_planning(sejour["nom"], sejour["statut"])
+    nom = nom_planning(sejour["nom"], sejour["statut"], arrive=bool(sejour.get("arrive")))
     reglee = sejour["reservation_reglee"]
     couleur_reglement = "bg-positive" if reglee else "bg-negative"
     libelle_reglement = "Réservation réglée" if reglee else "Reste à régler"
-    arrondi = ("rounded-l-none" if sejour["date_debut"] < jours[0] else "") + (
-        " rounded-r-none" if sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
+    arrondi = ("rounded-l-none" if joint_a_gauche or sejour["date_debut"] < jours[0] else "") + (
+        " rounded-r-none" if joint_a_droite or sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
     fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
-    cellule = ui.element("div").classes(f"h-10 {fond_cellule} border-b border-r border-slate-200 p-1").style(placement)
+    cellule = ui.element("div").classes(f"h-10 {fond_cellule} border-b border-slate-200 py-1").style(placement)
+    if not joint_a_gauche:
+        cellule.classes("pl-1")
+    if not joint_a_droite:
+        cellule.classes("pr-1 border-r")
     if mode_delogement:
         cellule.props(f'data-chambre-id="{chambre_id}"')
     with cellule:
@@ -1282,7 +1297,8 @@ def _bloc(
                 lambda reservation_id=sejour["reservation_id"]: ui.navigate.to(f"/reservations/{reservation_id}"),
             )
         with carte:
-            barre = ui.element("div").classes("w-1 shrink-0")
+            largeur_barre = "w-px" if joint_a_gauche else "w-1"
+            barre = ui.element("div").classes(f"{largeur_barre} shrink-0")
             if couleurs is None:
                 couleur_statut = STATUT_SEJOUR[sejour["statut"]].couleur
                 carte.classes(f"bg-{couleur_statut}-soft text-{couleur_statut}")

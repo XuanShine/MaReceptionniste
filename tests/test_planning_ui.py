@@ -19,6 +19,7 @@ from ma_receptionniste.saisie import (
     creer_produit,
     creer_reservation,
     creer_type_chambre,
+    definir_arrivee_sejour,
     definir_produit_actif,
     enregistrer_fiche,
     modifier_dates_consommation,
@@ -109,6 +110,30 @@ async def test_le_planning_place_le_symbole_devant_le_nom(user: User) -> None:
     await user.should_see("📁 Durand Confirme")
     await user.should_see("▶️ Bernard Encours")
     await user.should_see("👋 Leroy Parti")
+
+
+async def test_le_play_suit_l_arrivee_du_sejour_pas_le_statut(user: User) -> None:
+    _compte()
+    lundi = date.today() - timedelta(days=date.today().weekday())
+    reservation_id = creer_reservation(creer_client("GROUPE"))
+    chambre_a = creer_chambre(f"play-{reservation_id}", 1)
+    chambre_b = creer_chambre(f"dossier-{reservation_id}", 2)
+    sejour_a = ajouter_sejour(
+        reservation_id, chambre_a, lundi, lundi + timedelta(days=2), nom_client="Sejour Arrive"
+    )
+    ajouter_sejour(reservation_id, chambre_b, lundi, lundi + timedelta(days=2), nom_client="Sejour Attendu")
+    definir_arrivee_sejour(sejour_a, True)
+
+    await user.open("/login")
+    user.find("Email").type(EMAIL)
+    user.find("Mot de passe").type(MOT_DE_PASSE)
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/")
+    await user.should_see("▶️ Sejour Arrive")
+    await user.should_see("📁 Sejour Attendu")
+    await user.should_not_see("▶️ Sejour Attendu")
 
 
 async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) -> None:
@@ -348,6 +373,31 @@ async def test_delogement_echange_deux_chambres_via_chambre_libre_atomiquement(u
     await user.should_see("Délogement : OFF")
     await user.should_see("2 séjours délogés")
     assert (_sejour_en_base(s1).chambre_id, _sejour_en_base(s2).chambre_id) == (c102, c101)
+
+
+async def test_planning_marque_la_jonction_des_sejours_contigus_d_une_reservation(user: User, base) -> None:
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    jours = [aujourd_hui + timedelta(days=offset) for offset in range(6)]
+    chambre = creer_chambre("101", 1)
+    reservation = creer_reservation(creer_client("Martin"))
+    autre_reservation = creer_reservation(creer_client("Durand"))
+    premier = ajouter_sejour(reservation, chambre, jours[0], jours[1])
+    deuxieme = ajouter_sejour(reservation, chambre, jours[1], jours[2])
+    troisieme = ajouter_sejour(reservation, chambre, jours[3], jours[4])
+    quatrieme = ajouter_sejour(autre_reservation, chambre, jours[4], jours[5])
+
+    await user.open("/")
+    await user.should_see("Durand")
+
+    cellules = [_cellule_sejour(user, identifiant) for identifiant in (premier, deuxieme, troisieme, quatrieme)]
+    cartes = [cellule.default_slot.children[0] for cellule in cellules]
+    assert [cellule.style["grid-row"] for cellule in cellules] == ["3"] * 4
+    assert ["pr-1" in cellule.classes for cellule in cellules] == [False, True, True, True]
+    assert ["pl-1" in cellule.classes for cellule in cellules] == [True, False, True, True]
+    assert ["rounded-r-none" in carte.classes for carte in cartes] == [True, False, False, False]
+    assert ["rounded-l-none" in carte.classes for carte in cartes] == [False, True, False, False]
+    assert ["w-px" in carte.default_slot.children[0].classes for carte in cartes] == [False, True, False, False]
 
 
 async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base) -> None:

@@ -719,6 +719,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "adultes": sejour.adultes,
                     "enfants": sejour.enfants,
                     "nom_client": sejour.nom_client,
+                    "arrive": bool(sejour.arrive),
                     "taxe": taxe_du_sejour(sejour),
                     "montant": montant_sejour(sejour),
                 }

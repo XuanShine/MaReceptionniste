@@ -8,7 +8,7 @@ from nicegui.testing import User
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import ecran_parametres, fiche_sejour, lister_clients, lister_produits
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import ModeReglement, Reservation, StatutReservation
+from ma_receptionniste.models import Chambre, EtatChambre, ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.saisie import (
     ajouter_consommation,
     ajouter_reglement,
@@ -18,6 +18,7 @@ from ma_receptionniste.saisie import (
     creer_produit,
     creer_reservation,
     creer_type_chambre,
+    definir_arrivee_sejour,
     definir_produit_actif,
     modifier_produit,
 )
@@ -1252,8 +1253,9 @@ async def test_montant_sejour_est_a_cote_du_prix_ttc_par_nuit(user: User) -> Non
     )
 
     titres = [titre for titre, _, _ in page_fiche.COLONNES_LIGNES]
+    assert titres.index("Arrivé") == titres.index("Type") - 1
     assert titres.index("Montant") == titres.index("Prix TTC/nuit") + 1
-    assert page_fiche.GROUPES_LIGNES == ((None, 2), ("Période / Prix", 5), ("Occupation / Taxe", 3), (None, 1))
+    assert page_fiche.GROUPES_LIGNES == ((None, 3), ("Période / Prix", 5), ("Occupation / Taxe", 3), (None, 1))
 
     await user.open(f"/reservations/{reservation_id}")
     ligne_affichee = _champ(user, f"ligne-sejour-{sejour_id}")
@@ -1272,6 +1274,10 @@ async def test_montant_sejour_est_a_cote_du_prix_ttc_par_nuit(user: User) -> Non
         "8,00\u00a0€",
     ]
 
+    case = _champ(user, f"arrive-sejour-{sejour_id}")
+    assert case.value is False
+    assert any(listener.type == "click.stop" for listener in case.parent_slot.parent._event_listeners.values())
+
     # La ligne de brouillon suit le même ordre : Prix TTC/nuit puis Montant.
     user.find("Ajouter une nouvelle ligne").click()
     await user.should_see(marker="prix-nuit-ajout-sejour")
@@ -1281,6 +1287,70 @@ async def test_montant_sejour_est_a_cote_du_prix_ttc_par_nuit(user: User) -> Non
     td_montant = prix_total.parent_slot.parent
     cellules = list(td_prix.parent_slot.children)
     assert cellules.index(td_montant) == cellules.index(td_prix) + 1
+
+
+def _poser_etat(chambre_id: int, etat: EtatChambre) -> None:
+    with get_session() as session:
+        chambre = session.get(Chambre, chambre_id)
+        chambre.etat = etat
+        session.add(chambre)
+        session.commit()
+
+
+async def test_case_arrive_et_passage_en_cours(user: User) -> None:
+    await _ouvrir_session(user, "arrive-sejour@hotel-panorama.fr")
+    reservation_id = creer_reservation(creer_client("ARRIVEE", pays="France"))
+    chambre_a = creer_chambre(f"501-{reservation_id}", 1, type_chambre_id=_type_single_bb())
+    chambre_b = creer_chambre(f"502-{reservation_id}", 2, type_chambre_id=_type_single_bb())
+    sejour_a = ajouter_sejour(reservation_id, chambre_a, date(2026, 9, 1), date(2026, 9, 3))
+    sejour_b = ajouter_sejour(reservation_id, chambre_b, date(2026, 9, 3), date(2026, 9, 4))
+    definir_arrivee_sejour(sejour_b, True)
+    _poser_etat(chambre_a, EtatChambre.pret)
+    _poser_etat(chambre_b, EtatChambre.pret)
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Arrivé")
+    case_a = _champ(user, f"arrive-sejour-{sejour_a}")
+    case_b = _champ(user, f"arrive-sejour-{sejour_b}")
+    assert case_a.value is False
+    assert case_b.value is True
+
+    case_a.set_value(True)
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["lignes"][0]["arrive"]:
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["lignes"][0]["arrive"] is True
+    with get_session() as session:
+        assert session.get(Chambre, chambre_a).etat == EtatChambre.non_pret
+        assert session.get(Chambre, chambre_b).etat == EtatChambre.pret
+    await user.should_not_see("Ligne de séjour")
+
+    case_a.set_value(False)
+    for _ in range(40):
+        if not fiche_sejour(reservation_id)["lignes"][0]["arrive"]:
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["lignes"][0]["arrive"] is False
+    with get_session() as session:
+        assert session.get(Chambre, chambre_a).etat == EtatChambre.pret
+
+    _champ(user, "statut-reservation").set_value(StatutReservation.en_cours.value)
+    for _ in range(40):
+        arrives = [ligne["arrive"] for ligne in fiche_sejour(reservation_id)["lignes"]]
+        cases = (
+            _champ(user, f"arrive-sejour-{sejour_a}").value is True
+            and _champ(user, f"arrive-sejour-{sejour_b}").value is True
+        )
+        if arrives == [True, True] and cases:
+            break
+        await asyncio.sleep(0.05)
+    assert [ligne["arrive"] for ligne in fiche_sejour(reservation_id)["lignes"]] == [True, True]
+    with get_session() as session:
+        assert session.get(Chambre, chambre_a).etat == EtatChambre.non_pret
+        assert session.get(Chambre, chambre_b).etat == EtatChambre.pret
+    assert _champ(user, f"arrive-sejour-{sejour_a}").value is True
+    assert _champ(user, f"arrive-sejour-{sejour_b}").value is True
 
 
 async def test_supprimer_un_sejour_depuis_le_tableau_actualise_la_fiche(user: User) -> None:

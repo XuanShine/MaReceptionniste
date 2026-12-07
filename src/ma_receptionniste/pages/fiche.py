@@ -61,6 +61,7 @@ from ma_receptionniste.saisie import (
     annuler_reservation,
     champs_modifies,
     creer_client,
+    definir_arrivee_sejour,
     delier_client,
     enregistrer_fiche,
     modifier_chambre_consommation,
@@ -102,6 +103,7 @@ DEFAUTS_LIGNE = {"adultes": 1, "enfants": 0, "prix_nuit_centimes": 0, "nom_clien
 A_DROITE = "text-right"
 A_GAUCHE = "text-left"
 COLONNES_LIGNES: tuple[tuple[str, Callable[[dict], str], str], ...] = (
+    ("Arrivé", lambda _: "", A_GAUCHE),
     ("Type", lambda ligne: ligne["type_chambre"] or "—", A_GAUCHE),
     (
         "Chambre",
@@ -118,7 +120,7 @@ COLONNES_LIGNES: tuple[tuple[str, Callable[[dict], str], str], ...] = (
     ("Taxe de séjour", lambda ligne: format_euros(ligne["taxe"]), A_DROITE),
     ("", lambda _: "", A_DROITE),
 )
-GROUPES_LIGNES = ((None, 2), ("Période / Prix", 5), ("Occupation / Taxe", 3), (None, 1))
+GROUPES_LIGNES = ((None, 3), ("Période / Prix", 5), ("Occupation / Taxe", 3), (None, 1))
 COLONNES_CONSOMMATIONS = (
     ("Date", A_GAUCHE),
     ("Libellé", f"{A_GAUCHE} w-full"),
@@ -208,6 +210,7 @@ class BrouillonLigne:
     montant: ui.number
     libelle_nuits: ui.label
     libelle_taxe: ui.label
+    arrive: ui.checkbox
 
 
 @dataclass(frozen=True)
@@ -297,6 +300,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     consommation_a_supprimer: dict | None = None
     reglement_en_cours = False
     reglement_a_supprimer: dict | None = None
+    def dessiner_sejours() -> None:
+        return None
+
     verrou_fiche = asyncio.Lock()
     verrou_consommation = asyncio.Lock()
     verrou_reglement = asyncio.Lock()
@@ -426,6 +432,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if identite is not None and not identite.is_deleted:
                 identite.set_text(_texte_client(client_nom, client_id))
             actualiser_entete()
+            if (
+                "statut" in modifies
+                and _code_statut(avant.get("statut")) == StatutReservation.confirmee.value
+                and _code_statut(nouveaux.get("statut")) == StatutReservation.en_cours.value
+            ):
+                dessiner_sejours()
             if not silencieux:
                 await historique.refresh()
                 compter()
@@ -885,7 +897,16 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     def quand_statut_change(statut: object) -> None:
         if statut is None:
             return
+        ancien = valeurs.get("statut")
         valeurs["statut"] = statut
+        if (
+            est_brouillon
+            and ancien == StatutReservation.confirmee.value
+            and statut == StatutReservation.en_cours.value
+        ):
+            for ligne in donnees["lignes"]:
+                ligne["arrive"] = True
+            dessiner_sejours()
         actualiser_entete()
         if not est_brouillon:
             cible = champs.get("statut") or ui.context.client
@@ -1592,7 +1613,19 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 modifier_ligne,
                                 demander_suppression_sejour,
                                 brouillon is None,
+                                basculer_arrivee,
                             )
+
+                        dessiner_sejours = dessiner_persiste
+
+                        async def basculer_arrivee(ligne: dict, arrive: bool) -> None:
+                            if bool(ligne.get("arrive")) == arrive:
+                                return
+                            if est_brouillon:
+                                ligne["arrive"] = arrive
+                                return
+                            await run.io_bound(definir_arrivee_sejour, int(ligne["id"]), arrive)
+                            ligne["arrive"] = arrive
 
                         def dessiner_pied() -> None:
                             pied_lignes.clear()
@@ -1866,6 +1899,12 @@ def _remplir_menu_ctrl_z(conteneur: ui.column, entrees: list[EntreeCtrlZ]) -> No
             )
             if entree.detail:
                 ligne.tooltip(entree.detail)
+
+
+def _code_statut(valeur: object) -> str:
+    if isinstance(valeur, StatutReservation):
+        return valeur.value
+    return "" if valeur is None else str(valeur)
 
 
 def _valeur_affichee(valeur: object) -> object:
@@ -2294,12 +2333,23 @@ def _entete_date_recurrente(jour: date, aujourd_hui: date, *, marque: str) -> No
             ui.label(f"{jour:%d/%m}").classes("text-sm font-semibold tabular-nums leading-tight")
 
 
+def _case_arrivee(ligne: dict, basculer: Callable[[dict, bool], Awaitable[None]]) -> None:
+    with ui.element("td").classes(f"{TD} {A_GAUCHE} align-middle").on("click.stop", js_handler="() => {}"):
+        (
+            ui.checkbox(value=bool(ligne.get("arrive")))
+            .props('dense aria-label="Arrivé"')
+            .on_value_change(lambda evenement, ligne=ligne: basculer(ligne, bool(evenement.value)))
+            .mark(f"arrive-sejour-{ligne['id']}")
+        )
+
+
 def _remplir_persiste(
     corps: ui.element,
     lignes: list[dict],
     modifier: Callable[[dict], Awaitable[None]],
     demander_suppression: Callable[[dict], None],
     montrer_vide: bool,
+    basculer_arrivee: Callable[[dict, bool], Awaitable[None]],
 ) -> None:
     corps.clear()
     with corps:
@@ -2313,8 +2363,11 @@ def _remplir_persiste(
                 .on("click", lambda ligne=ligne: modifier(ligne))
                 .mark(f"ligne-sejour-{ligne['id']}")
             ):
-                for _, rendu, classes in COLONNES_LIGNES[:-1]:
-                    _td(rendu(ligne), classes)
+                for libelle, rendu, classes in COLONNES_LIGNES[:-1]:
+                    if libelle == "Arrivé":
+                        _case_arrivee(ligne, basculer_arrivee)
+                    else:
+                        _td(rendu(ligne), classes)
                 with ui.element("td").classes(f"{TD} {A_DROITE} align-middle").on("click.stop", js_handler="() => {}"):
                     (
                         ui.button(icon="delete", on_click=lambda ligne=ligne: demander_suppression(ligne))
@@ -2798,6 +2851,7 @@ def _lire_brouillon(ligne: BrouillonLigne) -> dict:
         "adultes": int(ligne.adultes.value or 0),
         "enfants": int(ligne.enfants.value or 0),
         "prix_nuit_centimes": 0 if prix_centimes is None else prix_centimes,
+        "arrive": bool(ligne.arrive.value),
     }
 
 
@@ -2921,6 +2975,8 @@ def _monter_brouillon(
     corps.clear()
     with corps, ui.element("tr").classes("ligne-ouverte"):
         with _cellule_saisie():
+            arrive = ui.checkbox(value=False).props('dense aria-label="Arrivé"').mark("arrive-ajout-sejour")
+        with _cellule_saisie():
             type_chambre = (
                 ui.select(types, with_input=True, clearable=True)
                 .props(f'{PROPS_SAISIE} aria-label="Type de chambre"')
@@ -2979,6 +3035,7 @@ def _monter_brouillon(
         montant=montant,
         libelle_nuits=libelle_nuits,
         libelle_taxe=libelle_taxe,
+        arrive=arrive,
     )
 
     def sur_champs() -> None:

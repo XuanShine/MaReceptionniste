@@ -99,6 +99,7 @@ def test_ancienne_base_recoit_les_nouvelles_colonnes() -> None:
         assert (sejour.date_debut, sejour.date_fin) == (date(2026, 10, 10), date(2026, 10, 12))
         assert sejour.nom_client == "Martin"
         assert (sejour.adultes, sejour.enfants, sejour.prix_nuit_centimes) == (1, 0, 0)
+        assert sejour.arrive is False
 
         session.add(Consommation(reservation_id=1, libelle="Petit-déjeuner", prix_unitaire_centimes=1400))
         session.add(Reglement(reservation_id=1, mode=ModeReglement.carte, montant_centimes=5000))
@@ -115,6 +116,7 @@ def test_migration_idempotente() -> None:
     seconde = ajouter_colonnes_manquantes(engine)
 
     assert "sejour.adultes" in premiere
+    assert "sejour.arrive" in premiere
     assert "reservation.numero_reservation_partenaire" in premiere
     assert seconde == []
 

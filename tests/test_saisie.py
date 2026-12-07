@@ -23,7 +23,16 @@ from ma_receptionniste.facturation import (
     email_du_sejour,
     enregistrer_identite,
 )
-from ma_receptionniste.models import FormeJuridique, ModeReglement, RegimeTVA, Reservation, StatutReservation, User
+from ma_receptionniste.models import (
+    Chambre,
+    EtatChambre,
+    FormeJuridique,
+    ModeReglement,
+    RegimeTVA,
+    Reservation,
+    StatutReservation,
+    User,
+)
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
     FacturationImpossible,
@@ -41,6 +50,7 @@ from ma_receptionniste.saisie import (
     creer_occupation_chambre,
     creer_reservation,
     creer_type_chambre,
+    definir_arrivee_sejour,
     enregistrer_chambre_virtuelle,
     enregistrer_fiche,
     enregistrer_type_chambre,
@@ -451,6 +461,66 @@ def test_annuler_journalise_une_seule_fois(reception: int) -> None:
     fiche = fiche_sejour(reservation_id)
     assert fiche["statut_sejour"] == StatutReservation.annulee
     assert descriptions(reservation_id) == ["Réservation annulée"]
+
+
+def _etat_chambre(chambre_id: int) -> str:
+    with get_session() as session:
+        return str(session.get(Chambre, chambre_id).etat)
+
+
+def _poser_etat(chambre_id: int, etat: EtatChambre) -> None:
+    with get_session() as session:
+        chambre = session.get(Chambre, chambre_id)
+        chambre.etat = etat
+        session.add(chambre)
+        session.commit()
+
+
+def test_arrivee_du_sejour_change_l_etat_de_la_chambre(reception: int) -> None:
+    reservation_id = nouvelle_reservation()
+    chambre_id = creer_chambre("411", 411)
+    sejour_id = ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, user_id=reception)
+    _poser_etat(chambre_id, EtatChambre.pret)
+
+    definir_arrivee_sejour(sejour_id, True)
+
+    assert fiche_sejour(reservation_id)["lignes"][0]["arrive"] is True
+    assert _etat_chambre(chambre_id) == EtatChambre.non_pret
+
+    _poser_etat(chambre_id, EtatChambre.non_pret)
+    definir_arrivee_sejour(sejour_id, True)
+    assert _etat_chambre(chambre_id) == EtatChambre.non_pret
+
+    definir_arrivee_sejour(sejour_id, False)
+
+    assert fiche_sejour(reservation_id)["lignes"][0]["arrive"] is False
+    assert _etat_chambre(chambre_id) == EtatChambre.pret
+
+
+def test_confirme_vers_en_cours_marque_tous_les_sejours_arrives(reception: int) -> None:
+    reservation_id = nouvelle_reservation()
+    deja_la = creer_chambre("412", 412)
+    a_venir = creer_chambre("413", 413)
+    sejour_present = ajouter_sejour(reservation_id, deja_la, ARRIVEE, DEPART, user_id=reception)
+    ajouter_sejour(reservation_id, a_venir, DEPART, date(2026, 10, 22), user_id=reception)
+    definir_arrivee_sejour(sejour_present, True)
+    _poser_etat(deja_la, EtatChambre.pret)
+    _poser_etat(a_venir, EtatChambre.pret)
+
+    enregistrer_fiche(reservation_id, reception, {"statut": "parti"})
+    assert [ligne["arrive"] for ligne in fiche_sejour(reservation_id)["lignes"]] == [True, False]
+    assert _etat_chambre(a_venir) == EtatChambre.pret
+
+    enregistrer_fiche(reservation_id, reception, {"statut": StatutReservation.en_cours.value})
+    assert [ligne["arrive"] for ligne in fiche_sejour(reservation_id)["lignes"]] == [True, False]
+    assert _etat_chambre(a_venir) == EtatChambre.pret
+
+    enregistrer_fiche(reservation_id, reception, {"statut": StatutReservation.confirmee.value})
+    enregistrer_fiche(reservation_id, reception, {"statut": StatutReservation.en_cours.value})
+
+    assert [ligne["arrive"] for ligne in fiche_sejour(reservation_id)["lignes"]] == [True, True]
+    assert _etat_chambre(deja_la) == EtatChambre.pret
+    assert _etat_chambre(a_venir) == EtatChambre.non_pret
 
 
 def test_le_statut_choisi_se_relit(reception: int) -> None:

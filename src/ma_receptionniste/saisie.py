@@ -434,6 +434,29 @@ def basculer_etat(chambre_id: int) -> EtatChambre | None:
         return etat
 
 
+def appliquer_arrivee(session: Session, sejour: Sejour, arrive: bool) -> None:
+    """Enregistre l'arrivée. False vers True rend la chambre non prête ; l'inverse la rend prête."""
+    arrive = bool(arrive)
+    if bool(sejour.arrive) == arrive:
+        return
+    sejour.arrive = arrive
+    session.add(sejour)
+    chambre = session.get(Chambre, sejour.chambre_id)
+    if chambre is None:
+        return
+    chambre.etat = EtatChambre.non_pret if arrive else EtatChambre.pret
+    session.add(chambre)
+
+
+def definir_arrivee_sejour(sejour_id: int, arrive: bool) -> None:
+    with get_session() as session:
+        sejour = session.get(Sejour, sejour_id)
+        if sejour is None:
+            return
+        appliquer_arrivee(session, sejour, arrive)
+        session.commit()
+
+
 def creer_client(
     nom: str,
     email: str | None = None,
@@ -477,6 +500,7 @@ def ajouter_sejour(
     user_id: int | None = None,
     *,
     type_chambre_id: Any = INCHANGE,
+    arrive: bool = False,
 ) -> int:
     with get_session() as session:
         sejour = _ajouter_sejour_en_session(
@@ -492,6 +516,8 @@ def ajouter_sejour(
             prix_nuit_centimes=prix_nuit_centimes,
             type_chambre_id=type_chambre_id,
         )
+        if arrive:
+            appliquer_arrivee(session, sejour, True)
         statut = session.exec(select(Reservation.statut).where(Reservation.id == reservation_id)).first()
         session.commit()
         sejour_id = sejour.id
@@ -1100,6 +1126,11 @@ def enregistrer_fiche(
             plages_modifiees.extend(
                 session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
             )
+        if _statut_egal(ancien_statut, StatutReservation.confirmee) and _statut_egal(
+            reservation.statut, StatutReservation.en_cours
+        ):
+            for sejour in session.exec(select(Sejour).where(Sejour.reservation_id == reservation_id)):
+                appliquer_arrivee(session, sejour, True)
         if libelles:
             session.commit()
     for debut, fin in plages_modifiees:
@@ -1153,6 +1184,10 @@ def _comparable(valeur: object) -> object:
     if isinstance(valeur, StatutReservation):
         return valeur.value
     return valeur if isinstance(valeur, bool) else _vide(valeur)
+
+
+def _statut_egal(valeur: object, attendu: StatutReservation) -> bool:
+    return valeur == attendu or valeur == attendu.value
 
 
 def _valeur_fiche(cle: str, valeur: object) -> object:

@@ -60,6 +60,7 @@ from ma_receptionniste.saisie import (
     _journaliser,
     _valeur_fiche,
     _vide,
+    appliquer_arrivee,
 )
 from ma_receptionniste.sejours import (
     INCHANGE,
@@ -932,21 +933,22 @@ def enregistrer_reservation_internet(
             if ligne is None:
                 session.delete(ancienne_ligne)
                 continue
-            nouveaux_sejours.append(
-                enregistrer_sejour(
-                    session,
-                    reservation_id=reservation.id,
-                    chambre_id=int(ligne["chambre_id"]),
-                    date_debut=ligne["date_debut"],
-                    date_fin=ligne["date_fin"],
-                    nom_client=_vide(ligne.get("nom_client")),
-                    adultes=int(ligne["adultes"]),
-                    enfants=int(ligne["enfants"]),
-                    prix_nuit_centimes=int(ligne["prix_nuit_centimes"]),
-                    type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
-                    sejour_id=ancienne_ligne.id if ancienne_ligne else None,
-                )
+            sejour = enregistrer_sejour(
+                session,
+                reservation_id=reservation.id,
+                chambre_id=int(ligne["chambre_id"]),
+                date_debut=ligne["date_debut"],
+                date_fin=ligne["date_fin"],
+                nom_client=_vide(ligne.get("nom_client")),
+                adultes=int(ligne["adultes"]),
+                enfants=int(ligne["enfants"]),
+                prix_nuit_centimes=int(ligne["prix_nuit_centimes"]),
+                type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
+                sejour_id=ancienne_ligne.id if ancienne_ligne else None,
             )
+            if "arrive" in ligne:
+                appliquer_arrivee(session, sejour, bool(ligne["arrive"]))
+            nouveaux_sejours.append(sejour)
 
         for ligne in consos_remplacees:
             session.delete(ligne)

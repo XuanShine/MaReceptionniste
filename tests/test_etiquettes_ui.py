@@ -247,11 +247,7 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
 
     await user.open(f"/reservations/{reservation_id}")
     await user.should_see("Réservations (2)", retries=20)
-
-    conteneur = _champ(user, "etiquettes-entete-reservation")
-    badge_statut = _champ(user, "badge-statut")
-    assert conteneur.parent_slot.parent is badge_statut.parent_slot.parent
-    assert conteneur.visible is False
+    await user.should_not_see(marker="etiquettes-entete-reservation")
 
     # Ajout sur le premier séjour : les étiquettes apparaissent en en-tête à côté du nom/statut.
     user.find(marker=f"etiquettes-sejour-{sejour_1}").click()
@@ -271,6 +267,9 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
         await user.should_see(marker=f"retirer-etiquette-sejour-{tag_vip}")
         user.find("Fermer").click()
 
+    conteneur = _champ(user, "etiquettes-entete-reservation")
+    badge_statut = _champ(user, "badge-statut")
+    assert conteneur.parent_slot.parent is badge_statut.parent_slot.parent
     assert conteneur.visible is True
     pastilles = [el for el in conteneur.default_slot.children if isinstance(el, ui.label)]
     assert [el.text for el in pastilles] == ["Chambre calme", "VIP"]
@@ -318,4 +317,4 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
         user.find("Fermer").click()
 
     await user.should_not_see(marker=f"etiquette-entete-{tag_vip}")
-    assert _champ(user, "etiquettes-entete-reservation").visible is False
+    await user.should_not_see(marker="etiquettes-entete-reservation")

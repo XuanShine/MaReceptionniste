@@ -123,18 +123,32 @@ async def reservations_internet() -> None:
             type="positive",
         )
 
-    async def changer_ignoree(evenement) -> None:
-        ligne = evenement.args
+    async def enregistrer_etat_ignore(rcode: int, statut: StatutReservationInternet, *, ignoree: bool) -> None:
         try:
-            await run.io_bound(
-                definir_reservation_internet_ignoree,
-                ligne["rcode"],
-                StatutReservationInternet(ligne["statut_cle"]),
-                ignoree=not ligne["ignoree"],
-            )
+            await run.io_bound(definir_reservation_internet_ignoree, rcode, statut, ignoree=ignoree)
         except ErreurImportInternet as erreur:
             ui.notify(str(erreur), type="warning")
         await actualiser_liste()
+
+    async def changer_ignoree(evenement) -> None:
+        ligne = evenement.args
+        await enregistrer_etat_ignore(
+            ligne["rcode"], StatutReservationInternet(ligne["statut_cle"]), ignoree=not ligne["ignoree"]
+        )
+
+    async def informer_fiche_absente(rcode: int) -> None:
+        with ui.dialog() as dialogue, ui.card().classes("w-[28rem] gap-3 p-5"):
+            ui.label("Réservation introuvable").classes("text-base font-semibold")
+            ui.label(f"Aucune réservation ne correspond au Rcode {rcode}. Vous pouvez ignorer cette annulation.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Retour", on_click=lambda: dialogue.submit(False)).props("flat color=ardoise")
+                ui.button("Ignorer", on_click=lambda: dialogue.submit(True))
+        try:
+            ignorer = await dialogue
+        finally:
+            dialogue.delete()
+        if ignorer:
+            await enregistrer_etat_ignore(rcode, StatutReservationInternet.annulation, ignoree=True)
 
     async def gerer_action(evenement) -> None:
         ligne = evenement.args
@@ -147,11 +161,12 @@ async def reservations_internet() -> None:
                 reservation_id = await run.io_bound(traiter_annulation_internet, ligne["rcode"])
             except ErreurImportInternet as erreur:
                 ui.notify(str(erreur), type="warning")
+                await actualiser_liste()
+                return
+            if reservation_id is None:
+                await informer_fiche_absente(ligne["rcode"])
             else:
-                if reservation_id is not None:
-                    ui.navigate.to(f"/reservations/{reservation_id}")
-                    return
-            await actualiser_liste()
+                ui.navigate.to(f"/reservations/{reservation_id}")
 
     with page(CHEMIN_RESERVATIONS_INTERNET, "Réservations Internet"):
         with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):

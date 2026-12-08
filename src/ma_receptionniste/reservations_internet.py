@@ -380,16 +380,6 @@ def _obtenir_evenement_disponible(rcode: int, statut: StatutReservationInternet)
     return reservation
 
 
-def _definir_marque_ignoree(
-    session: Session, rcode: int, statut: StatutReservationInternet, *, ignoree: bool
-) -> None:
-    marque = session.get(ReservationInternetIgnoree, (rcode, statut.value))
-    if ignoree and marque is None:
-        session.add(ReservationInternetIgnoree(rcode=rcode, statut=statut.value))
-    elif not ignoree and marque is not None:
-        session.delete(marque)
-
-
 def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationInternet, *, ignoree: bool) -> None:
     with get_session() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -399,23 +389,25 @@ def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationIn
             statut == StatutReservationInternet.annulation and session.get(AnnulationInternetTraitee, rcode) is not None
         ):
             raise ErreurImportInternet("Cet événement WuBook a déjà été traité dans le planning")
-        _definir_marque_ignoree(session, rcode, statut, ignoree=ignoree)
+        marque = session.get(ReservationInternetIgnoree, (rcode, statut.value))
+        if ignoree and marque is None:
+            session.add(ReservationInternetIgnoree(rcode=rcode, statut=statut.value))
+        elif not ignoree and marque is not None:
+            session.delete(marque)
         session.commit()
 
 
 def traiter_annulation_internet(rcode: int) -> int | None:
-    """Consigne l'annulation sur la fiche locale et renvoie son identifiant, ou ignore l'événement."""
+    """Consigne l'annulation sur la fiche locale et renvoie son identifiant si elle existe."""
     statut = StatutReservationInternet.annulation
     with get_session() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         source = _obtenir_evenement_disponible(rcode, statut)
         reservation = session.exec(select(Reservation).where(Reservation.rcode == rcode)).one_or_none()
-        if session.get(AnnulationInternetTraitee, rcode) is not None:
-            return reservation.id if reservation is not None else None
         if reservation is None:
-            _definir_marque_ignoree(session, rcode, statut, ignoree=True)
-            session.commit()
             return None
+        if session.get(AnnulationInternetTraitee, rcode) is not None:
+            return reservation.id
         if session.get(ReservationInternetIgnoree, (rcode, statut.value)) is not None:
             raise ErreurImportInternet("Réactivez cette annulation avant de la traiter.")
 

@@ -19,6 +19,7 @@ from ma_receptionniste.models import (
     Produit,
     Reglement,
     Reservation,
+    ReservationInternetIgnoree,
     Sejour,
     StatutReservation,
     TypeChambre,
@@ -283,6 +284,17 @@ async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(user: User, ba
     ligne, = next(iter(tableau.elements)).rows
     assert ligne["rcode"] == rcode_sans_fiche
     tableau.trigger("actionReservation", args=ligne)
+    await user.should_see(f"Aucune réservation ne correspond au Rcode {rcode_sans_fiche}.")
+    await user.should_see("1 réservation en attente")
+    user.find(kind=ui.button, content="Retour").click()
+    await user.should_not_see("Réservation introuvable")
+    await user.should_see("1 réservation en attente")
+    with Session(base_import) as session:
+        assert session.get(ReservationInternetIgnoree, (rcode_sans_fiche, "annulation")) is None
+
+    tableau.trigger("actionReservation", args=ligne)
+    await user.should_see("Réservation introuvable")
+    user.find(kind=ui.button, content="Ignorer").click()
     await user.should_see("0 réservation en attente", retries=20)
 
     user.find("Afficher les réservations ignorées").click()

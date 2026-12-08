@@ -707,6 +707,8 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 "nom_occupant": reservation.nom_occupant,
                 "telephone_occupant": reservation.telephone_occupant,
                 "email_occupant": reservation.email_occupant,
+                "heure_check_in": reservation.heure_check_in,
+                "heure_check_out": reservation.heure_check_out,
                 "date_facture": reservation.date_facture,
                 "numero_facture": reservation.numero_facture,
                 "notes": reservation.notes,

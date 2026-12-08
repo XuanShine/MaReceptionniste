@@ -1444,3 +1444,58 @@ async def test_supprimer_un_reglement_actualise_la_fiche(user: User) -> None:
     assert _champ(user, "montant-reglement").value == 74.0
     assert fiche["historique"][0]["description"].startswith("Règlement supprimé : Carte bancaire (40,00\u00a0€) le ")
     assert any("Règlement - Carte bancaire - Suppression - 40,00\u00a0€" in texte for texte in _entrees_ctrl_z(user))
+
+
+async def test_heures_check_in_et_check_out_sur_la_fiche(user: User) -> None:
+    await _ouvrir_session(user, "heures-fiche@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+
+    await user.open(f"/reservations/{reservation_id}")
+    await user.should_see("Heure check-in")
+    await user.should_see("Heure check-out")
+    champ_in = _champ(user, "heure-check-in")
+    champ_out = _champ(user, "heure-check-out")
+    assert champ_in.picker._props.get("format24h") is True
+    assert champ_out.picker._props.get("format24h") is True
+    assert champ_in.value == ""
+    assert champ_out.value == ""
+
+    champ_in.set_value("9h30")
+    user.find(marker="heure-check-in").trigger("blur")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["heure_check_in"] == "09:30":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_in"] == "09:30"
+    assert champ_in.value == "09:30"
+
+    champ_out.set_value("11:00")
+    user.find(marker="heure-check-out").trigger("keydown.enter")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "11:00":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "11:00"
+
+    champ_out.picker.set_value("10:15")
+    champ_out.menu.close()
+    user.find(marker="menu-heure-check-out").trigger("hide")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "10:15":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "10:15"
+
+    champ_in.set_value("25:99")
+    user.find(marker="heure-check-in").trigger("blur")
+    await user.should_see("Format d’heure invalide (HH:MM)", retries=20)
+    assert champ_in.value == "09:30"
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_in"] == "09:30"
+
+    champ_out.set_value("")
+    user.find(marker="heure-check-out").trigger("blur")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["heure_check_out"] is None:
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_out"] is None

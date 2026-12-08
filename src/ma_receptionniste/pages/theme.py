@@ -72,7 +72,7 @@ def appliquer_theme() -> None:
     """À appeler une fois avant ui.run : default_props modifie la classe, donc toutes les pages."""
     app.colors(**COULEURS)
     ui.add_css(CSS, shared=True)
-    for champ in (ui.input, ui.number, ui.textarea, ui.date_input):
+    for champ in (ui.input, ui.number, ui.textarea, ui.date_input, ui.time_input):
         champ.default_props("dense outlined")
     ui.select.default_props("dense outlined options-dense")
     ui.button.default_props("unelevated no-caps")

@@ -57,6 +57,7 @@ from ma_receptionniste.reservations_internet import (
 from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
     CHAMPS_FICHE,
+    CHAMPS_HEURE,
     NOM_PRODUIT_DISCOUNT,
     FicheInvalide,
     ProduitInvalide,
@@ -391,6 +392,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if champ is not None and not champ.is_deleted and hasattr(champ, "value"):
                 valeurs[cle] = champ.value
 
+    def _synchroniser_champ_heure(cle: str, valeur_brute: object) -> None:
+        if cle not in CHAMPS_HEURE:
+            return
+        aff = _valeur_affichee(valeur_brute)
+        valeurs[cle] = aff
+        champ = champs.get(cle)
+        if champ is not None and not champ.is_deleted and champ.value != aff:
+            champ.set_value(aff)
+
     async def sauver_champs_modifies(
         cles: Iterable[str] | None = None,
         *,
@@ -404,6 +414,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             synchroniser_valeurs_depuis_champs(cibles)
             modifies = champs_modifies(enregistre, {cle: valeurs[cle] for cle in cibles})
             if not modifies:
+                for cle in cibles:
+                    _synchroniser_champ_heure(cle, enregistre[cle])
                 actualiser_entete()
                 return False
             avant = {cle: enregistre[cle] for cle in modifies}
@@ -448,6 +460,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     transition, detail = _transition_texte(avant[cle], nouveaux[cle])
                     tracer(categorie, libelle_champ, transition, detail=detail)
                 enregistre[cle] = nouveaux[cle]
+                _synchroniser_champ_heure(cle, nouveaux[cle])
             identite = champs.get("identite")
             if identite is not None and not identite.is_deleted:
                 identite.set_text(_texte_client(client_nom, client_id))
@@ -2367,17 +2380,43 @@ def _infos(
                     on_statut_change(evenement.value)
 
             select_statut.on_value_change(_quand_statut_change)
+        _libelle(CHAMPS_FICHE["heure_check_in"][1])
+        heure_check_in = _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
+        _libelle(CHAMPS_FICHE["heure_check_out"][1])
+        heure_check_out = _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
     resultat.update(
         {
             "nom_occupant": occupant,
             "rechercher_client": loupe,
             "partenaire": partenaire,
             "numero_reservation_partenaire": numero_partenaire,
+            "heure_check_in": heure_check_in,
+            "heure_check_out": heure_check_out,
             "identite": identite,
             "delier_client": bouton_delier,
         }
     )
     return resultat
+
+
+def _champ_heure(
+    valeurs: dict,
+    cle: str,
+    marque: str,
+    sauver_champ: Callable[[str], Awaitable[None]],
+) -> ui.time_input:
+    champ = (
+        ui.time_input(placeholder="HH:MM")
+        .bind_value(valeurs, cle)
+        .on("blur", lambda: sauver_champ(cle))
+        .on("keydown.enter", lambda: sauver_champ(cle))
+        .classes("w-48")
+        .mark(marque)
+    )
+    champ.picker.props("format24h")
+    champ.button.props("dense")
+    champ.menu.mark(f"menu-{marque}").on("hide", lambda: sauver_champ(cle))
+    return champ
 
 
 def _infos_facture(reservation: dict, consulter_facture: Callable[[], Awaitable[None]]) -> None:

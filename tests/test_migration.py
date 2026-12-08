@@ -95,6 +95,8 @@ def test_ancienne_base_recoit_les_nouvelles_colonnes() -> None:
         assert reservation.nom_occupant is None
         assert reservation.partenaire is None
         assert reservation.numero_reservation_partenaire is None
+        assert reservation.heure_check_in is None
+        assert reservation.heure_check_out is None
         assert reservation.numero_facture is None
         assert (sejour.date_debut, sejour.date_fin) == (date(2026, 10, 10), date(2026, 10, 12))
         assert sejour.nom_client == "Martin"
@@ -120,6 +122,8 @@ def test_migration_idempotente() -> None:
     assert "sejour.montant_total_centimes" in premiere
     assert "sejour.arrive" in premiere
     assert "reservation.numero_reservation_partenaire" in premiere
+    assert "reservation.heure_check_in" in premiere
+    assert "reservation.heure_check_out" in premiere
     assert seconde == []
 
 
@@ -133,6 +137,8 @@ def test_migration_retire_type_voiture() -> None:
         colonnes = {ligne[1] for ligne in connexion.exec_driver_sql("PRAGMA table_info('reservation')")}
     assert "type_voiture" not in colonnes
     assert "numero_reservation_partenaire" in colonnes
+    assert "heure_check_in" in colonnes
+    assert "heure_check_out" in colonnes
 
 
 def test_migration_supprime_client_passage_et_detache_ses_reservations() -> None:

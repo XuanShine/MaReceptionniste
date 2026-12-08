@@ -222,6 +222,43 @@ def test_enregistrer_fiche_enregistre_notes_informatiques(reception: int) -> Non
     assert descriptions(reservation_id) == ["Fiche modifiée : Notes informatiques"]
 
 
+def test_enregistrer_fiche_normalise_et_valide_les_heures(reception: int) -> None:
+    reservation_id = nouvelle_reservation()
+
+    modifies = enregistrer_fiche(
+        reservation_id,
+        reception,
+        {"heure_check_in": " 9h30 ", "heure_check_out": "14h"},
+    )
+    assert modifies == ["Heure check-in", "Heure check-out"]
+    fiche = fiche_sejour(reservation_id)
+    assert fiche["reservation"]["heure_check_in"] == "09:30"
+    assert fiche["reservation"]["heure_check_out"] == "14:00"
+    assert descriptions(reservation_id) == ["Fiche modifiée : Heure check-in, Heure check-out"]
+
+    assert enregistrer_fiche(
+        reservation_id,
+        reception,
+        {"heure_check_in": "9:30", "heure_check_out": "14:00:00"},
+    ) == []
+
+    assert enregistrer_fiche(reservation_id, reception, {"heure_check_in": "8H05"}) == ["Heure check-in"]
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_in"] == "08:05"
+
+    assert enregistrer_fiche(reservation_id, reception, {"heure_check_in": "  ", "heure_check_out": ""}) == [
+        "Heure check-in",
+        "Heure check-out",
+    ]
+    fiche_vide = fiche_sejour(reservation_id)
+    assert fiche_vide["reservation"]["heure_check_in"] is None
+    assert fiche_vide["reservation"]["heure_check_out"] is None
+
+    for valeur_invalide in ("25:00", "12:60", "midi", "15:3", 1530):
+        with pytest.raises(FicheInvalide, match="Format d’heure invalide"):
+            enregistrer_fiche(reservation_id, reception, {"heure_check_in": valeur_invalide})
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_in"] is None
+
+
 def test_enregistrer_fiche_refuse_un_nom_vide(base) -> None:
     reservation_id = nouvelle_reservation()
 

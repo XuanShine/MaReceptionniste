@@ -384,8 +384,13 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
         client_id, chambre_102_id = client.id, chambre_102.id
         if dossier_existant:
             ancienne = Reservation(
-                client_id=client_id, rcode=9501, nom_occupant="Ancien occupant",
-                notes="Demande réception", notes_informatiques="Note existante",
+                client_id=client_id,
+                rcode=9501,
+                nom_occupant="Ancien occupant",
+                heure_check_in="14:00",
+                heure_check_out="11:00",
+                notes="Demande réception",
+                notes_informatiques="Note existante",
             )
             session.add(ancienne)
             session.flush()
@@ -420,6 +425,7 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
     for jour in version_modifiee["booked_rooms"][0]["roomdays"]:
         jour["price"] = 75
     version_modifiee["customer_phone"] = "0123456789"
+    version_modifiee["arrival_hour"] = "--"
     lot = DatedBatch(
         reservations=tuple(_reservation("fetch_bookings", r) for r in (version_originale, version_modifiee))
     )
@@ -469,6 +475,8 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
             assert dossier.client_id == client_id
             assert dossier.client.nom == "Client entreprise"
             assert dossier.sejours[0].chambre_id == chambre_102_id
+            assert dossier.heure_check_in == "14:00"
+            assert dossier.heure_check_out == "11:00"
             assert dossier.notes.startswith("Demande réception")
             assert dossier.notes_informatiques.startswith("Note existante\n\n")
             notes = dossier.notes_informatiques.splitlines()
@@ -521,6 +529,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
         amount=85.0,  # 2 × 50 = 100 -> Discount -15.00
     )
     payload_9101.update(
+        arrival_hour="16:45",
         customer_phone="0600000001",
         customer_mail="lea@example.com",
         customer_notes="Chambre calme svp",
@@ -551,6 +560,8 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     await user.should_see("Aucun client")
     await user.should_see("9101")
     await user.should_see("Discount")
+    assert next(iter(user.find(marker="heure-check-in").elements)).value == "16:45"
+    assert next(iter(user.find(marker="heure-check-out").elements)).value == ""
     await user.should_see(kind=ui.button, content="Confirmer")
     await user.should_not_see(kind=ui.button, content="Ok")
 
@@ -597,13 +608,18 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9101)).one()
         assert creee.telephone_occupant == "0600000001"
         assert creee.email_occupant == "lea@example.com"
+        assert creee.heure_check_in == "16:45"
+        assert creee.heure_check_out is None
         assert "Chambre calme svp" in creee.notes
+        assert "Arrivée prévue" not in creee.notes
         assert "0600000001" not in creee.notes
         assert "lea@example.com" not in creee.notes
         fiche = fiche_sejour(creee.id)
     assert fiche["client"]["id"] is None
     assert fiche["client"]["nom"] == ""
     assert fiche["reservation"]["nom_occupant"] == "Léa Martin"
+    assert fiche["reservation"]["heure_check_in"] == "16:45"
+    assert fiche["reservation"]["heure_check_out"] is None
     assert {ligne["chambre_nom"] for ligne in fiche["lignes"]} == {"101", "102"}
     attendu = {"Jus de pomme": (2, 700) if supprimer_discount else (1, 350)}
     if not supprimer_discount:
@@ -781,4 +797,76 @@ async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(
     await user.should_see("Réservation n° 1", retries=20)
     await user.should_not_see(avertissement)
     assert len(fiche_sejour(1)["reglements"]) == 1
+
+
+async def test_modifier_wubook_avec_heure_check_in_met_a_jour_sur_la_fiche(
+    user: User, base_import, monkeypatch
+) -> None:
+    debut = date.today()
+    with Session(base_import) as session:
+        register_user(session, "modif-heure@hotel-panorama.fr", "Réception", "panorama-modif-heure")
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        chambre = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        session.add(chambre)
+        session.flush()
+        ancienne = Reservation(
+            rcode=9601,
+            nom_occupant="Jean Dupont",
+            heure_check_in="14:00",
+            heure_check_out="11:00",
+        )
+        session.add(ancienne)
+        session.flush()
+        ancienne_id = ancienne.id
+        session.add(
+            Sejour(
+                reservation_id=ancienne_id,
+                chambre_id=chambre.id,
+                type_chambre_id=double.id,
+                date_debut=debut,
+                date_fin=debut + timedelta(days=2),
+                prix_nuit_centimes=5000,
+            )
+        )
+        session.commit()
+
+    originale = _payload(
+        code=9601, status=5, arrival=debut, customer_name="Jean", customer_surname="Dupont",
+        was_modified=1, modified_reservations=[9601],
+    )
+    modifiee = _payload(
+        code=9602, status=1, arrival=debut, customer_name="Jean", customer_surname="Dupont",
+        modified_reservations=[9601],
+    )
+    modifiee["arrival_hour"] = "18:30"
+    lot = DatedBatch(reservations=tuple(_reservation("fetch_bookings", r) for r in (originale, modifiee)))
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", lambda *args, **kwargs: lot)
+
+    await user.open("/login")
+    user.find("Email").type("modif-heure@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-modif-heure")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+    tableau = user.find(ui.table)
+    tableau.trigger("actionReservation", args=next(iter(tableau.elements)).rows[0])
+
+    await user.should_see("Modification WuBook · 9601 → 9602", retries=20)
+    assert next(iter(user.find(marker="heure-check-in").elements)).value == "18:30"
+    assert next(iter(user.find(marker="heure-check-out").elements)).value == "11:00"
+
+    user.find("Confirmer").click()
+    await user.should_see("Réservation modifiée", retries=20)
+    fiche = fiche_sejour(ancienne_id)
+    assert fiche["reservation"]["rcode"] == 9602
+    assert fiche["reservation"]["heure_check_in"] == "18:30"
+    assert fiche["reservation"]["heure_check_out"] == "11:00"
+    assert "Heure check-in : 14:00 → 18:30" in fiche["reservation"]["notes_informatiques"]
 

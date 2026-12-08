@@ -62,6 +62,7 @@ from ma_receptionniste.saisie import (
     _valeur_fiche,
     _vide,
     appliquer_arrivee,
+    normaliser_heure,
 )
 from ma_receptionniste.sejours import (
     INCHANGE,
@@ -84,6 +85,8 @@ _CHAMPS_MODIFICATION_WUBOOK = (
     "nom_occupant",
     "telephone_occupant",
     "email_occupant",
+    "heure_check_in",
+    "heure_check_out",
     "notes",
 )
 
@@ -602,6 +605,7 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
 
     partenaire = _nom_canal(reservation.id_channel)
     nom_occupant = _nom_client_wubook(reservation)
+    heure_check_in = _heure_check_in_wubook(reservation)
     notes = _construire_notes(reservation, partenaire)
     notes_informatiques = _construire_notes_informatiques(
         reservation, ecart_centimes, alerte_repartition=alerte_repartition
@@ -639,6 +643,8 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
             "nom_occupant": nom_occupant,
             "telephone_occupant": _vide(reservation.customer_phone),
             "email_occupant": _vide(reservation.customer_mail),
+            "heure_check_in": heure_check_in,
+            "heure_check_out": None,
             "date_facture": None,
             "numero_facture": None,
             "notes": notes,
@@ -682,9 +688,15 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
         champs_wubook = donnees["reservation"]
         donnees["reservation"] = {
             **fiche["reservation"],
-            **{cle: champs_wubook[cle] for cle in _CHAMPS_MODIFICATION_WUBOOK},
+            **{
+                cle: champs_wubook[cle]
+                for cle in _CHAMPS_MODIFICATION_WUBOOK
+                if cle not in ("heure_check_in", "heure_check_out")
+            },
             "rcode": rcode,
         }
+        if champs_wubook["heure_check_in"] is not None:
+            donnees["reservation"]["heure_check_in"] = champs_wubook["heure_check_in"]
         ancien_statut = fiche["reservation"]["statut"]
         if ancien_statut in (StatutReservation.en_cours, StatutReservation.parti):
             donnees["reservation"]["statut"] = ancien_statut
@@ -898,6 +910,10 @@ def enregistrer_reservation_internet(
         raise ErreurImportInternet("Choisissez une chambre pour chaque ligne de séjour")
     consommations = actualiser_petits_dejeuners_inclus(sejours, consommations)
     statut = _valeur_fiche("statut", valeurs.get("statut") or StatutReservation.confirmee.value)
+    champs_reservation = {
+        cle: _valeur_fiche(cle, valeurs.get(cle)) for cle in _CHAMPS_MODIFICATION_WUBOOK if cle != "statut"
+    }
+    champs_reservation.update(rcode=rcode, statut=statut)
     source = obtenir_reservation_internet(rcode)
     paiement: _PaiementBookingWubook | None = None
     montant_ota: int | None = None
@@ -938,8 +954,6 @@ def enregistrer_reservation_internet(
                 raise ErreurImportInternet("Le dossier d’origine a changé. Rouvrez la modification.")
             _verifier_chambres_modification(session, sejours, dossier[0] if dossier else None)
 
-        champs_reservation = {cle: _vide(valeurs.get(cle)) for cle in _CHAMPS_MODIFICATION_WUBOOK if cle != "statut"}
-        champs_reservation.update(rcode=rcode, statut=statut)
         modifications_sejours: list[tuple[Sejour | None, dict | None]] = [(None, ligne) for ligne in sejours]
         consos_remplacees = []
         if dossier is not None:
@@ -1519,12 +1533,22 @@ def _code_pension(jour: BookedDay) -> str:
     return code.strip() if isinstance(code, str) else ""
 
 
+def _heure_check_in_wubook(reservation: WubookReservation) -> str | None:
+    heure = reservation.arrival_hour.strip()
+    if not heure or heure == "--":
+        return None
+    try:
+        return normaliser_heure(heure)
+    except FicheInvalide:
+        return None
+
+
 def _construire_notes(reservation: WubookReservation, partenaire: str) -> str | None:
     lignes: list[str] = []
     if reservation.channel_reservation_code:
         lignes.append(f"{partenaire} : {reservation.channel_reservation_code}")
     heure = reservation.arrival_hour.strip()
-    if heure and heure != "--":
+    if heure and heure != "--" and _heure_check_in_wubook(reservation) is None:
         lignes.append(f"Arrivée prévue : {heure}")
 
     adresse_morceaux = [

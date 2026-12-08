@@ -1,5 +1,6 @@
+import re
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -48,6 +49,8 @@ from ma_receptionniste.sejours import (
 
 NOM_PRODUIT_DISCOUNT = "Discount"
 CHAMPS_CLIENT = ("nom", "pays", "telephone", "email", "adresse", "notes_client")
+CHAMPS_HEURE = frozenset({"heure_check_in", "heure_check_out"})
+_MOTIF_HEURE = re.compile(r"^(\d{1,2})(?:\s*[hH]\s*(\d{2})?|:(\d{2})(?::(\d{2}))?)$")
 
 # Champs du haut de la fiche séjour, dans l'ordre d'affichage et du journal.
 CHAMPS_FICHE: dict[str, tuple[type[Client] | type[Reservation], str]] = {
@@ -55,6 +58,8 @@ CHAMPS_FICHE: dict[str, tuple[type[Client] | type[Reservation], str]] = {
     "partenaire": (Reservation, "Partenaire"),
     "numero_reservation_partenaire": (Reservation, "Numéro Partenaire"),
     "statut": (Reservation, "Statut"),
+    "heure_check_in": (Reservation, "Heure check-in"),
+    "heure_check_out": (Reservation, "Heure check-out"),
     "nom": (Client, "Nom"),
     "pays": (Client, "Pays de nat."),
     "telephone": (Client, "Téléphone"),
@@ -1070,7 +1075,11 @@ def ajouter_note(reservation_id: int, user_id: int | None, description: str) -> 
 
 def champs_modifies(avant: dict, apres: dict) -> list[str]:
     """Clés de CHAMPS_FICHE présentes dans apres dont la valeur normalisée diffère de avant."""
-    return [cle for cle in CHAMPS_FICHE if cle in apres and _comparable(apres[cle]) != _comparable(avant.get(cle))]
+    return [
+        cle
+        for cle in CHAMPS_FICHE
+        if cle in apres and _comparable_champ(cle, apres[cle]) != _comparable_champ(cle, avant.get(cle))
+    ]
 
 
 def enregistrer_fiche(
@@ -1182,6 +1191,36 @@ def _decrire(session: Session, sejour: Sejour) -> str:
     return f"chambre {chambre.nom} du {sejour.date_debut:%d/%m/%Y} au {sejour.date_fin:%d/%m/%Y}"
 
 
+def normaliser_heure(valeur: object) -> str | None:
+    if valeur is None:
+        return None
+    if isinstance(valeur, time):
+        return f"{valeur.hour:02d}:{valeur.minute:02d}"
+    if not isinstance(valeur, str):
+        raise FicheInvalide("Format d’heure invalide (HH:MM)")
+    texte = valeur.strip()
+    if not texte:
+        return None
+    correspondance = _MOTIF_HEURE.match(texte)
+    if correspondance is None:
+        raise FicheInvalide("Format d’heure invalide (HH:MM)")
+    heures = int(correspondance.group(1))
+    minutes = int(correspondance.group(2) or correspondance.group(3) or "0")
+    secondes = int(correspondance.group(4) or "0")
+    if not (0 <= heures <= 23 and 0 <= minutes <= 59 and 0 <= secondes <= 59):
+        raise FicheInvalide("Format d’heure invalide (HH:MM)")
+    return f"{heures:02d}:{minutes:02d}"
+
+
+def _comparable_champ(cle: str, valeur: object) -> object:
+    if cle in CHAMPS_HEURE:
+        try:
+            return normaliser_heure(valeur)
+        except FicheInvalide:
+            return _vide(valeur) if isinstance(valeur, str) else valeur
+    return _comparable(valeur)
+
+
 def _comparable(valeur: object) -> object:
     if isinstance(valeur, StatutReservation):
         return valeur.value
@@ -1193,6 +1232,8 @@ def _statut_egal(valeur: object, attendu: StatutReservation) -> bool:
 
 
 def _valeur_fiche(cle: str, valeur: object) -> object:
+    if cle in CHAMPS_HEURE:
+        return normaliser_heure(valeur)
     normalise = _comparable(valeur)
     if cle == "statut":
         if normalise not in {statut.value for statut in StatutReservation}:

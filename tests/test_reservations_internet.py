@@ -670,7 +670,9 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     assert brouillon_direct["reservation"]["nom_occupant"] == "Jean Direct"
     assert brouillon_direct["reservation"]["telephone_occupant"] == "0600000001"
     assert brouillon_direct["reservation"]["email_occupant"] == "jean@example.com"
-    assert "Arrivée prévue : 15:30" in brouillon_direct["reservation"]["notes"]
+    assert brouillon_direct["reservation"]["heure_check_in"] == "15:30"
+    assert brouillon_direct["reservation"]["heure_check_out"] is None
+    assert "Arrivée prévue" not in brouillon_direct["reservation"]["notes"]
     assert "0600000001" not in brouillon_direct["reservation"]["notes"]
     assert "jean@example.com" not in brouillon_direct["reservation"]["notes"]
     assert "Chambre calme svp" in brouillon_direct["reservation"]["notes"]
@@ -736,6 +738,8 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     # Booking multi-chambres : 2 chambres distinctes attribuées, pas de consommation taxe de séjour
     brouillon_booking = preparer_brouillon_internet(8102)
     assert brouillon_booking is not None
+    assert brouillon_booking["reservation"]["heure_check_in"] is None
+    assert brouillon_booking["reservation"]["heure_check_out"] is None
     assert [
         (ligne["chambre_nom"], ligne["adultes"], ligne["enfants"], ligne["nom_client"])
         for ligne in brouillon_booking["lignes"]
@@ -1179,4 +1183,139 @@ def test_chambre_virtuelle_resout_chambres_liees(base, monkeypatch) -> None:
     assert brouillon["chambres_manquantes"] is False
     assert brouillon["lignes"][0]["chambre_nom"] == "201"
     assert brouillon["lignes"][0]["type_chambre"] == "Double"
+
+
+def test_import_wubook_extrait_heure_check_in_sans_polluer_les_notes(base, monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.commit()
+
+    payload_horaire = _payload_wubook(
+        code=8401, status=1, arrival=aujourd_hui, extra={"arrival_hour": "9h15", "customer_notes": "Vue jardin"}
+    )
+    payload_tiret = _payload_wubook(code=8402, status=1, arrival=aujourd_hui, extra={"arrival_hour": "--"})
+    payload_texte = _payload_wubook(code=8403, status=1, arrival=aujourd_hui, extra={"arrival_hour": "vers 18h"})
+    lots = {
+        8401: _reservation("fetch_bookings", payload_horaire),
+        8402: _reservation("fetch_bookings", payload_tiret),
+        8403: _reservation("fetch_bookings", payload_texte),
+    }
+    monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lots.get)
+
+    brouillon_horaire = preparer_brouillon_internet(8401)
+    assert brouillon_horaire["reservation"]["heure_check_in"] == "09:15"
+    assert brouillon_horaire["reservation"]["heure_check_out"] is None
+    assert "Arrivée prévue" not in (brouillon_horaire["reservation"]["notes"] or "")
+    assert "Vue jardin" in (brouillon_horaire["reservation"]["notes"] or "")
+
+    with pytest.raises(reservations_internet.FicheInvalide, match="Format d’heure invalide"):
+        enregistrer_reservation_internet(
+            8401,
+            None,
+            {**brouillon_horaire["reservation"], "heure_check_in": "25:99"},
+            None,
+            brouillon_horaire["lignes"],
+            brouillon_horaire["consommations"],
+        )
+
+    res_id = enregistrer_reservation_internet(
+        8401,
+        None,
+        brouillon_horaire["reservation"],
+        None,
+        brouillon_horaire["lignes"],
+        brouillon_horaire["consommations"],
+    ).reservation_id
+    fiche = fiche_sejour(res_id)
+    assert fiche["reservation"]["heure_check_in"] == "09:15"
+    assert fiche["reservation"]["heure_check_out"] is None
+
+    brouillon_tiret = preparer_brouillon_internet(8402)
+    assert brouillon_tiret["reservation"]["heure_check_in"] is None
+    assert "Arrivée prévue" not in (brouillon_tiret["reservation"]["notes"] or "")
+
+    brouillon_texte = preparer_brouillon_internet(8403)
+    assert brouillon_texte["reservation"]["heure_check_in"] is None
+    assert "Arrivée prévue : vers 18h" in (brouillon_texte["reservation"]["notes"] or "")
+
+
+def test_modification_wubook_preserve_ou_met_a_jour_heure_check_in(base, monkeypatch) -> None:
+    debut = date(2026, 11, 29)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        dossier = Reservation(rcode=8501, heure_check_in="14:00", heure_check_out="11:00")
+        session.add_all([double, dossier])
+        session.flush()
+        chambre = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        session.add(chambre)
+        session.flush()
+        dossier_id = dossier.id
+        session.add(
+            Sejour(
+                reservation_id=dossier_id,
+                chambre_id=chambre.id,
+                date_debut=debut,
+                date_fin=debut + timedelta(days=2),
+            )
+        )
+        session.commit()
+
+    modif_sans_heure = _resa_wubook(code=8502, arrival=debut, modified_reservations=[8501])
+    modif_avec_heure = _reservation(
+        "fetch_bookings",
+        _payload_wubook(
+            code=8503,
+            status=1,
+            arrival=debut,
+            modified_reservations=[8502],
+            extra={"arrival_hour": "17:45"},
+        ),
+    )
+    anciennes = {8501: _resa_wubook(code=8501, status=5, was_modified=1, modified_reservations=[8501])}
+    monkeypatch.setattr(
+        reservations_internet,
+        "obtenir_reservation_internet",
+        lambda code: {8502: modif_sans_heure, 8503: modif_avec_heure}.get(code),
+    )
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(FetchingReservations, "fetch_booking", lambda _self, code: anciennes.get(code))
+
+    brouillon_1 = preparer_brouillon_internet(8502, modification=True)
+    assert brouillon_1["reservation"]["heure_check_in"] == "14:00"
+    assert brouillon_1["reservation"]["heure_check_out"] == "11:00"
+    enregistrer_reservation_internet(
+        8502,
+        None,
+        brouillon_1["reservation"],
+        None,
+        brouillon_1["lignes"],
+        brouillon_1["consommations"],
+        modification=brouillon_1["modification_internet"],
+    )
+    fiche_1 = fiche_sejour(dossier_id)
+    assert fiche_1["reservation"]["heure_check_in"] == "14:00"
+    assert fiche_1["reservation"]["heure_check_out"] == "11:00"
+
+    anciennes[8502] = _resa_wubook(code=8502, status=5, was_modified=1, modified_reservations=[8501])
+    brouillon_2 = preparer_brouillon_internet(8503, modification=True)
+    assert brouillon_2["reservation"]["heure_check_in"] == "17:45"
+    assert brouillon_2["reservation"]["heure_check_out"] == "11:00"
+    enregistrer_reservation_internet(
+        8503,
+        None,
+        brouillon_2["reservation"],
+        None,
+        brouillon_2["lignes"],
+        brouillon_2["consommations"],
+        modification=brouillon_2["modification_internet"],
+    )
+    fiche_2 = fiche_sejour(dossier_id)
+    assert fiche_2["reservation"]["heure_check_in"] == "17:45"
+    assert fiche_2["reservation"]["heure_check_out"] == "11:00"
+    assert "Heure check-in : 14:00 → 17:45" in fiche_2["reservation"]["notes_informatiques"]
 

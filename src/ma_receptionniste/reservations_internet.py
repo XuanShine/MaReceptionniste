@@ -1431,12 +1431,6 @@ def _construire_notes(reservation: WubookReservation, partenaire: str) -> str | 
     if heure and heure != "--":
         lignes.append(f"Arrivée prévue : {heure}")
 
-    telephone = reservation.customer_phone.strip()
-    if telephone:
-        lignes.append(f"Tél : {telephone}")
-    email = reservation.customer_mail.strip()
-    if email:
-        lignes.append(f"Email : {email}")
     adresse_morceaux = [
         morceau
         for morceau in (

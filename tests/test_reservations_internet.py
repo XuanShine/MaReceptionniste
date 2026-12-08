@@ -662,8 +662,11 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
     assert brouillon_direct["reservation"]["statut"] == StatutReservation.confirmee
     assert brouillon_direct["reservation"]["partenaire"] == "Direct"
     assert brouillon_direct["reservation"]["nom_occupant"] == "Jean Direct"
+    assert brouillon_direct["reservation"]["telephone_occupant"] == "0600000001"
+    assert brouillon_direct["reservation"]["email_occupant"] == "jean@example.com"
     assert "Arrivée prévue : 15:30" in brouillon_direct["reservation"]["notes"]
-    assert "jean@example.com" in brouillon_direct["reservation"]["notes"]
+    assert "0600000001" not in brouillon_direct["reservation"]["notes"]
+    assert "jean@example.com" not in brouillon_direct["reservation"]["notes"]
     assert "Chambre calme svp" in brouillon_direct["reservation"]["notes"]
     assert "Petit-déjeuner inclus" in brouillon_direct["reservation"]["notes"]
     assert "Montant WuBook (hors taxe de séjour)" in brouillon_direct["reservation"]["notes_informatiques"]

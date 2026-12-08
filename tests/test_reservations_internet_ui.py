@@ -437,6 +437,11 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
         id_channel=0,
         amount=85.0,  # 2 × 50 = 100 -> Discount -15.00
     )
+    payload_9101.update(
+        customer_phone="0600000001",
+        customer_mail="lea@example.com",
+        customer_notes="Chambre calme svp",
+    )
     for jour_item in payload_9101["booked_rooms"][0]["roomdays"]:
         jour_item["price"] = 50.0
     resa = _reservation("fetch_bookings", payload_9101)
@@ -507,6 +512,11 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
 
     with Session(base_import) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9101)).one()
+        assert creee.telephone_occupant == "0600000001"
+        assert creee.email_occupant == "lea@example.com"
+        assert "Chambre calme svp" in creee.notes
+        assert "0600000001" not in creee.notes
+        assert "lea@example.com" not in creee.notes
         fiche = fiche_sejour(creee.id)
     assert fiche["client"]["id"] is None
     assert fiche["client"]["nom"] == ""

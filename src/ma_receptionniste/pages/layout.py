@@ -21,6 +21,7 @@ CHEMIN_FACTURATION = "/parametres/facturation"
 CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
 CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
+CHEMIN_REGLAGES_PLANNING = "/parametres/planning"
 CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
 NOM_ETABLISSEMENT = "Hôtel Panorama"
 _CLE_MENU = "menu_etat"
@@ -180,6 +181,7 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
         (CHEMIN_TAXE_SEJOUR, "Taxe de séjour", "account_balance", CHEMIN_TAXE_SEJOUR),
         (CHEMIN_MODES_PAIEMENT, "Modes de paiement", "payments", CHEMIN_MODES_PAIEMENT),
         (CHEMIN_GESTION_CHAMBRES, "Gestion des chambres", "bed", CHEMIN_GESTION_CHAMBRES),
+        (CHEMIN_REGLAGES_PLANNING, "Réglages Planning", "calendar_month", CHEMIN_REGLAGES_PLANNING),
     )
     compte = current_user()
     if compte is not None and compte.est_admin:

@@ -14,7 +14,7 @@ from ma_receptionniste.consultations import (
     options_types_chambre,
     repartir_sous_lignes,
 )
-from ma_receptionniste.models import EtatChambre
+from ma_receptionniste.models import EtatChambre, HauteurPlanning, ReglagesPlanning
 from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import (
     CHEMIN_GESTION_CHAMBRES,
@@ -24,6 +24,7 @@ from ma_receptionniste.pages.layout import (
     page,
 )
 from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
+from ma_receptionniste.reglages_planning import ZOOMS, lire_reglages_planning
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
 
@@ -71,13 +72,11 @@ def _couleurs_produits_recurrents(produits: list[str]) -> dict[str, tuple[str, s
     return couleurs
 
 
-ZOOMS: dict[str, tuple[str, int]] = {
-    "large": ("7j", 144),
-    "normal": ("14j", 88),
-    "compact": ("30j", 48),
+_HAUTEURS_LIGNE_PX = {
+    HauteurPlanning.compacte: 34,
+    HauteurPlanning.normale: 40,
+    HauteurPlanning.large: 52,
 }
-_CLE_ZOOM = "planning_zoom"
-_ZOOM_DEFAUT = "normal"
 
 _MARGE_GAUCHE_RECENTRAGE = 7
 _MARGE_DROITE_RECENTRAGE = 45
@@ -90,13 +89,19 @@ _CSS_PLANNING = """
   background-color: var(--q-negative, #c53030);
   background-image: linear-gradient(135deg, var(--q-negative, #c53030) 15%, var(--q-ardoise, #64748b) 100%);
 }
+.hauteur-ligne-planning {
+  height: var(--planning-hauteur-ligne);
+}
+.cellule-sejour-planning {
+  padding-block: var(--planning-marge-sejour, 4px);
+}
 .fond-ligne-planning {
-  --planning-fond-week-end: var(--color-slate-50, #f8fafc);
   --planning-fond-aujourdhui: var(--q-primary-pale, #f3f8f9);
   background-image:
     linear-gradient(to left, var(--color-slate-200, #e2e8f0) 1px, transparent 1px),
     linear-gradient(var(--planning-fond-aujourdhui), var(--planning-fond-aujourdhui)),
-    linear-gradient(to right, var(--planning-fond-week-end) 0 calc(2 * var(--planning-largeur-jour)),
+    linear-gradient(to right, var(--planning-fond-week-end, var(--color-slate-50, #f8fafc))
+      0 calc(2 * var(--planning-largeur-jour)),
       transparent calc(2 * var(--planning-largeur-jour)));
   background-size:
     var(--planning-largeur-jour) 100%, var(--planning-largeur-jour) 100%,
@@ -279,11 +284,21 @@ _JS_PLANNING = """
     }, { passive: true });
 
     el.addEventListener('wheel', (e) => {
-      if (e.deltaY !== 0 && e.deltaX === 0 && !e.ctrlKey && !e.shiftKey) {
-        if (el.scrollHeight <= el.clientHeight + 2) {
-          e.preventDefault();
-          el.scrollLeft += e.deltaY;
-        }
+      if (e.ctrlKey) return;
+      const defilerHorizontalement = e.deltaY !== 0 && e.deltaX === 0
+        && (e.shiftKey || el.scrollHeight <= el.clientHeight + 2);
+      const delta = defilerHorizontalement ? e.deltaY : e.deltaX;
+      if (!delta) return;
+      if ((delta < 0 && el.scrollLeft <= 0)
+        || (delta > 0 && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1)) {
+        e.preventDefault();
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (el.isConnected) emettrePosition(el);
+        }, 40);
+      } else if (defilerHorizontalement) {
+        e.preventDefault();
+        el.scrollLeft += delta;
       }
     }, { passive: false });
 
@@ -350,15 +365,8 @@ _JS_PLANNING = """
 """
 
 
-def _lundi(jour: date) -> date:
-    return jour - timedelta(days=jour.weekday())
-
-
-def _fenetre_autour(centre: date, *, inclure_lundi_de: date | None = None) -> tuple[date, date]:
-    debut = centre - timedelta(days=_MARGE_GAUCHE_RECENTRAGE)
-    if inclure_lundi_de is not None:
-        debut = min(debut, _lundi(inclure_lundi_de))
-    return debut, centre + timedelta(days=_MARGE_DROITE_RECENTRAGE)
+def _fenetre_autour(centre: date) -> tuple[date, date]:
+    return centre - timedelta(days=_MARGE_GAUCHE_RECENTRAGE), centre + timedelta(days=_MARGE_DROITE_RECENTRAGE)
 
 
 def _groupes_mois(jours: list[date]) -> list[tuple[str, int]]:
@@ -442,26 +450,19 @@ def _parser_position_memorisee(brut: object) -> tuple[date, int | float, int | f
     return jour, fraction, haut
 
 
-def _nb_jours_zoom(zoom: str) -> int:
-    return int(ZOOMS[zoom][0].rstrip("j"))
-
-
-def _zoom_memorise() -> str:
-    zoom = app.storage.user.get(_CLE_ZOOM, _ZOOM_DEFAUT)
-    return zoom if isinstance(zoom, str) and zoom in ZOOMS else _ZOOM_DEFAUT
-
-
 @ui.page("/")
 async def planning() -> None:
     ui.add_css(_CSS_PLANNING, shared=False)
     ui.add_body_html(f"<script>{_JS_PLANNING}</script>")
     aujourd_hui = date.today()
-    debut_fenetre = aujourd_hui - timedelta(days=30)
-    fin_fenetre = aujourd_hui + timedelta(days=91)  # Borne exclue, pour afficher J+90.
-    jour_ancre = aujourd_hui - timedelta(days=1)
+    reglages = await run.io_bound(lire_reglages_planning)
+    debut_initial = aujourd_hui - timedelta(days=reglages.jours_avant)
+    fin_initiale = aujourd_hui + timedelta(days=reglages.jours_apres + 1)
+    ancre_initiale = aujourd_hui - timedelta(days=min(reglages.jours_precedents, reglages.jours_avant))
+    debut_fenetre, fin_fenetre, jour_ancre = debut_initial, fin_initiale, ancre_initiale
     offset_px = 0
     scroll_top: int | float = 0
-    zoom = _zoom_memorise()
+    zoom: str = reglages.zoom
     brouillon: BrouillonDelogement | None = None
     produit_recurrent: str | None = None
     sauvegarde_en_cours = False
@@ -489,7 +490,7 @@ async def planning() -> None:
         nouvelle_ancre = jour_ancre + timedelta(days=delta)
         jour_ancre = nouvelle_ancre
         offset_px = 0
-        if _etendre_si_proche_bord(nouvelle_ancre, _nb_jours_zoom(zoom)):
+        if _etendre_si_proche_bord(nouvelle_ancre, ZOOMS[zoom][0]):
             await contenu.refresh()
             return
         ancre_index = (jour_ancre - debut_fenetre).days
@@ -497,7 +498,7 @@ async def planning() -> None:
             scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
         ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
 
-    async def aller_a_date(valeur: object, *, garder_fenetre: bool = False) -> None:
+    async def aller_a_date(valeur: object) -> None:
         nonlocal debut_fenetre, fin_fenetre, jour_ancre, offset_px
         if isinstance(valeur, date):
             cible = valeur
@@ -508,17 +509,17 @@ async def planning() -> None:
                 return
         else:
             return
+        if cible == aujourd_hui:
+            await aller_aujourd_hui()
+            return
         jour_ancre = cible - timedelta(days=1)
         offset_px = 0
-        if not garder_fenetre and not (
+        if not (
             debut_fenetre + timedelta(days=_SEUIL_BORD_JOURS)
             <= jour_ancre
-            <= fin_fenetre - timedelta(days=_nb_jours_zoom(zoom) + _SEUIL_BORD_JOURS)
+            <= fin_fenetre - timedelta(days=ZOOMS[zoom][0] + _SEUIL_BORD_JOURS)
         ):
-            debut_fenetre, fin_fenetre = _fenetre_autour(
-                cible,
-                inclure_lundi_de=cible if cible == aujourd_hui else None,
-            )
+            debut_fenetre, fin_fenetre = _fenetre_autour(cible)
             await contenu.refresh()
             return
         ancre_index = max(0, (jour_ancre - debut_fenetre).days)
@@ -527,7 +528,10 @@ async def planning() -> None:
         ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
 
     async def aller_aujourd_hui() -> None:
-        await aller_a_date(aujourd_hui)
+        nonlocal debut_fenetre, fin_fenetre, jour_ancre, offset_px
+        debut_fenetre, fin_fenetre, jour_ancre = debut_initial, fin_initiale, ancre_initiale
+        offset_px = 0
+        await contenu.refresh()
 
     async def changer_zoom(evenement: events.ValueChangeEventArguments) -> None:
         nonlocal zoom, offset_px
@@ -535,7 +539,6 @@ async def planning() -> None:
         if not isinstance(nouveau, str) or nouveau not in ZOOMS or nouveau == zoom:
             return
         zoom = nouveau
-        app.storage.user[_CLE_ZOOM] = nouveau
         offset_px = 0
         await contenu.refresh()
 
@@ -553,7 +556,7 @@ async def planning() -> None:
             scroll_zone.props(f'data-ancre-index="{index_borne}" data-ancre-offset="{offset_px}"')
         if extension_en_cours:
             return
-        nb_visibles = nb_visibles_client or _nb_jours_zoom(zoom)
+        nb_visibles = nb_visibles_client or ZOOMS[zoom][0]
         if _etendre_si_proche_bord(jour_ancre, nb_visibles):
             extension_en_cours = True
             try:
@@ -691,7 +694,7 @@ async def planning() -> None:
 
                     ui.date(value=jour_ancre.isoformat(), on_change=_sur_choix_date).mark("calendrier-planning")
             ui.toggle(
-                {cle: libelle for cle, (libelle, _) in ZOOMS.items()},
+                {cle: f"{jours}j" for cle, (jours, _) in ZOOMS.items()},
                 value=zoom,
                 on_change=changer_zoom,
             ).props("dense outline no-caps toggle-color=primary color=white text-color=ardoise").classes("ml-2").mark(
@@ -807,6 +810,7 @@ async def planning() -> None:
                 data["chambres"],
                 sejours_affiches,
                 data.get("evenements", ()),
+                reglages=reglages,
                 col_px=col_px,
                 ancre_index=ancre_index,
                 offset_px=offset_px,
@@ -829,7 +833,8 @@ async def planning() -> None:
             return
         if position is not None:
             jour_ancre, fraction, scroll_top = position
-            debut_fenetre, fin_fenetre = _fenetre_autour(jour_ancre)
+            if not debut_fenetre <= jour_ancre < fin_fenetre:
+                debut_fenetre, fin_fenetre = _fenetre_autour(jour_ancre)
             _, col_px = ZOOMS[zoom]
             offset_px = min(col_px - 1, round(fraction * col_px))
         await contenu()
@@ -901,6 +906,7 @@ def _grille(
     sejours: list[dict],
     evenements: tuple[dict, ...] | list[dict] = (),
     *,
+    reglages: ReglagesPlanning,
     col_px: int,
     ancre_index: int,
     offset_px: int,
@@ -956,6 +962,11 @@ def _grille(
             .style(_style_grille(jours, aujourd_hui, col_px))
             .mark("grille-planning")
         )
+        grille.style(f"--planning-hauteur-ligne: {_HAUTEURS_LIGNE_PX[reglages.hauteur]}px;")
+        if reglages.hauteur == HauteurPlanning.compacte:
+            grille.style("--planning-marge-sejour: 1px;")
+        if not reglages.surligner_week_ends:
+            grille.style("--planning-fond-week-end: transparent;")
         if mode_delogement:
             grille.on("dragstart", handler=None, js_handler=_JS_DRAGSTART)
             grille.on("dragover", handler=None, js_handler=_JS_DRAGOVER)
@@ -981,7 +992,7 @@ def _grille(
                         "sticky left-[208px] px-2 text-xs font-semibold text-ardoise whitespace-nowrap"
                     )
             for jour in jours:
-                _entete_jour(jour, aujourd_hui)
+                _entete_jour(jour, aujourd_hui, reglages.surligner_week_ends)
             ligne_grille = 3
             for chambre in chambres:
                 sous_lignes = repartir_sous_lignes(sejours_par_chambre[chambre["id"]])
@@ -992,6 +1003,7 @@ def _grille(
                     sous_lignes,
                     ev_chambre,
                     ligne_grille=ligne_grille,
+                    reglages=reglages,
                     mode_delogement=mode_delogement,
                     palette=palette,
                     produit_recurrent=produit_recurrent,
@@ -1001,17 +1013,14 @@ def _grille(
     return scroll_zone
 
 
-def _fond(jour: date, aujourd_hui: date) -> str:
-    if jour == aujourd_hui:
-        return "entete-jour-aujourdhui"
-    return "bg-slate-50" if jour.weekday() >= 5 else ""
-
-
-def _entete_jour(jour: date, aujourd_hui: date) -> None:
+def _entete_jour(jour: date, aujourd_hui: date, surligner_week_ends: bool) -> None:
     est_aujourdhui = jour == aujourd_hui
     couleur = "text-white" if est_aujourdhui else "text-ardoise"
     poids_jour = " font-semibold" if est_aujourdhui else ""
-    fond = _fond(jour, aujourd_hui) or "bg-white"
+    if est_aujourdhui:
+        fond = "entete-jour-aujourdhui"
+    else:
+        fond = "bg-slate-50" if surligner_week_ends and jour.weekday() >= 5 else "bg-white"
     with (
         ui.row()
         .classes(
@@ -1059,6 +1068,7 @@ def _ligne(
     evenements_chambre: list[dict] = (),
     *,
     ligne_grille: int,
+    reglages: ReglagesPlanning,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
     produit_recurrent: str | None = None,
@@ -1085,13 +1095,13 @@ def _ligne(
     for rang, sejours in enumerate(sous_lignes, start=ligne_grille):
         fond_ligne = (
             ui.element("div")
-            .classes("fond-ligne-planning h-10 border-b border-slate-200")
+            .classes("fond-ligne-planning hauteur-ligne-planning border-b border-slate-200")
             .style(f"grid-row: {rang}; grid-column: 2 / span {len(jours)};")
         )
         if mode_delogement:
             fond_ligne.props(f'data-chambre-id="{chambre["id"]}"')
         for segment in segments_ev:
-            classes_ev = "case-evenement-planning h-10 border-b border-slate-200"
+            classes_ev = "case-evenement-planning hauteur-ligne-planning border-b border-slate-200"
             if segment["bloque"]:
                 classes_ev += " case-evenement-bloquee"
             case_ev = (
@@ -1133,6 +1143,7 @@ def _ligne(
                 jours,
                 placement=f"grid-row: {rang}; grid-column: {colonne} / span {len(nuits)};",
                 chambre_id=chambre["id"],
+                reglages=reglages,
                 mode_delogement=mode_delogement,
                 couleurs=palette.get(sejour["type_chambre_id"]),
                 evenements_recouverts=ev_recouverts,
@@ -1149,6 +1160,7 @@ def _bloc_produit_recurrent(
     placement: str,
     chambre_id: int,
     mode_delogement: bool,
+    reglages: ReglagesPlanning,
     produit_recurrent: str,
     couleur_produit: tuple[str, str],
     evenements_recouverts: list[dict] | None = None,
@@ -1159,7 +1171,9 @@ def _bloc_produit_recurrent(
     periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
     quantites_jour = sejour.get("produits_recurrents", {}).get(produit_recurrent, {})
     fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
-    cellule = ui.element("div").classes(f"h-10 {fond_cellule} border-b border-slate-200").style(placement)
+    cellule = (
+        ui.element("div").classes(f"hauteur-ligne-planning {fond_cellule} border-b border-slate-200").style(placement)
+    )
     if mode_delogement:
         cellule.props(f'data-chambre-id="{chambre_id}"')
     with cellule:
@@ -1226,9 +1240,9 @@ def _bloc_produit_recurrent(
                                     nom,
                                     date_courte(nuit),
                                     f"{produit_recurrent} : {quantite}",
-                                    sejour["partenaire"],
+                                    sejour["partenaire"] if reglages.afficher_partenaire else None,
                                     periode,
-                                    libelle_reglement,
+                                    libelle_reglement if reglages.afficher_reglement else None,
                                 ),
                             )
                         )
@@ -1244,6 +1258,7 @@ def _bloc(
     *,
     placement: str,
     chambre_id: int,
+    reglages: ReglagesPlanning,
     mode_delogement: bool,
     couleurs: tuple[str, str] | None = None,
     evenements_recouverts: list[dict] | None = None,
@@ -1258,6 +1273,7 @@ def _bloc(
             placement=placement,
             chambre_id=chambre_id,
             mode_delogement=mode_delogement,
+            reglages=reglages,
             produit_recurrent=produit_recurrent,
             couleur_produit=couleur_produit,
             evenements_recouverts=evenements_recouverts,
@@ -1271,7 +1287,11 @@ def _bloc(
         " rounded-r-none" if joint_a_droite or sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
     fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
-    cellule = ui.element("div").classes(f"h-10 {fond_cellule} border-b border-slate-200 py-1").style(placement)
+    cellule = (
+        ui.element("div")
+        .classes(f"hauteur-ligne-planning cellule-sejour-planning {fond_cellule} border-b border-slate-200")
+        .style(placement)
+    )
     if not joint_a_gauche:
         cellule.classes("pl-1")
     if not joint_a_droite:
@@ -1313,17 +1333,20 @@ def _bloc(
                 "gap-0 px-1 justify-center min-w-0 max-w-full overflow-hidden sticky left-[208px]"
             ):
                 with ui.row().classes("w-full items-center gap-1 no-wrap"):
-                    (
-                        ui.element("span")
-                        .classes(f"w-2 h-2 shrink-0 rounded-full {couleur_reglement}")
-                        .props(f'role="img" aria-label="{libelle_reglement}"')
-                        .mark("pastille-reglement")
-                    )
+                    if reglages.afficher_reglement:
+                        (
+                            ui.element("span")
+                            .classes(f"w-2 h-2 shrink-0 rounded-full {couleur_reglement}")
+                            .props(f'role="img" aria-label="{libelle_reglement}"')
+                            .mark("pastille-reglement")
+                        )
                     ui.label(nom).classes("min-w-0 text-[13px] font-semibold leading-tight truncate")
-                if sejour["partenaire"]:
-                    ui.label(sejour["partenaire"]).classes("text-[11px] leading-tight opacity-75 truncate")
+                partenaire = sejour["partenaire"] if reglages.afficher_partenaire else None
+                if partenaire:
+                    ui.label(partenaire).classes("text-[11px] leading-tight opacity-75 truncate")
             periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
-            texte_sejour = " · ".join(filter(None, (nom, sejour["partenaire"], periode, libelle_reglement)))
+            reglement = libelle_reglement if reglages.afficher_reglement else None
+            texte_sejour = " · ".join(filter(None, (nom, partenaire, periode, reglement)))
             if evenements_recouverts:
                 texte_sejour = f"{texte_sejour}\n{_texte_infobulle_evenements(evenements_recouverts)}"
             ui.tooltip(texte_sejour).classes("whitespace-pre-line")

@@ -23,7 +23,7 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
 )
-from ma_receptionniste.reservations_internet import vider_cache_reservations_internet
+from ma_receptionniste.reservations_internet import traiter_annulation_internet, vider_cache_reservations_internet
 
 
 @pytest.fixture(autouse=True)
@@ -229,6 +229,76 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
     await user.should_see("4 réservations en attente", retries=20)
     tableau_recharge = next(iter(user.find(ui.table).elements))
     assert {ligne["rcode"] for ligne in tableau_recharge.rows} == {9001, 9002, 9003, 9004}
+
+
+async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(user: User, base_import, monkeypatch) -> None:
+    debut = date.today()
+    rcode_fiche, rcode_sans_fiche = 9410, 9411
+    with Session(base_import) as session:
+        register_user(session, "annulation@hotel-panorama.fr", "Réception", "panorama-annulation")
+        reservation = Reservation(
+            rcode=rcode_fiche, nom_occupant="Alice Martin", notes_informatiques="Note WuBook existante"
+        )
+        session.add(reservation)
+        session.commit()
+        reservation_id = reservation.id
+
+    annulations = tuple(
+        _reservation(
+            "fetch_bookings",
+            _payload(code=rcode, status=statut, arrival=debut, customer_name="Alice", customer_surname="Martin"),
+        )
+        for rcode, statut in [(rcode_fiche, 6), (rcode_sans_fiche, 5)]
+    )
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(
+        FetchingReservations, "fetch_bookings", lambda *args, **kwargs: DatedBatch(reservations=annulations)
+    )
+
+    await user.open("/login")
+    user.find("Email").type("annulation@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-annulation")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("2 réservations en attente", retries=20)
+
+    tableau = user.find(ui.table)
+    ligne = next(ligne for ligne in next(iter(tableau.elements)).rows if ligne["rcode"] == rcode_fiche)
+    tableau.trigger("actionReservation", args=ligne)
+    await user.should_see("Fiche séjour", retries=20)
+    user.find("Notes informatiques").click()
+    await user.should_see(marker="notes-informatiques")
+    notes = "Note WuBook existante\n\n29/10/2026 09:00: annulé"
+    assert next(iter(user.find(marker="notes-informatiques").elements)).value == notes
+    assert traiter_annulation_internet(rcode_fiche) == reservation_id
+
+    vider_cache_reservations_internet()
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+    tableau = user.find(ui.table)
+    ligne, = next(iter(tableau.elements)).rows
+    assert ligne["rcode"] == rcode_sans_fiche
+    tableau.trigger("actionReservation", args=ligne)
+    await user.should_see("0 réservation en attente", retries=20)
+
+    user.find("Afficher les réservations ignorées").click()
+    await user.should_see(ui.table)
+    tableau = user.find(ui.table)
+    ligne, = next(iter(tableau.elements)).rows
+    assert (ligne["rcode"], ligne["ignoree"]) == (rcode_sans_fiche, True)
+    tableau.trigger("changerIgnoree", args=ligne)
+    await user.should_see("1 réservation en attente", retries=20)
+
+    with Session(base_import) as session:
+        reservation, = session.exec(select(Reservation)).all()
+        assert reservation.id == reservation_id
+        assert reservation.statut == StatutReservation.confirmee
+        assert reservation.notes_informatiques == notes
+        assert not reservation.historiques
 
 
 async def test_ignorer_afficher_et_reactiver_une_reservation_internet(user: User, base, monkeypatch) -> None:

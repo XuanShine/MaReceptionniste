@@ -39,6 +39,7 @@ from ma_receptionniste.facturation import (
     taxe_sejour,
 )
 from ma_receptionniste.models import (
+    AnnulationInternetTraitee,
     Chambre,
     ChambreVirtuelle,
     Client,
@@ -368,7 +369,7 @@ def _est_en_attente(statut: StatutReservationInternet, statut_local: StatutReser
     return statut_local is None
 
 
-def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationInternet, *, ignoree: bool) -> None:
+def _obtenir_evenement_disponible(rcode: int, statut: StatutReservationInternet) -> WubookReservation:
     reservation = obtenir_reservation_internet(rcode)
     if (
         reservation is None
@@ -376,19 +377,56 @@ def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationIn
         or classer_reservation_wubook(reservation) != statut
     ):
         raise ErreurImportInternet("Cette réservation WuBook n'est plus disponible dans la liste")
+    return reservation
 
+
+def _definir_marque_ignoree(
+    session: Session, rcode: int, statut: StatutReservationInternet, *, ignoree: bool
+) -> None:
+    marque = session.get(ReservationInternetIgnoree, (rcode, statut.value))
+    if ignoree and marque is None:
+        session.add(ReservationInternetIgnoree(rcode=rcode, statut=statut.value))
+    elif not ignoree and marque is not None:
+        session.delete(marque)
+
+
+def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationInternet, *, ignoree: bool) -> None:
     with get_session() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _obtenir_evenement_disponible(rcode, statut)
         statut_local = session.exec(select(Reservation.statut).where(Reservation.rcode == rcode)).first()
-        if not _est_en_attente(statut, statut_local):
+        if not _est_en_attente(statut, statut_local) or (
+            statut == StatutReservationInternet.annulation and session.get(AnnulationInternetTraitee, rcode) is not None
+        ):
             raise ErreurImportInternet("Cet événement WuBook a déjà été traité dans le planning")
-
-        marque = session.get(ReservationInternetIgnoree, (rcode, statut.value))
-        if ignoree and marque is None:
-            session.add(ReservationInternetIgnoree(rcode=rcode, statut=statut.value))
-        elif not ignoree and marque is not None:
-            session.delete(marque)
+        _definir_marque_ignoree(session, rcode, statut, ignoree=ignoree)
         session.commit()
+
+
+def traiter_annulation_internet(rcode: int) -> int | None:
+    """Consigne l'annulation sur la fiche locale et renvoie son identifiant, ou ignore l'événement."""
+    statut = StatutReservationInternet.annulation
+    with get_session() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        source = _obtenir_evenement_disponible(rcode, statut)
+        reservation = session.exec(select(Reservation).where(Reservation.rcode == rcode)).one_or_none()
+        if session.get(AnnulationInternetTraitee, rcode) is not None:
+            return reservation.id if reservation is not None else None
+        if reservation is None:
+            _definir_marque_ignoree(session, rcode, statut, ignoree=True)
+            session.commit()
+            return None
+        if session.get(ReservationInternetIgnoree, (rcode, statut.value)) is not None:
+            raise ErreurImportInternet("Réactivez cette annulation avant de la traiter.")
+
+        moment = source.deletion.at if source.deletion is not None else datetime.now()
+        note = f"{moment:%d/%m/%Y %H:%M}: annulé"
+        reservation.notes_informatiques = _joindre_notes(reservation.notes_informatiques, note)
+        session.add(reservation)
+        session.add(AnnulationInternetTraitee(rcode=rcode))
+        reservation_id = reservation.id
+        session.commit()
+        return reservation_id
 
 
 def lister_reservations_internet(
@@ -414,6 +452,7 @@ def lister_reservations_internet(
                 select(ReservationInternetIgnoree.rcode, ReservationInternetIgnoree.statut)
             )
         }
+        annulations_traitees = set(session.exec(select(AnnulationInternetTraitee.rcode)))
 
     lignes: list[dict] = []
     for reservation in en_cache:
@@ -421,6 +460,8 @@ def lister_reservations_internet(
             continue
         statut = classer_reservation_wubook(reservation)
         if statut is None or not _est_en_attente(statut, en_base.get(reservation.code)):
+            continue
+        if statut == StatutReservationInternet.annulation and reservation.code in annulations_traitees:
             continue
         ignoree = (reservation.code, statut.value) in ignorees
         if ignoree and not afficher_ignorees:

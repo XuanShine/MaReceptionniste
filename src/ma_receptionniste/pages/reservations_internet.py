@@ -11,6 +11,7 @@ from ma_receptionniste.reservations_internet import (
     definir_reservation_internet_ignoree,
     lister_reservations_internet,
     telecharger_reservations_wubook,
+    traiter_annulation_internet,
 )
 from ma_receptionniste.wubook import ImportWubookImpossible
 
@@ -135,14 +136,22 @@ async def reservations_internet() -> None:
             ui.notify(str(erreur), type="warning")
         await actualiser_liste()
 
-    def gerer_action(evenement) -> None:
+    async def gerer_action(evenement) -> None:
         ligne = evenement.args
         if ligne.get("statut_cle") == StatutReservationInternet.nouvelle.value:
             ui.navigate.to(f"{CHEMIN_RESERVATIONS_INTERNET}/ajouter/{ligne['rcode']}")
         elif ligne.get("statut_cle") == StatutReservationInternet.modification.value:
             ui.navigate.to(f"{CHEMIN_RESERVATIONS_INTERNET}/modifier/{ligne['rcode']}")
-        else:
-            ui.notify("Cette action sera disponible dans une prochaine étape")
+        elif ligne.get("statut_cle") == StatutReservationInternet.annulation.value:
+            try:
+                reservation_id = await run.io_bound(traiter_annulation_internet, ligne["rcode"])
+            except ErreurImportInternet as erreur:
+                ui.notify(str(erreur), type="warning")
+            else:
+                if reservation_id is not None:
+                    ui.navigate.to(f"/reservations/{reservation_id}")
+                    return
+            await actualiser_liste()
 
     with page(CHEMIN_RESERVATIONS_INTERNET, "Réservations Internet"):
         with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):

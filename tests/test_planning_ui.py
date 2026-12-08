@@ -1,7 +1,7 @@
 import asyncio
 from datetime import date, timedelta
 
-from nicegui import app, ui
+from nicegui import ui
 from nicegui.testing import User
 from sqlmodel import Session, select
 
@@ -649,7 +649,7 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
     assert conteneur.props["data-scroll-top"] == "0"
 
 
-async def test_le_planning_conserve_le_zoom_au_rechargement(user: User, base, position_planning) -> None:
+async def test_le_zoom_du_planning_est_limite_a_la_vue_en_cours(user: User, base, position_planning) -> None:
     await _connecter(user, base)
     creer_chambre("101", 1)
 
@@ -666,8 +666,8 @@ async def test_le_planning_conserve_le_zoom_au_rechargement(user: User, base, po
 
     await user.open("/")
     await user.should_see(marker="conteneur-planning")
-    assert next(iter(user.find(marker="zoom-planning").elements)).value == "compact"
-    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48"
+    assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
+    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
 
     next(iter(user.find(marker="zoom-planning").elements)).set_value("large")
     for _ in range(20):
@@ -680,17 +680,9 @@ async def test_le_planning_conserve_le_zoom_au_rechargement(user: User, base, po
     await user.open("/")
     await user.should_see(marker="conteneur-planning")
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    assert next(iter(user.find(marker="zoom-planning").elements)).value == "large"
-    assert conteneur.props["data-col-px"] == "144"
-    assert conteneur.props["data-ancre-offset"] == "36"
-
-    with user.client:
-        app.storage.user["planning_zoom"] = "invalide"
-    position_planning.clear()
-    await user.open("/")
-    await user.should_see(marker="conteneur-planning")
     assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
-    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
+    assert conteneur.props["data-col-px"] == "88"
+    assert conteneur.props["data-ancre-offset"] == "22"
 
 
 async def test_le_planning_optimise_son_entete_sa_largeur_et_ses_dates(user: User, base) -> None:

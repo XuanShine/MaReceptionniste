@@ -298,6 +298,12 @@ class ReservationInternetIgnoree(SQLModel, table=True):
     statut: str = Field(primary_key=True)
 
 
+class AnnulationInternetTraitee(SQLModel, table=True):
+    __tablename__ = "annulation_internet_traitee"
+
+    rcode: int = Field(primary_key=True)
+
+
 class Sejour(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
@@ -433,6 +439,40 @@ class ModeleEmailFacturation(SQLModel, table=True):
     type_document: TypeDocument = Field(primary_key=True, sa_type=AutoString)
     sujet: str
     message: str
+
+
+JOURS_CHARGEMENT_PLANNING_MAX = 365
+
+
+class ZoomPlanning(StrEnum):
+    large = "large"
+    normal = "normal"
+    compact = "compact"
+
+
+class HauteurPlanning(StrEnum):
+    compacte = "compacte"
+    normale = "normale"
+    large = "large"
+
+
+class ReglagesPlanning(SQLModel):
+    jours_avant: int = Field(default=30, ge=0, le=JOURS_CHARGEMENT_PLANNING_MAX)
+    jours_apres: int = Field(default=90, ge=0, le=JOURS_CHARGEMENT_PLANNING_MAX)
+    jours_precedents: int = Field(default=1, ge=0, le=JOURS_CHARGEMENT_PLANNING_MAX)
+    zoom: ZoomPlanning = Field(default=ZoomPlanning.normal, sa_type=AutoString)
+    hauteur: HauteurPlanning = Field(default=HauteurPlanning.normale, sa_type=AutoString)
+    afficher_partenaire: bool = True
+    afficher_reglement: bool = True
+    surligner_week_ends: bool = True
+
+
+class ParametresPlanning(ReglagesPlanning, table=True):
+    """Réglages de l'établissement enregistrés dans la ligne d'identifiant 1."""
+
+    __tablename__ = "parametres_planning"
+
+    id: int = Field(primary_key=True)
 
 
 class Devis(SQLModel, table=True):

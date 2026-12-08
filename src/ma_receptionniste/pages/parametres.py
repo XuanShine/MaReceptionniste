@@ -5,6 +5,7 @@ from typing import Literal
 
 from fastapi.responses import RedirectResponse, Response
 from nicegui import app, events, run, ui
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ma_receptionniste.auth import autoriser_page, current_user, lire_session
@@ -25,7 +26,7 @@ from ma_receptionniste.facturation_pdf import (
     modele_odt_actif,
     modele_odt_origine,
 )
-from ma_receptionniste.models import TypeDocument
+from ma_receptionniste.models import JOURS_CHARGEMENT_PLANNING_MAX, HauteurPlanning, ReglagesPlanning, TypeDocument
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
 from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
 from ma_receptionniste.pages.layout import (
@@ -34,12 +35,14 @@ from ma_receptionniste.pages.layout import (
     CHEMIN_INFORMATIONS_HOTEL,
     CHEMIN_MODES_PAIEMENT,
     CHEMIN_PARAMETRES,
+    CHEMIN_REGLAGES_PLANNING,
     CHEMIN_TAXE_SEJOUR,
     NOM_ETABLISSEMENT,
     badge,
     etat_vide,
     page,
 )
+from ma_receptionniste.reglages_planning import ZOOMS, enregistrer_reglages_planning, lire_reglages_planning
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
     attribuer_chambres_virtuelles,
@@ -207,6 +210,78 @@ async def informations_hotel() -> None:
 def taxe_de_sejour() -> None:
     with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour"):
         _carte_taxe()
+
+
+@ui.page(CHEMIN_REGLAGES_PLANNING)
+async def parametres_planning() -> None:
+    reglages = await run.io_bound(lire_reglages_planning)
+
+    async def enregistrer() -> None:
+        try:
+            nouveaux = ReglagesPlanning.model_validate({cle: champ.value for cle, champ in champs.items()})
+        except ValidationError:
+            ui.notify(
+                f"Saisissez des nombres entiers de 0 à {JOURS_CHARGEMENT_PLANNING_MAX} pour les jours.",
+                type="warning",
+            )
+            return
+        bouton.disable()
+        try:
+            await run.io_bound(enregistrer_reglages_planning, nouveaux)
+        except SQLAlchemyError:
+            _LOGGER.exception("Impossible d’enregistrer les réglages du planning")
+            ui.notify("Impossible d’enregistrer les réglages du planning.", type="negative")
+        else:
+            ui.notify("Réglages du planning enregistrés.", type="positive")
+        finally:
+            bouton.enable()
+
+    champs = {}
+    with page(CHEMIN_REGLAGES_PLANNING, "Réglages Planning"):
+        with ui.card().props("flat bordered").classes("w-full max-w-3xl rounded-lg gap-4"):
+            ui.label("Ces réglages s’appliquent à tous les utilisateurs.").classes("text-sm text-ardoise")
+            with ui.grid().classes("w-full grid-cols-1 sm:grid-cols-2 gap-4"):
+                for cle, libelle in (
+                    ("jours_avant", "Jours à charger avant aujourd’hui"),
+                    ("jours_apres", "Jours à charger après aujourd’hui"),
+                    ("jours_precedents", "Jours précédents à afficher à l’ouverture"),
+                ):
+                    champs[cle] = (
+                        ui.number(
+                            libelle, value=getattr(reglages, cle), min=0, max=JOURS_CHARGEMENT_PLANNING_MAX, step=1
+                        )
+                        .props("outlined dense")
+                        .mark(cle)
+                    )
+                champs["zoom"] = (
+                    ui.select(
+                        {cle: f"{jours} jours" for cle, (jours, _) in ZOOMS.items()},
+                        label="Zoom à l’ouverture",
+                        value=reglages.zoom,
+                    )
+                    .props("outlined dense")
+                    .mark("zoom")
+                )
+                champs["hauteur"] = (
+                    ui.select(
+                        {hauteur: hauteur.capitalize() for hauteur in HauteurPlanning},
+                        label="Hauteur des lignes",
+                        value=reglages.hauteur,
+                    )
+                    .props("outlined dense")
+                    .mark("hauteur")
+                )
+            ui.label("Aujourd’hui est inclus. Les jours précédents visibles sont limités aux jours chargés.").classes(
+                "text-sm text-ardoise"
+            )
+            with ui.column().classes("gap-1"):
+                for cle, libelle in (
+                    ("afficher_partenaire", "Afficher le partenaire sur les réservations"),
+                    ("afficher_reglement", "Afficher l’état du règlement sur les réservations"),
+                    ("surligner_week_ends", "Mettre en évidence les week-ends"),
+                ):
+                    champs[cle] = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
+            bouton = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-reglages-planning")
 
 
 @app.get(f"{CHEMIN_FACTURATION}/modeles/{{type_document}}.odt")

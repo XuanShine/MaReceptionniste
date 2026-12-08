@@ -6,16 +6,17 @@ from nicegui import ui
 from nicegui.testing import User
 from sqlmodel import Session
 
-from ma_receptionniste.auth import register_user
+from ma_receptionniste.auth import logout_user, register_user
 from ma_receptionniste.consultations import charger_planning, ecran_parametres, fiche_sejour
 from ma_receptionniste.models import Chambre, ChambreVirtuelle, Client, Reservation, Sejour, TypeChambre
 from ma_receptionniste.modes_paiement import lister_modes_paiement
-from ma_receptionniste.saisie import creer_chambre, creer_reservation, reordonner_chambres
+from ma_receptionniste.saisie import ajouter_sejour, creer_chambre, creer_reservation, reordonner_chambres
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
 CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
+CHEMIN_REGLAGES_PLANNING = "/parametres/planning"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
 
@@ -89,6 +90,7 @@ async def test_le_menu_regroupe_donnees_et_parametres(user: User, base) -> None:
         CHEMIN_INFORMATIONS_HOTEL,
         CHEMIN_TAXE_SEJOUR,
         CHEMIN_MODES_PAIEMENT,
+        CHEMIN_REGLAGES_PLANNING,
         CHEMIN_GESTION_CHAMBRES,
     } <= hrefs
     await user.should_see("Détails Réservation")
@@ -97,6 +99,83 @@ async def test_le_menu_regroupe_donnees_et_parametres(user: User, base) -> None:
     await user.should_see("Modes de paiement")
     await user.should_see("Gestion des chambres")
     await user.should_not_see("Détail Réservation")
+
+
+async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(user: User, base) -> None:
+    await _ouvrir_parametres(user, base, CHEMIN_REGLAGES_PLANNING)
+    aujourd_hui = date.today()
+    chambre = creer_chambre("101", 1)
+    reservation = creer_reservation()
+    ajouter_sejour(reservation, chambre, aujourd_hui, aujourd_hui + timedelta(days=1), nom_client="Martin")
+    with Session(base) as session:
+        reservation_db = session.get(Reservation, reservation)
+        reservation_db.partenaire = "Agence Démo"
+        register_user(session, "planning@hotel-panorama.fr", "Planning", "panorama-planning")
+        session.commit()
+
+    await user.should_see("Réglages Planning")
+    for cle, valeur in (
+        ("jours_avant", 2),
+        ("jours_apres", 7),
+        ("jours_precedents", 3),
+        ("zoom", "compact"),
+        ("hauteur", "compacte"),
+        ("afficher_partenaire", False),
+        ("afficher_reglement", False),
+        ("surligner_week_ends", False),
+    ):
+        next(iter(user.find(marker=cle).elements)).set_value(valeur)
+    user.find(marker="enregistrer-reglages-planning").click()
+    await user.should_see("Réglages du planning enregistrés.")
+
+    with user.client:
+        logout_user()
+    await user.open("/login")
+    user.find("Email").type("planning@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-planning")
+    user.find("Se connecter").click()
+    await user.should_see("Martin", retries=30)
+    [conteneur] = user.find(marker="conteneur-planning").elements
+    assert conteneur.props["data-debut"] == (aujourd_hui - timedelta(days=2)).isoformat()
+    assert conteneur.props["data-nb-jours"] == "10"
+    assert conteneur.props["data-ancre-index"] == "0"
+    assert conteneur.props["data-col-px"] == "48"
+    [grille] = user.find(marker="grille-planning").elements
+    assert grille.style["--planning-hauteur-ligne"] == "34px"
+    assert grille.style["--planning-fond-week-end"] == "transparent"
+    assert all("bg-slate-50" not in element.classes for element in grille.default_slot.children)
+    await user.should_not_see("Agence Démo")
+    await user.should_not_see(marker="pastille-reglement")
+
+    await user.open(CHEMIN_REGLAGES_PLANNING)
+    await user.should_see(marker="jours_avant")
+    assert next(iter(user.find(marker="jours_avant").elements)).value == 2
+    for cle in ("jours_avant", "jours_apres"):
+        next(iter(user.find(marker=cle).elements)).set_value(0)
+    user.notify.messages.clear()
+    user.find(marker="enregistrer-reglages-planning").click()
+    await user.should_see("Réglages du planning enregistrés.")
+
+    await user.open("/")
+    await user.should_see("Martin")
+    [conteneur] = user.find(marker="conteneur-planning").elements
+    assert conteneur.props["data-debut"] == aujourd_hui.isoformat()
+    assert conteneur.props["data-nb-jours"] == "1"
+    user.find(marker="planning-suivant").click()
+    for _ in range(30):
+        [conteneur] = user.find(marker="conteneur-planning").elements
+        if int(conteneur.props["data-nb-jours"]) > 1:
+            break
+        await asyncio.sleep(0.05)
+    assert int(conteneur.props["data-nb-jours"]) > 1
+    user.find("Aujourd'hui").click()
+    for _ in range(30):
+        [conteneur] = user.find(marker="conteneur-planning").elements
+        if conteneur.props["data-nb-jours"] == "1":
+            break
+        await asyncio.sleep(0.05)
+    assert conteneur.props["data-debut"] == aujourd_hui.isoformat()
+    assert conteneur.props["data-nb-jours"] == "1"
 
 
 async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, base) -> None:

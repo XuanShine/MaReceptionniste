@@ -304,6 +304,27 @@ class AnnulationInternetTraitee(SQLModel, table=True):
     rcode: int = Field(primary_key=True)
 
 
+class SejourEtiquette(SQLModel, table=True):
+    __tablename__ = "sejour_etiquette"
+
+    sejour_id: int = Field(foreign_key="sejour.id", ondelete="CASCADE", primary_key=True)
+    etiquette_id: int = Field(foreign_key="etiquette.id", ondelete="CASCADE", primary_key=True, index=True)
+
+
+class Etiquette(SQLModel, table=True):
+    __tablename__ = "etiquette"
+
+    id: int | None = Field(default=None, primary_key=True)
+    nom: str = Field(unique=True)
+    couleur: str
+
+    sejours: list["Sejour"] = Relationship(
+        back_populates="etiquettes",
+        link_model=SejourEtiquette,
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
+
+
 class Sejour(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
@@ -321,6 +342,11 @@ class Sejour(SQLModel, table=True):
     reservation: Reservation = Relationship(back_populates="sejours")
     chambre: Chambre = Relationship(back_populates="sejours")
     type_de_chambre: TypeChambre | None = Relationship()
+    etiquettes: list["Etiquette"] = Relationship(
+        back_populates="sejours",
+        link_model=SejourEtiquette,
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
 
 
 class Produit(SQLModel, table=True):

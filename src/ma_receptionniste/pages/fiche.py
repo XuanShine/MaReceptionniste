@@ -18,6 +18,12 @@ from ma_receptionniste.consultations import (
     options_types_chambre,
     rechercher_clients,
 )
+from ma_receptionniste.etiquettes import (
+    EtiquetteInvalide,
+    ajouter_etiquette_sejour,
+    lister_etiquettes,
+    retirer_etiquette_sejour,
+)
 from ma_receptionniste.facturation import (
     Totaux,
     centimes,
@@ -32,6 +38,7 @@ from ma_receptionniste.pages.clients import PAYS_COURANTS
 from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_routes_pdf, ouvrir_facturation
 from ma_receptionniste.pages.layout import (
     ACTIF_DETAIL,
+    CHEMIN_ETIQUETTES,
     CHEMIN_RESERVATIONS_INTERNET,
     badge,
     etat_vide,
@@ -39,7 +46,7 @@ from ma_receptionniste.pages.layout import (
     ouvrir_reservation,
     page,
 )
-from ma_receptionniste.pages.theme import JOURS, date_courte, date_heure, heure_locale
+from ma_receptionniste.pages.theme import JOURS, couleur_texte_lisible, date_courte, date_heure, heure_locale
 from ma_receptionniste.reservations_internet import (
     ErreurImportInternet,
     ResultatImportInternet,
@@ -199,6 +206,8 @@ class EnteteFiche:
     sous_titre: ui.label
     badge_ctrl_z: ui.badge | None = None
     conteneur_ctrl_z: ui.column | None = None
+    conteneur_etiquettes: ui.row | None = None
+    signature_etiquettes: tuple[tuple[int, str, str, tuple[str, ...]], ...] | None = None
 
 
 @dataclass
@@ -300,6 +309,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     enregistrement_en_cours = False
     sejour_a_supprimer: dict | None = None
     suppression_sejour_en_cours = False
+    sejour_etiquettes_id: int | None = None
+    etiquettes_catalogue: list[dict] = []
+    etiquette_en_cours = False
     vente_en_cours = False
     consommation_a_supprimer: dict | None = None
     reglement_en_cours = False
@@ -354,6 +366,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if not vue.sous_titre.is_deleted:
             partenaire = (str(valeurs.get("partenaire") or "")).strip() or None
             vue.sous_titre.set_text(_texte_details_entete(donnees, partenaire_saisi=partenaire))
+        if vue.conteneur_etiquettes is not None and not vue.conteneur_etiquettes.is_deleted:
+            signature = _signature_etiquettes(_etiquettes_reservation(donnees["lignes"]))
+            if signature != vue.signature_etiquettes:
+                vue.signature_etiquettes = _remplir_etiquettes_entete(vue.conteneur_etiquettes, donnees["lignes"])
 
     def actualiser_solde_reglement() -> None:
         if not montant_reglement.is_deleted:
@@ -1507,6 +1523,168 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if est_brouillon:
             await ouvrir_prochaine_chambre_manquante(alerte=False)
 
+    async def ouvrir_etiquettes_sejour(ligne: dict) -> None:
+        nonlocal sejour_etiquettes_id, etiquettes_catalogue
+        if not est_brouillon:
+            await purger_tout()
+        catalogue = await run.io_bound(lister_etiquettes)
+        etiquettes_catalogue = catalogue or []
+        sejour_etiquettes_id = ligne["id"]
+        contenu_dialogue_etiquettes.refresh()
+        dialogue_etiquettes.open()
+
+    async def ajouter_etiquette_au_sejour(etiquette: dict) -> None:
+        nonlocal etiquette_en_cours, etiquettes_catalogue
+        if etiquette_en_cours or sejour_etiquettes_id is None:
+            return
+        ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_etiquettes_id), None)
+        if ligne is None:
+            dialogue_etiquettes.close()
+            return
+        etiquette_en_cours = True
+        try:
+            if est_brouillon:
+                actuelles = ligne.setdefault("etiquettes", [])
+                if all(item["id"] != etiquette["id"] for item in actuelles):
+                    actuelles.append(
+                        {"id": etiquette["id"], "nom": etiquette["nom"], "couleur": etiquette["couleur"]}
+                    )
+                    actuelles.sort(key=lambda item: (item["nom"].casefold(), item["id"] or 0))
+                dessiner_sejours()
+                actualiser_entete()
+            else:
+                modifie = await run.io_bound(
+                    ajouter_etiquette_sejour,
+                    sejour_etiquettes_id,
+                    etiquette["id"],
+                    user_id,
+                )
+                await recharger_donnees()
+                dessiner_sejours()
+                actualiser_entete()
+                await historique.refresh()
+                compter()
+                if modifie:
+                    tracer("Séjour", f"Ch. {ligne['chambre_nom']}", "Étiquette", f"Ajout : {etiquette['nom']}")
+        except EtiquetteInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            etiquettes_catalogue = await run.io_bound(lister_etiquettes) or []
+            if not est_brouillon:
+                await recharger_donnees()
+                dessiner_sejours()
+                actualiser_entete()
+        finally:
+            etiquette_en_cours = False
+            contenu_dialogue_etiquettes.refresh()
+
+    async def retirer_etiquette_du_sejour(etiquette: dict) -> None:
+        nonlocal etiquette_en_cours, etiquettes_catalogue
+        if etiquette_en_cours or sejour_etiquettes_id is None:
+            return
+        ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_etiquettes_id), None)
+        if ligne is None:
+            dialogue_etiquettes.close()
+            return
+        etiquette_en_cours = True
+        try:
+            if est_brouillon:
+                ligne["etiquettes"] = [
+                    item for item in ligne.get("etiquettes", []) if item["id"] != etiquette["id"]
+                ]
+                dessiner_sejours()
+                actualiser_entete()
+            else:
+                modifie = await run.io_bound(
+                    retirer_etiquette_sejour,
+                    sejour_etiquettes_id,
+                    etiquette["id"],
+                    user_id,
+                )
+                await recharger_donnees()
+                dessiner_sejours()
+                actualiser_entete()
+                await historique.refresh()
+                compter()
+                if modifie:
+                    tracer("Séjour", f"Ch. {ligne['chambre_nom']}", "Étiquette", f"Retrait : {etiquette['nom']}")
+        except EtiquetteInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            etiquettes_catalogue = await run.io_bound(lister_etiquettes) or []
+            if not est_brouillon:
+                await recharger_donnees()
+                dessiner_sejours()
+                actualiser_entete()
+        finally:
+            etiquette_en_cours = False
+            contenu_dialogue_etiquettes.refresh()
+
+    @ui.refreshable
+    def contenu_dialogue_etiquettes() -> None:
+        ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_etiquettes_id), None)
+        if ligne is None:
+            ui.label("Séjour introuvable.").classes("text-sm text-ardoise")
+            return
+        titre_chambre = (
+            "chambre à choisir" if ligne.get("chambre_id") is None else f"chambre {ligne['chambre_nom']}"
+        )
+        ui.label(f"Étiquettes · {titre_chambre}").classes("text-base font-semibold")
+        ui.label(f"{date_courte(ligne['date_debut'])} → {date_courte(ligne['date_fin'])}").classes(
+            "text-xs text-ardoise -mt-2"
+        )
+        attribuees = ligne.get("etiquettes", [])
+        ids_attribuees = {item["id"] for item in attribuees}
+        ui.label("Étiquettes du séjour").classes("text-xs font-semibold text-ardoise uppercase tracking-wide")
+        if not attribuees:
+            ui.label("Aucune étiquette sur ce séjour.").classes("text-sm text-ardoise")
+        else:
+            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                for etiquette in attribuees:
+                    couleur = etiquette["couleur"]
+                    texte = couleur_texte_lisible(couleur)
+                    with (
+                        ui.row()
+                        .classes("items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full text-xs font-semibold")
+                        .style(f"background-color: {couleur}; color: {texte};")
+                    ):
+                        ui.label(etiquette["nom"])
+                        bouton_retirer = (
+                            ui.button(
+                                icon="close",
+                                on_click=lambda etiquette=etiquette: retirer_etiquette_du_sejour(etiquette),
+                            )
+                            .props("flat dense round size=xs")
+                            .style(f"color: {texte};")
+                            .mark(f"retirer-etiquette-sejour-{etiquette['id']}")
+                        )
+                        bouton_retirer.props["aria-label"] = f"Retirer l'étiquette {etiquette['nom']}"
+        ui.separator()
+        ui.label("Ajouter une étiquette").classes("text-xs font-semibold text-ardoise uppercase tracking-wide")
+        disponibles = [item for item in etiquettes_catalogue if item["id"] not in ids_attribuees]
+        if not etiquettes_catalogue:
+            with ui.column().classes("gap-1"):
+                ui.label("Aucune étiquette configurée.").classes("text-sm text-ardoise")
+                ui.link("Créer dans Paramètres → Étiquettes", CHEMIN_ETIQUETTES).classes(
+                    "text-sm text-primary font-medium no-underline hover:underline"
+                )
+        elif not disponibles:
+            ui.label("Toutes les étiquettes disponibles sont déjà attribuées.").classes("text-sm text-ardoise")
+        else:
+            with ui.column().classes("w-full gap-1 max-h-60 overflow-y-auto"):
+                for etiquette in disponibles:
+                    couleur = etiquette["couleur"]
+                    texte = couleur_texte_lisible(couleur)
+                    with ui.row().classes("w-full items-center justify-between gap-2 py-1"):
+                        ui.label(etiquette["nom"]).classes("px-2.5 py-0.5 rounded text-xs font-semibold").style(
+                            f"background-color: {couleur}; color: {texte};"
+                        )
+                        ui.button(
+                            "Ajouter",
+                            icon="add",
+                            on_click=lambda etiquette=etiquette: ajouter_etiquette_au_sejour(etiquette),
+                        ).props("flat dense color=primary").mark(f"ajouter-etiquette-sejour-{etiquette['id']}")
+        with ui.row().classes("w-full justify-end pt-2"):
+            ui.button("Fermer", on_click=dialogue_etiquettes.close).props("flat color=ardoise")
+
     async def remplacer_consommation(identifiant: int, remplacer: bool) -> None:
         if remplacer:
             consommations_a_remplacer.add(identifiant)
@@ -1566,6 +1744,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             "Délier",
             delier_le_client,
         ).mark("confirmation-delier-client")
+        with ui.dialog().mark("dialogue-etiquettes-sejour") as dialogue_etiquettes:
+            with ui.card().classes("w-[30rem] max-w-full gap-3 p-5"):
+                contenu_dialogue_etiquettes()
         ouvrir_clients.append(_dialogue_clients(appliquer_client))
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
             vue_entete = _entete(
@@ -1623,6 +1804,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 demander_suppression_sejour,
                                 brouillon is None,
                                 basculer_arrivee,
+                                ouvrir_etiquettes_sejour,
                             )
 
                         dessiner_sejours = dessiner_persiste
@@ -1707,6 +1889,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                             "chambre_nom": nom_chambre,
                                             "type_chambre": brouillon.type_chambre.options.get(type_chambre_id),
                                             "chambre_manquante": False,
+                                            "etiquettes": [],
                                             "nuits": nb_nuits,
                                             "taxe": taxe_sejour(champs_ligne["adultes"], nb_nuits),
                                             "montant": montant_ligne(champs_ligne["prix_nuit_centimes"], nb_nuits),
@@ -1984,6 +2167,59 @@ def _texte_details_entete(fiche: dict, *, partenaire_saisi: str | None = None) -
     return " · ".join(details)
 
 
+def _etiquettes_reservation(lignes: list[dict]) -> list[dict]:
+    par_id: dict[int, dict] = {}
+    for ligne in lignes:
+        chambre = ligne.get("chambre_nom") if ligne.get("chambre_id") is not None else None
+        for etiquette in ligne.get("etiquettes", ()):
+            entree = par_id.setdefault(
+                etiquette["id"],
+                {
+                    "id": etiquette["id"],
+                    "nom": etiquette["nom"],
+                    "couleur": etiquette["couleur"],
+                    "chambres": [],
+                },
+            )
+            if chambre and chambre not in entree["chambres"]:
+                entree["chambres"].append(chambre)
+    resultat = list(par_id.values())
+    resultat.sort(key=lambda item: (item["nom"].casefold(), item["id"] or 0))
+    return resultat
+
+
+def _signature_etiquettes(etiquettes: list[dict]) -> tuple[tuple[int, str, str, tuple[str, ...]], ...]:
+    return tuple((item["id"], item["nom"], item["couleur"], tuple(item["chambres"])) for item in etiquettes)
+
+
+def _remplir_etiquettes_entete(
+    conteneur: ui.row,
+    lignes: list[dict],
+) -> tuple[tuple[int, str, str, tuple[str, ...]], ...]:
+    etiquettes = _etiquettes_reservation(lignes)
+    signature = _signature_etiquettes(etiquettes)
+    conteneur.clear()
+    if not etiquettes:
+        conteneur.set_visibility(False)
+        return signature
+    conteneur.set_visibility(True)
+    with conteneur:
+        for item in etiquettes:
+            couleur = item["couleur"]
+            texte = couleur_texte_lisible(couleur)
+            pastille = (
+                ui.label(item["nom"])
+                .classes("px-2.5 py-0.5 rounded-full text-xs font-semibold leading-tight")
+                .style(f"background-color: {couleur}; color: {texte};")
+                .mark(f"etiquette-entete-{item['id']}")
+            )
+            chambres = item["chambres"]
+            if chambres:
+                prefixe = "Chambre" if len(chambres) == 1 else "Chambres"
+                pastille.tooltip(f"{prefixe} {', '.join(chambres)}")
+    return signature
+
+
 def _entete(
     fiche: dict,
     retour: Callable[[], Awaitable[None]],
@@ -1995,13 +2231,17 @@ def _entete(
     badge_ctrl_z: ui.badge | None = None
     conteneur_ctrl_z: ui.column | None = None
     with ui.row().classes("w-full items-center gap-4 px-6 py-4 border-b border-slate-200 no-wrap"):
-        with ui.column().classes("gap-1"):
-            with ui.row().classes("items-center gap-3"):
+        with ui.column().classes("gap-1 min-w-0"):
+            with ui.row().classes("items-center gap-3 flex-wrap"):
                 titre = ui.label(
                     fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"] or "Aucun client"
                 ).classes("text-2xl font-semibold leading-tight")
                 etiquette = ui.badge().mark("badge-statut")
                 _styliser_badge_statut(etiquette, statut)
+                conteneur_etiquettes = (
+                    ui.row().classes("items-center gap-1.5 flex-wrap").mark("etiquettes-entete-reservation")
+                )
+                signature_etiquettes = _remplir_etiquettes_entete(conteneur_etiquettes, fiche["lignes"])
             sous_titre = ui.label(_texte_details_entete(fiche)).classes("text-sm text-ardoise")
         ui.space()
         if afficher_ctrl_z:
@@ -2039,6 +2279,8 @@ def _entete(
         sous_titre=sous_titre,
         badge_ctrl_z=badge_ctrl_z,
         conteneur_ctrl_z=conteneur_ctrl_z,
+        conteneur_etiquettes=conteneur_etiquettes,
+        signature_etiquettes=signature_etiquettes,
     )
 
 
@@ -2362,6 +2604,7 @@ def _remplir_persiste(
     demander_suppression: Callable[[dict], None],
     montrer_vide: bool,
     basculer_arrivee: Callable[[dict, bool], Awaitable[None]],
+    gerer_etiquettes: Callable[[dict], Awaitable[None]],
 ) -> None:
     corps.clear()
     with corps:
@@ -2381,6 +2624,21 @@ def _remplir_persiste(
                     else:
                         _td(rendu(ligne), classes)
                 with ui.element("td").classes(f"{TD} {A_DROITE} align-middle").on("click.stop", js_handler="() => {}"):
+                    etiquettes = ligne.get("etiquettes", [])
+                    noms_etiquettes = ", ".join(item["nom"] for item in etiquettes)
+                    info_etiquettes = f"Étiquettes : {noms_etiquettes}" if noms_etiquettes else "Gérer les étiquettes"
+                    couleur_bouton = "primary" if etiquettes else "ardoise"
+                    with (
+                        ui.button(icon="label", on_click=lambda ligne=ligne: gerer_etiquettes(ligne))
+                        .props(f'flat dense round color={couleur_bouton} aria-label="Gérer les étiquettes du séjour"')
+                        .classes("mr-1")
+                        .tooltip(info_etiquettes)
+                        .mark(f"etiquettes-sejour-{ligne['id']}")
+                    ):
+                        if etiquettes:
+                            ui.badge(str(len(etiquettes))).props("floating rounded color=primary").classes(
+                                "text-[10px]"
+                            )
                     (
                         ui.button(icon="delete", on_click=lambda ligne=ligne: demander_suppression(ligne))
                         .props('flat dense round color=negative aria-label="Supprimer le séjour"')

@@ -27,9 +27,11 @@ from ma_receptionniste.facturation_pdf import (
     modele_odt_origine,
 )
 from ma_receptionniste.models import JOURS_CHARGEMENT_PLANNING_MAX, HauteurPlanning, ReglagesPlanning, TypeDocument
+from ma_receptionniste.pages.composants.etiquettes import carte_etiquettes
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
 from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
 from ma_receptionniste.pages.layout import (
+    CHEMIN_ETIQUETTES,
     CHEMIN_FACTURATION,
     CHEMIN_GESTION_CHAMBRES,
     CHEMIN_INFORMATIONS_HOTEL,
@@ -425,6 +427,12 @@ def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> Non
 async def modes_de_paiement() -> None:
     with page(CHEMIN_MODES_PAIEMENT, "Modes de paiement"):
         await carte_modes_paiement()
+
+
+@ui.page(CHEMIN_ETIQUETTES)
+async def parametres_etiquettes() -> None:
+    with page(CHEMIN_ETIQUETTES, "Étiquettes"):
+        await carte_etiquettes()
 
 
 @ui.page(CHEMIN_GESTION_CHAMBRES)

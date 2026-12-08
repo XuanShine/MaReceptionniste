@@ -14,23 +14,11 @@ from ma_receptionniste.evenements import (
 )
 from ma_receptionniste.models import LIBELLES_IMPORTANCE, ImportanceEvenement
 from ma_receptionniste.pages.layout import CHEMIN_EVENEMENTS, CHEMIN_GESTION_CHAMBRES, badge, etat_vide, page
-from ma_receptionniste.pages.theme import date_courte
+from ma_receptionniste.pages.theme import couleur_texte_lisible, date_courte
 
 _COLONNES_EVENEMENTS = "grid-template-columns: 14rem minmax(10rem, 1.2fr) 9rem 8rem minmax(12rem, 1.6fr) 12rem;"
 _ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise"
 _CELLULE = "px-4 py-2.5 min-h-11 flex items-center"
-
-
-def couleur_texte_lisible(hex_couleur: str) -> str:
-    propre = hex_couleur.lstrip("#")
-    if len(propre) != 6:
-        return "#0f172a"
-    try:
-        r, g, b = int(propre[0:2], 16), int(propre[2:4], 16), int(propre[4:6], 16)
-    except ValueError:
-        return "#0f172a"
-    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-    return "#0f172a" if luminance > 0.58 else "#ffffff"
 
 
 def formater_periode_incluse(debut: date, fin: date) -> str:

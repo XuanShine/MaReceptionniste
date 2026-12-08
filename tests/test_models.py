@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from datetime import date
 
 import pytest
 from sqlalchemy import event
@@ -11,7 +12,10 @@ from ma_receptionniste.models import (
     ChambreChambreVirtuelle,
     ChambreVirtuelle,
     Client,
+    Etiquette,
     Reservation,
+    Sejour,
+    SejourEtiquette,
     TypeChambre,
 )
 
@@ -148,4 +152,112 @@ def test_reservation_rcode_nullable_et_unique() -> None:
 
         reservations = session.exec(select(Reservation).order_by(Reservation.id)).all()
         assert [r.rcode for r in reservations] == [None, None, 1793181697]
+
+
+@pytest.fixture
+def base_etiquettes() -> Iterator[Engine]:
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def activer_cles_etrangeres(connexion, _enregistrement) -> None:
+        connexion.execute("PRAGMA foreign_keys=ON")
+
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Client(id=1, nom="Dupont"))
+        session.add(Reservation(id=1, client_id=1))
+        session.add_all([Chambre(id=i, nom=f"20{i}", position=i) for i in range(1, 4)])
+        session.flush()
+        session.add_all(
+            [
+                Sejour(
+                    id=i,
+                    reservation_id=1,
+                    chambre_id=i,
+                    date_debut=date(2026, 7, 1),
+                    date_fin=date(2026, 7, 3),
+                )
+                for i in range(1, 4)
+            ]
+        )
+        session.add_all(
+            [
+                Etiquette(id=i, nom=f"Tag {i}", couleur=f"#11223{i}")
+                for i in range(1, 4)
+            ]
+        )
+        session.commit()
+    yield engine
+    engine.dispose()
+
+
+def test_relations_etiquettes_sejours_dans_les_deux_sens(base_etiquettes: Engine) -> None:
+    with Session(base_etiquettes) as session:
+        sejour1, sejour2, sejour3 = [session.get(Sejour, i) for i in range(1, 4)]
+        etiquette1, etiquette2, etiquette3 = [session.get(Etiquette, i) for i in range(1, 4)]
+        assert sejour3.etiquettes == []
+        assert etiquette3.sejours == []
+        sejour1.etiquettes.extend([etiquette1, etiquette2])
+        etiquette1.sejours.append(sejour2)
+        session.commit()
+
+    with Session(base_etiquettes) as session:
+        assert {e.id for e in session.get(Sejour, 1).etiquettes} == {1, 2}
+        assert {e.id for e in session.get(Sejour, 2).etiquettes} == {1}
+        assert session.get(Sejour, 3).etiquettes == []
+        assert {s.id for s in session.get(Etiquette, 1).sejours} == {1, 2}
+        assert {s.id for s in session.get(Etiquette, 2).sejours} == {1}
+        assert session.get(Etiquette, 3).sejours == []
+
+
+def test_liaison_sejour_etiquette_unique_et_cles_etrangeres_actives(base_etiquettes: Engine) -> None:
+    with base_etiquettes.connect() as connexion:
+        assert connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+
+    with Session(base_etiquettes) as session:
+        session.add(SejourEtiquette(sejour_id=1, etiquette_id=1))
+        session.commit()
+
+    for sejour_id, etiquette_id in [(1, 1), (999, 1), (1, 999)]:
+        with Session(base_etiquettes) as session:
+            session.add(SejourEtiquette(sejour_id=sejour_id, etiquette_id=etiquette_id))
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+
+    with Session(base_etiquettes) as session:
+        liens = [(lien.sejour_id, lien.etiquette_id) for lien in session.exec(select(SejourEtiquette))]
+        assert liens == [(1, 1)]
+
+
+@pytest.mark.parametrize("cote", ["sejour", "etiquette"])
+@pytest.mark.parametrize("mode", ["sql", "orm_charge", "orm_non_charge"])
+def test_suppression_en_cascade_etiquettes_et_sejours(base_etiquettes: Engine, cote: str, mode: str) -> None:
+    with Session(base_etiquettes) as session:
+        session.add_all(
+            [
+                SejourEtiquette(sejour_id=sejour_id, etiquette_id=etiquette_id)
+                for sejour_id, etiquette_id in [(1, 1), (1, 2), (2, 1), (2, 2)]
+            ]
+        )
+        session.commit()
+
+    if mode == "sql":
+        table = "sejour" if cote == "sejour" else "etiquette"
+        with base_etiquettes.begin() as connexion:
+            assert connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+            connexion.exec_driver_sql(f"DELETE FROM {table} WHERE id = 1")
+    else:
+        with Session(base_etiquettes) as session:
+            objet = session.get(Sejour if cote == "sejour" else Etiquette, 1)
+            if mode == "orm_charge":
+                assert len(objet.etiquettes if cote == "sejour" else objet.sejours) == 2
+            session.delete(objet)
+            session.commit()
+
+    with Session(base_etiquettes) as session:
+        assert {s.id for s in session.exec(select(Sejour))} == ({2, 3} if cote == "sejour" else {1, 2, 3})
+        assert {e.id for e in session.exec(select(Etiquette))} == ({2, 3} if cote == "etiquette" else {1, 2, 3})
+        liens = {(lien.sejour_id, lien.etiquette_id) for lien in session.exec(select(SejourEtiquette))}
+        assert liens == ({(2, 1), (2, 2)} if cote == "sejour" else {(1, 2), (2, 2)})
 

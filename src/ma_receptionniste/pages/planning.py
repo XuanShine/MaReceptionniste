@@ -23,7 +23,7 @@ from ma_receptionniste.pages.layout import (
     nouvelle_reservation,
     page,
 )
-from ma_receptionniste.pages.theme import JOURS, MOIS, date_courte
+from ma_receptionniste.pages.theme import JOURS, MOIS, couleur_texte_lisible, date_courte
 from ma_receptionniste.reglages_planning import ZOOMS, lire_reglages_planning
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
@@ -1252,6 +1252,32 @@ def _bloc_produit_recurrent(
                         ui.tooltip(texte_jour).classes("whitespace-pre-line")
 
 
+def _style_etiquettes(etiquettes: list[dict]) -> tuple[str, str, bool] | None:
+    if not etiquettes:
+        return None
+    couleurs = [etiquette["couleur"] for etiquette in etiquettes]
+    textes = {couleur_texte_lisible(couleur) for couleur in couleurs}
+    if len(couleurs) == 1:
+        return (
+            f"background-color: {couleurs[0]}; color: {next(iter(textes))};",
+            "background-color: rgba(0, 0, 0, 0.22);",
+            False,
+        )
+    total = len(couleurs)
+    stops = ", ".join(
+        f"{couleur} {i * 100 / total:.4f}% {(i + 1) * 100 / total:.4f}%"
+        for i, couleur in enumerate(couleurs)
+    )
+    mixte = len(textes) > 1
+    couleur_texte = "#0f172a" if mixte else next(iter(textes))
+    return (
+        f"background-color: {couleurs[0]}; background-image: linear-gradient(to bottom, {stops}); "
+        f"color: {couleur_texte};",
+        "background-color: rgba(0, 0, 0, 0.25);",
+        mixte,
+    )
+
+
 def _bloc(
     sejour: dict,
     jours: list[date],
@@ -1319,19 +1345,32 @@ def _bloc(
         with carte:
             largeur_barre = "w-px" if joint_a_gauche else "w-1"
             barre = ui.element("div").classes(f"{largeur_barre} shrink-0")
-            if couleurs is None:
-                couleur_statut = STATUT_SEJOUR[sejour["statut"]].couleur
-                carte.classes(f"bg-{couleur_statut}-soft text-{couleur_statut}")
-                barre.classes(f"bg-{couleur_statut}")
-            else:
+            etiquettes = sejour.get("etiquettes", [])
+            style_etiquettes = _style_etiquettes(etiquettes) if (not mode_delogement and couleurs is None) else None
+            fond_texte_mixte = False
+            if couleurs is not None:
                 fond, texte = couleurs
                 carte.style(f"background-color: {fond}; color: {texte};")
                 barre.style(f"background-color: {texte};")
+            elif style_etiquettes is not None:
+                style_carte, style_barre, fond_texte_mixte = style_etiquettes
+                carte.style(style_carte)
+                carte.props(f'data-etiquettes-count="{len(etiquettes)}"')
+                barre.style(style_barre)
+            else:
+                couleur_statut = STATUT_SEJOUR[sejour["statut"]].couleur
+                carte.classes(f"bg-{couleur_statut}-soft text-{couleur_statut}")
+                barre.classes(f"bg-{couleur_statut}")
             if mode_delogement:
                 ui.icon("drag_indicator", size="14px").classes("self-center opacity-50 ml-1 shrink-0")
-            with ui.column().classes(
+            colonne_texte = ui.column().classes(
                 "gap-0 px-1 justify-center min-w-0 max-w-full overflow-hidden sticky left-[208px]"
-            ):
+            )
+            if fond_texte_mixte:
+                colonne_texte.classes("rounded px-1.5 my-0.5 self-center").style(
+                    "background-color: rgba(255, 255, 255, 0.86); color: #0f172a;"
+                )
+            with colonne_texte:
                 with ui.row().classes("w-full items-center gap-1 no-wrap"):
                     if reglages.afficher_reglement:
                         (
@@ -1346,7 +1385,9 @@ def _bloc(
                     ui.label(partenaire).classes("text-[11px] leading-tight opacity-75 truncate")
             periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
             reglement = libelle_reglement if reglages.afficher_reglement else None
-            texte_sejour = " · ".join(filter(None, (nom, partenaire, periode, reglement)))
+            noms_etiquettes = ", ".join(etiquette["nom"] for etiquette in etiquettes)
+            libelle_etiquettes = f"Étiquettes : {noms_etiquettes}" if noms_etiquettes else None
+            texte_sejour = " · ".join(filter(None, (nom, partenaire, periode, reglement, libelle_etiquettes)))
             if evenements_recouverts:
                 texte_sejour = f"{texte_sejour}\n{_texte_infobulle_evenements(evenements_recouverts)}"
             ui.tooltip(texte_sejour).classes("whitespace-pre-line")

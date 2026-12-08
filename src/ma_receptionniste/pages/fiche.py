@@ -1603,8 +1603,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     onglets_comptes = {cle: ui.tab(cle) for cle in ONGLETS_COMPTES}
                 compter()
                 with ui.tab_panels(onglets, value="reservations", animated=False).classes("w-full"):
-                    with ui.tab_panel("reservations").classes("p-0 overflow-x-auto"):
-                        corps_persiste, corps_brouillon, pied_lignes = _tableau_lignes()
+                    with ui.tab_panel("reservations").classes("p-0 relative"):
+                        with ui.element("div").classes("w-full overflow-x-auto"):
+                            corps_persiste, corps_brouillon, pied_lignes = _tableau_lignes()
 
                         def dessiner_persiste() -> None:
                             _remplir_persiste(
@@ -2973,7 +2974,7 @@ def _monter_brouillon(
     annuler: Callable[[], None],
 ) -> BrouillonLigne:
     corps.clear()
-    with corps, ui.element("tr").classes("ligne-ouverte"):
+    with corps, ui.element("tr").classes("ligne-ouverte") as rangee:
         with _cellule_saisie():
             arrive = ui.checkbox(value=False).props('dense aria-label="Arrivé"').mark("arrive-ajout-sejour")
         with _cellule_saisie():
@@ -3020,9 +3021,47 @@ def _monter_brouillon(
             )
         libelle_taxe = _etiquette_colonne(A_DROITE)
         with ui.element("td").classes(f"{TD} align-middle"):
-            with ui.row().classes("no-wrap items-center justify-end gap-2"):
+            with ui.row().classes("no-wrap items-center justify-end gap-2") as actions:
+                (
+                    ui.button(icon="delete", on_click=annuler)
+                    .props('flat dense round color=negative aria-label="Supprimer la ligne en cours"')
+                    .tooltip("Supprimer la ligne en cours")
+                )
                 ui.button("Annuler", on_click=annuler).props("flat color=ardoise")
                 ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ajout-sejour")
+    ui.run_javascript(f"""
+        requestAnimationFrame(() => {{
+            const rangee = getHtmlElement({rangee.id});
+            const actions = getHtmlElement({actions.id});
+            if (!rangee || !actions) return;
+            const corps = rangee.parentElement;
+            const tableau = corps.parentElement;
+            const defilement = tableau.parentElement;
+            const panneau = defilement.parentElement;
+
+            function disposerActions() {{
+                if (!defilement.clientWidth) return;
+                // Mesurer le tableau avec les boutons dans leur cellule.
+                actions.classList.remove('absolute', 'right-3', 'bottom-1');
+                const deborde = tableau.scrollWidth > defilement.clientWidth;
+                actions.classList.toggle('absolute', deborde);
+                actions.classList.toggle('right-3', deborde);
+                actions.classList.toggle('bottom-1', deborde);
+                panneau.style.paddingBottom = deborde ? `${{actions.offsetHeight + 8}}px` : '';
+            }}
+
+            const redimensionnement = new ResizeObserver(disposerActions);
+            redimensionnement.observe(defilement);
+            redimensionnement.observe(tableau);
+            const fermeture = new MutationObserver(() => {{
+                if (rangee.parentElement === corps) return;
+                redimensionnement.disconnect();
+                panneau.style.paddingBottom = '';
+                fermeture.disconnect();
+            }});
+            fermeture.observe(corps, {{ childList: true }});
+        }});
+    """)
     ligne = BrouillonLigne(
         chambre=chambre,
         type_chambre=type_chambre,

@@ -10,6 +10,7 @@ from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_recurrente import quantites_par_chambre_et_jour
 from ma_receptionniste.db import get_session
+from ma_receptionniste.etiquettes import etiquettes_triees
 from ma_receptionniste.evenements import couleurs_importance_en_session, evenements_visibles_en_session
 from ma_receptionniste.facturation import montant_consommation, montant_sejour, nuits, taxe_du_sejour, totaux
 from ma_receptionniste.models import (
@@ -152,6 +153,7 @@ def _sejours_visibles(
         select(Sejour, Reservation, Client)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .outerjoin(Client, Client.id == Reservation.client_id)
+        .options(selectinload(Sejour.etiquettes))
         .where(Reservation.statut != StatutReservation.annulee)
         .where(Sejour.date_debut < fin)
         .where(Sejour.date_fin > debut)
@@ -179,6 +181,7 @@ def _sejours_visibles(
             "partenaire": reservation.partenaire,
             "statut": StatutReservation(str(reservation.statut)),
             "arrive": bool(sejour.arrive),
+            "etiquettes": etiquettes_triees(sejour.etiquettes),
             "nuits": nuits_visibles,
         }
         if avec_reglement:
@@ -493,6 +496,7 @@ def _avec_tout(requete):
         selectinload(Reservation.client),
         selectinload(Reservation.sejours).selectinload(Sejour.chambre),
         selectinload(Reservation.sejours).selectinload(Sejour.type_de_chambre),
+        selectinload(Reservation.sejours).selectinload(Sejour.etiquettes),
         selectinload(Reservation.consommations),
         selectinload(Reservation.reglements),
     )
@@ -728,6 +732,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "enfants": sejour.enfants,
                     "nom_client": sejour.nom_client,
                     "arrive": bool(sejour.arrive),
+                    "etiquettes": etiquettes_triees(sejour.etiquettes),
                     "taxe": taxe_du_sejour(sejour),
                     "montant": montant_sejour(sejour),
                 }

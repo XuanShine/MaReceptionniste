@@ -93,3 +93,15 @@ def date_heure(moment: datetime) -> str:
 
 def date_longue(jour: date) -> str:
     return f"{JOURS[jour.weekday()]} {jour.day} {MOIS[jour.month - 1]} {jour.year}"
+
+
+def couleur_texte_lisible(hex_couleur: str) -> str:
+    propre = hex_couleur.lstrip("#")
+    if len(propre) != 6:
+        return "#0f172a"
+    try:
+        r, g, b = int(propre[0:2], 16), int(propre[2:4], 16), int(propre[4:6], 16)
+    except ValueError:
+        return "#0f172a"
+    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+    return "#0f172a" if luminance > 0.58 else "#ffffff"

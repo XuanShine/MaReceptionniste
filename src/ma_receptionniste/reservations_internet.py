@@ -28,6 +28,7 @@ from ma_receptionniste.consommation_recurrente import chambres_du_sejour, defini
 from ma_receptionniste.consultations import STATUT_SEJOUR, fiche_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.disponibilites_wubook import signaler_modification_disponibilites
+from ma_receptionniste.etiquettes import appliquer_etiquettes_sejour_en_session, etiquettes_triees
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     Totaux,
@@ -981,6 +982,8 @@ def enregistrer_reservation_internet(
             )
             if "arrive" in ligne:
                 appliquer_arrivee(session, sejour, bool(ligne["arrive"]))
+            if "etiquettes" in ligne:
+                appliquer_etiquettes_sejour_en_session(session, sejour, [e["id"] for e in ligne["etiquettes"]])
             nouveaux_sejours.append(sejour)
 
         for ligne in consos_remplacees:
@@ -1312,6 +1315,7 @@ def _construire_lignes_sejours(
                 "adultes": adultes,
                 "enfants": enfants,
                 "nom_client": guest_name,
+                "etiquettes": [],
                 "taxe": taxe_sejour(adultes, nb_nuits),
                 "montant": montant_ligne(prix_nuit, nb_nuits),
             }
@@ -1320,6 +1324,11 @@ def _construire_lignes_sejours(
                 ligne["pension_booking"] = _PetitDejeunerInclus(index, dates, produit_petit_dejeuner)
             lignes.append(ligne)
             prochain_id -= 1
+
+    if ancienne is not None:
+        anciennes_lignes = sorted(ancienne.sejours, key=lambda sejour: (sejour.date_debut, sejour.id or 0))
+        for ancienne_ligne, ligne in zip(anciennes_lignes, lignes, strict=False):
+            ligne["etiquettes"] = etiquettes_triees(ancienne_ligne.etiquettes)
 
     return lignes, alerte_repartition
 

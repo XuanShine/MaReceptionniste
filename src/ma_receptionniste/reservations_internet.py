@@ -7,7 +7,6 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from itertools import zip_longest
 from xmlrpc.client import Error as XmlRpcError
 
 from fetching_reservations import (
@@ -751,12 +750,45 @@ def _joindre_notes(*blocs: str | None) -> str | None:
     return "\n\n".join(bloc for bloc in blocs if bloc) or None
 
 
+def _associer_sejours_modifies(
+    anciens: list[Sejour], nouveaux: list[dict]
+) -> list[tuple[Sejour | None, dict | None]]:
+    restantes = anciens.copy()
+    associes: dict[int, Sejour] = {}
+    chambres = {ligne["chambre_id"] for ligne in nouveaux}
+    for index, ligne in enumerate(nouveaux):
+        debut, fin = ligne["date_debut"], ligne["date_fin"]
+        meme_chambre = (sejour for sejour in restantes if sejour.chambre_id == ligne["chambre_id"])
+        ancienne = max(
+            meme_chambre,
+            key=lambda sejour: (
+                periodes_se_chevauchent(debut, fin, sejour.date_debut, sejour.date_fin),
+                sejour.arrive,
+            ),
+            default=None,
+        )
+        if ancienne is not None:
+            associes[index] = ancienne
+            restantes.remove(ancienne)
+
+    autres_chambres = iter([sejour for sejour in restantes if sejour.chambre_id not in chambres])
+    resultat: list[tuple[Sejour | None, dict | None]] = []
+    for index, ligne in enumerate(nouveaux):
+        ancienne = associes.get(index)
+        if ancienne is None:
+            ancienne = next(autres_chambres, None)
+            if ancienne is not None:
+                restantes.remove(ancienne)
+        resultat.append((ancienne, ligne))
+    resultat.extend((ancienne, None) for ancienne in restantes)
+    return resultat
+
+
 def _note_modification_wubook(
     session: Session,
     reservation: Reservation,
     champs: dict,
-    anciens_sejours: list[Sejour],
-    nouveaux_sejours: list[dict],
+    modifications_sejours: list[tuple[Sejour | None, dict | None]],
     anciens_supplements: list[Consommation],
     nouveaux_supplements: list[dict],
 ) -> str:
@@ -784,12 +816,18 @@ def _note_modification_wubook(
         type_id = ligne.get("type_chambre_id")
         chambre = session.get(Chambre, chambre_id)
         type_chambre = session.get(TypeChambre, type_id) if type_id is not None else None
+        montant_total = ligne.get("montant_total_centimes")
+        tarif = (
+            {"Tarif par nuit": format_euros(ligne["prix_nuit_centimes"])}
+            if montant_total is None
+            else {"Montant total du séjour": format_euros(montant_total)}
+        )
         return {
             "Date d’arrivée": f"{ligne['date_debut']:%d/%m/%Y}",
             "Date de départ": f"{ligne['date_fin']:%d/%m/%Y}",
             "Chambre": chambre.nom if chambre is not None else str(chambre_id),
             "Type de chambre": type_chambre.libelle if type_chambre is not None else "—",
-            "Tarif par nuit": format_euros(ligne["prix_nuit_centimes"]),
+            **tarif,
             "Nombre d’adultes": str(int(ligne["adultes"])),
             "Nombre d’enfants": str(int(ligne["enfants"])),
             "Nom sur le séjour": _vide(ligne.get("nom_client")) or "—",
@@ -799,24 +837,18 @@ def _note_modification_wubook(
         jours = f" · {', '.join(jour.strftime('%d/%m/%Y') for jour in dates)}" if dates else ""
         return f"quantité {quantite}, total {format_euros(montant)}{jours}"
 
-    plusieurs_sejours = max(len(anciens_sejours), len(nouveaux_sejours)) > 1
-    avant_sejours = []
-    apres_sejours = [decrire_sejour(sejour) for sejour in nouveaux_sejours]
-    for sejour in anciens_sejours:
-        avant = decrire_sejour(sejour.model_dump())
-        if avant in apres_sejours:
-            apres_sejours.remove(avant)
-        else:
-            avant_sejours.append(avant)
-
-    for avant, apres in zip_longest(avant_sejours, apres_sejours, fillvalue={}):
+    for ancienne, nouvelle in modifications_sejours:
+        avant = decrire_sejour(ancienne.model_dump()) if ancienne is not None else {}
+        apres = decrire_sejour(nouvelle) if nouvelle is not None else {}
+        if avant == apres:
+            continue
         if not avant:
             lignes.append(f"Séjour ajouté · chambre {apres['Chambre']}")
         elif not apres:
             lignes.append(f"Séjour supprimé · chambre {avant['Chambre']}")
-        elif plusieurs_sejours:
+        elif len(modifications_sejours) > 1:
             lignes.append(f"Séjour · chambre d’origine {avant['Chambre']}")
-        for libelle in avant or apres:
+        for libelle in dict.fromkeys((*avant, *apres)):
             ancienne_valeur = avant.get(libelle, "—")
             nouvelle_valeur = apres.get(libelle, "—")
             if ancienne_valeur != nouvelle_valeur:
@@ -907,13 +939,14 @@ def enregistrer_reservation_internet(
 
         champs_reservation = {cle: _vide(valeurs.get(cle)) for cle in _CHAMPS_MODIFICATION_WUBOOK if cle != "statut"}
         champs_reservation.update(rcode=rcode, statut=statut)
-        anciennes_lignes = []
+        modifications_sejours: list[tuple[Sejour | None, dict | None]] = [(None, ligne) for ligne in sejours]
         consos_remplacees = []
         if dossier is not None:
             reservation = session.get(Reservation, dossier[0])
             if _etat_dossier(reservation) != modification.etat_dossier:
                 raise ErreurImportInternet("La fiche a été modifiée depuis son ouverture. Rouvrez la modification.")
             anciennes_lignes = sorted(reservation.sejours, key=lambda ligne: (ligne.date_debut, ligne.id))
+            modifications_sejours = _associer_sejours_modifies(anciennes_lignes, sejours)
             if reservation.statut != StatutReservation.annulee:
                 anciennes_periodes = {(sejour.date_debut, sejour.date_fin) for sejour in anciennes_lignes}
             consos_remplacees = [
@@ -922,7 +955,7 @@ def enregistrer_reservation_internet(
                 if ligne.importee_wubook or (ligne.importee_wubook is None and ligne.id in consommations_a_remplacer)
             ]
             note = _note_modification_wubook(
-                session, reservation, champs_reservation, anciennes_lignes, sejours, consos_remplacees, consommations
+                session, reservation, champs_reservation, modifications_sejours, consos_remplacees, consommations
             )
             montant_deja_regle = _montant_deja_regle_ota(session, reservation) if montant_ota is not None else None
             if montant_ota is not None and montant_ota != montant_deja_regle:
@@ -962,7 +995,7 @@ def enregistrer_reservation_internet(
                 session.flush()
 
         nouveaux_sejours = []
-        for ancienne_ligne, ligne in zip_longest(anciennes_lignes, sejours):
+        for ancienne_ligne, ligne in modifications_sejours:
             if ligne is None:
                 session.delete(ancienne_ligne)
                 continue
@@ -976,6 +1009,7 @@ def enregistrer_reservation_internet(
                 adultes=int(ligne["adultes"]),
                 enfants=int(ligne["enfants"]),
                 prix_nuit_centimes=int(ligne["prix_nuit_centimes"]),
+                montant_total_centimes=ligne.get("montant_total_centimes"),
                 type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
                 sejour_id=ancienne_ligne.id if ancienne_ligne else None,
             )
@@ -1175,29 +1209,45 @@ def _type_et_chambres_wubook(session: Session, wubook_room_id: int) -> tuple[Typ
     return type_chambre, sorted(chambres, key=lambda c: (c.position, c.nom, c.id or 0))
 
 
-def _paliers_chambre(reservation: WubookReservation, booked_room: BookedRoom) -> list[tuple[date, date, int]]:
+@dataclass(frozen=True)
+class _PeriodeChambre:
+    debut: date
+    fin: date
+    prix_nuit_centimes: int | None
+    montant_centimes: int
+
+
+def _periodes_chambre(reservation: WubookReservation, booked_room: BookedRoom) -> list[_PeriodeChambre]:
     if not booked_room.days:
         total_nuits = max(nuits(reservation.arrival, reservation.departure), 1)
         nb_chambres = max(len(reservation.booked_rooms), len(reservation.room_ids), 1)
         prix_nuit = round(reservation.amount * 100 / (total_nuits * nb_chambres))
-        return [(reservation.arrival, reservation.departure, prix_nuit)]
+        return [
+            _PeriodeChambre(
+                reservation.arrival, reservation.departure, prix_nuit, montant_ligne(prix_nuit, total_nuits)
+            )
+        ]
 
-    jours = sorted(booked_room.days, key=lambda item: item.day)
-    paliers: list[tuple[date, date, int]] = []
-    debut = jours[0].day
+    jours = [(jour.day, round(jour.price * 100)) for jour in sorted(booked_room.days, key=lambda item: item.day)]
+    if any(prix < 0 for _, prix in jours):
+        raise ErreurImportInternet("WuBook indique un tarif négatif pour une nuit.")
+    periodes: list[_PeriodeChambre] = []
+    debut, montant = jours[0]
     fin = debut + timedelta(days=1)
-    prix_courant = round(jours[0].price * 100)
-    for jour in jours[1:]:
-        prix = round(jour.price * 100)
-        if jour.day == fin and prix == prix_courant:
-            fin += timedelta(days=1)
+    prix_nuit: int | None = montant
+    for jour, prix in jours[1:]:
+        if jour == fin:
+            montant += prix
+            if prix != prix_nuit:
+                prix_nuit = None
         else:
-            paliers.append((debut, fin, prix_courant))
-            debut = jour.day
-            fin = debut + timedelta(days=1)
-            prix_courant = prix
-    paliers.append((debut, fin, prix_courant))
-    return paliers
+            periodes.append(_PeriodeChambre(debut, fin, prix_nuit, montant))
+            debut = jour
+            montant = prix
+            prix_nuit = prix
+        fin = jour + timedelta(days=1)
+    periodes.append(_PeriodeChambre(debut, fin, prix_nuit, montant))
+    return periodes
 
 
 def _occupation_chambre(
@@ -1241,16 +1291,14 @@ def _construire_lignes_sejours(
     )
 
     occupant_principal = (_nom_client_wubook(reservation) or "").lower()
-    occupations_locales: list[tuple[int, date, date]] = []
+    occupations_locales: dict[int, list[_PeriodeChambre]] = {}
     lignes: list[dict] = []
     alerte_repartition = False
     prochain_id = -1
     chambres_precedentes = chambres_du_sejour(ancienne.sejours) if ancienne is not None else {}
 
     for index, booked_room in enumerate(chambres_reservees):
-        paliers = _paliers_chambre(reservation, booked_room)
-        debut_chambre = min(palier[0] for palier in paliers)
-        fin_chambre = max(palier[1] for palier in paliers)
+        periodes = _periodes_chambre(reservation, booked_room)
         adultes, enfants, manque_repartition = _occupation_chambre(
             reservation, booked_room, index, len(chambres_reservees), rooms_occupancies
         )
@@ -1265,24 +1313,27 @@ def _construire_lignes_sejours(
         for candidate in sorted(candidates, key=lambda chambre: chambre.id not in chambres_precedentes):
             if candidate.id is None:
                 continue
-            if not chambre_libre(
-                session,
-                candidate.id,
-                debut_chambre,
-                fin_chambre,
-                reservation_exclue_id=ancienne.id if ancienne is not None else None,
-            ):
-                continue
+            deja_attribuees = occupations_locales.get(candidate.id, ())
             if any(
-                cid == candidate.id and periodes_se_chevauchent(debut_chambre, fin_chambre, d1, d2)
-                for cid, d1, d2 in occupations_locales
+                not chambre_libre(
+                    session,
+                    candidate.id,
+                    periode.debut,
+                    periode.fin,
+                    reservation_exclue_id=ancienne.id if ancienne is not None else None,
+                )
+                or any(
+                    periodes_se_chevauchent(periode.debut, periode.fin, autre.debut, autre.fin)
+                    for autre in deja_attribuees
+                )
+                for periode in periodes
             ):
                 continue
             chambre_choisie = candidate
             break
 
         if chambre_choisie is not None and chambre_choisie.id is not None:
-            occupations_locales.append((chambre_choisie.id, debut_chambre, fin_chambre))
+            occupations_locales.setdefault(chambre_choisie.id, []).extend(periodes)
             chambre_id = chambre_choisie.id
             chambre_nom = chambre_choisie.nom
             manquante = False
@@ -1296,8 +1347,10 @@ def _construire_lignes_sejours(
             if reservation.id_channel == _CANAL_BOOKING
             else frozenset()
         )
-        for debut, fin, prix_nuit in paliers:
+        for periode in periodes:
+            debut, fin = periode.debut, periode.fin
             nb_nuits = nuits(debut, fin)
+            prix_nuit = periode.prix_nuit_centimes
             ligne = {
                 "id": prochain_id,
                 "chambre_id": chambre_id,
@@ -1308,12 +1361,13 @@ def _construire_lignes_sejours(
                 "date_debut": debut,
                 "date_fin": fin,
                 "nuits": nb_nuits,
-                "prix_nuit_centimes": prix_nuit,
+                "prix_nuit_centimes": prix_nuit if prix_nuit is not None else 0,
+                "montant_total_centimes": periode.montant_centimes if prix_nuit is None else None,
                 "adultes": adultes,
                 "enfants": enfants,
                 "nom_client": guest_name,
                 "taxe": taxe_sejour(adultes, nb_nuits),
-                "montant": montant_ligne(prix_nuit, nb_nuits),
+                "montant": periode.montant_centimes,
             }
             dates = frozenset(jour for jour in nuits_avec_petit_dejeuner if debut <= jour < fin)
             if dates:

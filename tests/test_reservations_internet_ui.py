@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, timedelta
 
 import pytest
@@ -644,11 +645,15 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
         session.commit()
         chambre_id = chambre_double.id if numero == "101" else chambre_suite.id
 
-    payload = _payload(code=9201, status=1, arrival=aujourd_hui, customer_name="Paul", customer_surname="Surclasse")
+    payload = _payload(
+        code=9201, status=1, arrival=aujourd_hui, customer_name="Paul", customer_surname="Surclasse", amount=100.01
+    )
     chambre_wubook = payload["booked_rooms"][0]
     chambre_wubook["ancillary"] = {"guests_adults": 1, "guests_children": 1}
     chambre_wubook["roomdays"][0]["board_code"] = "nb"
+    chambre_wubook["roomdays"][0]["price"] = 50
     chambre_wubook["roomdays"][1]["board_code"] = "bb"
+    chambre_wubook["roomdays"][1]["price"] = 50.01
     monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
     monkeypatch.setenv("WUBOOK_LCODE", "123456")
     monkeypatch.setattr(
@@ -671,6 +676,9 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
     await user.should_see("Ligne de séjour · chambre à choisir", retries=30)
     await user.should_see("Aucune chambre libre du même type")
 
+    prix_total = next(iter(user.find(marker="prix-total-ligne").elements))
+    user.find(marker="prix-total-ligne").trigger("blur")
+    assert prix_total.value == 100.01
     chambre_select = next(iter(user.find(marker="chambre-dialogue-ligne").elements))
     chambre_select.set_value(chambre_id)
     next(iter(user.find(kind=ui.number, content="Adultes").elements)).set_value(2)
@@ -690,14 +698,30 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
     with Session(base_import) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9201)).one()
         fiche = fiche_sejour(creee.id)
-    assert fiche["lignes"][0]["chambre_id"] == chambre_id
-    assert fiche["lignes"][0]["chambre_nom"] == numero
-    assert fiche["lignes"][0]["type_chambre"] == "Double"
+    [ligne] = fiche["lignes"]
+    assert ligne["chambre_id"] == chambre_id
+    assert ligne["chambre_nom"] == numero
+    assert ligne["type_chambre"] == "Double"
+    assert ligne["montant"] == 10001
     [petit_dejeuner] = fiche["consommations"]
     assert petit_dejeuner["chambre_id"] == chambre_id
     assert petit_dejeuner["quantite"] == petit_dejeuner["quantite_par_jour"] == 3
     assert petit_dejeuner["dates"] == [aujourd_hui + timedelta(days=1)]
     assert petit_dejeuner["prix_unitaire_centimes"] == 0
+
+    user.find(marker=f"ligne-sejour-{ligne['id']}").click()
+    await user.should_see(f"Ligne de séjour · chambre {numero}", retries=20)
+    prix_total = next(iter(user.find(marker="prix-total-ligne").elements))
+    assert prix_total.value == 100.01
+    dialogue = next(parent for parent in prix_total.ancestors() if isinstance(parent, ui.dialog))
+    assert dialogue.value
+    prix_total.set_value(99.99)
+    user.find(marker="prix-total-ligne").trigger("blur")
+    user.find(marker="enregistrer-ligne").click()
+    async with asyncio.timeout(3):
+        while dialogue.value:
+            await asyncio.sleep(0.02)
+    assert fiche_sejour(fiche["id"])["totaux"].hebergement == 9999
 
 
 async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(

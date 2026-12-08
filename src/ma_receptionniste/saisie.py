@@ -547,6 +547,7 @@ def modifier_sejour(
     user_id: int | None = None,
     *,
     type_chambre_id: Any = INCHANGE,
+    montant_total_centimes: Any = INCHANGE,
 ) -> None:
     with get_session() as session:
         existant = session.get(Sejour, sejour_id)
@@ -567,6 +568,7 @@ def modifier_sejour(
             adultes=adultes,
             enfants=enfants,
             prix_nuit_centimes=prix_nuit_centimes,
+            montant_total_centimes=montant_total_centimes,
             type_chambre_id=type_chambre_id,
             sejour_id=sejour_id,
         )

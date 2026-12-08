@@ -102,8 +102,8 @@ def nuits(debut: date, fin: date) -> int:
     return (fin - debut).days
 
 
-def montant_ligne(prix_nuit_centimes: int, nuits: int) -> int:
-    return prix_nuit_centimes * nuits
+def montant_ligne(prix_nuit_centimes: int, nuits: int, *, montant_total_centimes: int | None = None) -> int:
+    return prix_nuit_centimes * nuits if montant_total_centimes is None else montant_total_centimes
 
 
 def prix_nuit_depuis_montant(montant_centimes: int, nuits: int) -> int:
@@ -119,7 +119,11 @@ def taxe_sejour(adultes: int, nuits: int) -> int:
 
 
 def montant_sejour(sejour: Sejour) -> int:
-    return montant_ligne(sejour.prix_nuit_centimes, nuits(sejour.date_debut, sejour.date_fin))
+    return montant_ligne(
+        sejour.prix_nuit_centimes,
+        nuits(sejour.date_debut, sejour.date_fin),
+        montant_total_centimes=sejour.montant_total_centimes,
+    )
 
 
 def taxe_du_sejour(sejour: Sejour) -> int:
@@ -1007,12 +1011,17 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
         libelle = f"Chambre {sejour.chambre.nom}"
         if type_nom and type_nom != sejour.chambre.nom:
             libelle = f"{libelle} — {type_nom}"
+        prix_unitaire = sejour.prix_nuit_centimes
+        if sejour.montant_total_centimes is not None:
+            libelle += " — forfait séjour"
+            quantite = 1
+            prix_unitaire = sejour.montant_total_centimes
         lignes.append(
             ligne_ttc(
                 CategorieLigne.chambre,
                 libelle,
                 quantite,
-                sejour.prix_nuit_centimes,
+                prix_unitaire,
                 taux_hebergement,
                 periode_debut=sejour.date_debut,
                 periode_fin=sejour.date_fin,

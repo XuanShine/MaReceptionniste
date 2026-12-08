@@ -113,7 +113,11 @@ COLONNES_LIGNES: tuple[tuple[str, Callable[[dict], str], str], ...] = (
     ("Nb nuits", lambda ligne: str(ligne["nuits"]), A_DROITE),
     ("Début", lambda ligne: date_courte(ligne["date_debut"]), A_GAUCHE),
     ("Fin", lambda ligne: date_courte(ligne["date_fin"]), A_GAUCHE),
-    ("Prix TTC/nuit", lambda ligne: format_euros(ligne["prix_nuit_centimes"]), A_DROITE),
+    (
+        "Prix TTC/nuit",
+        lambda ligne: format_euros(ligne["prix_nuit_centimes"]) if ligne.get("montant_total_centimes") is None else "—",
+        A_DROITE,
+    ),
     ("Montant", lambda ligne: format_euros(ligne["montant"]), f"{A_DROITE} font-semibold"),
     ("Adultes", lambda ligne: str(ligne["adultes"]), A_DROITE),
     ("Enfants", lambda ligne: str(ligne["enfants"]), A_DROITE),
@@ -1421,6 +1425,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         chambre_info = next((c for c in catalogue if c["id"] == champs_ligne["chambre_id"]), None)
         types = await run.io_bound(options_types_chambre)
         nb_nuits = nuits(champs_ligne["date_debut"], champs_ligne["date_fin"])
+        montant_total = champs_ligne["montant_total_centimes"]
         ligne.update(
             {
                 "chambre_id": champs_ligne["chambre_id"],
@@ -1432,11 +1437,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 "date_fin": champs_ligne["date_fin"],
                 "nuits": nb_nuits,
                 "prix_nuit_centimes": champs_ligne["prix_nuit_centimes"],
+                "montant_total_centimes": montant_total,
                 "adultes": champs_ligne["adultes"],
                 "enfants": champs_ligne["enfants"],
                 "nom_client": (champs_ligne["nom_client"] or "").strip() or None,
                 "taxe": taxe_sejour(champs_ligne["adultes"], nb_nuits),
-                "montant": montant_ligne(champs_ligne["prix_nuit_centimes"], nb_nuits),
+                "montant": montant_ligne(
+                    champs_ligne["prix_nuit_centimes"], nb_nuits, montant_total_centimes=montant_total
+                ),
             }
         )
 
@@ -1877,6 +1885,9 @@ def _tracer_modification_sejour(
             "Prix/nuit",
             f"{format_euros(avant['prix_nuit_centimes'])} -> {format_euros(apres['prix_nuit_centimes'])}",
         )
+    montant_avant, montant_apres = avant.get("montant_total_centimes"), apres.get("montant_total_centimes")
+    if montant_avant != montant_apres:
+        tracer("Séjour", cible, "Prix total", f"{format_euros(avant['montant'])} -> {format_euros(apres['montant'])}")
     if avant["adultes"] != apres["adultes"]:
         tracer("Séjour", cible, "Adultes", f"{avant['adultes']} -> {apres['adultes']}")
     if avant["enfants"] != apres["enfants"]:
@@ -2875,6 +2886,7 @@ def _lier_prix_sejour(
     montant: ui.number,
     *,
     apres_mise_a_jour: Callable[[], None] = lambda: None,
+    au_total: Callable[[], bool] = lambda: False,
 ) -> _LienPrixSejour:
     synchronisation_en_cours = False
 
@@ -2899,11 +2911,12 @@ def _lier_prix_sejour(
 
         def appliquer() -> None:
             nombre = nb_nuits_valides()
+            montant.set_enabled(nombre is not None)
+            if au_total():
+                return
             if nombre is None:
-                montant.set_enabled(False)
                 montant.value = None
                 return
-            montant.set_enabled(True)
             prix_centimes = _prix_saisi(prix.value)
             montant.value = None if prix_centimes is None else _euros(montant_ligne(prix_centimes, nombre))
 
@@ -2915,6 +2928,9 @@ def _lier_prix_sejour(
             return
         nombre = nb_nuits_valides()
         if nombre is None:
+            return
+        if au_total():
+            apres_mise_a_jour()
             return
 
         def appliquer() -> None:
@@ -3214,6 +3230,7 @@ def _dialogue_ligne(
 ) -> Callable[[dict], Awaitable[None]]:
     sejour_id: int | None = None
     suppression_armee = False
+    au_total = False
 
     def apercu_a_jour() -> None:
         debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
@@ -3222,10 +3239,11 @@ def _dialogue_ligne(
             return
         nombre = nuits(debut, fin)
         prix_centimes = _prix_saisi(prix.value)
-        montant_total = montant_ligne(0 if prix_centimes is None else prix_centimes, nombre)
+        montant_total = _prix_saisi(montant.value) if au_total else montant_ligne(prix_centimes or 0, nombre)
         taxe = taxe_sejour(int(adultes.value or 0), nombre)
         apercu.set_text(
-            f"{nombre} nuit{'s' if nombre > 1 else ''} · montant {format_euros(montant_total)}"
+            f"{nombre} nuit{'s' if nombre > 1 else ''} · montant "
+            f"{'—' if montant_total is None else format_euros(montant_total)}"
             f" · taxe de séjour {format_euros(taxe)}"
         )
 
@@ -3235,6 +3253,10 @@ def _dialogue_ligne(
             ui.notify("Choisissez la chambre et les dates d'arrivée et de départ", type="warning")
             return
         prix_centimes = _prix_saisi(prix.value)
+        montant_total = _prix_saisi(montant.value) if au_total else None
+        if au_total and montant_total is None:
+            ui.notify("Indiquez le prix total du séjour", type="warning")
+            return
         champs = {
             "chambre_id": chambre.value,
             "type_chambre_id": type_chambre.value,
@@ -3243,6 +3265,7 @@ def _dialogue_ligne(
             "adultes": int(adultes.value or 0),
             "enfants": int(enfants.value or 0),
             "prix_nuit_centimes": 0 if prix_centimes is None else prix_centimes,
+            "montant_total_centimes": montant_total,
             "nom_client": nom.value,
             "user_id": user_id,
         }
@@ -3297,10 +3320,10 @@ def _dialogue_ligne(
             ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
             ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ligne")
 
-    lien = _lier_prix_sejour(arrivee, depart, prix, montant, apres_mise_a_jour=apercu_a_jour)
+    lien = _lier_prix_sejour(arrivee, depart, prix, montant, apres_mise_a_jour=apercu_a_jour, au_total=lambda: au_total)
 
     async def ouvrir(ligne: dict) -> None:
-        nonlocal sejour_id, suppression_armee
+        nonlocal sejour_id, suppression_armee, au_total
         catalogue = await run.io_bound(_catalogue_chambres)
         if catalogue is None:
             return
@@ -3310,6 +3333,9 @@ def _dialogue_ligne(
             return
         sejour_id = ligne["id"]
         suppression_armee = False
+        montant_total = ligne.get("montant_total_centimes")
+        au_total = montant_total is not None
+        prix.set_visibility(not au_total)
         titre.set_text(
             "Ligne de séjour · chambre à choisir"
             if ligne.get("chambre_id") is None
@@ -3325,6 +3351,8 @@ def _dialogue_ligne(
             adultes.value = ligne["adultes"]
             enfants.value = ligne["enfants"]
             prix.value = _euros(ligne["prix_nuit_centimes"])
+            if montant_total is not None:
+                montant.value = _euros(montant_total)
             nom.value = ligne["nom_client"] or ""
 
         lien.suspendre(remplir)

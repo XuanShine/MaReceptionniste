@@ -724,6 +724,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "date_fin": sejour.date_fin,
                     "nuits": nuits(sejour.date_debut, sejour.date_fin),
                     "prix_nuit_centimes": sejour.prix_nuit_centimes,
+                    "montant_total_centimes": sejour.montant_total_centimes,
                     "adultes": sejour.adultes,
                     "enfants": sejour.enfants,
                     "nom_client": sejour.nom_client,

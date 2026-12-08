@@ -315,6 +315,7 @@ class Sejour(SQLModel, table=True):
     adultes: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
     enfants: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     prix_nuit_centimes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    montant_total_centimes: int | None = None
     arrive: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
     reservation: Reservation = Relationship(back_populates="sejours")

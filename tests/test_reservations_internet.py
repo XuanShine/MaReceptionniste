@@ -17,7 +17,13 @@ from sqlmodel import Session, select
 from ma_receptionniste import reservations_internet
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
-from ma_receptionniste.facturation import destinataire_de_sejour, emettre_facture, format_euros, preparer_apercu
+from ma_receptionniste.facturation import (
+    destinataire_de_sejour,
+    emettre_facture,
+    format_euros,
+    preparer_apercu,
+    preparer_devis,
+)
 from ma_receptionniste.models import (
     Chambre,
     ChambreChambreVirtuelle,
@@ -524,7 +530,7 @@ def test_erreurs_wubook_conservent_le_cache_precedent(base, monkeypatch) -> None
     assert [ligne["rcode"] for ligne in lignes] == [7001]
 
 
-def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, monkeypatch) -> None:
+def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(base, monkeypatch) -> None:
     aujourd_hui = date(2026, 11, 29)
     with Session(base) as session:
         double = TypeChambre(libelle="Double Éco", wubook_id=329039)
@@ -674,10 +680,9 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
     assert "board=bb,nb" in brouillon_direct["reservation"]["notes_informatiques"]
 
     assert [
-        (ligne["chambre_nom"], ligne["nuits"], ligne["prix_nuit_centimes"]) for ligne in brouillon_direct["lignes"]
+        (ligne["chambre_nom"], ligne["nuits"], ligne["montant_total_centimes"]) for ligne in brouillon_direct["lignes"]
     ] == [
-        ("101", 1, 6000),
-        ("101", 1, 7000),
+        ("101", 2, 13000),
     ]
     assert [
         (c["libelle"], c["quantite"], c["prix_unitaire_centimes"], c["montant"])
@@ -765,6 +770,146 @@ def test_preparer_brouillon_ne_cree_rien_et_decoupe_paliers_et_discount(base, mo
     assert consommation["quantite"] == petit_dejeuner["quantite"]
     assert consommation["montant"] == 0
     assert fiche["totaux"].total == brouillon_booking["totaux"].total
+
+
+@pytest.mark.parametrize("modification", [False, True])
+def test_import_regroupe_les_nuits_par_chambre_et_facture_les_totaux_exacts(base, monkeypatch, modification) -> None:
+    debut = date(2026, 11, 29)
+    fin = debut + timedelta(days=4)
+    tarifs = [[60, 60, 70, 60], [50, 55, 60, 65]]
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add_all(
+            [
+                double,
+                IdentiteFacturation(
+                    id=1,
+                    nom_commercial="Hôtel Panorama",
+                    denomination="Hôtel Panorama SAS",
+                    adresse_siege="1 rue de la Gare, 06130 Grasse",
+                    siren="123456789",
+                    siret="12345678900012",
+                    regime_tva=RegimeTVA.assujetti,
+                    taux_hebergement_pour_mille=100,
+                ),
+            ]
+        )
+        session.flush()
+        chambres = [Chambre(nom=nom, position=i, type_chambre_id=double.id) for i, nom in enumerate(("101", "102"), 1)]
+        session.add_all(chambres)
+        session.flush()
+        dossier_id = None
+        if modification:
+            dossier = Reservation(rcode=8204)
+            session.add(dossier)
+            session.flush()
+            dossier_id = dossier.id
+            for chambre, prix_chambre in zip(chambres, tarifs, strict=True):
+                for i, prix in enumerate(prix_chambre):
+                    session.add(
+                        Sejour(
+                            reservation_id=dossier_id,
+                            chambre_id=chambre.id,
+                            date_debut=debut + timedelta(days=i),
+                            date_fin=debut + timedelta(days=i + 1),
+                            prix_nuit_centimes=prix * 100,
+                            arrive=chambre.nom == "102" and i == 2,
+                        )
+                    )
+        session.commit()
+
+    source = _resa_wubook(
+        code=8205,
+        arrival=debut,
+        departure=fin,
+        amount=480,
+        modified_reservations=[8204] if modification else None,
+        extra={
+            "booked_rooms": [
+                {
+                    "room_id": 329039,
+                    "roomdays": [
+                        {"day": (debut + timedelta(days=i)).strftime("%d/%m/%Y"), "price": prix, "rate_id": 0}
+                        for i, prix in reversed(list(enumerate(prix_chambre)))
+                    ],
+                }
+                for prix_chambre in tarifs
+            ]
+        },
+    )
+    monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lambda _: source)
+    brouillon = preparer_brouillon_internet(8205, modification=modification)
+    attendues = [("101", debut, fin, 25000), ("102", debut, fin, 23000)]
+
+    def lignes(fiche):
+        return [
+            (ligne["chambre_nom"], ligne["date_debut"], ligne["date_fin"], ligne["montant"])
+            for ligne in fiche["lignes"]
+        ]
+
+    assert lignes(brouillon) == attendues
+    resultat = enregistrer_reservation_internet(
+        8205,
+        None,
+        brouillon["reservation"],
+        None,
+        brouillon["lignes"],
+        brouillon["consommations"],
+        modification=brouillon.get("modification_internet"),
+    )
+    if modification:
+        assert resultat.reservation_id == dossier_id
+    fiche = fiche_sejour(resultat.reservation_id)
+    assert lignes(fiche) == attendues
+    assert fiche["totaux"].hebergement == 48000
+    assert fiche["consommations"] == []
+    assert [ligne["arrive"] for ligne in fiche["lignes"]] == [False, modification]
+    devis = preparer_devis(resultat.reservation_id)
+    assert [ligne.montant_ttc_centimes for ligne in devis.lignes] == [25000, 23000]
+    apercu = preparer_apercu(resultat.reservation_id, destinataire_de_sejour(resultat.reservation_id))
+    facture = emettre_facture(apercu, uuid4())
+    assert [ligne.montant_ttc_centimes for ligne in facture.lignes] == [25000, 23000]
+
+
+def test_import_separe_les_periodes_discontinues_sans_perdre_de_centime(base, monkeypatch) -> None:
+    debut = date(2026, 11, 29)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.commit()
+    source = _resa_wubook(
+        code=8206,
+        arrival=debut,
+        departure=debut + timedelta(days=5),
+        amount=245.01,
+        extra={
+            "booked_rooms": [
+                {
+                    "room_id": 329039,
+                    "roomdays": [
+                        {"day": (debut + timedelta(days=i)).strftime("%d/%m/%Y"), "price": prix, "rate_id": 0}
+                        for i, prix in [(0, 60), (1, 60.01), (2, 60), (4, 65)]
+                    ],
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lambda _: source)
+    brouillon = preparer_brouillon_internet(8206)
+    resultat = enregistrer_reservation_internet(
+        8206, None, brouillon["reservation"], None, brouillon["lignes"], brouillon["consommations"]
+    )
+    fiche = fiche_sejour(resultat.reservation_id)
+    assert [
+        (ligne["date_debut"] - debut, ligne["date_fin"] - debut, ligne["montant"]) for ligne in fiche["lignes"]
+    ] == [
+        (timedelta(days=0), timedelta(days=3), 18001),
+        (timedelta(days=4), timedelta(days=5), 6500),
+    ]
+    assert fiche["totaux"].hebergement == 24501
+    assert fiche["consommations"] == []
 
 
 def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypatch) -> None:

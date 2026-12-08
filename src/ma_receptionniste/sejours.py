@@ -214,12 +214,15 @@ def enregistrer_sejour(
     adultes: Any = INCHANGE,
     enfants: Any = INCHANGE,
     prix_nuit_centimes: Any = INCHANGE,
+    montant_total_centimes: Any = INCHANGE,
     type_chambre_id: Any = INCHANGE,
     sejour_id: int | None = None,
 ) -> Sejour:
     verifier_dates_sejour(date_debut, date_fin)
     if any(valeur is not INCHANGE and valeur < 0 for valeur in (adultes, enfants, prix_nuit_centimes)):
         raise SejourInvalide("Les occupants et le prix ne peuvent pas être négatifs")
+    if montant_total_centimes is not INCHANGE and montant_total_centimes is not None and montant_total_centimes < 0:
+        raise SejourInvalide("Le montant total ne peut pas être négatif")
 
     chambre = session.get(Chambre, chambre_id)
     if chambre is None:
@@ -235,6 +238,7 @@ def enregistrer_sejour(
         "adultes": adultes,
         "enfants": enfants,
         "prix_nuit_centimes": prix_nuit_centimes,
+        "montant_total_centimes": montant_total_centimes,
         "type_chambre_id": type_chambre_id,
     }
     champs = {

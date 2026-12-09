@@ -92,10 +92,19 @@ def contexte_apercu(apercu: ApercuFacture) -> ContexteFactureODT:
         emission="",
         echeance=None,
         avertissement=AVERTISSEMENT_APERCU,
+        sejour_reference=apercu.sejour_reference,
+        sejour_periode=apercu.sejour_periode,
     )
 
 
 def contexte_facture(facture: Facture) -> ContexteFactureODT:
+    from ma_receptionniste.models import TypeFacture
+
+    remplacement = (
+        _annulation(facture.annule_facture_numero, facture.annule_facture_date)
+        if facture.type_facture is TypeFacture.avoir
+        else _remplacement(facture.remplace_numero, facture.remplace_date)
+    )
     return _contexte(
         facture.identite,
         facture.destinataire,
@@ -109,6 +118,9 @@ def contexte_facture(facture: Facture) -> ContexteFactureODT:
         emission=f"{facture.date_emission:%d/%m/%Y}",
         echeance=facture.date_echeance,
         avertissement="",
+        sejour_reference=facture.sejour_reference,
+        sejour_periode=facture.sejour_periode,
+        remplacement_texte=remplacement,
     )
 
 
@@ -242,6 +254,9 @@ def _contexte(
     emission: str,
     echeance,
     avertissement: str,
+    sejour_reference: str | None = None,
+    sejour_periode: str | None = None,
+    remplacement_texte: str | None = None,
 ) -> ContexteFactureODT:
     from ma_receptionniste.facturation import (
         LIBELLE_NATURE,
@@ -260,12 +275,15 @@ def _contexte(
     taxes = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.taxe_sejour]
     debuts = [ligne.periode_debut for ligne in chambres if ligne.periode_debut]
     fins = [ligne.periode_fin for ligne in chambres if ligne.periode_fin]
-    if debuts and fins:
+    if sejour_periode:
+        periode = sejour_periode
+    elif debuts and fins:
         periode = _periode(min(debuts), max(fins), nuits)
     elif prestation is not None:
         periode = f"{prestation:%d/%m/%Y}"
     else:
         periode = ""
+    reference = sejour_reference if sejour_reference else " · ".join(ligne.libelle for ligne in chambres)
     return {
         "hotel": {
             "nom": identite.nom,
@@ -280,7 +298,9 @@ def _contexte(
             "numero": numero,
             "date_emission": emission,
             "date_prestation": "" if prestation is None else f"{prestation:%d/%m/%Y}",
-            "remplacement": _remplacement(remplace_numero, remplace_date),
+            "remplacement": _remplacement(remplace_numero, remplace_date)
+            if remplacement_texte is None
+            else remplacement_texte,
             "avertissement": avertissement,
         },
         "client": {
@@ -289,7 +309,7 @@ def _contexte(
             "complements": _complements(destinataire),
         },
         "sejour": {
-            "reference": " · ".join(ligne.libelle for ligne in chambres),
+            "reference": reference,
             "periode": periode,
         },
         "chambres": [_ligne(ligne, _periode_ligne(ligne), format_euros, libelle_taux) for ligne in chambres],
@@ -387,6 +407,14 @@ def _remplacement(numero, jour) -> str:
     if jour is None:
         return f"Annule et remplace la facture n° {numero}"
     return f"Annule et remplace la facture n° {numero} du {jour:%d/%m/%Y}"
+
+
+def _annulation(numero, jour) -> str:
+    if numero is None:
+        return ""
+    if jour is None:
+        return f"Annule la facture n° {numero}"
+    return f"Annule la facture n° {numero} du {jour:%d/%m/%Y}"
 
 
 def _echeance(identite, emission: str, echeance) -> str:

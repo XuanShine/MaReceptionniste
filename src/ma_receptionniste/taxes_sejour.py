@@ -291,6 +291,7 @@ def taxes_sejour_triees(lignes: Iterable[SejourTaxeSejour]) -> list[dict]:
             "statut_collecte": StatutCollecteTaxe(str(ligne.statut_collecte)),
             "motif_exoneration": ligne.motif_exoneration,
             "synchronisee": bool(ligne.synchronisee),
+            "facture_id": ligne.facture_id,
             "dates": sorted(selection.date for selection in ligne.dates),
             "montant": montant_ligne_taxe_sejour(ligne),
         }
@@ -509,7 +510,8 @@ def synchroniser_taxes_sejour_en_session(
     if forcer or nouveau:
         if forcer:
             for ligne in existantes:
-                session.delete(ligne)
+                if ligne.facture_id is None:
+                    session.delete(ligne)
             session.flush()
         elif existantes:
             return
@@ -517,9 +519,14 @@ def synchroniser_taxes_sejour_en_session(
             _creer_ligne_synchronisee(session, sejour, taxe, segment_jours)
         return
 
+    dates_facturees = {
+        selection.date for ligne in existantes if ligne.facture_id is not None for selection in ligne.dates
+    }
+    jours_non_factures = [jour for jour in jours if jour not in dates_facturees]
+    segments_non_factures = resoudre_taxes_par_defaut_pour_nuits(taxes_defaut, jours_non_factures)
     jours_set = set(jours)
-    manuelles = [ligne for ligne in existantes if not ligne.synchronisee]
-    synchronisees = [ligne for ligne in existantes if ligne.synchronisee]
+    manuelles = [ligne for ligne in existantes if not ligne.synchronisee and ligne.facture_id is None]
+    synchronisees = [ligne for ligne in existantes if ligne.synchronisee and ligne.facture_id is None]
 
     for ligne in manuelles:
         conservees = [selection.date for selection in ligne.dates if selection.date in jours_set]
@@ -537,12 +544,12 @@ def synchroniser_taxes_sejour_en_session(
             existante_par_taxe[ligne.taxe_sejour_id] = ligne
 
     utilisees: set[int] = set()
-    for taxe, segment_jours in segments:
+    for taxe, segment_jours in segments_non_factures:
         existante = existante_par_taxe.get(taxe.id) if taxe.id is not None else None
         if existante is not None:
             utilisees.add(id(existante))
             _mettre_a_jour_ligne_synchronisee(session, existante, sejour, segment_jours)
-        elif len(synchronisees) == 1 and len(segments) == 1:
+        elif len(synchronisees) == 1 and len(segments_non_factures) == 1:
             candidate = synchronisees[0]
             taxe_origine = (
                 session.get(TaxeSejour, candidate.taxe_sejour_id) if candidate.taxe_sejour_id is not None else None
@@ -558,8 +565,8 @@ def synchroniser_taxes_sejour_en_session(
     for ligne in synchronisees:
         if id(ligne) in utilisees:
             continue
-        if not segments and not taxes_defaut and len(synchronisees) == 1:
-            _mettre_a_jour_ligne_synchronisee(session, ligne, sejour, jours)
+        if not segments_non_factures and not taxes_defaut and len(synchronisees) == 1:
+            _mettre_a_jour_ligne_synchronisee(session, ligne, sejour, jours_non_factures)
         else:
             session.delete(ligne)
 
@@ -660,6 +667,10 @@ def modifier_taxe_sejour_du_sejour(
         ligne = session.get(SejourTaxeSejour, ligne_id)
         if ligne is None:
             raise TaxeSejourInvalide("Cette ligne de taxe de séjour est introuvable")
+        if ligne.facture_id is not None:
+            raise TaxeSejourInvalide(
+                "Cette taxe de séjour est déjà facturée. Annulez la facture par un avoir avant de la modifier."
+            )
         sejour = session.get(Sejour, ligne.sejour_id)
         if sejour is None:
             raise TaxeSejourInvalide("Ce séjour est introuvable")
@@ -726,6 +737,10 @@ def supprimer_taxe_sejour_du_sejour(ligne_id: int, user_id: int | None = None) -
         ligne = session.get(SejourTaxeSejour, ligne_id)
         if ligne is None:
             raise TaxeSejourInvalide("Cette ligne de taxe de séjour est introuvable")
+        if ligne.facture_id is not None:
+            raise TaxeSejourInvalide(
+                "Cette taxe de séjour est déjà facturée. Annulez la facture par un avoir avant de la supprimer."
+            )
         sejour = session.get(Sejour, ligne.sejour_id)
         if sejour is not None:
             _journaliser_taxe(
@@ -744,6 +759,10 @@ def resynchroniser_taxes_sejour(sejour_id: int, user_id: int | None = None) -> N
         sejour = session.get(Sejour, sejour_id)
         if sejour is None:
             raise TaxeSejourInvalide("Ce séjour est introuvable")
+        if any(ligne.facture_id is not None for ligne in sejour.taxes_sejour):
+            raise TaxeSejourInvalide(
+                "Une taxe de séjour de ce séjour est déjà facturée. Annulez la facture par un avoir avant."
+            )
         synchroniser_taxes_sejour_en_session(session, sejour, forcer=True)
         session.flush()
         lignes = list(session.exec(select(SejourTaxeSejour).where(SejourTaxeSejour.sejour_id == sejour_id)).all())

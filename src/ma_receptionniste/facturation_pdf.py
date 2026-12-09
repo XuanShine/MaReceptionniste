@@ -32,7 +32,7 @@ from ma_receptionniste.models import (
     Devis as DevisTable,
 )
 from ma_receptionniste.models import Facture as FactureTable
-from ma_receptionniste.models import TypeDocument
+from ma_receptionniste.models import TypeDocument, TypeFacture
 
 TYPE_MIME_ODT = "application/vnd.oasis.opendocument.text"
 TAILLE_MAX_MODELE_ODT = 5 * 1024 * 1024
@@ -191,18 +191,18 @@ def generer_pdf(facture_id: int) -> Path:
         facture = lire_facture(facture_id)
         if facture is None:
             raise PdfIndisponible("Facture introuvable")
-        chemin = dossier_factures() / f"facture-{facture.numero}.pdf"
+        type_document = TypeDocument.avoir if facture.type_facture is TypeFacture.avoir else TypeDocument.facture
+        prefixe = "avoir" if type_document is TypeDocument.avoir else "facture"
+        chemin = dossier_factures() / f"{prefixe}-{facture.numero}.pdf"
         if chemin.is_file():
             return _verifier_archive(facture_id, facture.pdf_empreinte, chemin)
         if facture.pdf_empreinte:
-            raise PdfIndisponible(
-                f"L'archive facture-{facture.numero}.pdf est absente. Restaurez ce fichier avant de le régénérer."
-            )
-        return _produire(facture_id, facture, chemin)
+            raise PdfIndisponible(f"L'archive {chemin.name} est absente. Restaurez ce fichier avant de le régénérer.")
+        return _produire(facture_id, facture, chemin, type_document)
 
 
-def _produire(facture_id: int, facture, chemin: Path) -> Path:
-    data = _rendre_pdf_document(TypeDocument.facture, contexte_facture(facture), chemin.stem)
+def _produire(facture_id: int, facture, chemin: Path, type_document: TypeDocument = TypeDocument.facture) -> Path:
+    data = _rendre_pdf_document(type_document, contexte_facture(facture), chemin.stem)
     temporaire = chemin.with_name(f".{chemin.stem}.{uuid4().hex}.pdf")
     temporaire.write_bytes(data)
     os.replace(temporaire, chemin)

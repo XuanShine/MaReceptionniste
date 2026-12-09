@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import text
 from sqlmodel import Session, select
 
-from ma_receptionniste.consultations import fiche_sejour
-from ma_receptionniste.db import _preparer_facturation
+from ma_receptionniste.consultations import fiche_sejour, lister_documents_facturation
+from ma_receptionniste.db import _preparer_facturation, migrer_liens_factures
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     ApercuPerime,
@@ -22,11 +22,15 @@ from ma_receptionniste.facturation import (
     MentionsManquantes,
     PdfIndisponible,
     RemplacementInterdit,
+    SelectionFacture,
+    annuler_facture_par_avoir,
     appliquer_taxe_et_reglements,
     calculer_totaux,
     contenu_apercu,
     contenu_facture,
     destinataire_de_sejour,
+    destinataire_depuis_saisie,
+    elements_a_facturer,
     emettre_facture,
     enregistrer_identite,
     ht_depuis_ttc,
@@ -51,14 +55,20 @@ from ma_receptionniste.facturation_pdf import dossier_factures, generer_pdf, gen
 from ma_receptionniste.models import (
     CategorieLigne,
     CompteurFacture,
+    Consommation,
     FormeJuridique,
     ModeReglement,
     NatureReglement,
     Produit,
     RegimeTVA,
+    Reglement,
     Reservation,
+    Sejour,
+    SejourTaxeSejour,
+    StatutCollecteTaxe,
     TypeDestinataire,
     TypeDocument,
+    TypeFacture,
     User,
 )
 from ma_receptionniste.models import (
@@ -66,6 +76,7 @@ from ma_receptionniste.models import (
 )
 from ma_receptionniste.modes_paiement import definir_mode_paiement_actif, enregistrer_mode_paiement
 from ma_receptionniste.saisie import (
+    ProduitInvalide,
     ReglementInvalide,
     ajouter_consommation_produit,
     ajouter_reglement,
@@ -75,9 +86,23 @@ from ma_receptionniste.saisie import (
     creer_produit,
     creer_reservation,
     creer_type_chambre,
+    deloger_sejours,
     facturer,
+    modifier_chambre_consommation,
     modifier_consommation,
     modifier_dates_consommation,
+    modifier_reglement,
+    modifier_sejour,
+    supprimer_consommation,
+    supprimer_reglement,
+    supprimer_sejour,
+)
+from ma_receptionniste.sejours import SejourInvalide
+from ma_receptionniste.taxes_sejour import (
+    TaxeSejourInvalide,
+    modifier_taxe_sejour_du_sejour,
+    resynchroniser_taxes_sejour,
+    supprimer_taxe_sejour_du_sejour,
 )
 
 ARRIVEE = date(2026, 10, 18)
@@ -198,20 +223,20 @@ def test_emission_fige_les_montants_et_le_nom(reception: int) -> None:
     ht_chambre = next(
         ligne.montant_ht_centimes for ligne in facture.lignes if ligne.categorie is CategorieLigne.chambre
     )
-    from ma_receptionniste.saisie import modifier_sejour
 
     ligne = fiche_sejour(reservation_id)["lignes"][0]
-    modifier_sejour(
-        ligne["id"],
-        ligne["chambre_id"],
-        ARRIVEE,
-        DEPART,
-        2,
-        0,
-        1000,
-        None,
-        user_id=reception,
-    )
+    with pytest.raises(SejourInvalide, match="déjà facturé"):
+        modifier_sejour(
+            ligne["id"],
+            ligne["chambre_id"],
+            ARRIVEE,
+            DEPART,
+            2,
+            0,
+            1000,
+            None,
+            user_id=reception,
+        )
     enregistrer_identite(identite(denomination="Autre SAS"))
     relue = lire_facture(facture.id)
     assert relue.numero == 1
@@ -219,10 +244,10 @@ def test_emission_fige_les_montants_et_le_nom(reception: int) -> None:
     assert relue.identite.denomination == "Panorama SAS"
     chambre = next(ligne for ligne in relue.lignes if ligne.categorie is CategorieLigne.chambre)
     assert chambre.montant_ht_centimes == ht_chambre
-    assert fiche_sejour(reservation_id)["reservation"]["facturation"] == "Facturation Client"
+    assert fiche_sejour(reservation_id)["reservation"]["facturation"] is None
     assert fiche_sejour(reservation_id)["reservation"]["numero_facture"] == 1
     assert "Facture n° 1 émise" in [note["description"] for note in fiche_sejour(reservation_id)["historique"]]
-    with pytest.raises(EmissionImpossible, match="déjà émise"):
+    with pytest.raises(EmissionImpossible):
         emettre_facture(apercu, uuid4())
 
 
@@ -253,6 +278,7 @@ def test_la_meme_cle_ne_cree_pas_une_seconde_facture(reception: int) -> None:
 def test_deux_sejours_prennent_deux_numeros_sans_trou(reception: int, base) -> None:
     premiere = sejour_facture(reception)
     seconde = creer_reservation(creer_client("MARTIN", adresse="2 rue du Port"))
+    ajouter_consommation_produit(seconde, creer_produit("Café", 300), 1, 300, reception)
     emettre_facture(preparer_apercu(premiere, destinataire()), uuid4())
     emettre_facture(preparer_apercu(seconde, destinataire(nom="MARTIN")), uuid4())
     with Session(base) as session:
@@ -271,6 +297,7 @@ def test_un_numero_deja_pose_n_est_pas_reutilise(reception: int, base) -> None:
     assert facturer(reservation_id, reception) == 7
     assert numero_sans_archive(reservation_id).numero == 7
     autre = creer_reservation(creer_client("SUIVANT", adresse="4 rue du Port"))
+    ajouter_consommation_produit(autre, creer_produit("Thé", 300), 1, 300, reception)
     enregistrer_identite(identite())
     suivante = emettre_facture(preparer_apercu(autre, destinataire(nom="SUIVANT")), uuid4())
     assert suivante.numero == 8
@@ -341,6 +368,7 @@ def test_la_date_ne_peut_pas_reculer(reception: int, base) -> None:
         session.add(facture)
         session.commit()
     autre = creer_reservation(creer_client("AUTRE", adresse="5 rue du Port"))
+    ajouter_consommation_produit(autre, creer_produit("Eau", 250), 1, 250, reception)
     with pytest.raises(EmissionImpossible, match="antérieure"):
         emettre_facture(preparer_apercu(autre, destinataire(nom="AUTRE")), uuid4())
     with Session(base) as session:
@@ -455,6 +483,7 @@ def test_professionnel_et_franchise(reception: int) -> None:
         )
     )
     reservation_id = creer_reservation(creer_client("SOCIETE", adresse="10 rue Nationale, 75001 Paris"))
+    ajouter_consommation_produit(reservation_id, creer_produit("Repas", 2500), 1, 2500, reception)
     pro = destinataire(
         type=TypeDestinataire.professionnel,
         nom="SOCIETE",
@@ -554,14 +583,44 @@ def test_facturation_client_accepte_nimporte_quel_texte(reception: int) -> None:
 
 
 def test_prefill_nom(reception: int) -> None:
-    reservation_id = creer_reservation(creer_client("LE CLOEREC", adresse="1 rue"))
     from ma_receptionniste.saisie import enregistrer_fiche
 
-    assert destinataire_de_sejour(reservation_id).nom == ""
-    enregistrer_fiche(reservation_id, reception, {"nom_occupant": "Occupant Seul"})
-    assert destinataire_de_sejour(reservation_id).nom == "Occupant Seul"
-    enregistrer_fiche(reservation_id, reception, {"facturation": "Facturation Client"})
-    assert destinataire_de_sejour(reservation_id).nom == "Facturation Client"
+    client_id = creer_client(
+        "LE CLOEREC",
+        adresse="1 rue du Port\n29200 Brest",
+        email="client@hotel.fr",
+    )
+    reservation_id = creer_reservation(client_id)
+    ajouter_consommation_produit(reservation_id, creer_produit("Café prérempli", 300), 1, 300, reception)
+    enregistrer_fiche(
+        reservation_id,
+        reception,
+        {"nom_occupant": "Occupant Seul", "email_occupant": "occupant@hotel.fr", "facturation": "Ignoré"},
+    )
+
+    elements = elements_a_facturer(reservation_id)
+    assert elements.destinataire_texte_defaut == "LE CLOEREC\n1 rue du Port\n29200 Brest"
+    assert elements.email_defaut == "client@hotel.fr"
+
+    # Client sans email -> repli sur email_occupant de la réservation
+    client_sans_email = creer_client("DUPONT", adresse="2 quai Sud")
+    resa_repli = creer_reservation(client_sans_email)
+    ajouter_consommation_produit(resa_repli, creer_produit("Thé repli", 300), 1, 300, reception)
+    enregistrer_fiche(resa_repli, reception, {"email_occupant": "occupant@hotel.fr"})
+    assert elements_a_facturer(resa_repli).email_defaut == "occupant@hotel.fr"
+
+    # Sans client -> nom de la réservation et email de la réservation (ou nom_client du séjour)
+    sans_client = creer_reservation()
+    chambre_id = creer_chambre(f"101-{sans_client}", 10)
+    ajouter_sejour(sans_client, chambre_id, ARRIVEE, DEPART, nom_client="Occupant Chambre", user_id=reception)
+    assert elements_a_facturer(sans_client).destinataire_texte_defaut == "Occupant Chambre"
+    assert elements_a_facturer(sans_client).email_defaut == ""
+
+    enregistrer_fiche(sans_client, reception, {"nom_occupant": "Nom Réservation", "email_occupant": "resa@hotel.fr"})
+    elem_sans_client = elements_a_facturer(sans_client)
+    assert elem_sans_client.destinataire_texte_defaut == "Nom Réservation"
+    assert elem_sans_client.email_defaut == "resa@hotel.fr"
+    assert destinataire_de_sejour(sans_client).nom == "Nom Réservation"
 
 
 def test_contexte_apercu_sans_numero_et_facture_figee(reception: int) -> None:
@@ -679,3 +738,219 @@ def test_conversion_timeout_et_binaire_absent(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(shutil, "which", lambda nom: None)
     with pytest.raises(PdfIndisponible, match="introuvable"):
         convertir_pdf(odt, tmp_path)
+
+
+def test_facturation_partielle_et_multi_factures(reception: int) -> None:
+    enregistrer_identite(identite())
+    client_id = creer_client("SOCIETE MULTI", adresse="5 rue Jean Jaurès\n29200 Brest", email="client@multi.fr")
+    reservation_id = creer_reservation(client_id)
+    type_id = creer_type_chambre("Double Multi")
+    ch1 = creer_chambre(f"201-{reservation_id}", 20, type_chambre_id=type_id)
+    ch2 = creer_chambre(f"202-{reservation_id}", 21, type_chambre_id=type_id)
+    ajouter_sejour(reservation_id, ch1, ARRIVEE, DEPART, prix_nuit_centimes=8000, user_id=reception)
+    ajouter_sejour(reservation_id, ch2, ARRIVEE, DEPART, prix_nuit_centimes=9000, user_id=reception)
+    cafe = creer_produit("Café multi", 400, taux_tva_pour_mille=100)
+    ajouter_consommation_produit(reservation_id, cafe, 2, 400, reception)
+    ajouter_reglement(reservation_id, ModeReglement.carte, 16000, reception)
+    ajouter_reglement(reservation_id, ModeReglement.especes, 800, reception)
+
+    elements_1 = elements_a_facturer(reservation_id)
+    assert len(elements_1.sejours) == 2
+    assert len(elements_1.taxes_sejour) == 2
+    assert len(elements_1.consommations) == 1
+    assert len(elements_1.reglements) == 2
+    assert elements_1.a_elements_facturables is True
+
+    # Facture 1 : chambres + règlement carte (en séparant consommation et taxe de séjour)
+    dest_entreprise = destinataire_depuis_saisie(
+        "Entreprise Cliente\n12 avenue de Paris\n75001 Paris",
+        "compta@entreprise.fr",
+        base=elements_1.destinataire,
+    )
+    apercu_1 = preparer_apercu(
+        reservation_id,
+        dest_entreprise,
+        selection=SelectionFacture(
+            sejour_ids=tuple(s["id"] for s in elements_1.sejours),
+            reglement_ids=(elements_1.reglements[0]["id"],),
+        ),
+    )
+    facture_1 = emettre_facture(apercu_1, uuid4(), user_id=reception)
+    assert facture_1.destinataire.nom == "Entreprise Cliente"
+    assert facture_1.destinataire.adresse == "12 avenue de Paris\n75001 Paris"
+    assert facture_1.destinataire.email == "compta@entreprise.fr"
+    assert facture_1.totaux.taxe_sejour_centimes == 0
+    assert facture_1.totaux.total_a_payer_centimes == 34000
+    assert facture_1.totaux.montant_regle_centimes == 16000
+    assert fiche_sejour(reservation_id)["reservation"]["facturation"] is None
+
+    # Vérificateur : seuls la consommation, les 2 taxes et le règlement espèces restent
+    elements_2 = elements_a_facturer(reservation_id)
+    assert elements_2.sejours == ()
+    assert len(elements_2.consommations) == 1
+    assert len(elements_2.taxes_sejour) == 2
+    assert len(elements_2.reglements) == 1
+    assert elements_2.a_elements_facturables is True
+
+    # Facture 2 : consommation + taxes de séjour + règlement espèces (pour l'occupant)
+    apercu_2 = preparer_apercu(
+        reservation_id,
+        elements_2.destinataire,
+        selection=SelectionFacture(
+            consommation_ids=(elements_2.consommations[0]["id"],),
+            taxe_sejour_ids=tuple(t["id"] for t in elements_2.taxes_sejour),
+            reglement_ids=(elements_2.reglements[0]["id"],),
+        ),
+    )
+    facture_2 = emettre_facture(apercu_2, uuid4(), user_id=reception)
+    assert facture_2.numero == 2
+    assert facture_2.totaux.total_prestations_ttc_centimes == 800
+    assert facture_2.totaux.taxe_sejour_centimes == 800
+    assert facture_2.totaux.total_a_payer_centimes == 1600
+    assert facture_2.totaux.montant_regle_centimes == 800
+
+    assert elements_a_facturer(reservation_id).a_elements_facturables is False
+    assert [f.numero for f in lister_factures(reservation_id)] == [1, 2]
+    assert len(fiche_sejour(reservation_id)["factures"]) == 2
+
+
+def test_avoir_annule_facture_et_libere_elements(reception: int) -> None:
+    reservation_id = sejour_facture(reception)
+    ajouter_reglement(reservation_id, ModeReglement.carte, 5000, reception)
+    facture = emettre_facture(preparer_apercu(reservation_id, destinataire()), uuid4(), user_id=reception)
+
+    assert elements_a_facturer(reservation_id).a_elements_facturables is False
+    assert generer_pdf(facture.id).name == f"facture-{facture.numero}.pdf"
+
+    cle_avoir = uuid4()
+    avoir = annuler_facture_par_avoir(facture.id, cle_avoir, user_id=reception)
+    assert avoir.numero == 2
+    assert avoir.type_facture is TypeFacture.avoir
+    assert avoir.annule_facture_id == facture.id
+    assert avoir.annule_facture_numero == facture.numero
+    assert avoir.annule_facture_date == facture.date_emission
+    assert avoir.totaux.total_ht_centimes == -facture.totaux.total_ht_centimes
+    assert avoir.totaux.total_tva_centimes == -facture.totaux.total_tva_centimes
+    assert avoir.totaux.total_prestations_ttc_centimes == -facture.totaux.total_prestations_ttc_centimes
+    assert avoir.totaux.taxe_sejour_centimes == -facture.totaux.taxe_sejour_centimes
+    assert avoir.totaux.total_a_payer_centimes == -facture.totaux.total_a_payer_centimes
+    assert avoir.totaux.montant_regle_centimes == 0
+    assert avoir.totaux.solde_centimes == -facture.totaux.total_a_payer_centimes
+    assert all(ligne.montant_ttc_centimes <= 0 for ligne in avoir.lignes)
+    assert generer_pdf(avoir.id).name == f"avoir-{avoir.numero}.pdf"
+
+    relue = lire_facture(facture.id)
+    assert relue.courante is False
+    assert relue.est_annulee is True
+
+    # Idempotence & interdiction de double annulation / d'annuler un avoir
+    assert annuler_facture_par_avoir(facture.id, cle_avoir).id == avoir.id
+    with pytest.raises(EmissionImpossible, match="déjà annulée"):
+        annuler_facture_par_avoir(facture.id, uuid4())
+    with pytest.raises(EmissionImpossible, match="avoir"):
+        annuler_facture_par_avoir(avoir.id, uuid4())
+
+    # Tous les éléments redeviennent facturables
+    elements = elements_a_facturer(reservation_id)
+    assert len(elements.sejours) == 1
+    assert len(elements.consommations) == 1
+    assert len(elements.taxes_sejour) == 1
+    assert len(elements.reglements) == 1
+    assert elements.a_elements_facturables is True
+
+    docs = {doc.numero: doc for doc in lister_documents_facturation()}
+    assert docs[str(facture.numero)].annulee is True
+    assert docs[str(facture.numero)].remplacee is False
+    assert docs[str(avoir.numero)].type is TypeDocument.avoir
+    assert docs[str(avoir.numero)].annulee is False
+
+    # Re-facturation possible après avoir
+    nouvelle = emettre_facture(preparer_apercu(reservation_id, destinataire()), uuid4(), user_id=reception)
+    assert nouvelle.numero == 3
+    assert len(lister_factures(reservation_id)) == 3
+
+
+def test_protections_elements_factures_avant_et_apres_avoir(reception: int) -> None:
+    enregistrer_identite(identite())
+    reservation_id = creer_reservation(creer_client("PROTECTION", adresse="1 rue du Port"))
+    type_id = creer_type_chambre("Single Protection")
+    ch1 = creer_chambre(f"301-{reservation_id}", 30, type_chambre_id=type_id)
+    ch2 = creer_chambre(f"302-{reservation_id}", 31, type_chambre_id=type_id)
+    ajouter_sejour(reservation_id, ch1, ARRIVEE, DEPART, prix_nuit_centimes=8000, user_id=reception)
+    pdj = creer_produit("PDJ Protection", 1000, recurrent=True)
+    conso_id = ajouter_consommation_produit(reservation_id, pdj)
+    reglement_id = ajouter_reglement(reservation_id, ModeReglement.carte, 5000, reception)
+
+    facture = emettre_facture(preparer_apercu(reservation_id, destinataire(nom="PROTECTION")), uuid4())
+    fiche = fiche_sejour(reservation_id)
+    sejour_ligne = fiche["lignes"][0]
+    taxe_ligne = sejour_ligne["taxes_sejour"][0]
+    conso_ligne = fiche["consommations"][0]
+    reglement_ligne = fiche["reglements"][0]
+
+    with pytest.raises(SejourInvalide, match="avoir"):
+        modifier_sejour(sejour_ligne["id"], ch1, ARRIVEE, DEPART, 1, 0, 9000, None, user_id=reception)
+    with pytest.raises(SejourInvalide, match="avoir"):
+        supprimer_sejour(sejour_ligne["id"], user_id=reception)
+    with pytest.raises(SejourInvalide, match="avoir"):
+        deloger_sejours({sejour_ligne["id"]: ch2}, user_id=reception)
+
+    with pytest.raises(TaxeSejourInvalide, match="avoir"):
+        modifier_taxe_sejour_du_sejour(taxe_ligne["id"], statut_collecte=StatutCollecteTaxe.exoneree, user_id=reception)
+    with pytest.raises(TaxeSejourInvalide, match="avoir"):
+        supprimer_taxe_sejour_du_sejour(taxe_ligne["id"], user_id=reception)
+    with pytest.raises(TaxeSejourInvalide, match="avoir"):
+        resynchroniser_taxes_sejour(sejour_ligne["id"], user_id=reception)
+
+    with pytest.raises(ProduitInvalide, match="avoir"):
+        modifier_consommation(conso_id, 2, 1200, ARRIVEE, reception)
+    with pytest.raises(ProduitInvalide, match="avoir"):
+        modifier_chambre_consommation(reservation_id, conso_id, ch2, user_id=reception)
+    with pytest.raises(ProduitInvalide, match="avoir"):
+        modifier_dates_consommation(reservation_id, conso_id, ch1, reception, jour=ARRIVEE, coche=False)
+    with pytest.raises(ProduitInvalide, match="avoir"):
+        supprimer_consommation(reservation_id, conso_id, conso_ligne["date"], user_id=reception)
+
+    with pytest.raises(ReglementInvalide, match="avoir"):
+        modifier_reglement(reglement_id, ModeReglement.especes, 4000, date.today(), user_id=reception)
+    with pytest.raises(ReglementInvalide, match="avoir"):
+        supprimer_reglement(reservation_id, reglement_id, reglement_ligne["date"], user_id=reception)
+
+    # Après annulation par avoir, les éléments peuvent de nouveau être modifiés
+    annuler_facture_par_avoir(facture.id, uuid4(), user_id=reception)
+    modifier_sejour(sejour_ligne["id"], ch1, ARRIVEE, DEPART, 1, 0, 9000, None, user_id=reception)
+    modifier_taxe_sejour_du_sejour(taxe_ligne["id"], statut_collecte=StatutCollecteTaxe.exoneree, user_id=reception)
+    assert modifier_consommation(conso_id, 2, 1200, None, reception) is True
+    assert modifier_reglement(reglement_id, ModeReglement.especes, 4000, date.today(), user_id=reception) is True
+
+
+def test_migrer_liens_factures_est_idempotente(reception: int, base) -> None:
+    reservation_id = sejour_facture(reception)
+    ajouter_reglement(reservation_id, ModeReglement.carte, 4000, reception)
+    facture = emettre_facture(preparer_apercu(reservation_id, destinataire()), uuid4())
+
+    with Session(base) as session:
+        for table in (Sejour, SejourTaxeSejour, Consommation, Reglement):
+            for objet in session.exec(select(table)).all():
+                objet.facture_id = None
+                session.add(objet)
+        session.execute(text("DELETE FROM migration_donnees WHERE nom = 'liens_factures_initiaux'"))
+        session.commit()
+
+    migrer_liens_factures(base)
+    migrer_liens_factures(base)
+
+    with Session(base) as session:
+        assert session.exec(select(Sejour.facture_id).where(Sejour.reservation_id == reservation_id)).all() == [
+            facture.id
+        ]
+        assert session.exec(
+            select(Consommation.facture_id).where(Consommation.reservation_id == reservation_id)
+        ).all() == [facture.id]
+        assert session.exec(select(Reglement.facture_id).where(Reglement.reservation_id == reservation_id)).all() == [
+            facture.id
+        ]
+        sejour_ids = session.exec(select(Sejour.id).where(Sejour.reservation_id == reservation_id)).all()
+        assert session.exec(
+            select(SejourTaxeSejour.facture_id).where(SejourTaxeSejour.sejour_id.in_(sejour_ids))
+        ).all() == [facture.id]

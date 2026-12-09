@@ -31,6 +31,7 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
     TypeDocument,
+    TypeFacture,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 from ma_receptionniste.taxes_sejour import taxes_sejour_triees
@@ -595,6 +596,7 @@ class DocumentFacturation:
     destinataire: str
     total_centimes: int | None
     remplacee: bool = False
+    annulee: bool = False
 
 
 def lister_documents_facturation() -> list[DocumentFacturation]:
@@ -610,7 +612,7 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
             )
         )
         documents = [DocumentFacturation(TypeDocument.devis, *ligne) for ligne in devis]
-        factures = session.exec(
+        lignes_factures = session.exec(
             select(
                 Facture.id,
                 Facture.reservation_id,
@@ -619,21 +621,39 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
                 Facture.destinataire_nom,
                 Facture.total_a_payer_centimes,
                 Facture.courante,
+                Facture.type_facture,
+                Facture.annule_facture_id,
             )
-        )
-        documents.extend(
-            DocumentFacturation(
-                TypeDocument.facture,
-                identifiant,
-                reservation,
-                str(numero),
-                emission,
-                nom,
-                total,
-                remplacee=not courante,
+        ).all()
+        annulees_ids = {annule_id for *_, annule_id in lignes_factures if annule_id is not None}
+        for (
+            identifiant,
+            reservation,
+            numero,
+            emission,
+            nom,
+            total,
+            courante,
+            type_facture,
+            _annule_id,
+        ) in lignes_factures:
+            type_doc = (
+                TypeDocument.avoir if TypeFacture(str(type_facture)) is TypeFacture.avoir else TypeDocument.facture
             )
-            for identifiant, reservation, numero, emission, nom, total, courante in factures
-        )
+            est_annulee = identifiant in annulees_ids
+            documents.append(
+                DocumentFacturation(
+                    type_doc,
+                    identifiant,
+                    reservation,
+                    str(numero),
+                    emission,
+                    nom,
+                    total,
+                    remplacee=(not courante) and (not est_annulee) and (type_doc is TypeDocument.facture),
+                    annulee=est_annulee,
+                )
+            )
         anciens = session.exec(
             select(
                 Reservation.id,
@@ -671,6 +691,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
             .options(
                 selectinload(Reservation.historiques).selectinload(Historique.user),
                 selectinload(Reservation.consommations).selectinload(Consommation.dates),
+                selectinload(Reservation.factures),
             )
             .where(Reservation.id == reservation_id)
         ).first()
@@ -682,6 +703,8 @@ def fiche_sejour(reservation_id: int) -> dict | None:
         premiere_chambre = sejours[0].chambre_id if sejours else None
         consommations = sorted(reservation.consommations, key=lambda consommation: consommation.date)
         reglements = sorted(reservation.reglements, key=lambda reglement: reglement.date)
+        factures = sorted(reservation.factures, key=lambda facture: (facture.numero, facture.id or 0))
+        annulees_ids = {facture.annule_facture_id for facture in factures if facture.annule_facture_id is not None}
         modes = modes_en_session(session)
         libelles = libelles_modes(modes)
         historique = sorted(reservation.historiques, key=lambda note: (note.date, note.id), reverse=True)
@@ -738,6 +761,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "taxes_sejour": taxes_sejour_triees(sejour.taxes_sejour),
                     "taxe": taxe_du_sejour(sejour),
                     "montant": montant_sejour(sejour),
+                    "facture_id": sejour.facture_id,
                 }
                 for sejour in sejours
             ],
@@ -752,6 +776,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "dates": sorted(selection.date for selection in consommation.dates),
                     "prix_unitaire_centimes": consommation.prix_unitaire_centimes,
                     "montant": montant_consommation(consommation),
+                    "facture_id": consommation.facture_id,
                 }
                 for consommation in consommations
             ],
@@ -763,8 +788,25 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "mode": reglement.mode,
                     "libelle_mode": libelles.get(reglement.mode, reglement.mode),
                     "montant_centimes": reglement.montant_centimes,
+                    "facture_id": reglement.facture_id,
                 }
                 for reglement in reglements
+            ],
+            "factures": [
+                {
+                    "id": facture.id,
+                    "numero": facture.numero,
+                    "type_facture": TypeFacture(str(facture.type_facture)),
+                    "date_emission": facture.date_emission,
+                    "total_a_payer_centimes": facture.total_a_payer_centimes,
+                    "destinataire_nom": facture.destinataire_nom,
+                    "destinataire_email": facture.destinataire_email,
+                    "courante": bool(facture.courante),
+                    "est_annulee": facture.id in annulees_ids,
+                    "annule_facture_numero": facture.annule_facture_numero,
+                    "annule_facture_date": facture.annule_facture_date,
+                }
+                for facture in factures
             ],
             "historique": [
                 {

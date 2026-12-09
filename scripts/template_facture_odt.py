@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOSSIER = ROOT / "templates" / "factures"
 MODELE = DOSSIER / "facture_hotel.odt"
 MODELE_DEVIS = DOSSIER / "devis_hotel.odt"
+MODELE_AVOIR = DOSSIER / "avoir_hotel.odt"
 NS = (
     'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
     'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
@@ -220,7 +221,9 @@ def tableau_taxes_sejour() -> str:
     )
 
 
-def contenu_document(*, devis: bool = False) -> str:
+def contenu_document(*, devis: bool = False, avoir: bool = False) -> str:
+    if devis and avoir:
+        raise ValueError("Un modèle ne peut pas être à la fois un devis et un avoir.")
     logo = (
         '<draw:frame draw:name="Paysage" text:anchor-type="as-char" svg:width="5.3cm" svg:height="1.45cm">'
         '<draw:image xlink:href="Pictures/paysage.svg" xlink:type="simple" '
@@ -234,10 +237,12 @@ def contenu_document(*, devis: bool = False) -> str:
         + p_optionnel("hotel.regime_tva", "Petit")
         + p_optionnel("hotel.informations_supplementaires", "Petit")
     )
+    titre_doc = "DEVIS PROFORMA" if devis else ("AVOIR" if avoir else "FACTURE")
+    libelle_emission = "Émis le " if (devis or avoir) else "Émise le "
     en_tete = (
-        p("DEVIS PROFORMA" if devis else "FACTURE", "Titre")
+        p(titre_doc, "Titre")
         + p("N° " + variable("facture.numero"), "Droite")
-        + p(("Émis le " if devis else "Émise le ") + variable("facture.date_emission"), "Droite")
+        + p(libelle_emission + variable("facture.date_emission"), "Droite")
         + p("Prestation du " + variable("facture.date_prestation"), "Droite")
         + p_optionnel("facture.remplacement", "Alerte")
     )
@@ -289,7 +294,9 @@ def contenu_document(*, devis: bool = False) -> str:
         ("Montant réglé", "regle"),
     ):
         totaux += p(escape(libelle) + " : " + variable(f"totaux.{cle}"), "Droite")
-    totaux += p("SOLDE À PAYER", "SoldeLibelle") + p(variable("totaux.solde"), "Solde")
+    totaux += p("MONTANT DE L'AVOIR" if avoir else "SOLDE À PAYER", "SoldeLibelle") + p(
+        variable("totaux.solde"), "Solde"
+    )
     corps = (
         p_optionnel("facture.avertissement", "Alerte")
         + tableau("Identite", (10.4, 7), ligne(cellule(hotel), cellule(en_tete)))
@@ -320,7 +327,7 @@ def contenu_document(*, devis: bool = False) -> str:
     )
 
 
-def construire_modele(destination: Path = MODELE, *, devis: bool = False) -> Path:
+def construire_modele(destination: Path = MODELE, *, devis: bool = False, avoir: bool = False) -> Path:
     """Produit un ODT A4 éditable dans Writer, avec des boucles sur lignes de tableau."""
     paysage = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 530 145">
       <g fill="none" stroke="{VIOLET}" stroke-width="1.8" stroke-linecap="round">
@@ -351,7 +358,7 @@ def construire_modele(destination: Path = MODELE, *, devis: bool = False) -> Pat
         )
         + "</manifest:manifest>"
     )
-    titre = "Devis proforma" if devis else "Facture hôtel"
+    titre = "Devis proforma" if devis else ("Facture d'avoir" if avoir else "Facture hôtel")
     meta = (
         XML + f'<office:document-meta {NS} office:version="1.2"><office:meta>'
         f"<dc:title>{titre} — modèle violet et olive</dc:title>"
@@ -362,7 +369,7 @@ def construire_modele(destination: Path = MODELE, *, devis: bool = False) -> Pat
     with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("mimetype", "application/vnd.oasis.opendocument.text", compress_type=ZIP_STORED)
         for nom, contenu in (
-            ("content.xml", contenu_document(devis=devis)),
+            ("content.xml", contenu_document(devis=devis, avoir=avoir)),
             ("styles.xml", styles_document(taille_titre="20pt" if devis else "29pt")),
             ("meta.xml", meta),
             ("META-INF/manifest.xml", manifest),
@@ -389,6 +396,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--construire", action="store_true", help="Reconstruire le template ODT.")
     parser.add_argument("--construire-devis", action="store_true", help="Reconstruire le modèle ODT de devis.")
+    parser.add_argument("--construire-avoir", action="store_true", help="Reconstruire le modèle ODT d'avoir.")
     parser.add_argument("--contexte", type=Path, help="JSON contenant toutes les valeurs à afficher.")
     parser.add_argument("--sortie", type=Path, default=DOSSIER / "exemple_facture.odt")
     args = parser.parse_args()
@@ -396,10 +404,12 @@ def main() -> None:
         print(construire_modele())
     if args.construire_devis:
         print(construire_modele(MODELE_DEVIS, devis=True))
+    if args.construire_avoir:
+        print(construire_modele(MODELE_AVOIR, avoir=True))
     if args.contexte:
         contexte = json.loads(args.contexte.read_text(encoding="utf-8"))
         print(rendre_modele(contexte, args.sortie))
-    if not args.construire and not args.construire_devis and not args.contexte:
+    if not args.construire and not args.construire_devis and not args.construire_avoir and not args.contexte:
         parser.print_help()
 
 

@@ -31,6 +31,7 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
     TypeDestinataire,
+    TypeFacture,
 )
 from ma_receptionniste.reservations_internet import (
     telecharger_reservations_wubook,
@@ -768,3 +769,146 @@ def test_dashboard_pilotage_kpis_prorata_canaux_types_et_pickup(base) -> None:
     assert annuel["serie"][10]["ca_hebergement_centimes"] == 10000
     assert annuel["serie"][11]["label"] == "Déc"
     assert annuel["serie"][11]["ca_hebergement_centimes"] == 50000
+
+
+def test_dashboard_avoir_et_factures_multiples(base) -> None:
+    jour = date(2026, 12, 15)
+    with Session(base) as session:
+        ch1 = Chambre(nom="201", position=1, etat=EtatChambre.pret)
+        ch2 = Chambre(nom="202", position=2, etat=EtatChambre.pret)
+        session.add_all([ch1, ch2])
+        session.flush()
+
+        # Départ 1 : facture annulée par un avoir -> facture_emise doit repasser à False
+        r_annulee = Reservation(nom_occupant="Annulée Avoir", statut=StatutReservation.en_cours)
+        # Départ 2 : deux factures distinctes actives sur la même réservation
+        r_multi = Reservation(nom_occupant="Multi Factures", statut=StatutReservation.en_cours)
+        session.add_all([r_annulee, r_multi])
+        session.flush()
+
+        session.add_all(
+            [
+                Sejour(
+                    reservation_id=r_annulee.id,
+                    chambre_id=ch1.id,
+                    date_debut=jour - timedelta(days=1),
+                    date_fin=jour,
+                    prix_nuit_centimes=5000,
+                ),
+                Sejour(
+                    reservation_id=r_multi.id,
+                    chambre_id=ch2.id,
+                    date_debut=jour - timedelta(days=1),
+                    date_fin=jour,
+                    prix_nuit_centimes=6500,
+                ),
+            ]
+        )
+
+        f1 = Facture(
+            reservation_id=r_annulee.id,
+            numero=201,
+            cle_idempotence="d-201",
+            courante=False,
+            type_facture=TypeFacture.facture,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="F201",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Annulée Avoir",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=4545,
+            total_tva_centimes=455,
+            total_prestations_ttc_centimes=5000,
+            total_a_payer_centimes=5000,
+            montant_regle_centimes=0,
+            solde_centimes=5000,
+        )
+        session.add(f1)
+        session.flush()
+
+        avoir = Facture(
+            reservation_id=r_annulee.id,
+            numero=202,
+            cle_idempotence="d-202",
+            courante=True,
+            type_facture=TypeFacture.avoir,
+            annule_facture_id=f1.id,
+            annule_facture_numero=201,
+            annule_facture_date=jour,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="A202",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Annulée Avoir",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=-4545,
+            total_tva_centimes=-455,
+            total_prestations_ttc_centimes=-5000,
+            total_a_payer_centimes=-5000,
+            montant_regle_centimes=0,
+            solde_centimes=-5000,
+        )
+        f_multi_1 = Facture(
+            reservation_id=r_multi.id,
+            numero=203,
+            cle_idempotence="d-203",
+            courante=True,
+            type_facture=TypeFacture.facture,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="F203",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Multi Factures",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=3636,
+            total_tva_centimes=364,
+            total_prestations_ttc_centimes=4000,
+            total_a_payer_centimes=4000,
+            montant_regle_centimes=0,
+            solde_centimes=4000,
+        )
+        f_multi_2 = Facture(
+            reservation_id=r_multi.id,
+            numero=204,
+            cle_idempotence="d-204",
+            courante=True,
+            type_facture=TypeFacture.facture,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="F204",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Multi Factures",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=2273,
+            total_tva_centimes=227,
+            total_prestations_ttc_centimes=2500,
+            total_a_payer_centimes=2500,
+            montant_regle_centimes=0,
+            solde_centimes=2500,
+        )
+        session.add_all([avoir, f_multi_1, f_multi_2])
+        session.commit()
+
+    exp = charger_dashboard_exploitation(jour, aujourd_hui=jour)
+    departs = {d["client"]: d for d in exp["mouvements"]["departs"]}
+    assert departs["Annulée Avoir"]["facture_emise"] is False
+    assert departs["Multi Factures"]["facture_emise"] is True
+    assert [a["client"] for a in exp["alertes"]["departs_sans_facture"]] == ["Annulée Avoir"]
+    # 5000 (F1) - 5000 (avoir) + 4000 (F2) + 2500 (F3) = 6500
+    assert exp["caisse"]["factures_emises_centimes"] == 6500
+
+    pil = charger_dashboard_pilotage("mois_en_cours", aujourd_hui=jour)
+    assert pil["encaissements"]["factures_emises_centimes"] == 6500

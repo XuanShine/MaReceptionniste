@@ -30,6 +30,7 @@ from ma_receptionniste.models import (
     StatutCollecteTaxe,
     StatutReservation,
     TypeChambre,
+    TypeFacture,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 from ma_receptionniste.reservations_internet import StatutReservationInternet, lister_reservations_internet
@@ -270,7 +271,16 @@ def _construire_mouvements_et_alertes(
         sejours_nuit = [s for s in sejours_touches if s.date_debut <= jour < s.date_fin]
 
         totaux_resa = totaux(res.sejours, res.consommations, res.reglements)
-        facture_emise = (res.numero_facture is not None) or any(bool(f.courante) for f in res.factures)
+        if res.factures:
+            annulees_ids = {f.annule_facture_id for f in res.factures if f.annule_facture_id is not None}
+            facture_emise = any(
+                TypeFacture(str(f.type_facture)) is TypeFacture.facture
+                and bool(f.courante)
+                and f.id not in annulees_ids
+                for f in res.factures
+            )
+        else:
+            facture_emise = res.numero_facture is not None
 
         nb_arr = len(sejours_arr)
         nb_arr_faits = sum(bool(s.arrive) or statut == StatutReservation.parti for s in sejours_arr)
@@ -724,8 +734,9 @@ def _construire_caisse_et_activite(
     ]
     par_mode.sort(key=lambda item: (-item["montant_centimes"], item["libelle"].casefold()))
 
+    remplacees = select(Facture.remplace_id).where(Facture.remplace_id.is_not(None)).scalar_subquery()
     factures_jour = session.exec(
-        select(Facture.total_a_payer_centimes).where(Facture.courante.is_(True)).where(Facture.date_emission == jour)
+        select(Facture.total_a_payer_centimes).where(~Facture.id.in_(remplacees)).where(Facture.date_emission == jour)
     ).all()
 
     caisse = {
@@ -1343,9 +1354,10 @@ def charger_dashboard_pilotage(
         ]
         par_mode.sort(key=lambda item: (-item["montant_centimes"], item["libelle"].casefold()))
 
+        remplacees = select(Facture.remplace_id).where(Facture.remplace_id.is_not(None)).scalar_subquery()
         factures = session.exec(
             select(Facture.total_a_payer_centimes)
-            .where(Facture.courante.is_(True))
+            .where(~Facture.id.in_(remplacees))
             .where(Facture.date_emission >= debut)
             .where(Facture.date_emission < fin)
         ).all()

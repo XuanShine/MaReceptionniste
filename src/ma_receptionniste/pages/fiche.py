@@ -3,6 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 
 from nicegui import app, background_tasks, run, ui
 
@@ -42,9 +43,16 @@ from ma_receptionniste.models import (
     StatutCollecteTaxe,
     StatutReservation,
     TaxeSejour,
+    TypeFacture,
 )
 from ma_receptionniste.pages.clients import PAYS_COURANTS
-from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_routes_pdf, ouvrir_facturation
+from ma_receptionniste.pages.composants.facture import (
+    afficher_facture,
+    bouton_devis,
+    confirmer_annulation_facture,
+    enregistrer_routes_pdf,
+    ouvrir_facturation,
+)
 from ma_receptionniste.pages.layout import (
     ACTIF_DETAIL,
     CHEMIN_ETIQUETTES,
@@ -735,6 +743,16 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         else:
             await partir()
 
+    def actualiser_pastille_facturation() -> None:
+        onglet = champs.get("onglet_facturation")
+        if onglet is None or onglet.is_deleted:
+            return
+        _pastille(
+            onglet,
+            valeurs.get("facturation"),
+            force=bool(donnees.get("factures")) or bool(donnees["reservation"].get("numero_facture")),
+        )
+
     async def apres_facturation() -> None:
         nonlocal donnees
         avant_facturation = enregistre.get("facturation")
@@ -754,6 +772,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if apres_numero != avant_numero and apres_numero is not None:
             ancien_txt = f"n° {avant_numero}" if avant_numero is not None else "—"
             tracer("Facture", "Numéro", f"{ancien_txt} -> n° {apres_numero}")
+        dessiner_sejours()
+        await consommations.refresh()
+        await reglements.refresh()
+        await totaux.refresh()
+        actualiser_pastille_facturation()
         await infos.refresh()
         await infos_facture.refresh()
         verrouiller_client()
@@ -764,6 +787,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     async def consulter_facture() -> None:
         await purger_tout()
         await ouvrir_facturation(reservation_id, user_id=user_id, apres=apres_facturation)
+
+    async def voir_facture(facture_id: int) -> None:
+        await purger_tout()
+        await afficher_facture(facture_id, apres=apres_facturation)
+
+    async def annuler_facture(facture_id: int, numero: int) -> None:
+        await purger_tout()
+        confirmer_annulation_facture(facture_id, numero=numero, user_id=user_id, apres=apres_facturation)
 
     async def appliquer_changement_statut_global() -> None:
         await recharger_donnees()
@@ -995,7 +1026,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
     @ui.refreshable
     def infos_facture() -> None:
-        _infos_facture(donnees["reservation"], consulter_facture)
+        _infos_facture(
+            donnees["reservation"],
+            donnees.get("factures", []),
+            voir_facture,
+            annuler_facture,
+            consulter_facture,
+        )
 
     async def enregistrer_consommation(
         ligne: dict,
@@ -2083,6 +2120,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             sauver_champ,
                             lambda _: sauver_champs_modifies(),
                             notes_internes=donnees["reservation"]["notes_internes"],
+                            a_factures=lambda: (
+                                bool(donnees.get("factures")) or bool(donnees["reservation"].get("numero_facture"))
+                            ),
                         )
                     )
             verrouiller_client()
@@ -2711,19 +2751,80 @@ def _champ_heure(
     return champ
 
 
-def _infos_facture(reservation: dict, consulter_facture: Callable[[], Awaitable[None]]) -> None:
-    with (
-        ui.grid().classes("w-full gap-x-4 gap-y-2 items-center mb-3").style("grid-template-columns: 7rem 1fr 7rem 1fr")
-    ):
-        _libelle("Date facture")
-        _lecture(date_courte(reservation["date_facture"]) or "—").mark("date-facture")
-        _libelle("N° facture")
-        if reservation["numero_facture"]:
-            ui.button(str(reservation["numero_facture"]), on_click=consulter_facture).props(
-                "flat dense no-caps color=primary"
-            ).mark("numero-facture")
-        else:
-            _lecture("—")
+def _infos_facture(
+    reservation: dict,
+    factures: list[dict],
+    voir_facture: Callable[[int], Awaitable[None]],
+    annuler_facture: Callable[[int, int], Awaitable[None]],
+    consulter_facture: Callable[[], Awaitable[None]],
+) -> None:
+    if not factures and not reservation.get("numero_facture"):
+        ui.label("Aucune facture émise pour cette réservation.").classes("text-sm text-ardoise mb-3").mark(
+            "liste-factures-reservation"
+        )
+        return
+
+    with ui.element("table").classes("w-full text-sm border-collapse mb-3").mark("liste-factures-reservation"):
+        with ui.element("thead"), ui.element("tr"):
+            _th("Date", A_GAUCHE)
+            _th("Numéro de facture", A_GAUCHE)
+            _th("Prix total", A_DROITE)
+            _th("Actions", A_DROITE)
+        with ui.element("tbody"):
+            if factures:
+                for facture in factures:
+                    facture_id = facture["id"]
+                    est_avoir = facture["type_facture"] == TypeFacture.avoir
+                    est_annulee = bool(facture.get("est_annulee"))
+                    courante = bool(facture.get("courante", True))
+                    grisee = est_annulee or est_avoir or not courante
+                    classe_ligne = "border-b border-slate-200 bg-slate-100 text-slate-400" if grisee else ""
+                    with ui.element("tr").classes(classe_ligne).mark(f"ligne-facture-{facture_id}"):
+                        _td(date_courte(facture["date_emission"]) or "—", A_GAUCHE)
+                        with ui.element("td").classes(f"{TD} {A_GAUCHE}"):
+                            with ui.row().classes("items-center gap-2 no-wrap"):
+                                ui.label(f"n° {facture['numero']}")
+                                if est_avoir:
+                                    ui.badge("Avoir", color="ardoise-soft", text_color="ardoise")
+                                elif est_annulee:
+                                    ui.badge("Annulée", color="negative")
+                                elif not courante:
+                                    ui.badge("Remplacée", color="ardoise-soft", text_color="ardoise")
+                        _td(format_euros(facture["total_a_payer_centimes"]), f"{A_DROITE} font-semibold")
+                        with ui.element("td").classes(f"{TD} {A_DROITE}"):
+                            with ui.row().classes("items-center justify-end gap-1 no-wrap"):
+                                (
+                                    ui.button(
+                                        "Voir",
+                                        icon="visibility",
+                                        on_click=partial(voir_facture, facture_id),
+                                    )
+                                    .props("flat dense no-caps color=primary")
+                                    .mark(f"voir-facture-{facture_id}")
+                                )
+                                bouton_annuler = (
+                                    ui.button(
+                                        "Annuler",
+                                        icon="cancel",
+                                        on_click=partial(annuler_facture, facture_id, facture["numero"]),
+                                    )
+                                    .props(f"flat dense no-caps color={'grey-5' if grisee else 'negative'}")
+                                    .mark(f"annuler-facture-{facture_id}")
+                                )
+                                if grisee:
+                                    bouton_annuler.disable()
+            else:
+                with ui.element("tr"):
+                    _td(date_courte(reservation["date_facture"]) or "—", A_GAUCHE)
+                    with ui.element("td").classes(f"{TD} {A_GAUCHE}"):
+                        with ui.row().classes("items-center gap-2 no-wrap"):
+                            ui.label(f"n° {reservation['numero_facture']}")
+                            ui.badge("Sans archive", color="ardoise-soft", text_color="ardoise")
+                    _td("—", A_DROITE)
+                    with ui.element("td").classes(f"{TD} {A_DROITE}"):
+                        ui.button("Voir", icon="visibility", on_click=consulter_facture).props(
+                            "flat dense no-caps color=primary"
+                        ).mark("numero-facture")
 
 
 def _onglets_contacts(
@@ -2733,6 +2834,7 @@ def _onglets_contacts(
     sur_changement_onglet: Callable[[object], Awaitable[bool]],
     *,
     notes_internes: str | None,
+    a_factures: Callable[[], bool] = lambda: False,
 ) -> dict[str, ui.element]:
     ouvert = "notes" if valeurs["notes"] else "contacts"
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
@@ -2817,14 +2919,24 @@ def _onglets_contacts(
                     if cle == "facturation":
                         infos_facture()
                     zones[cle] = (
-                        ui.textarea()
+                        ui.textarea(label="Notes de facturation" if cle == "facturation" else None)
                         .bind_value(valeurs, cle)
                         .on("blur", lambda cle=cle: sauver_champ(cle))
-                        .props("rows=10" if cle == "facturation" else "rows=12")
+                        .props("rows=4" if cle == "facturation" else "rows=12")
                         .classes("w-full")
-                        .on_value_change(lambda evenement, onglet=pastilles[cle]: _pastille(onglet, evenement.value))
+                        .on_value_change(
+                            lambda evenement, onglet=pastilles[cle], est_facturation=(cle == "facturation"): _pastille(
+                                onglet,
+                                evenement.value,
+                                force=a_factures() if est_facturation else False,
+                            )
+                        )
                     )
-                _pastille(pastilles[cle], valeurs[cle])
+                _pastille(
+                    pastilles[cle],
+                    valeurs[cle],
+                    force=a_factures() if cle == "facturation" else False,
+                )
             with ui.tab_panel("notes_internes").classes("p-3"):
                 zones["notes_internes"] = (
                     ui.textarea(value=notes_internes or "")
@@ -2846,12 +2958,13 @@ def _onglets_contacts(
         "email": email,
         "email_occupant": email_occupant,
         "adresse": adresse,
+        "onglet_facturation": pastilles["facturation"],
         **zones,
     }
 
 
-def _pastille(onglet: ui.tab, texte: str | None) -> None:
-    onglet.props.set_optional("alert", "accent" if (texte or "").strip() else None)
+def _pastille(onglet: ui.tab, texte: str | None, *, force: bool = False) -> None:
+    onglet.props.set_optional("alert", "accent" if (force or bool((texte or "").strip())) else None)
 
 
 def _libelle(texte: str) -> None:
@@ -3956,10 +4069,16 @@ def _dialogue_ligne(
             suppression_armee = True
             bouton_supprimer.set_text("Confirmer la suppression")
             return
-        if sur_supprimer is not None:
-            await sur_supprimer(sejour_id)
-        else:
-            await run.io_bound(supprimer_sejour, sejour_id, user_id)
+        try:
+            if sur_supprimer is not None:
+                await sur_supprimer(sejour_id)
+            else:
+                await run.io_bound(supprimer_sejour, sejour_id, user_id)
+        except SejourInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            suppression_armee = False
+            bouton_supprimer.set_text("Supprimer la ligne")
+            return
         dialogue.close()
         ui.notify("Ligne supprimée", type="positive")
         await apres()

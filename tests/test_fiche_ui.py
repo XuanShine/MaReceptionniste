@@ -157,18 +157,11 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     assert resa["telephone_occupant"] == "06 11 22 33 44"
     assert resa["email_occupant"] == "resa@example.com"
 
-    # Date facture et N° facture dans l'onglet Facturation client
-    date_facture = _champ(user, "date-facture")
+    # Liste des factures dans l'onglet Facturation client
+    liste_factures = _champ(user, "liste-factures-reservation")
     zone_facturation = _champ(user, "facturation-reservation")
     panneau_facturation = zone_facturation.parent_slot.parent
-    assert any(
-        parent is panneau_facturation
-        for parent in (
-            date_facture.parent_slot.parent,
-            date_facture.parent_slot.parent.parent_slot.parent,
-            date_facture.parent_slot.parent.parent_slot.parent.parent_slot.parent,
-        )
-    )
+    assert liste_factures.parent_slot.parent.parent_slot.parent is panneau_facturation
 
 
 async def test_style_du_statut_selon_sa_valeur(user: User) -> None:

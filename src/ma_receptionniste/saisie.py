@@ -17,9 +17,10 @@ from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     TAUX_TVA_POUR_MILLE,
     EmissionImpossible,
-    destinataire_de_sejour,
+    elements_a_facturer,
     emettre_facture,
     format_euros,
+    numero_sans_archive,
     obtenir_facture_courante,
     preparer_apercu,
 )
@@ -42,6 +43,7 @@ from ma_receptionniste.models import (
 )
 from ma_receptionniste.sejours import (
     INCHANGE,
+    SejourInvalide,
     appliquer_delogements,
     enregistrer_sejour,
     verifier_delogements_en_session,
@@ -560,6 +562,8 @@ def modifier_sejour(
         existant = session.get(Sejour, sejour_id)
         if existant is None:
             return
+        if existant.facture_id is not None:
+            raise SejourInvalide("Ce séjour est déjà facturé. Annulez la facture par un avoir avant de le modifier.")
         reservation_id = existant.reservation_id
         ancien_debut = existant.date_debut
         ancienne_fin = existant.date_fin
@@ -603,6 +607,10 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         sejour = session.get(Sejour, sejour_id)
         if sejour is None:
             return
+        if sejour.facture_id is not None or any(taxe.facture_id is not None for taxe in sejour.taxes_sejour):
+            raise SejourInvalide(
+                "Ce séjour (ou sa taxe de séjour) est déjà facturé. Annulez la facture par un avoir avant."
+            )
         debut = sejour.date_debut
         fin = sejour.date_fin
         statut = session.exec(select(Reservation.statut).where(Reservation.id == sejour.reservation_id)).first()
@@ -664,6 +672,8 @@ def _adapter_consommations_au_sejour(
     disponibles = jours_par_chambre(sejours)
     premiere = next(iter(disponibles), None)
     for ligne in lignes:
+        if ligne.facture_id is not None:
+            continue
         sans_chambre = ligne.chambre_id is None
         if ligne.chambre_id not in disponibles:
             ligne.chambre_id = (deplacements or {}).get(ligne.chambre_id, premiere)
@@ -682,6 +692,10 @@ def modifier_dates_consommation(
         ligne = session.get(Consommation, consommation_id)
         if ligne is None or ligne.reservation_id != reservation_id or ligne.quantite_par_jour is None:
             raise ProduitInvalide("Cette consommation récurrente est introuvable")
+        if ligne.facture_id is not None:
+            raise ProduitInvalide(
+                "Cette consommation est déjà facturée. Annulez la facture par un avoir avant de la modifier."
+            )
         if ligne.chambre_id != chambre_id:
             raise ProduitInvalide("La chambre de cette consommation a changé.")
         sejours = ligne.reservation.sejours
@@ -714,6 +728,10 @@ def modifier_chambre_consommation(
         ligne = session.get(Consommation, consommation_id)
         if ligne is None or ligne.reservation_id != reservation_id:
             raise ProduitInvalide("Cette consommation est introuvable")
+        if ligne.facture_id is not None:
+            raise ProduitInvalide(
+                "Cette consommation est déjà facturée. Annulez la facture par un avoir avant de la modifier."
+            )
         reservation = ligne.reservation
         chambres = chambres_du_sejour(reservation.sejours)
         if chambre_id not in chambres:
@@ -907,6 +925,10 @@ def modifier_consommation(
         consommation = session.get(Consommation, consommation_id)
         if consommation is None:
             raise ProduitInvalide("Cette consommation est introuvable")
+        if consommation.facture_id is not None:
+            raise ProduitInvalide(
+                "Cette consommation est déjà facturée. Annulez la facture par un avoir avant de la modifier."
+            )
         ancien_jour = _en_local(consommation.date).date()
         if jour is None:
             jour = ancien_jour
@@ -962,6 +984,10 @@ def supprimer_consommation(
             or consommation.date != date_consommation
         ):
             raise ProduitInvalide("Cette consommation a changé. Vérifiez la ligne avant de réessayer.")
+        if consommation.facture_id is not None:
+            raise ProduitInvalide(
+                "Cette consommation est déjà facturée. Annulez la facture par un avoir avant de la supprimer."
+            )
         montant = format_euros(consommation.quantite * consommation.prix_unitaire_centimes)
         _journaliser(
             session,
@@ -1003,6 +1029,10 @@ def modifier_reglement(
         reglement = session.get(Reglement, reglement_id)
         if reglement is None:
             raise ReglementInvalide("Ce règlement est introuvable")
+        if reglement.facture_id is not None:
+            raise ReglementInvalide(
+                "Ce règlement est déjà facturé. Annulez la facture par un avoir avant de le modifier."
+            )
         meme_mode = reglement.mode == mode
         if meme_mode and reglement.montant_centimes == montant and _en_local(reglement.date).date() == jour:
             return False
@@ -1030,6 +1060,10 @@ def supprimer_reglement(
         # Une autre fiche peut avoir supprimé la ligne depuis l'ouverture du dialogue et SQLite peut réutiliser son ID.
         if reglement is None or reglement.reservation_id != reservation_id or reglement.date != date_reglement:
             raise ReglementInvalide("Ce règlement a changé. Vérifiez la ligne avant de réessayer.")
+        if reglement.facture_id is not None:
+            raise ReglementInvalide(
+                "Ce règlement est déjà facturé. Annulez la facture par un avoir avant de le supprimer."
+            )
         libelle = _libelle_reglement(session, reglement.mode, conserver=True)
         jour = _en_local(reglement.date).date()
         _journaliser(
@@ -1175,10 +1209,17 @@ def facturer(reservation_id: int, user_id: int | None) -> int:
             raise FacturationImpossible("Réservation introuvable")
         if reservation.statut == StatutReservation.annulee:
             raise FacturationImpossible("Une réservation annulée ne peut pas être facturée")
-        if reservation.numero_facture is not None:
-            return reservation.numero_facture
+    heritage = numero_sans_archive(reservation_id)
+    if heritage is not None:
+        return heritage.numero
     try:
-        apercu = preparer_apercu(reservation_id, destinataire_de_sejour(reservation_id))
+        elements = elements_a_facturer(reservation_id)
+        if not elements.a_elements_facturables:
+            courante = obtenir_facture_courante(reservation_id)
+            if courante is not None:
+                return courante.numero
+            raise FacturationImpossible("Aucun élément à facturer pour cette réservation.")
+        apercu = preparer_apercu(reservation_id, elements.destinataire)
         return emettre_facture(apercu, uuid4(), user_id=user_id).numero
     except EmissionImpossible as erreur:
         courante = obtenir_facture_courante(reservation_id)

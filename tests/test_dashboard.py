@@ -31,11 +31,13 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
     TypeDestinataire,
+    TypeFacture,
 )
 from ma_receptionniste.reservations_internet import (
     telecharger_reservations_wubook,
     vider_cache_reservations_internet,
 )
+from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
 
 
 def _utc_depuis_local(jour: date, heure: int, minute: int = 0) -> datetime:
@@ -197,8 +199,11 @@ def test_dashboard_exploitation_indicateurs_mouvements_et_tri_heures(base) -> No
             prix_nuit_centimes=7000,
             arrive=True,
         )
-        session.add_all([s_arr_tot, s_arr_fait, s_arr_sans_heure, s_dep_solde, s_multi_dep, s_multi_reste])
+        sejours = [s_arr_tot, s_arr_fait, s_arr_sans_heure, s_dep_solde, s_multi_dep, s_multi_reste]
+        session.add_all(sejours)
         session.flush()
+        for sejour in sejours:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
         # Régler r_dep_solde : 1 nuit à 50 € + 2 € taxe = 5200
         session.add(Reglement(reservation_id=r_dep_solde.id, mode=ModeReglement.carte, montant_centimes=5200))
         session.commit()
@@ -287,55 +292,57 @@ def test_dashboard_exploitation_alertes_et_anomalies_de_veille(base) -> None:
         session.add_all([r_arr_np, r_dep_impaye, r_dep_passe, r_arr_passee, r_option_proche, r_option_loin, r_annulee])
         session.flush()
 
-        session.add_all(
-            [
-                Sejour(
-                    reservation_id=r_arr_np.id,
-                    chambre_id=ch1.id,
-                    date_debut=jour,
-                    date_fin=jour + timedelta(days=1),
-                ),
-                Sejour(
-                    reservation_id=r_dep_impaye.id,
-                    chambre_id=ch2.id,
-                    date_debut=jour - timedelta(days=1),
-                    date_fin=jour,
-                    prix_nuit_centimes=8000,
-                    arrive=True,
-                ),
-                Sejour(
-                    reservation_id=r_dep_passe.id,
-                    chambre_id=ch3.id,
-                    date_debut=jour - timedelta(days=3),
-                    date_fin=jour - timedelta(days=1),
-                ),
-                Sejour(
-                    reservation_id=r_arr_passee.id,
-                    chambre_id=ch4.id,
-                    date_debut=jour - timedelta(days=1),
-                    date_fin=jour + timedelta(days=2),
-                    arrive=False,
-                ),
-                Sejour(
-                    reservation_id=r_option_proche.id,
-                    chambre_id=ch5.id,
-                    date_debut=jour + timedelta(days=3),
-                    date_fin=jour + timedelta(days=5),
-                ),
-                Sejour(
-                    reservation_id=r_option_loin.id,
-                    chambre_id=ch6.id,
-                    date_debut=jour + timedelta(days=12),
-                    date_fin=jour + timedelta(days=14),
-                ),
-                Sejour(
-                    reservation_id=r_annulee.id,
-                    chambre_id=ch1.id,
-                    date_debut=jour,
-                    date_fin=jour + timedelta(days=1),
-                ),
-            ]
-        )
+        sejours_alertes = [
+            Sejour(
+                reservation_id=r_arr_np.id,
+                chambre_id=ch1.id,
+                date_debut=jour,
+                date_fin=jour + timedelta(days=1),
+            ),
+            Sejour(
+                reservation_id=r_dep_impaye.id,
+                chambre_id=ch2.id,
+                date_debut=jour - timedelta(days=1),
+                date_fin=jour,
+                prix_nuit_centimes=8000,
+                arrive=True,
+            ),
+            Sejour(
+                reservation_id=r_dep_passe.id,
+                chambre_id=ch3.id,
+                date_debut=jour - timedelta(days=3),
+                date_fin=jour - timedelta(days=1),
+            ),
+            Sejour(
+                reservation_id=r_arr_passee.id,
+                chambre_id=ch4.id,
+                date_debut=jour - timedelta(days=1),
+                date_fin=jour + timedelta(days=2),
+                arrive=False,
+            ),
+            Sejour(
+                reservation_id=r_option_proche.id,
+                chambre_id=ch5.id,
+                date_debut=jour + timedelta(days=3),
+                date_fin=jour + timedelta(days=5),
+            ),
+            Sejour(
+                reservation_id=r_option_loin.id,
+                chambre_id=ch6.id,
+                date_debut=jour + timedelta(days=12),
+                date_fin=jour + timedelta(days=14),
+            ),
+            Sejour(
+                reservation_id=r_annulee.id,
+                chambre_id=ch1.id,
+                date_debut=jour,
+                date_fin=jour + timedelta(days=1),
+            ),
+        ]
+        session.add_all(sejours_alertes)
+        session.flush()
+        for sejour in sejours_alertes:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
         session.commit()
 
     donnees = charger_dashboard_exploitation(jour, aujourd_hui=jour)
@@ -627,38 +634,40 @@ def test_dashboard_pilotage_kpis_prorata_canaux_types_et_pickup(base) -> None:
         session.add_all([r_cheval, r_suite, r_annul])
         session.flush()
 
-        session.add_all(
-            [
-                Sejour(
-                    reservation_id=r_cheval.id,
-                    chambre_id=ch1.id,
-                    type_chambre_id=t_double.id,
-                    date_debut=date(2026, 11, 30),
-                    date_fin=date(2026, 12, 3),
-                    adultes=2,
-                    prix_nuit_centimes=10000,
-                ),
-                Sejour(
-                    reservation_id=r_suite.id,
-                    chambre_id=ch2.id,
-                    type_chambre_id=t_suite.id,
-                    date_debut=date(2026, 12, 5),
-                    date_fin=date(2026, 12, 8),
-                    adultes=1,
-                    prix_nuit_centimes=0,
-                    montant_total_centimes=30000,
-                ),
-                Sejour(
-                    reservation_id=r_annul.id,
-                    chambre_id=ch1.id,
-                    type_chambre_id=t_double.id,
-                    date_debut=date(2026, 12, 12),
-                    date_fin=date(2026, 12, 14),
-                    adultes=1,
-                    prix_nuit_centimes=10000,
-                ),
-            ]
-        )
+        sejours_pilotage = [
+            Sejour(
+                reservation_id=r_cheval.id,
+                chambre_id=ch1.id,
+                type_chambre_id=t_double.id,
+                date_debut=date(2026, 11, 30),
+                date_fin=date(2026, 12, 3),
+                adultes=2,
+                prix_nuit_centimes=10000,
+            ),
+            Sejour(
+                reservation_id=r_suite.id,
+                chambre_id=ch2.id,
+                type_chambre_id=t_suite.id,
+                date_debut=date(2026, 12, 5),
+                date_fin=date(2026, 12, 8),
+                adultes=1,
+                prix_nuit_centimes=0,
+                montant_total_centimes=30000,
+            ),
+            Sejour(
+                reservation_id=r_annul.id,
+                chambre_id=ch1.id,
+                type_chambre_id=t_double.id,
+                date_debut=date(2026, 12, 12),
+                date_fin=date(2026, 12, 14),
+                adultes=1,
+                prix_nuit_centimes=10000,
+            ),
+        ]
+        session.add_all(sejours_pilotage)
+        session.flush()
+        for sejour in sejours_pilotage:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
         # Consommations : 1 récurrente avec 2 dates en décembre + 1 ponctuelle en décembre
         conso_rec = Consommation(
             reservation_id=r_suite.id,
@@ -760,3 +769,146 @@ def test_dashboard_pilotage_kpis_prorata_canaux_types_et_pickup(base) -> None:
     assert annuel["serie"][10]["ca_hebergement_centimes"] == 10000
     assert annuel["serie"][11]["label"] == "Déc"
     assert annuel["serie"][11]["ca_hebergement_centimes"] == 50000
+
+
+def test_dashboard_avoir_et_factures_multiples(base) -> None:
+    jour = date(2026, 12, 15)
+    with Session(base) as session:
+        ch1 = Chambre(nom="201", position=1, etat=EtatChambre.pret)
+        ch2 = Chambre(nom="202", position=2, etat=EtatChambre.pret)
+        session.add_all([ch1, ch2])
+        session.flush()
+
+        # Départ 1 : facture annulée par un avoir -> facture_emise doit repasser à False
+        r_annulee = Reservation(nom_occupant="Annulée Avoir", statut=StatutReservation.en_cours)
+        # Départ 2 : deux factures distinctes actives sur la même réservation
+        r_multi = Reservation(nom_occupant="Multi Factures", statut=StatutReservation.en_cours)
+        session.add_all([r_annulee, r_multi])
+        session.flush()
+
+        session.add_all(
+            [
+                Sejour(
+                    reservation_id=r_annulee.id,
+                    chambre_id=ch1.id,
+                    date_debut=jour - timedelta(days=1),
+                    date_fin=jour,
+                    prix_nuit_centimes=5000,
+                ),
+                Sejour(
+                    reservation_id=r_multi.id,
+                    chambre_id=ch2.id,
+                    date_debut=jour - timedelta(days=1),
+                    date_fin=jour,
+                    prix_nuit_centimes=6500,
+                ),
+            ]
+        )
+
+        f1 = Facture(
+            reservation_id=r_annulee.id,
+            numero=201,
+            cle_idempotence="d-201",
+            courante=False,
+            type_facture=TypeFacture.facture,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="F201",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Annulée Avoir",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=4545,
+            total_tva_centimes=455,
+            total_prestations_ttc_centimes=5000,
+            total_a_payer_centimes=5000,
+            montant_regle_centimes=0,
+            solde_centimes=5000,
+        )
+        session.add(f1)
+        session.flush()
+
+        avoir = Facture(
+            reservation_id=r_annulee.id,
+            numero=202,
+            cle_idempotence="d-202",
+            courante=True,
+            type_facture=TypeFacture.avoir,
+            annule_facture_id=f1.id,
+            annule_facture_numero=201,
+            annule_facture_date=jour,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="A202",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Annulée Avoir",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=-4545,
+            total_tva_centimes=-455,
+            total_prestations_ttc_centimes=-5000,
+            total_a_payer_centimes=-5000,
+            montant_regle_centimes=0,
+            solde_centimes=-5000,
+        )
+        f_multi_1 = Facture(
+            reservation_id=r_multi.id,
+            numero=203,
+            cle_idempotence="d-203",
+            courante=True,
+            type_facture=TypeFacture.facture,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="F203",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Multi Factures",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=3636,
+            total_tva_centimes=364,
+            total_prestations_ttc_centimes=4000,
+            total_a_payer_centimes=4000,
+            montant_regle_centimes=0,
+            solde_centimes=4000,
+        )
+        f_multi_2 = Facture(
+            reservation_id=r_multi.id,
+            numero=204,
+            cle_idempotence="d-204",
+            courante=True,
+            type_facture=TypeFacture.facture,
+            date_emission=jour,
+            date_echeance=jour,
+            nom_facture="F204",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Multi Factures",
+            destinataire_adresse="",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=2273,
+            total_tva_centimes=227,
+            total_prestations_ttc_centimes=2500,
+            total_a_payer_centimes=2500,
+            montant_regle_centimes=0,
+            solde_centimes=2500,
+        )
+        session.add_all([avoir, f_multi_1, f_multi_2])
+        session.commit()
+
+    exp = charger_dashboard_exploitation(jour, aujourd_hui=jour)
+    departs = {d["client"]: d for d in exp["mouvements"]["departs"]}
+    assert departs["Annulée Avoir"]["facture_emise"] is False
+    assert departs["Multi Factures"]["facture_emise"] is True
+    assert [a["client"] for a in exp["alertes"]["departs_sans_facture"]] == ["Annulée Avoir"]
+    # 5000 (F1) - 5000 (avoir) + 4000 (F2) + 2500 (F3) = 6500
+    assert exp["caisse"]["factures_emises_centimes"] == 6500
+
+    pil = charger_dashboard_pilotage("mois_en_cours", aujourd_hui=jour)
+    assert pil["encaissements"]["factures_emises_centimes"] == 6500

@@ -406,6 +406,8 @@ def test_facturer_numerote_a_la_suite_une_seule_fois(reception: int) -> None:
     enregistrer_identite(_identite())
     premiere = creer_reservation(creer_client("LE CLOEREC", adresse="1 rue du Port, 29200 Brest"))
     seconde = creer_reservation(creer_client("MARTIN", adresse="2 rue du Port, 29200 Brest"))
+    ajouter_consommation(premiere, "Café", 1, 300, reception)
+    ajouter_consommation(seconde, "Thé", 1, 300, reception)
     with get_session() as session:
         for reservation_id, nom in ((premiere, "LE CLOEREC"), (seconde, "MARTIN")):
             reservation = session.get(Reservation, reservation_id)
@@ -420,7 +422,7 @@ def test_facturer_numerote_a_la_suite_une_seule_fois(reception: int) -> None:
     fiche = fiche_sejour(premiere)
     assert fiche["reservation"]["numero_facture"] == 1
     assert fiche["reservation"]["date_facture"] == date.today()
-    assert descriptions(premiere) == ["Facture n° 1 émise"]
+    assert [desc for desc in descriptions(premiere) if desc.startswith("Facture")] == ["Facture n° 1 émise"]
 
 
 def test_facturer_refuse_une_reservation_annulee(reception: int) -> None:

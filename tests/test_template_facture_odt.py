@@ -39,7 +39,12 @@ class TemplateFactureTests(unittest.TestCase):
         return sortie, "\n".join(textes)
 
     def test_archive_odt_et_modele_livre(self) -> None:
-        for fichier in (self.modele, DOSSIER / "facture_hotel.odt"):
+        for fichier in (
+            self.modele,
+            DOSSIER / "facture_hotel.odt",
+            DOSSIER / "avoir_hotel.odt",
+            construire_modele(self.dossier / "avoir.odt", avoir=True),
+        ):
             with ZipFile(fichier) as archive:
                 self.assertIsNone(archive.testzip())
                 self.assertEqual(archive.namelist()[0], "mimetype")
@@ -49,6 +54,26 @@ class TemplateFactureTests(unittest.TestCase):
                     ET.fromstring(archive.read(nom))
                 ET.fromstring(archive.read("Pictures/paysage.svg"))
                 self.assertIn(b'text:description="table-row"', archive.read("content.xml"))
+
+    def test_rendu_modele_avoir(self) -> None:
+        modele_avoir = construire_modele(self.dossier / "modele_avoir.odt", avoir=True)
+        contexte = copy.deepcopy(self.contexte)
+        contexte["facture"]["numero"] = "12"
+        contexte["facture"]["remplacement"] = "Annule la facture n° 11 du 16/11/2026"
+        contexte["totaux"]["a_payer"] = "-102,00 €"
+        contexte["totaux"]["solde"] = "-102,00 €"
+        sortie = rendre_modele(contexte, self.dossier / "rendu_avoir.odt", modele_avoir)
+        textes = []
+        with ZipFile(sortie) as archive:
+            for nom in ("content.xml", "styles.xml"):
+                xml = archive.read(nom).decode()
+                racine = ET.fromstring(xml)
+                self.assertNotIn("{{", xml)
+                self.assertNotIn("{%", xml)
+                textes.append(" ".join(racine.itertext()))
+        texte = "\n".join(textes)
+        for attendu in ("AVOIR", "Annule la facture n° 11 du 16/11/2026", "MONTANT DE L'AVOIR", "-102,00 €"):
+            self.assertIn(attendu, texte)
 
     def test_donnees_facture_existante(self) -> None:
         _, texte = self.rendre()

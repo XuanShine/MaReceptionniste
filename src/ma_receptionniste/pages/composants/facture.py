@@ -1,6 +1,7 @@
-"""Parcours de facturation : saisie, aperçu, émission, consultation."""
+"""Parcours de facturation : sélection des éléments, aperçu, émission, consultation et avoir."""
 
 import base64
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from uuid import uuid4
@@ -12,22 +13,26 @@ from ma_receptionniste.facturation import (
     LIBELLES_REGIME_TVA,
     ApercuPerime,
     DestinataireFacture,
+    ElementsAFacturer,
     EmissionImpossible,
     PdfIndisponible,
-    destinataire_de_sejour,
+    SelectionFacture,
+    annuler_facture_par_avoir,
+    destinataire_depuis_saisie,
+    elements_a_facturer,
     email_du_sejour,
     emettre_facture,
     enregistrer_identite,
+    format_euros,
     lire_facture,
     lire_identite,
     lister_factures,
     numero_sans_archive,
-    obtenir_facture_courante,
     preparer_apercu,
 )
 from ma_receptionniste.facturation_email import BrouillonIndisponible, preparer_brouillon
 from ma_receptionniste.facturation_pdf import archiver_devis, generer_pdf, generer_pdf_apercu, lire_devis
-from ma_receptionniste.models import Devis, RegimeTVA, TypeDocument
+from ma_receptionniste.models import Devis, RegimeTVA, TypeDocument, TypeFacture
 
 
 def _pdf(facture_id: int):
@@ -171,14 +176,9 @@ async def carte_identite_hotel() -> None:
 async def ouvrir_facturation(sejour_id: int, *, user_id: int | None, apres) -> None:
     """Point d'entrée du bouton Facturer sur la fiche séjour.
 
-    Une facture courante ouvre sa consultation. Un ancien numéro sans PDF
-    ouvre un message. Sinon le formulaire de saisie s'ouvre.
-    ``sejour_id`` est l'identifiant de la réservation. ``apres`` recharge la fiche.
+    Vérifie d'abord l'absence d'archive manquante sur un ancien séjour, puis ouvre
+    la sélection des éléments restant à facturer.
     """
-    courante = await run.io_bound(obtenir_facture_courante, sejour_id)
-    if courante is not None:
-        await afficher_facture(courante.id, apres=apres)
-        return
     heritage = await run.io_bound(numero_sans_archive, sejour_id)
     if heritage is not None:
         _dialogue_sans_archive(heritage.numero, heritage.date_facture)
@@ -193,21 +193,22 @@ async def ouvrir_dialogue_facturation(
     user_id: int | None = None,
     apres=None,
 ) -> None:
-    """Ouvre le formulaire « Facturation client », puis l'aperçu.
-
-    Le champ est prérempli par la facturation du séjour, sinon par le nom de
-    l'occupant. ``remplace_id`` indique la facture qu'une validation remplacera.
-    """
+    """Charge les éléments facturables de la réservation et ouvre la fenêtre de sélection."""
     try:
-        suggestion = await run.io_bound(destinataire_de_sejour, sejour_id)
+        elements = await run.io_bound(elements_a_facturer, sejour_id)
     except EmissionImpossible as erreur:
         ui.notify(str(erreur), type="warning")
         return
-    _dialogues(sejour_id, suggestion, remplace_id, user_id, apres)
+    if elements is None:
+        return
+    if not elements.a_elements_facturables:
+        ui.notify("Tous les éléments de la réservation sont déjà facturés", type="info")
+        return
+    _dialogue_selection_facturation(sejour_id, elements, remplace_id, user_id, apres)
 
 
 async def afficher_facture(facture_id: int, *, apres=None) -> None:
-    """Charge une facture émise et ouvre sa fenêtre de consultation."""
+    """Charge une facture émise (ou un avoir) et ouvre sa fenêtre de consultation."""
     facture = await run.io_bound(lire_facture, facture_id)
     if facture is None:
         ui.notify("Facture introuvable", type="warning")
@@ -221,7 +222,7 @@ async def afficher_facture(facture_id: int, *, apres=None) -> None:
             return
         erreur_pdf = str(erreur)
     historique = await run.io_bound(lister_factures, facture.sejour_id)
-    email = await run.io_bound(email_du_sejour, facture.sejour_id)
+    email = facture.destinataire.email or await run.io_bound(email_du_sejour, facture.sejour_id)
     user_id = app.storage.user.get("user_id")
     page = context.client
 
@@ -230,56 +231,283 @@ async def afficher_facture(facture_id: int, *, apres=None) -> None:
 
 
 def _contenu_facture(facture, historique, email: str, user_id: int | None, apres, erreur_pdf: str | None) -> None:
-    """Fenêtre de consultation d'une facture émise."""
+    """Fenêtre de consultation d'une facture émise ou d'un avoir."""
+    est_avoir = facture.type_facture is TypeFacture.avoir
+    type_document = TypeDocument.avoir if est_avoir else TypeDocument.facture
+    titre = f"Avoir n° {facture.numero}" if est_avoir else f"Facture n° {facture.numero}"
+
     with ui.dialog().props("persistent") as dialogue, ui.card().classes("w-full max-w-3xl gap-3"):
-        ui.label(f"Facture n° {facture.numero}").classes("text-lg font-semibold")
+        with ui.row().classes("items-center gap-2"):
+            ui.label(titre).classes("text-lg font-semibold")
+            if facture.est_annulee:
+                ui.badge("Annulée", color="negative")
+            elif est_avoir:
+                ui.badge("Avoir", color="ardoise-soft", text_color="ardoise")
+        if est_avoir and facture.annule_facture_numero is not None:
+            quand = f" du {facture.annule_facture_date:%d/%m/%Y}" if facture.annule_facture_date else ""
+            ui.label(f"Annule la facture n° {facture.annule_facture_numero}{quand}").classes("text-sm text-ardoise")
         with ui.row().classes("w-full gap-2 flex-wrap"):
             for version in historique:
+                prefixe = "Avoir n° " if version.type_facture is TypeFacture.avoir else "n° "
                 ui.button(
-                    f"n° {version.numero}",
+                    f"{prefixe}{version.numero}",
                     on_click=partial(_rouvrir, dialogue, version.id, apres),
                 ).props("outline dense" if version.id != facture.id else "dense")
         colonne = ui.column().classes("w-full")
         if erreur_pdf:
-            ui.label(f"La facture n° {facture.numero} est enregistrée. {erreur_pdf}").classes("text-sm")
+            ui.label(f"{titre} enregistré(e). {erreur_pdf}").classes("text-sm")
             ui.button(
                 "Produire le PDF",
                 on_click=lambda: _reessayer_pdf(colonne, facture.id),
             ).props("outline").mark("reessayer-pdf")
         else:
             _afficher_pdf(colonne, f"/factures/{facture.id}.pdf")
-        if not facture.courante:
+        if facture.est_annulee:
+            ui.label("Cette facture a été annulée par un avoir.").classes("text-sm text-ardoise")
+        elif not est_avoir and not facture.courante:
             ui.label("Cette version est conservée.").classes("text-sm text-ardoise")
-        _actions_document(TypeDocument.facture, facture.id, f"/factures/{facture.id}.pdf", email)
+        _actions_document(type_document, facture.id, f"/factures/{facture.id}.pdf", email)
         with ui.row().classes("w-full justify-end"):
-            if facture.courante:
+            if not est_avoir and not facture.est_annulee and facture.courante:
                 ui.button(
-                    "Annule et remplace",
-                    on_click=lambda: _remplacer(dialogue, facture.sejour_id, facture.id, user_id, apres),
-                ).props("outline").mark("annule-remplace")
+                    "Annuler (avoir)",
+                    icon="cancel",
+                    on_click=lambda: _ouvrir_annulation_depuis_consultation(
+                        dialogue, facture.id, facture.numero, user_id, apres
+                    ),
+                ).props("outline color=negative").mark("annuler-facture-avoir")
             ui.button("Fermer", on_click=dialogue.delete).props("flat")
     dialogue.open()
 
 
-def _dialogues(
+def confirmer_annulation_facture(
+    facture_id: int,
+    *,
+    numero: int,
+    user_id: int | None,
+    apres=None,
+) -> None:
+    """Demande confirmation puis émet la facture d'avoir annulant la facture cible."""
+    etat = {"en_cours": False}
+    cle = uuid4()
+    page = context.client
+
+    async def confirmer() -> None:
+        if etat["en_cours"]:
+            return
+        etat["en_cours"] = True
+        bouton.disable()
+        try:
+            avoir = await run.io_bound(partial(annuler_facture_par_avoir, facture_id, cle, user_id=user_id))
+        except PdfIndisponible as erreur:
+            ui.notify(str(erreur), type="warning")
+            dialogue.delete()
+            if apres is not None:
+                await apres()
+            return
+        except EmissionImpossible as erreur:
+            ui.notify(str(erreur), type="warning")
+            bouton.enable()
+            etat["en_cours"] = False
+            return
+        dialogue.delete()
+        if apres is not None:
+            await apres()
+        ui.notify(f"Avoir n° {avoir.numero} émis", type="positive")
+        with page.layout:
+            await afficher_facture(avoir.id, apres=apres)
+
+    with (
+        page.layout,
+        ui.dialog().props("persistent").mark("dialogue-confirmer-avoir") as dialogue,
+        ui.card().classes("w-[28rem] gap-3 p-5"),
+    ):
+        ui.label(f"Annuler la facture n° {numero} ?").classes("text-base font-semibold")
+        ui.label(
+            f"Une facture d'avoir sera émise pour annuler la facture n° {numero}. "
+            "Les prestations et règlements liés redeviendront disponibles pour une nouvelle facturation."
+        ).classes("text-sm text-ardoise")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Retour", on_click=dialogue.delete).props("flat color=ardoise").mark("retour-annuler-facture")
+            bouton = (
+                ui.button("Annuler la facture (avoir)", on_click=confirmer)
+                .props("color=negative")
+                .mark("confirmer-annuler-facture")
+            )
+    dialogue.open()
+
+
+def _ouvrir_annulation_depuis_consultation(dialogue, facture_id: int, numero: int, user_id: int | None, apres) -> None:
+    dialogue.delete()
+    confirmer_annulation_facture(facture_id, numero=numero, user_id=user_id, apres=apres)
+
+
+def _libelle_sejour(item: dict) -> str:
+    return f"{item['chambre_nom']} · {item['date_debut']:%d/%m/%Y} → {item['date_fin']:%d/%m/%Y} ({item['nuits']} n.)"
+
+
+def _libelle_consommation(item: dict) -> str:
+    prefixe = f"{item['date']:%d/%m/%Y} · " if item.get("date") else ""
+    return f"{prefixe}{item['libelle']} × {item['quantite']}"
+
+
+def _libelle_taxe(item: dict) -> str:
+    return f"{item['chambre_nom']} · {item['libelle']}"
+
+
+def _libelle_reglement(item: dict) -> str:
+    prefixe = f"{item['date']:%d/%m/%Y} · " if item.get("date") else ""
+    return f"{prefixe}{item['libelle_mode']}"
+
+
+def _ajouter_section_selection(
+    titre: str,
+    cle_tout: str,
+    items: tuple[dict, ...],
+    prefixe_marker: str,
+    libelle_item: Callable[[dict], str],
+    coches: dict[int, bool],
+    apres_changement: Callable[[], None],
+) -> None:
+    if not items:
+        return
+    synchro = {"active": False}
+    cases: list[ui.checkbox] = []
+
+    def sur_tout(evenement) -> None:
+        if synchro["active"]:
+            return
+        synchro["active"] = True
+        try:
+            valeur = bool(evenement.value)
+            for item, case in zip(items, cases, strict=True):
+                coches[item["id"]] = valeur
+                case.value = valeur
+        finally:
+            synchro["active"] = False
+        apres_changement()
+
+    def sur_item(item_id: int, evenement) -> None:
+        if synchro["active"]:
+            return
+        coches[item_id] = bool(evenement.value)
+        synchro["active"] = True
+        try:
+            case_tout.value = all(coches.values())
+        finally:
+            synchro["active"] = False
+        apres_changement()
+
+    with ui.column().classes("w-full gap-1 border rounded-lg px-3 py-2"):
+        with ui.row().classes("w-full items-center justify-between"):
+            ui.label(titre).classes("text-sm font-semibold")
+            case_tout = ui.checkbox("Tout", value=True).props("dense").on_value_change(sur_tout).mark(cle_tout)
+        for item in items:
+            item_id = item["id"]
+            coches[item_id] = True
+            with ui.row().classes("w-full items-center justify-between gap-2"):
+                case = (
+                    ui.checkbox(libelle_item(item), value=True)
+                    .props("dense")
+                    .classes("flex-1")
+                    .on_value_change(partial(sur_item, item_id))
+                    .mark(f"{prefixe_marker}-{item_id}")
+                )
+                cases.append(case)
+                ui.label(format_euros(item["montant_centimes"])).classes("text-sm tabular-nums text-ardoise")
+
+
+def _dialogue_selection_facturation(
     sejour_id: int,
-    suggestion: DestinataireFacture,
+    elements: ElementsAFacturer,
     remplace_id: int | None,
     user_id: int | None,
     apres,
 ) -> None:
-    """Deux fenêtres. La saisie du nom, puis l'aperçu qui n'écrit encore rien.
-
-    Les deux dialogues sont posés sur la page, pas dans la zone qui se
-    reconstruit. Le rechargement de la fiche ne les détruit donc pas.
-    """
-    saisie = {"nom": suggestion.nom}
+    """Deux fenêtres : sélection du destinataire/lignes à facturer, puis aperçu sans écriture."""
     etat: dict = {"apercu": None, "cle": None, "en_cours": False}
     page = context.client
-    champs: dict = {}
+    coches_sejours: dict[int, bool] = {}
+    coches_consos: dict[int, bool] = {}
+    coches_taxes: dict[int, bool] = {}
+    coches_reglements: dict[int, bool] = {}
 
-    with page.layout, ui.dialog().props("persistent") as dialogue_nom, ui.card().classes("w-full max-w-lg gap-3"):
-        champs["nom"] = ui.input("Facturation client").bind_value(saisie, "nom").classes("w-full").mark("nom-facture")
+    def _somme_selection(items: tuple[dict, ...], coches: dict[int, bool]) -> int:
+        return sum(item["montant_centimes"] for item in items if coches.get(item["id"], False))
+
+    def _texte_resume() -> str:
+        prestations = (
+            _somme_selection(elements.sejours, coches_sejours)
+            + _somme_selection(elements.consommations, coches_consos)
+            + _somme_selection(elements.taxes_sejour, coches_taxes)
+        )
+        reglements = _somme_selection(elements.reglements, coches_reglements)
+        solde = prestations - reglements
+        return (
+            f"Prestations : {format_euros(prestations)} · "
+            f"Règlements : {format_euros(reglements)} · "
+            f"Net à payer : {format_euros(solde)}"
+        )
+
+    def actualiser_resume() -> None:
+        resume.set_text(_texte_resume())
+
+    with (
+        page.layout,
+        ui.dialog().props("persistent").mark("dialogue-selection-facturation") as dialogue_nom,
+        ui.card().classes("w-full max-w-2xl gap-3"),
+    ):
+        ui.label("Facturation client").classes("text-lg font-semibold")
+        champ_nom = (
+            ui.textarea("Nom et adresse de facturation", value=elements.destinataire_texte_defaut)
+            .props("rows=3")
+            .classes("w-full")
+            .mark("nom-facture")
+        )
+        champ_email = (
+            ui.input("Email", value=elements.email_defaut)
+            .props("type=email")
+            .classes("w-full")
+            .mark("email-facture-saisie")
+        )
+        with ui.column().classes("w-full gap-2 max-h-80 overflow-y-auto"):
+            _ajouter_section_selection(
+                "Séjours",
+                "sel-tout-sejours",
+                elements.sejours,
+                "sel-sejour",
+                _libelle_sejour,
+                coches_sejours,
+                actualiser_resume,
+            )
+            _ajouter_section_selection(
+                "Consommations",
+                "sel-tout-consos",
+                elements.consommations,
+                "sel-conso",
+                _libelle_consommation,
+                coches_consos,
+                actualiser_resume,
+            )
+            _ajouter_section_selection(
+                "Taxes de séjour",
+                "sel-tout-taxes",
+                elements.taxes_sejour,
+                "sel-taxe",
+                _libelle_taxe,
+                coches_taxes,
+                actualiser_resume,
+            )
+            _ajouter_section_selection(
+                "Règlements",
+                "sel-tout-reglements",
+                elements.reglements,
+                "sel-reglement",
+                _libelle_reglement,
+                coches_reglements,
+                actualiser_resume,
+            )
+        resume = ui.label(_texte_resume()).classes("text-sm font-medium text-ardoise").mark("resume-selection-facture")
         with ui.row().classes("w-full justify-end"):
             ui.button("Retour", on_click=lambda: _fermer_saisie(dialogue_nom, dialogue_apercu)).props("flat").mark(
                 "retour-nom"
@@ -299,15 +527,20 @@ def _dialogues(
             ui.button("Enregistrer", on_click=lambda: enregistrer()).mark("enregistrer-facture")
 
     def _destinataire() -> DestinataireFacture:
-        """Reprend le nom saisi. L'adresse et le type viennent de la fiche client."""
-        return DestinataireFacture(
-            type=suggestion.type,
-            nom=saisie["nom"] or "",
-            adresse=suggestion.adresse,
-            adresse_facturation=suggestion.adresse_facturation,
-            siren=suggestion.siren,
-            numero_tva=suggestion.numero_tva,
-            reference_commande=suggestion.reference_commande,
+        return destinataire_depuis_saisie(
+            champ_nom.value or "",
+            champ_email.value or "",
+            base=elements.destinataire,
+        )
+
+    def _selection() -> SelectionFacture:
+        return SelectionFacture(
+            sejour_ids=tuple(item["id"] for item in elements.sejours if coches_sejours.get(item["id"], False)),
+            taxe_sejour_ids=tuple(item["id"] for item in elements.taxes_sejour if coches_taxes.get(item["id"], False)),
+            consommation_ids=tuple(
+                item["id"] for item in elements.consommations if coches_consos.get(item["id"], False)
+            ),
+            reglement_ids=tuple(item["id"] for item in elements.reglements if coches_reglements.get(item["id"], False)),
         )
 
     async def vers_apercu() -> None:
@@ -316,11 +549,15 @@ def _dialogues(
             return
         etat["en_cours"] = True
         bouton_apercu.disable()
-        for cle, element in champs.items():
-            saisie[cle] = element.value
         try:
             apercu = await run.io_bound(
-                partial(preparer_apercu, sejour_id, _destinataire(), remplace_id=remplace_id)
+                partial(
+                    preparer_apercu,
+                    sejour_id,
+                    _destinataire(),
+                    selection=_selection(),
+                    remplace_id=remplace_id,
+                )
             )
             pdf = await run.io_bound(generer_pdf_apercu, apercu)
         except EmissionImpossible as erreur:
@@ -351,14 +588,15 @@ def _dialogues(
             return
         except PdfIndisponible as erreur:
             ui.notify(str(erreur), type="warning")
-            courante = await run.io_bound(obtenir_facture_courante, sejour_id)
+            historique = await run.io_bound(lister_factures, sejour_id)
+            derniere = max(historique, key=lambda item: item.id, default=None)
             dialogue_apercu.close()
             if apres is not None:
                 await apres()
-            if courante is not None:
+            if derniere is not None:
                 with page.layout:
                     _fermer_saisie(dialogue_nom, dialogue_apercu)
-                    await afficher_facture(courante.id, apres=apres)
+                    await afficher_facture(derniere.id, apres=apres)
             return
         except EmissionImpossible as erreur:
             ui.notify(str(erreur), type="warning")
@@ -391,13 +629,7 @@ def _afficher_pdf(conteneur: ui.column, source: str, *, marker: str = "pdf-factu
     """Affiche le PDF dans le dialogue. ``source`` est l'URL archivée ou une URI data locale."""
     conteneur.clear()
     with conteneur:
-        (
-            ui.element("iframe")
-            .props(f'src="{source}"')
-            .classes("w-full")
-            .style("height: 28rem; border: 0")
-            .mark(marker)
-        )
+        (ui.element("iframe").props(f'src="{source}"').classes("w-full").style("height: 28rem; border: 0").mark(marker))
 
 
 async def _reessayer_pdf(conteneur: ui.column, facture_id: int) -> None:
@@ -436,25 +668,6 @@ def _actions_document(type_document: TypeDocument, document_id: int, source_pdf:
         bouton.tooltip("Préparer un brouillon avec le PDF en pièce jointe")
 
 
-async def _remplacer(dialogue, sejour_id: int, facture_id: int, user_id: int | None, apres) -> None:
-    """Vérifie que le remplacement est possible, puis rouvre le formulaire de saisie.
-
-    La facture d'origine reste en place. Une nouvelle n'existe qu'après Enregistrer.
-    """
-    page = context.client
-    facture = await run.io_bound(lire_facture, facture_id)
-    if facture is None:
-        return
-    try:
-        await run.io_bound(partial(preparer_apercu, sejour_id, facture.destinataire, remplace_id=facture_id))
-    except EmissionImpossible as erreur:
-        ui.notify(str(erreur), type="warning")
-        return
-    with page.layout:
-        await ouvrir_dialogue_facturation(sejour_id, remplace_id=facture_id, user_id=user_id, apres=apres)
-    dialogue.delete()
-
-
 async def _rouvrir(dialogue, facture_id: int, apres) -> None:
     """Affiche une autre version de l'historique et retire la fenêtre précédente."""
     page = context.client
@@ -464,13 +677,13 @@ async def _rouvrir(dialogue, facture_id: int, apres) -> None:
 
 
 def _dialogue_sans_archive(numero: int, jour) -> None:
-    """Ancien numéro de facture sans PDF. Le remplacement est impossible."""
+    """Ancien numéro de facture sans PDF. Aucune nouvelle facturation n'est possible."""
     with context.client.layout, ui.dialog() as dialogue, ui.card().classes("max-w-xl gap-3"):
         ui.label(f"Facture n° {numero}").classes("text-lg font-semibold")
         quand = f" du {jour:%d/%m/%Y}" if jour else ""
         ui.label(
             f"La facture n° {numero}{quand} n'a pas de PDF archivé. "
-            "Annule et remplace n'est pas disponible sans cette archive."
+            "La facturation par sélection n'est pas disponible sans cette archive."
         ).classes("text-sm")
         with ui.row().classes("w-full justify-end"):
             ui.button("Fermer", on_click=dialogue.delete).props("flat")

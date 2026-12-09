@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOSSIER = ROOT / "templates" / "factures"
 MODELE = DOSSIER / "facture_hotel.odt"
 MODELE_DEVIS = DOSSIER / "devis_hotel.odt"
+MODELE_AVOIR = DOSSIER / "avoir_hotel.odt"
 NS = (
     'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
     'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
@@ -70,7 +71,7 @@ def tableau(nom: str, largeurs: tuple[float, ...], contenu: str) -> str:
 
 
 def styles_automatiques() -> str:
-    largeurs = (1, 1.3, 2.3, 2.7, 7, 7.4, 7.7, 10.4)
+    largeurs = (1, 1.3, 2.3, 2.7, 7, 7.4, 7.7, 10.4, 11)
     colonnes = "".join(
         f'<style:style style:name="Col{x:g}" style:family="table-column">'
         f'<style:table-column-properties style:column-width="{x:g}cm"/></style:style>'
@@ -86,13 +87,14 @@ def styles_automatiques() -> str:
     ):
         cellules += (
             f'<style:style style:name="{nom}" style:family="table-cell">'
-            f'<style:table-cell-properties fo:padding="0.16cm" fo:background-color="{fond}" '
+            f'<style:table-cell-properties fo:padding-top="0.11cm" fo:padding-bottom="0.11cm" '
+            f'fo:padding-left="0.16cm" fo:padding-right="0.16cm" fo:background-color="{fond}" '
             f'fo:border-bottom="{bordure}" style:vertical-align="top"/></style:style>'
         )
     return (
         '<style:style style:name="Tableau" style:family="table">'
         '<style:table-properties style:width="17.4cm" table:align="margins" '
-        'fo:margin-bottom="0.18cm"/></style:style>'
+        'fo:margin-bottom="0.10cm"/></style:style>'
         '<style:style style:name="Ligne" style:family="table-row">'
         '<style:table-row-properties fo:keep-together="always"/></style:style>' + colonnes + cellules
     )
@@ -125,28 +127,28 @@ def styles_document(*, taille_titre: str = "29pt") -> str:
             paragraphe("Corps"),
             paragraphe("Petit", "8pt"),
             paragraphe("Discret", "7.5pt", "#76756D"),
-            paragraphe("Hotel", "24pt", police="Liberation Serif", apres="0.16cm"),
-            paragraphe("Titre", taille_titre, VIOLET, police="Liberation Serif", align="end", apres="0.2cm"),
+            paragraphe("Hotel", "22pt", police="Liberation Serif", apres="0.08cm"),
+            paragraphe("Titre", taille_titre, VIOLET, police="Liberation Serif", align="end", apres="0.12cm"),
             paragraphe("Droite", align="end"),
             paragraphe("Chiffre", "8.5pt", align="end"),
-            paragraphe("Libelle", "7.5pt", VIOLET, gras=True, apres="0.13cm"),
+            paragraphe("Libelle", "7.5pt", VIOLET, gras=True, apres="0.08cm"),
             paragraphe(
-                "Section", "10pt", VIOLET, gras=True, avant="0.25cm", apres="0.17cm", plus='fo:keep-with-next="always"'
+                "Section", "9.5pt", VIOLET, gras=True, avant="0.15cm", apres="0.09cm", plus='fo:keep-with-next="always"'
             ),
             paragraphe("Colonne", "7pt", "#FFFFFF", gras=True, apres="0cm"),
             paragraphe("ColonneDroite", "7pt", "#FFFFFF", gras=True, align="end", apres="0cm"),
             paragraphe("Solde", "18pt", VIOLET, police="Liberation Serif", gras=True, align="end"),
             paragraphe("SoldeLibelle", "12pt", VIOLET, police="Liberation Serif"),
-            paragraphe("Merci", "9pt", VIOLET, avant="0.25cm"),
+            paragraphe("Merci", "9pt", VIOLET, avant="0.14cm"),
             paragraphe("Pied", "7pt", "#76756D", align="center"),
             paragraphe(
                 "Trait",
                 "7pt",
                 VIOLET,
-                apres="0.15cm",
-                plus=f'fo:border-top="0.6pt solid {VIOLET}" fo:padding-top="0.14cm"',
+                apres="0.08cm",
+                plus=f'fo:border-top="0.6pt solid {VIOLET}" fo:padding-top="0.08cm"',
             ),
-            paragraphe("Alerte", "9pt", VIOLET, gras=True, avant="0.1cm", apres="0.2cm"),
+            paragraphe("Alerte", "9pt", VIOLET, gras=True, avant="0.06cm", apres="0.12cm"),
         )
     )
     pied = p(variable("hotel.nom") + " · " + variable("hotel.adresse"), "Pied") + p(
@@ -166,7 +168,7 @@ def styles_document(*, taille_titre: str = "29pt") -> str:
         + "</office:styles><office:automatic-styles>"
         '<style:page-layout style:name="A4"><style:page-layout-properties '
         'fo:page-width="21cm" fo:page-height="29.7cm" style:print-orientation="portrait" '
-        'fo:margin-top="1.25cm" fo:margin-bottom="1.2cm" fo:margin-left="1.8cm" fo:margin-right="1.8cm" '
+        'fo:margin-top="1cm" fo:margin-bottom="1cm" fo:margin-left="1.8cm" fo:margin-right="1.8cm" '
         'fo:background-color="#FFFEFA"/>'
         '<style:footer-style><style:header-footer-properties fo:min-height="0.9cm" '
         'fo:margin-top="0.3cm" fo:border-top="0.6pt solid #655174" fo:padding-top="0.15cm"/>'
@@ -197,7 +199,31 @@ def tableau_prestations(collection: str, nom: str, vide: str) -> str:
     )
 
 
-def contenu_document(*, devis: bool = False) -> str:
+def tableau_taxes_sejour() -> str:
+    entetes = ("DÉSIGNATION / DATES", "QTÉ", "TARIF UNIT.", "MONTANT")
+    entete = ligne(*(cellule(p(t, "Colonne" if i == 0 else "ColonneDroite"), "Entete") for i, t in enumerate(entetes)))
+    description = p(variable("t.libelle")) + p_optionnel("t.periode", "Discret")
+    valeurs = (
+        description,
+        *(p(variable(f"t.{cle}"), "Chiffre") for cle in ("quantite", "prix_unitaire", "montant")),
+    )
+    corps = (
+        directive_row("for t in taxes_sejour", 4)
+        + ligne(*(cellule(valeur, "Donnee") for valeur in valeurs))
+        + directive_row("else", 4)
+        + ligne(cellule(p("Aucune taxe de séjour.", "Discret"), "Donnee"), *(cellule(p(), "Donnee") for _ in range(3)))
+        + directive_row("endfor", 4)
+    )
+    return tableau(
+        "TaxesSejour",
+        (11, 1, 2.7, 2.7),
+        "<table:table-header-rows>" + entete + "</table:table-header-rows>" + corps,
+    )
+
+
+def contenu_document(*, devis: bool = False, avoir: bool = False) -> str:
+    if devis and avoir:
+        raise ValueError("Un modèle ne peut pas être à la fois un devis et un avoir.")
     logo = (
         '<draw:frame draw:name="Paysage" text:anchor-type="as-char" svg:width="5.3cm" svg:height="1.45cm">'
         '<draw:image xlink:href="Pictures/paysage.svg" xlink:type="simple" '
@@ -211,10 +237,12 @@ def contenu_document(*, devis: bool = False) -> str:
         + p_optionnel("hotel.regime_tva", "Petit")
         + p_optionnel("hotel.informations_supplementaires", "Petit")
     )
+    titre_doc = "DEVIS PROFORMA" if devis else ("AVOIR" if avoir else "FACTURE")
+    libelle_emission = "Émis le " if (devis or avoir) else "Émise le "
     en_tete = (
-        p("DEVIS PROFORMA" if devis else "FACTURE", "Titre")
+        p(titre_doc, "Titre")
         + p("N° " + variable("facture.numero"), "Droite")
-        + p(("Émis le " if devis else "Émise le ") + variable("facture.date_emission"), "Droite")
+        + p(libelle_emission + variable("facture.date_emission"), "Droite")
         + p("Prestation du " + variable("facture.date_prestation"), "Droite")
         + p_optionnel("facture.remplacement", "Alerte")
     )
@@ -266,7 +294,9 @@ def contenu_document(*, devis: bool = False) -> str:
         ("Montant réglé", "regle"),
     ):
         totaux += p(escape(libelle) + " : " + variable(f"totaux.{cle}"), "Droite")
-    totaux += p("SOLDE À PAYER", "SoldeLibelle") + p(variable("totaux.solde"), "Solde")
+    totaux += p("MONTANT DE L'AVOIR" if avoir else "SOLDE À PAYER", "SoldeLibelle") + p(
+        variable("totaux.solde"), "Solde"
+    )
     corps = (
         p_optionnel("facture.avertissement", "Alerte")
         + tableau("Identite", (10.4, 7), ligne(cellule(hotel), cellule(en_tete)))
@@ -275,7 +305,9 @@ def contenu_document(*, devis: bool = False) -> str:
         + tableau_prestations("chambres", "Chambres", "Aucune chambre.")
         + p("02  /  CONSOMMATIONS", "Section")
         + tableau_prestations("consommations", "Consommations", "Aucune consommation.")
-        + p("03  /  RÈGLEMENTS", "Section")
+        + p("03  /  TAXE DE SÉJOUR (HORS BASE TVA)", "Section")
+        + tableau_taxes_sejour()
+        + p("04  /  RÈGLEMENTS", "Section")
         + tableau("Reglements", (2.3, 7.4, 7.7), reglements)
         + ("" if devis else p(variable("acomptes"), "Discret"))
         + p("", "Trait")
@@ -295,7 +327,7 @@ def contenu_document(*, devis: bool = False) -> str:
     )
 
 
-def construire_modele(destination: Path = MODELE, *, devis: bool = False) -> Path:
+def construire_modele(destination: Path = MODELE, *, devis: bool = False, avoir: bool = False) -> Path:
     """Produit un ODT A4 éditable dans Writer, avec des boucles sur lignes de tableau."""
     paysage = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 530 145">
       <g fill="none" stroke="{VIOLET}" stroke-width="1.8" stroke-linecap="round">
@@ -326,7 +358,7 @@ def construire_modele(destination: Path = MODELE, *, devis: bool = False) -> Pat
         )
         + "</manifest:manifest>"
     )
-    titre = "Devis proforma" if devis else "Facture hôtel"
+    titre = "Devis proforma" if devis else ("Facture d'avoir" if avoir else "Facture hôtel")
     meta = (
         XML + f'<office:document-meta {NS} office:version="1.2"><office:meta>'
         f"<dc:title>{titre} — modèle violet et olive</dc:title>"
@@ -337,7 +369,7 @@ def construire_modele(destination: Path = MODELE, *, devis: bool = False) -> Pat
     with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("mimetype", "application/vnd.oasis.opendocument.text", compress_type=ZIP_STORED)
         for nom, contenu in (
-            ("content.xml", contenu_document(devis=devis)),
+            ("content.xml", contenu_document(devis=devis, avoir=avoir)),
             ("styles.xml", styles_document(taille_titre="20pt" if devis else "29pt")),
             ("meta.xml", meta),
             ("META-INF/manifest.xml", manifest),
@@ -364,6 +396,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--construire", action="store_true", help="Reconstruire le template ODT.")
     parser.add_argument("--construire-devis", action="store_true", help="Reconstruire le modèle ODT de devis.")
+    parser.add_argument("--construire-avoir", action="store_true", help="Reconstruire le modèle ODT d'avoir.")
     parser.add_argument("--contexte", type=Path, help="JSON contenant toutes les valeurs à afficher.")
     parser.add_argument("--sortie", type=Path, default=DOSSIER / "exemple_facture.odt")
     args = parser.parse_args()
@@ -371,10 +404,12 @@ def main() -> None:
         print(construire_modele())
     if args.construire_devis:
         print(construire_modele(MODELE_DEVIS, devis=True))
+    if args.construire_avoir:
+        print(construire_modele(MODELE_AVOIR, avoir=True))
     if args.contexte:
         contexte = json.loads(args.contexte.read_text(encoding="utf-8"))
         print(rendre_modele(contexte, args.sortie))
-    if not args.construire and not args.construire_devis and not args.contexte:
+    if not args.construire and not args.construire_devis and not args.construire_avoir and not args.contexte:
         parser.print_help()
 
 

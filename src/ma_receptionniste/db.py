@@ -42,6 +42,7 @@ _TABLES_CATALOGUE = frozenset({"type_chambre", "occupation_chambre"})
 
 def create_db_and_tables(engine: Engine = engine) -> None:
     from ma_receptionniste.migration_consommations import migrer_consommations
+    from ma_receptionniste.migration_taxes_sejour import migrer_taxes_sejour
     from ma_receptionniste.models import (
         COULEURS_IMPORTANCE_PAR_DEFAUT,
         LIBELLES_MODES_PAR_DEFAUT,
@@ -57,6 +58,8 @@ def create_db_and_tables(engine: Engine = engine) -> None:
     _supprimer_client_passage(engine)
     _preparer_facturation(engine)
     migrer_consommations(engine)
+    migrer_taxes_sejour(engine)
+    migrer_liens_factures(engine)
     with engine.begin() as connexion:
         connexion.execute(
             insert(ModePaiement.__table__).on_conflict_do_nothing(),
@@ -127,11 +130,7 @@ def _supprimer_client_passage(engine: Engine) -> None:
     def _appliquer(connexion) -> None:
         if not (_table_existe(connexion, "client") and _table_existe(connexion, "reservation")):
             return
-        ids = (
-            connexion.exec_driver_sql("SELECT id FROM client WHERE trim(nom) = 'CLIENT PASSAGE'")
-            .scalars()
-            .all()
-        )
+        ids = connexion.exec_driver_sql("SELECT id FROM client WHERE trim(nom) = 'CLIENT PASSAGE'").scalars().all()
         if not ids:
             return
         marqueurs = ", ".join("?" for _ in ids)
@@ -413,13 +412,27 @@ def _preparer_facturation(engine: Engine) -> None:
     def _appliquer(connexion) -> None:
         if not _table_existe(connexion, "facture") or not _table_existe(connexion, "compteur_facture"):
             return
-        connexion.exec_driver_sql(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_facture_courante ON facture (reservation_id) WHERE courante = 1"
-        )
+        connexion.exec_driver_sql("DROP INDEX IF EXISTS uq_facture_courante")
         connexion.exec_driver_sql(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_facture_remplace "
             "ON facture (remplace_id) WHERE remplace_id IS NOT NULL"
         )
+        connexion.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_facture_annule_facture "
+            "ON facture (annule_facture_id) WHERE annule_facture_id IS NOT NULL"
+        )
+        for table, colonne in (
+            ("sejour", "facture_id"),
+            ("sejour_taxe_sejour", "facture_id"),
+            ("consommation", "facture_id"),
+            ("reglement", "facture_id"),
+            ("ligne_facture", "sejour_id"),
+            ("ligne_facture", "sejour_taxe_sejour_id"),
+            ("ligne_facture", "consommation_id"),
+            ("reglement_facture", "reglement_id"),
+        ):
+            if _table_existe(connexion, table) and _a_colonne(connexion, table, colonne):
+                connexion.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_{colonne} ON {table} ({colonne})")
         plancher = (
             "COALESCE((SELECT MAX(numero_facture) FROM reservation), 0)"
             if _a_colonne(connexion, "reservation", "numero_facture")
@@ -432,6 +445,43 @@ def _preparer_facturation(engine: Engine) -> None:
         )
 
     _executer_en_transaction(engine, _appliquer)
+
+
+def migrer_liens_factures(engine: Engine) -> None:
+    """Rattache les séjours, taxes, consommations et règlements existants à leur facture active."""
+    with Session(engine) as session:
+        connexion = session.connection()
+        connexion.exec_driver_sql("BEGIN IMMEDIATE")
+        connexion.exec_driver_sql("CREATE TABLE IF NOT EXISTS migration_donnees (nom TEXT PRIMARY KEY)")
+        marque = "liens_factures_initiaux"
+        if connexion.exec_driver_sql("SELECT 1 FROM migration_donnees WHERE nom = ?", (marque,)).first():
+            return
+        if _table_existe(connexion, "facture"):
+            actives = connexion.exec_driver_sql(
+                "SELECT id, reservation_id FROM facture "
+                "WHERE courante = 1 AND COALESCE(type_facture, 'facture') = 'facture' "
+                "ORDER BY id"
+            ).all()
+            for facture_id, reservation_id in actives:
+                connexion.exec_driver_sql(
+                    "UPDATE sejour SET facture_id = ? WHERE reservation_id = ? AND facture_id IS NULL",
+                    (facture_id, reservation_id),
+                )
+                connexion.exec_driver_sql(
+                    "UPDATE sejour_taxe_sejour SET facture_id = ? "
+                    "WHERE sejour_id IN (SELECT id FROM sejour WHERE reservation_id = ?) AND facture_id IS NULL",
+                    (facture_id, reservation_id),
+                )
+                connexion.exec_driver_sql(
+                    "UPDATE consommation SET facture_id = ? WHERE reservation_id = ? AND facture_id IS NULL",
+                    (facture_id, reservation_id),
+                )
+                connexion.exec_driver_sql(
+                    "UPDATE reglement SET facture_id = ? WHERE reservation_id = ? AND facture_id IS NULL",
+                    (facture_id, reservation_id),
+                )
+        connexion.exec_driver_sql("INSERT INTO migration_donnees VALUES (?)", (marque,))
+        session.commit()
 
 
 def _retirer_colonnes_remplacees(connexion) -> None:

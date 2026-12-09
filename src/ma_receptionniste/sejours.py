@@ -146,9 +146,11 @@ def _resoudre_delogements(
     ).all()
     if len(lignes) != len(deplacements):
         raise SejourInvalide("Séjour introuvable")
-    for _sejour, statut in lignes:
+    for sejour, statut in lignes:
         if StatutReservation(str(statut)) == StatutReservation.annulee:
             raise SejourInvalide("Un séjour annulé ne peut pas être délogé")
+        if sejour.facture_id is not None:
+            raise SejourInvalide("Ce séjour est déjà facturé. Annulez la facture par un avoir avant de le déloger.")
 
     chambre_ids = {sejour.chambre_id for sejour, _ in lignes} | set(deplacements.values())
     chambres_par_id = {

@@ -25,6 +25,8 @@ def _ligne(document: DocumentFacturation) -> dict:
         "id": f"{dossier}-{document.id}" if document.id is not None else f"ancienne-{document.reservation_id}",
         "type": document.type.value,
         "remplacee": document.remplacee,
+        "annulee": document.annulee,
+        "grisee": document.annulee or document.type is TypeDocument.avoir,
         "numero": document.numero,
         "date": date_courte(document.date_emission) or "—",
         "destinataire": document.destinataire or "—",
@@ -64,6 +66,7 @@ async def devis_factures() -> None:
                         "": "Tous les documents",
                         TypeDocument.devis.value: "Devis",
                         TypeDocument.facture.value: "Factures",
+                        TypeDocument.avoir.value: "Avoirs",
                     },
                     value="",
                     label="Type de document",
@@ -83,16 +86,23 @@ async def devis_factures() -> None:
                 .mark("documents-facturation")
             )
             tableau.add_slot(
-                "body-cell-type",
-                """<q-td :props="props">
+                "body-cell",
+                """<q-td :props="props" :class="props.row.grisee ? 'text-slate-400 bg-slate-50' : ''">
                     {{ props.value }}
-                    <q-badge v-if="props.row.remplacee" label="Remplacée" color="ardoise-soft"
+                </q-td>""",
+            )
+            tableau.add_slot(
+                "body-cell-type",
+                """<q-td :props="props" :class="props.row.grisee ? 'text-slate-400 bg-slate-50' : ''">
+                    {{ props.value }}
+                    <q-badge v-if="props.row.annulee" label="Annulée" color="negative" class="ml-2" />
+                    <q-badge v-else-if="props.row.remplacee" label="Remplacée" color="ardoise-soft"
                              text-color="ardoise" class="ml-2" />
                 </q-td>""",
             )
             tableau.add_slot(
                 "body-cell-reservation",
-                """<q-td :props="props">
+                """<q-td :props="props" :class="props.row.grisee ? 'text-slate-400 bg-slate-50' : ''">
                     <a :href="'/reservations/' + props.value" class="text-primary hover:underline">
                         n° {{ props.value }}
                     </a>
@@ -100,7 +110,7 @@ async def devis_factures() -> None:
             )
             tableau.add_slot(
                 "body-cell-pdf",
-                """<q-td :props="props">
+                """<q-td :props="props" :class="props.row.grisee ? 'text-slate-400 bg-slate-50' : ''">
                     <div v-if="props.value" class="flex items-center gap-2">
                         <a :href="props.value" target="_blank" rel="noopener"
                            class="text-primary hover:underline">Ouvrir le PDF</a>

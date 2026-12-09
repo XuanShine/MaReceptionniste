@@ -33,6 +33,14 @@ class LigneODT(TypedDict):
     remise: str
 
 
+class TaxeSejourODT(TypedDict):
+    libelle: str
+    periode: str
+    quantite: str
+    prix_unitaire: str
+    montant: str
+
+
 class ReglementODT(TypedDict):
     date: str
     libelle: str
@@ -52,6 +60,7 @@ class ContexteFactureODT(TypedDict):
     sejour: dict[str, str]
     chambres: list[LigneODT]
     consommations: list[LigneODT]
+    taxes_sejour: list[TaxeSejourODT]
     reglements: list[ReglementODT]
     acomptes: str
     ventilations: list[VentilationODT]
@@ -248,6 +257,7 @@ def _contexte(
 
     chambres = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.chambre]
     extras = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.consommation]
+    taxes = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.taxe_sejour]
     debuts = [ligne.periode_debut for ligne in chambres if ligne.periode_debut]
     fins = [ligne.periode_fin for ligne in chambres if ligne.periode_fin]
     if debuts and fins:
@@ -284,6 +294,16 @@ def _contexte(
         },
         "chambres": [_ligne(ligne, _periode_ligne(ligne), format_euros, libelle_taux) for ligne in chambres],
         "consommations": [_ligne(ligne, "", format_euros, libelle_taux) for ligne in extras],
+        "taxes_sejour": [
+            {
+                "libelle": ligne.libelle,
+                "periode": _periode_ligne(ligne),
+                "quantite": str(ligne.quantite),
+                "prix_unitaire": format_euros(ligne.prix_unitaire_ttc_centimes),
+                "montant": format_euros(ligne.montant_ttc_centimes),
+            }
+            for ligne in taxes
+        ],
         "reglements": [
             {
                 "date": f"{reglement.date:%d/%m/%Y}",

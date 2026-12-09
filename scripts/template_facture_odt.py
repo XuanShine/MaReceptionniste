@@ -70,7 +70,7 @@ def tableau(nom: str, largeurs: tuple[float, ...], contenu: str) -> str:
 
 
 def styles_automatiques() -> str:
-    largeurs = (1, 1.3, 2.3, 2.7, 7, 7.4, 7.7, 10.4)
+    largeurs = (1, 1.3, 2.3, 2.7, 7, 7.4, 7.7, 10.4, 11)
     colonnes = "".join(
         f'<style:style style:name="Col{x:g}" style:family="table-column">'
         f'<style:table-column-properties style:column-width="{x:g}cm"/></style:style>'
@@ -86,13 +86,14 @@ def styles_automatiques() -> str:
     ):
         cellules += (
             f'<style:style style:name="{nom}" style:family="table-cell">'
-            f'<style:table-cell-properties fo:padding="0.16cm" fo:background-color="{fond}" '
+            f'<style:table-cell-properties fo:padding-top="0.11cm" fo:padding-bottom="0.11cm" '
+            f'fo:padding-left="0.16cm" fo:padding-right="0.16cm" fo:background-color="{fond}" '
             f'fo:border-bottom="{bordure}" style:vertical-align="top"/></style:style>'
         )
     return (
         '<style:style style:name="Tableau" style:family="table">'
         '<style:table-properties style:width="17.4cm" table:align="margins" '
-        'fo:margin-bottom="0.18cm"/></style:style>'
+        'fo:margin-bottom="0.10cm"/></style:style>'
         '<style:style style:name="Ligne" style:family="table-row">'
         '<style:table-row-properties fo:keep-together="always"/></style:style>' + colonnes + cellules
     )
@@ -125,28 +126,28 @@ def styles_document(*, taille_titre: str = "29pt") -> str:
             paragraphe("Corps"),
             paragraphe("Petit", "8pt"),
             paragraphe("Discret", "7.5pt", "#76756D"),
-            paragraphe("Hotel", "24pt", police="Liberation Serif", apres="0.16cm"),
-            paragraphe("Titre", taille_titre, VIOLET, police="Liberation Serif", align="end", apres="0.2cm"),
+            paragraphe("Hotel", "22pt", police="Liberation Serif", apres="0.08cm"),
+            paragraphe("Titre", taille_titre, VIOLET, police="Liberation Serif", align="end", apres="0.12cm"),
             paragraphe("Droite", align="end"),
             paragraphe("Chiffre", "8.5pt", align="end"),
-            paragraphe("Libelle", "7.5pt", VIOLET, gras=True, apres="0.13cm"),
+            paragraphe("Libelle", "7.5pt", VIOLET, gras=True, apres="0.08cm"),
             paragraphe(
-                "Section", "10pt", VIOLET, gras=True, avant="0.25cm", apres="0.17cm", plus='fo:keep-with-next="always"'
+                "Section", "9.5pt", VIOLET, gras=True, avant="0.15cm", apres="0.09cm", plus='fo:keep-with-next="always"'
             ),
             paragraphe("Colonne", "7pt", "#FFFFFF", gras=True, apres="0cm"),
             paragraphe("ColonneDroite", "7pt", "#FFFFFF", gras=True, align="end", apres="0cm"),
             paragraphe("Solde", "18pt", VIOLET, police="Liberation Serif", gras=True, align="end"),
             paragraphe("SoldeLibelle", "12pt", VIOLET, police="Liberation Serif"),
-            paragraphe("Merci", "9pt", VIOLET, avant="0.25cm"),
+            paragraphe("Merci", "9pt", VIOLET, avant="0.14cm"),
             paragraphe("Pied", "7pt", "#76756D", align="center"),
             paragraphe(
                 "Trait",
                 "7pt",
                 VIOLET,
-                apres="0.15cm",
-                plus=f'fo:border-top="0.6pt solid {VIOLET}" fo:padding-top="0.14cm"',
+                apres="0.08cm",
+                plus=f'fo:border-top="0.6pt solid {VIOLET}" fo:padding-top="0.08cm"',
             ),
-            paragraphe("Alerte", "9pt", VIOLET, gras=True, avant="0.1cm", apres="0.2cm"),
+            paragraphe("Alerte", "9pt", VIOLET, gras=True, avant="0.06cm", apres="0.12cm"),
         )
     )
     pied = p(variable("hotel.nom") + " · " + variable("hotel.adresse"), "Pied") + p(
@@ -166,7 +167,7 @@ def styles_document(*, taille_titre: str = "29pt") -> str:
         + "</office:styles><office:automatic-styles>"
         '<style:page-layout style:name="A4"><style:page-layout-properties '
         'fo:page-width="21cm" fo:page-height="29.7cm" style:print-orientation="portrait" '
-        'fo:margin-top="1.25cm" fo:margin-bottom="1.2cm" fo:margin-left="1.8cm" fo:margin-right="1.8cm" '
+        'fo:margin-top="1cm" fo:margin-bottom="1cm" fo:margin-left="1.8cm" fo:margin-right="1.8cm" '
         'fo:background-color="#FFFEFA"/>'
         '<style:footer-style><style:header-footer-properties fo:min-height="0.9cm" '
         'fo:margin-top="0.3cm" fo:border-top="0.6pt solid #655174" fo:padding-top="0.15cm"/>'
@@ -194,6 +195,28 @@ def tableau_prestations(collection: str, nom: str, vide: str) -> str:
     )
     return tableau(
         nom, (7.4, 1, 2.3, 1.3, 2.7, 2.7), "<table:table-header-rows>" + entete + "</table:table-header-rows>" + corps
+    )
+
+
+def tableau_taxes_sejour() -> str:
+    entetes = ("DÉSIGNATION / DATES", "QTÉ", "TARIF UNIT.", "MONTANT")
+    entete = ligne(*(cellule(p(t, "Colonne" if i == 0 else "ColonneDroite"), "Entete") for i, t in enumerate(entetes)))
+    description = p(variable("t.libelle")) + p_optionnel("t.periode", "Discret")
+    valeurs = (
+        description,
+        *(p(variable(f"t.{cle}"), "Chiffre") for cle in ("quantite", "prix_unitaire", "montant")),
+    )
+    corps = (
+        directive_row("for t in taxes_sejour", 4)
+        + ligne(*(cellule(valeur, "Donnee") for valeur in valeurs))
+        + directive_row("else", 4)
+        + ligne(cellule(p("Aucune taxe de séjour.", "Discret"), "Donnee"), *(cellule(p(), "Donnee") for _ in range(3)))
+        + directive_row("endfor", 4)
+    )
+    return tableau(
+        "TaxesSejour",
+        (11, 1, 2.7, 2.7),
+        "<table:table-header-rows>" + entete + "</table:table-header-rows>" + corps,
     )
 
 
@@ -275,7 +298,9 @@ def contenu_document(*, devis: bool = False) -> str:
         + tableau_prestations("chambres", "Chambres", "Aucune chambre.")
         + p("02  /  CONSOMMATIONS", "Section")
         + tableau_prestations("consommations", "Consommations", "Aucune consommation.")
-        + p("03  /  RÈGLEMENTS", "Section")
+        + p("03  /  TAXE DE SÉJOUR (HORS BASE TVA)", "Section")
+        + tableau_taxes_sejour()
+        + p("04  /  RÈGLEMENTS", "Section")
         + tableau("Reglements", (2.3, 7.4, 7.7), reglements)
         + ("" if devis else p(variable("acomptes"), "Discret"))
         + p("", "Trait")

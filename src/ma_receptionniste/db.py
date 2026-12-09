@@ -42,6 +42,7 @@ _TABLES_CATALOGUE = frozenset({"type_chambre", "occupation_chambre"})
 
 def create_db_and_tables(engine: Engine = engine) -> None:
     from ma_receptionniste.migration_consommations import migrer_consommations
+    from ma_receptionniste.migration_taxes_sejour import migrer_taxes_sejour
     from ma_receptionniste.models import (
         COULEURS_IMPORTANCE_PAR_DEFAUT,
         LIBELLES_MODES_PAR_DEFAUT,
@@ -57,6 +58,7 @@ def create_db_and_tables(engine: Engine = engine) -> None:
     _supprimer_client_passage(engine)
     _preparer_facturation(engine)
     migrer_consommations(engine)
+    migrer_taxes_sejour(engine)
     with engine.begin() as connexion:
         connexion.execute(
             insert(ModePaiement.__table__).on_conflict_do_nothing(),
@@ -127,11 +129,7 @@ def _supprimer_client_passage(engine: Engine) -> None:
     def _appliquer(connexion) -> None:
         if not (_table_existe(connexion, "client") and _table_existe(connexion, "reservation")):
             return
-        ids = (
-            connexion.exec_driver_sql("SELECT id FROM client WHERE trim(nom) = 'CLIENT PASSAGE'")
-            .scalars()
-            .all()
-        )
+        ids = connexion.exec_driver_sql("SELECT id FROM client WHERE trim(nom) = 'CLIENT PASSAGE'").scalars().all()
         if not ids:
             return
         marqueurs = ", ".join("?" for _ in ids)

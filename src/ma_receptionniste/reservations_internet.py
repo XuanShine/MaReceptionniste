@@ -36,7 +36,6 @@ from ma_receptionniste.facturation import (
     montant_consommation,
     montant_ligne,
     nuits,
-    taxe_sejour,
 )
 from ma_receptionniste.models import (
     AnnulationInternetTraitee,
@@ -69,6 +68,10 @@ from ma_receptionniste.sejours import (
     chambre_libre,
     enregistrer_sejour,
     periodes_se_chevauchent,
+)
+from ma_receptionniste.taxes_sejour import (
+    estimer_taxe_sejour_en_session,
+    synchroniser_taxes_sejour_en_session,
 )
 from ma_receptionniste.wubook import ImportWubookImpossible
 
@@ -763,9 +766,7 @@ def _joindre_notes(*blocs: str | None) -> str | None:
     return "\n\n".join(bloc for bloc in blocs if bloc) or None
 
 
-def _associer_sejours_modifies(
-    anciens: list[Sejour], nouveaux: list[dict]
-) -> list[tuple[Sejour | None, dict | None]]:
+def _associer_sejours_modifies(anciens: list[Sejour], nouveaux: list[dict]) -> list[tuple[Sejour | None, dict | None]]:
     restantes = anciens.copy()
     associes: dict[int, Sejour] = {}
     chambres = {ligne["chambre_id"] for ligne in nouveaux}
@@ -1014,6 +1015,11 @@ def enregistrer_reservation_internet(
             if ligne is None:
                 session.delete(ancienne_ligne)
                 continue
+            ancienne_signature = (
+                (ancienne_ligne.date_debut, ancienne_ligne.date_fin, ancienne_ligne.adultes, ancienne_ligne.enfants)
+                if ancienne_ligne is not None
+                else None
+            )
             sejour = enregistrer_sejour(
                 session,
                 reservation_id=reservation.id,
@@ -1028,6 +1034,10 @@ def enregistrer_reservation_internet(
                 type_chambre_id=ligne.get("type_chambre_id", INCHANGE),
                 sejour_id=ancienne_ligne.id if ancienne_ligne else None,
             )
+            if ancienne_signature is None:
+                synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
+            elif ancienne_signature != (sejour.date_debut, sejour.date_fin, sejour.adultes, sejour.enfants):
+                synchroniser_taxes_sejour_en_session(session, sejour, nouveau=False)
             if "arrive" in ligne:
                 appliquer_arrivee(session, sejour, bool(ligne["arrive"]))
             if "etiquettes" in ligne:
@@ -1384,7 +1394,7 @@ def _construire_lignes_sejours(
                 "enfants": enfants,
                 "nom_client": guest_name,
                 "etiquettes": [],
-                "taxe": taxe_sejour(adultes, nb_nuits),
+                "taxe": estimer_taxe_sejour_en_session(session, debut, fin, adultes, enfants),
                 "montant": periode.montant_centimes,
             }
             dates = frozenset(jour for jour in nuits_avec_petit_dejeuner if debut <= jour < fin)

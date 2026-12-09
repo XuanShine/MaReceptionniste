@@ -25,6 +25,7 @@ from ma_receptionniste.facturation import (
     preparer_devis,
 )
 from ma_receptionniste.models import (
+    CategorieLigne,
     Chambre,
     ChambreChambreVirtuelle,
     ChambreVirtuelle,
@@ -55,6 +56,7 @@ from ma_receptionniste.reservations_internet import (
     telecharger_reservations_wubook,
     vider_cache_reservations_internet,
 )
+from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 
@@ -353,9 +355,14 @@ def test_modifier_remonte_une_version_hors_cache_et_revalide_la_chambre(base, mo
         session.add_all([chambre, autre])
         session.flush()
         dossier_id, chambre_id, autre_id = dossier.id, chambre.id, autre.id
-        session.add(Sejour(
-            reservation_id=dossier_id, chambre_id=chambre_id, date_debut=debut, date_fin=debut + timedelta(days=2),
-        ))
+        session.add(
+            Sejour(
+                reservation_id=dossier_id,
+                chambre_id=chambre_id,
+                date_debut=debut,
+                date_fin=debut + timedelta(days=2),
+            )
+        )
         session.commit()
 
     courante = _resa_wubook(code=9303, arrival=debut + timedelta(days=1), modified_reservations=[9302])
@@ -385,7 +392,12 @@ def test_modifier_remonte_une_version_hors_cache_et_revalide_la_chambre(base, mo
 
     def confirmer():
         return enregistrer_reservation_internet(
-            9303, None, brouillon["reservation"], None, brouillon["lignes"], brouillon["consommations"],
+            9303,
+            None,
+            brouillon["reservation"],
+            None,
+            brouillon["lignes"],
+            brouillon["consommations"],
             modification=brouillon["modification_internet"],
         )
 
@@ -393,10 +405,14 @@ def test_modifier_remonte_une_version_hors_cache_et_revalide_la_chambre(base, mo
         autre_dossier = Reservation()
         session.add(autre_dossier)
         session.flush()
-        session.add(Sejour(
-            reservation_id=autre_dossier.id, chambre_id=chambre_id,
-            date_debut=debut + timedelta(days=2), date_fin=debut + timedelta(days=4),
-        ))
+        session.add(
+            Sejour(
+                reservation_id=autre_dossier.id,
+                chambre_id=chambre_id,
+                date_debut=debut + timedelta(days=2),
+                date_fin=debut + timedelta(days=4),
+            )
+        )
         session.commit()
     with pytest.raises(ErreurImportInternet, match="chambre 101 est indisponible"):
         confirmer()
@@ -484,9 +500,7 @@ def test_telecharger_subdivise_la_plage_en_cas_d_overflow(monkeypatch) -> None:
     def faux_fetch_overflow(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
         tranches.append((dfrom, dto))
         if dfrom == veille and dto == aujourd_hui + timedelta(days=3):
-            return DatedBatch(
-                reservations=tuple(_resa_wubook(code=5000 + i, arrival=dfrom) for i in range(FETCH_CAP))
-            )
+            return DatedBatch(reservations=tuple(_resa_wubook(code=5000 + i, arrival=dfrom) for i in range(FETCH_CAP)))
         if dfrom <= aujourd_hui <= dto:
             return DatedBatch(reservations=(_resa_wubook(code=6001, arrival=aujourd_hui),))
         return DatedBatch(reservations=(_resa_wubook(code=6002, arrival=dfrom),))
@@ -810,16 +824,16 @@ def test_import_regroupe_les_nuits_par_chambre_et_facture_les_totaux_exacts(base
             dossier_id = dossier.id
             for chambre, prix_chambre in zip(chambres, tarifs, strict=True):
                 for i, prix in enumerate(prix_chambre):
-                    session.add(
-                        Sejour(
-                            reservation_id=dossier_id,
-                            chambre_id=chambre.id,
-                            date_debut=debut + timedelta(days=i),
-                            date_fin=debut + timedelta(days=i + 1),
-                            prix_nuit_centimes=prix * 100,
-                            arrive=chambre.nom == "102" and i == 2,
-                        )
+                    sejour = Sejour(
+                        reservation_id=dossier_id,
+                        chambre_id=chambre.id,
+                        date_debut=debut + timedelta(days=i),
+                        date_fin=debut + timedelta(days=i + 1),
+                        prix_nuit_centimes=prix * 100,
+                        arrive=chambre.nom == "102" and i == 2,
                     )
+                    session.add(sejour)
+                    synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
         session.commit()
 
     source = _resa_wubook(
@@ -869,10 +883,23 @@ def test_import_regroupe_les_nuits_par_chambre_et_facture_les_totaux_exacts(base
     assert fiche["consommations"] == []
     assert [ligne["arrive"] for ligne in fiche["lignes"]] == [False, modification]
     devis = preparer_devis(resultat.reservation_id)
-    assert [ligne.montant_ttc_centimes for ligne in devis.lignes] == [25000, 23000]
+    assert [ligne.montant_ttc_centimes for ligne in devis.lignes if ligne.categorie is CategorieLigne.chambre] == [
+        25000,
+        23000,
+    ]
+    assert [ligne.montant_ttc_centimes for ligne in devis.lignes if ligne.categorie is CategorieLigne.taxe_sejour] == [
+        800,
+        800,
+    ]
     apercu = preparer_apercu(resultat.reservation_id, destinataire_de_sejour(resultat.reservation_id))
     facture = emettre_facture(apercu, uuid4())
-    assert [ligne.montant_ttc_centimes for ligne in facture.lignes] == [25000, 23000]
+    assert [ligne.montant_ttc_centimes for ligne in facture.lignes if ligne.categorie is CategorieLigne.chambre] == [
+        25000,
+        23000,
+    ]
+    assert [
+        ligne.montant_ttc_centimes for ligne in facture.lignes if ligne.categorie is CategorieLigne.taxe_sejour
+    ] == [800, 800]
 
 
 def test_import_separe_les_periodes_discontinues_sans_perdre_de_centime(base, monkeypatch) -> None:
@@ -964,9 +991,7 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
-        lambda self, dfrom, dto, axis="created": DatedBatch(
-            reservations=(_reservation("fetch_bookings", payload),)
-        ),
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(_reservation("fetch_bookings", payload),)),
     )
     telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=5)
 
@@ -1318,4 +1343,3 @@ def test_modification_wubook_preserve_ou_met_a_jour_heure_check_in(base, monkeyp
     assert fiche_2["reservation"]["heure_check_in"] == "17:45"
     assert fiche_2["reservation"]["heure_check_out"] == "11:00"
     assert "Heure check-in : 14:00 → 17:45" in fiche_2["reservation"]["notes_informatiques"]
-

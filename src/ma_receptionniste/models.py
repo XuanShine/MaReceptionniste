@@ -72,6 +72,33 @@ class TypeDocument(StrEnum):
 class CategorieLigne(StrEnum):
     chambre = "chambre"
     consommation = "consommation"
+    taxe_sejour = "taxe_sejour"
+
+
+class ModeCalculTaxeSejour(StrEnum):
+    par_adulte_et_nuit = "par_adulte_et_nuit"
+    par_personne_et_nuit = "par_personne_et_nuit"
+    forfait_sejour = "forfait_sejour"
+
+
+LIBELLES_MODE_CALCUL_TAXE: dict[ModeCalculTaxeSejour, str] = {
+    ModeCalculTaxeSejour.par_adulte_et_nuit: "par adulte et par nuit",
+    ModeCalculTaxeSejour.par_personne_et_nuit: "par personne et par nuit",
+    ModeCalculTaxeSejour.forfait_sejour: "forfait par séjour",
+}
+
+
+class StatutCollecteTaxe(StrEnum):
+    a_collecter = "a_collecter"
+    collectee_ota = "collectee_ota"
+    exoneree = "exoneree"
+
+
+LIBELLES_STATUT_TAXE: dict[StatutCollecteTaxe, str] = {
+    StatutCollecteTaxe.a_collecter: "À collecter",
+    StatutCollecteTaxe.collectee_ota: "Collectée par l'OTA",
+    StatutCollecteTaxe.exoneree: "Exonérée",
+}
 
 
 class NatureReglement(StrEnum):
@@ -349,6 +376,73 @@ class Sejour(SQLModel, table=True):
         link_model=SejourEtiquette,
         sa_relationship_kwargs={"passive_deletes": True},
     )
+    taxes_sejour: list["SejourTaxeSejour"] = Relationship(
+        back_populates="sejour", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+
+
+class TaxeSejour(SQLModel, table=True):
+    """Catalogue des tarifs de taxe de séjour."""
+
+    __tablename__ = "taxe_sejour"
+    __table_args__ = (Index("uq_taxe_sejour_wubook_addon_id", "wubook_addon_id", unique=True),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    nom: str = Field(unique=True)
+    prix_unitaire_centimes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    mode_calcul: ModeCalculTaxeSejour = Field(
+        default=ModeCalculTaxeSejour.par_adulte_et_nuit,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": "par_adulte_et_nuit"},
+    )
+    date_debut_validite: date | None = None
+    date_fin_validite: date | None = None
+    par_defaut: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    wubook_addon_id: int | None = None
+
+    lignes_sejour: list["SejourTaxeSejour"] = Relationship(
+        back_populates="taxe_sejour", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+
+
+class SejourTaxeSejourDate(SQLModel, table=True):
+    __tablename__ = "sejour_taxe_sejour_date"
+
+    sejour_taxe_sejour_id: int = Field(foreign_key="sejour_taxe_sejour.id", ondelete="CASCADE", primary_key=True)
+    date: Jour = Field(primary_key=True)
+
+
+class SejourTaxeSejour(SQLModel, table=True):
+    """Ligne de taxe de séjour rattachée à un séjour."""
+
+    __tablename__ = "sejour_taxe_sejour"
+
+    id: int | None = Field(default=None, primary_key=True)
+    sejour_id: int = Field(foreign_key="sejour.id", ondelete="CASCADE", index=True)
+    taxe_sejour_id: int | None = Field(default=None, foreign_key="taxe_sejour.id", ondelete="SET NULL", index=True)
+    libelle: str
+    prix_unitaire_centimes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    mode_calcul: ModeCalculTaxeSejour = Field(
+        default=ModeCalculTaxeSejour.par_adulte_et_nuit,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": "par_adulte_et_nuit"},
+    )
+    quantite_par_nuit: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    quantite: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    statut_collecte: StatutCollecteTaxe = Field(
+        default=StatutCollecteTaxe.a_collecter,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": "a_collecter"},
+    )
+    motif_exoneration: str | None = None
+    synchronisee: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+
+    sejour: Sejour = Relationship(back_populates="taxes_sejour")
+    taxe_sejour: TaxeSejour | None = Relationship(back_populates="lignes_sejour")
+    dates: list[SejourTaxeSejourDate] = Relationship(
+        cascade_delete=True, sa_relationship_kwargs={"order_by": "SejourTaxeSejourDate.date"}
+    )
 
 
 class Produit(SQLModel, table=True):
@@ -568,9 +662,7 @@ class Facture(SQLModel, table=True):
     pdf_empreinte: str | None = None
 
     reservation: Reservation = Relationship(back_populates="factures")
-    lignes: list["LigneFacture"] = Relationship(
-        back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
-    )
+    lignes: list["LigneFacture"] = Relationship(back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE)
     ventilations: list["VentilationTVA"] = Relationship(
         back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
     )

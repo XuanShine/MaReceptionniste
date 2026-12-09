@@ -20,7 +20,9 @@ from ma_receptionniste.models import (
     Reservation,
     Sejour,
     StatutReservation,
+    TaxeSejour,
 )
+from ma_receptionniste.taxes_sejour import NOM_TAXE_DEFAUT, synchroniser_taxes_sejour_en_session
 
 NUIT_10 = date(2026, 10, 10)
 NUIT_11 = date(2026, 10, 11)
@@ -99,30 +101,43 @@ def test_le_planning_affiche_l_occupant_plutot_que_le_compte(session: Session) -
 
 @pytest.mark.parametrize("solde", [7600 + 3 * TAXE_SEJOUR_CENTIMES, 1, 0, -1])
 def test_le_planning_tient_compte_du_solde_de_toute_la_reservation(session: Session, solde: int) -> None:
+    session.add(
+        TaxeSejour(
+            nom=NOM_TAXE_DEFAUT,
+            prix_unitaire_centimes=TAXE_SEJOUR_CENTIMES,
+            par_defaut=True,
+            actif=True,
+        )
+    )
     chambre = Chambre(nom="101", position=1)
     reservation = Reservation(client=Client(nom="Dupont"))
     session.add_all([chambre, reservation])
     session.flush()
+    s1 = Sejour(
+        reservation_id=reservation.id,
+        chambre_id=chambre.id,
+        date_debut=NUIT_10,
+        date_fin=NUIT_11,
+        prix_nuit_centimes=3000,
+        adultes=2,
+    )
+    s2 = Sejour(
+        reservation_id=reservation.id,
+        chambre_id=chambre.id,
+        date_debut=NUIT_11,
+        date_fin=DEPART_12,
+        prix_nuit_centimes=4000,
+    )
     session.add_all(
         [
-            Sejour(
-                reservation_id=reservation.id,
-                chambre_id=chambre.id,
-                date_debut=NUIT_10,
-                date_fin=NUIT_11,
-                prix_nuit_centimes=3000,
-                adultes=2,
-            ),
-            Sejour(
-                reservation_id=reservation.id,
-                chambre_id=chambre.id,
-                date_debut=NUIT_11,
-                date_fin=DEPART_12,
-                prix_nuit_centimes=4000,
-            ),
+            s1,
+            s2,
             Consommation(reservation_id=reservation.id, libelle="Café", quantite=2, prix_unitaire_centimes=300),
         ]
     )
+    session.flush()
+    synchroniser_taxes_sejour_en_session(session, s1, nouveau=True)
+    synchroniser_taxes_sejour_en_session(session, s2, nouveau=True)
     regle = 7600 + 3 * TAXE_SEJOUR_CENTIMES - solde
     if regle:
         session.add(Reglement(reservation_id=reservation.id, mode=ModeReglement.especes.value, montant_centimes=regle))

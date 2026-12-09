@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ma_receptionniste.auth import autoriser_page, current_user, lire_session
 from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
-from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, PdfIndisponible, format_euros
+from ma_receptionniste.facturation import PdfIndisponible
 from ma_receptionniste.facturation_email import (
     VARIABLES_EMAIL,
     ModeleEmail,
@@ -30,6 +30,7 @@ from ma_receptionniste.models import JOURS_CHARGEMENT_PLANNING_MAX, HauteurPlann
 from ma_receptionniste.pages.composants.etiquettes import carte_etiquettes
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
 from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
+from ma_receptionniste.pages.composants.taxes_sejour import carte_taxes_sejour
 from ma_receptionniste.pages.layout import (
     CHEMIN_ETIQUETTES,
     CHEMIN_FACTURATION,
@@ -209,9 +210,9 @@ async def informations_hotel() -> None:
 
 
 @ui.page(CHEMIN_TAXE_SEJOUR)
-def taxe_de_sejour() -> None:
+async def taxe_de_sejour() -> None:
     with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour"):
-        _carte_taxe()
+        await carte_taxes_sejour()
 
 
 @ui.page(CHEMIN_REGLAGES_PLANNING)
@@ -1073,14 +1074,6 @@ def _faits_etablissement() -> None:
         with ui.row().classes("w-full items-start gap-10"):
             _fait("Établissement", NOM_ETABLISSEMENT)
             _fait("Devise", "EUR")
-
-
-def _carte_taxe() -> None:
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-1"):
-        ui.label("Taxe de séjour").classes("text-sm font-semibold")
-        ui.label(format_euros(TAXE_SEJOUR_CENTIMES)).classes("text-sm font-semibold")
-        ui.label("par adulte et par nuit").classes("text-xs text-ardoise")
-        ui.label("Les enfants en sont exonérés.").classes("text-sm text-ardoise")
 
 
 def _fait(titre: str, valeur: str) -> None:

@@ -27,11 +27,13 @@ from ma_receptionniste.models import (
     Produit,
     Reservation,
     Sejour,
+    SejourTaxeSejour,
     StatutReservation,
     TypeChambre,
     TypeDocument,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
+from ma_receptionniste.taxes_sejour import taxes_sejour_triees
 
 ETAT_LABEL = {
     EtatChambre.pret: "Prête",
@@ -161,7 +163,7 @@ def _sejours_visibles(
     )
     if avec_reglement or avec_consommations:
         requete = requete.options(
-            selectinload(Reservation.sejours),
+            selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates),
             selectinload(Reservation.consommations).selectinload(Consommation.dates),
             selectinload(Reservation.reglements),
         )
@@ -398,11 +400,7 @@ def _mots_alnum(texte: str) -> list[str]:
 
 
 def libelle_client(client: dict) -> str:
-    morceaux = [
-        texte
-        for cle in ("nom", "telephone", "email")
-        if (texte := (client.get(cle) or "").strip())
-    ]
+    morceaux = [texte for cle in ("nom", "telephone", "email") if (texte := (client.get(cle) or "").strip())]
     return " - ".join(morceaux)
 
 
@@ -460,9 +458,9 @@ def rechercher_clients(
         if _correspond_contact(client, tel_cible, email_cible):
             contacts.append(client)
             continue
-        if (tel_requete and len(tel_requete) >= 4 and _normaliser_telephone(client.get("telephone")) == tel_requete) or (
-            email_requete and _normaliser_email(client.get("email")) == email_requete
-        ):
+        if (
+            tel_requete and len(tel_requete) >= 4 and _normaliser_telephone(client.get("telephone")) == tel_requete
+        ) or (email_requete and _normaliser_email(client.get("email")) == email_requete):
             contacts.append(client)
             continue
         compact_nom = "".join(_mots_alnum(nom))
@@ -497,6 +495,7 @@ def _avec_tout(requete):
         selectinload(Reservation.sejours).selectinload(Sejour.chambre),
         selectinload(Reservation.sejours).selectinload(Sejour.type_de_chambre),
         selectinload(Reservation.sejours).selectinload(Sejour.etiquettes),
+        selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates),
         selectinload(Reservation.consommations),
         selectinload(Reservation.reglements),
     )
@@ -736,6 +735,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "nom_client": sejour.nom_client,
                     "arrive": bool(sejour.arrive),
                     "etiquettes": etiquettes_triees(sejour.etiquettes),
+                    "taxes_sejour": taxes_sejour_triees(sejour.taxes_sejour),
                     "taxe": taxe_du_sejour(sejour),
                     "montant": montant_sejour(sejour),
                 }

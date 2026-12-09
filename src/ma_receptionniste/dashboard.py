@@ -1,5 +1,6 @@
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
@@ -11,7 +12,6 @@ from ma_receptionniste.disponibilites_wubook import etat_sync_disponibilites
 from ma_receptionniste.etiquettes import etiquettes_triees
 from ma_receptionniste.evenements import evenements_visibles_en_session
 from ma_receptionniste.facturation import (
-    TAXE_SEJOUR_CENTIMES,
     montant_consommation,
     montant_sejour,
     nuits,
@@ -22,9 +22,12 @@ from ma_receptionniste.models import (
     EtatChambre,
     Facture,
     Historique,
+    ModeCalculTaxeSejour,
     Reglement,
     Reservation,
     Sejour,
+    SejourTaxeSejour,
+    StatutCollecteTaxe,
     StatutReservation,
     TypeChambre,
 )
@@ -237,6 +240,7 @@ def _construire_mouvements_et_alertes(
                     selectinload(Reservation.client),
                     selectinload(Reservation.sejours).selectinload(Sejour.chambre),
                     selectinload(Reservation.sejours).selectinload(Sejour.etiquettes),
+                    selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour),
                     selectinload(Reservation.consommations),
                     selectinload(Reservation.reglements),
                     selectinload(Reservation.factures),
@@ -1010,6 +1014,28 @@ def _montants_par_nuit_sejour(sejour: Sejour, debut: date, fin: date) -> list[tu
     return resultat
 
 
+def _taxe_sejour_periode(sejour: Sejour, debut: date, fin: date, n_periode: int, n_total: int) -> int:
+    total = 0
+    for ligne in sejour.taxes_sejour:
+        if StatutCollecteTaxe(str(ligne.statut_collecte)) is not StatutCollecteTaxe.a_collecter:
+            continue
+        dates_ligne = [selection.date for selection in ligne.dates]
+        if ModeCalculTaxeSejour(str(ligne.mode_calcul)) is ModeCalculTaxeSejour.forfait_sejour:
+            nb_total_ligne = len(dates_ligne) if dates_ligne else n_total
+            nb_dans_periode = sum(1 for jour in dates_ligne if debut <= jour < fin) if dates_ligne else n_periode
+            if nb_total_ligne > 0 and nb_dans_periode > 0:
+                montant_total = ligne.quantite * ligne.prix_unitaire_centimes
+                total += int(
+                    (Decimal(montant_total * nb_dans_periode) / Decimal(nb_total_ligne)).quantize(
+                        Decimal(1), rounding=ROUND_HALF_UP
+                    )
+                )
+        else:
+            nb_nuits_periode = sum(1 for jour in dates_ligne if debut <= jour < fin) if dates_ligne else n_periode
+            total += ligne.quantite_par_nuit * nb_nuits_periode * ligne.prix_unitaire_centimes
+    return total
+
+
 def _calculer_metriques_periode(
     session: Session,
     debut: date,
@@ -1036,6 +1062,7 @@ def _calculer_metriques_periode(
     lignes_sejours = session.exec(
         select(Sejour, Reservation)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
+        .options(selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates))
         .where(Reservation.statut != StatutReservation.annulee)
         .where(Sejour.date_debut < fin)
         .where(Sejour.date_fin > debut)
@@ -1061,7 +1088,7 @@ def _calculer_metriques_periode(
             continue
         n_periode = len(nuits_montants)
         heb = sum(montant for _, montant in nuits_montants)
-        taxe = sejour.adultes * n_periode * TAXE_SEJOUR_CENTIMES
+        taxe = _taxe_sejour_periode(sejour, debut, fin, n_periode, n_total)
 
         nuits_vendues += n_periode
         ca_hebergement += heb

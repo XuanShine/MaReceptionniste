@@ -36,6 +36,7 @@ from ma_receptionniste.reservations_internet import (
     telecharger_reservations_wubook,
     vider_cache_reservations_internet,
 )
+from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
 
 
 def _utc_depuis_local(jour: date, heure: int, minute: int = 0) -> datetime:
@@ -197,8 +198,11 @@ def test_dashboard_exploitation_indicateurs_mouvements_et_tri_heures(base) -> No
             prix_nuit_centimes=7000,
             arrive=True,
         )
-        session.add_all([s_arr_tot, s_arr_fait, s_arr_sans_heure, s_dep_solde, s_multi_dep, s_multi_reste])
+        sejours = [s_arr_tot, s_arr_fait, s_arr_sans_heure, s_dep_solde, s_multi_dep, s_multi_reste]
+        session.add_all(sejours)
         session.flush()
+        for sejour in sejours:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
         # Régler r_dep_solde : 1 nuit à 50 € + 2 € taxe = 5200
         session.add(Reglement(reservation_id=r_dep_solde.id, mode=ModeReglement.carte, montant_centimes=5200))
         session.commit()
@@ -287,55 +291,57 @@ def test_dashboard_exploitation_alertes_et_anomalies_de_veille(base) -> None:
         session.add_all([r_arr_np, r_dep_impaye, r_dep_passe, r_arr_passee, r_option_proche, r_option_loin, r_annulee])
         session.flush()
 
-        session.add_all(
-            [
-                Sejour(
-                    reservation_id=r_arr_np.id,
-                    chambre_id=ch1.id,
-                    date_debut=jour,
-                    date_fin=jour + timedelta(days=1),
-                ),
-                Sejour(
-                    reservation_id=r_dep_impaye.id,
-                    chambre_id=ch2.id,
-                    date_debut=jour - timedelta(days=1),
-                    date_fin=jour,
-                    prix_nuit_centimes=8000,
-                    arrive=True,
-                ),
-                Sejour(
-                    reservation_id=r_dep_passe.id,
-                    chambre_id=ch3.id,
-                    date_debut=jour - timedelta(days=3),
-                    date_fin=jour - timedelta(days=1),
-                ),
-                Sejour(
-                    reservation_id=r_arr_passee.id,
-                    chambre_id=ch4.id,
-                    date_debut=jour - timedelta(days=1),
-                    date_fin=jour + timedelta(days=2),
-                    arrive=False,
-                ),
-                Sejour(
-                    reservation_id=r_option_proche.id,
-                    chambre_id=ch5.id,
-                    date_debut=jour + timedelta(days=3),
-                    date_fin=jour + timedelta(days=5),
-                ),
-                Sejour(
-                    reservation_id=r_option_loin.id,
-                    chambre_id=ch6.id,
-                    date_debut=jour + timedelta(days=12),
-                    date_fin=jour + timedelta(days=14),
-                ),
-                Sejour(
-                    reservation_id=r_annulee.id,
-                    chambre_id=ch1.id,
-                    date_debut=jour,
-                    date_fin=jour + timedelta(days=1),
-                ),
-            ]
-        )
+        sejours_alertes = [
+            Sejour(
+                reservation_id=r_arr_np.id,
+                chambre_id=ch1.id,
+                date_debut=jour,
+                date_fin=jour + timedelta(days=1),
+            ),
+            Sejour(
+                reservation_id=r_dep_impaye.id,
+                chambre_id=ch2.id,
+                date_debut=jour - timedelta(days=1),
+                date_fin=jour,
+                prix_nuit_centimes=8000,
+                arrive=True,
+            ),
+            Sejour(
+                reservation_id=r_dep_passe.id,
+                chambre_id=ch3.id,
+                date_debut=jour - timedelta(days=3),
+                date_fin=jour - timedelta(days=1),
+            ),
+            Sejour(
+                reservation_id=r_arr_passee.id,
+                chambre_id=ch4.id,
+                date_debut=jour - timedelta(days=1),
+                date_fin=jour + timedelta(days=2),
+                arrive=False,
+            ),
+            Sejour(
+                reservation_id=r_option_proche.id,
+                chambre_id=ch5.id,
+                date_debut=jour + timedelta(days=3),
+                date_fin=jour + timedelta(days=5),
+            ),
+            Sejour(
+                reservation_id=r_option_loin.id,
+                chambre_id=ch6.id,
+                date_debut=jour + timedelta(days=12),
+                date_fin=jour + timedelta(days=14),
+            ),
+            Sejour(
+                reservation_id=r_annulee.id,
+                chambre_id=ch1.id,
+                date_debut=jour,
+                date_fin=jour + timedelta(days=1),
+            ),
+        ]
+        session.add_all(sejours_alertes)
+        session.flush()
+        for sejour in sejours_alertes:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
         session.commit()
 
     donnees = charger_dashboard_exploitation(jour, aujourd_hui=jour)
@@ -627,38 +633,40 @@ def test_dashboard_pilotage_kpis_prorata_canaux_types_et_pickup(base) -> None:
         session.add_all([r_cheval, r_suite, r_annul])
         session.flush()
 
-        session.add_all(
-            [
-                Sejour(
-                    reservation_id=r_cheval.id,
-                    chambre_id=ch1.id,
-                    type_chambre_id=t_double.id,
-                    date_debut=date(2026, 11, 30),
-                    date_fin=date(2026, 12, 3),
-                    adultes=2,
-                    prix_nuit_centimes=10000,
-                ),
-                Sejour(
-                    reservation_id=r_suite.id,
-                    chambre_id=ch2.id,
-                    type_chambre_id=t_suite.id,
-                    date_debut=date(2026, 12, 5),
-                    date_fin=date(2026, 12, 8),
-                    adultes=1,
-                    prix_nuit_centimes=0,
-                    montant_total_centimes=30000,
-                ),
-                Sejour(
-                    reservation_id=r_annul.id,
-                    chambre_id=ch1.id,
-                    type_chambre_id=t_double.id,
-                    date_debut=date(2026, 12, 12),
-                    date_fin=date(2026, 12, 14),
-                    adultes=1,
-                    prix_nuit_centimes=10000,
-                ),
-            ]
-        )
+        sejours_pilotage = [
+            Sejour(
+                reservation_id=r_cheval.id,
+                chambre_id=ch1.id,
+                type_chambre_id=t_double.id,
+                date_debut=date(2026, 11, 30),
+                date_fin=date(2026, 12, 3),
+                adultes=2,
+                prix_nuit_centimes=10000,
+            ),
+            Sejour(
+                reservation_id=r_suite.id,
+                chambre_id=ch2.id,
+                type_chambre_id=t_suite.id,
+                date_debut=date(2026, 12, 5),
+                date_fin=date(2026, 12, 8),
+                adultes=1,
+                prix_nuit_centimes=0,
+                montant_total_centimes=30000,
+            ),
+            Sejour(
+                reservation_id=r_annul.id,
+                chambre_id=ch1.id,
+                type_chambre_id=t_double.id,
+                date_debut=date(2026, 12, 12),
+                date_fin=date(2026, 12, 14),
+                adultes=1,
+                prix_nuit_centimes=10000,
+            ),
+        ]
+        session.add_all(sejours_pilotage)
+        session.flush()
+        for sejour in sejours_pilotage:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
         # Consommations : 1 récurrente avec 2 dates en décembre + 1 ponctuelle en décembre
         conso_rec = Consommation(
             reservation_id=r_suite.id,

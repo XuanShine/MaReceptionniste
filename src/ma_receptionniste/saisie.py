@@ -46,6 +46,7 @@ from ma_receptionniste.sejours import (
     enregistrer_sejour,
     verifier_delogements_en_session,
 )
+from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
 
 NOM_PRODUIT_DISCOUNT = "Discount"
 CHAMPS_CLIENT = ("nom", "pays", "telephone", "email", "adresse", "notes_client")
@@ -535,6 +536,7 @@ def _ajouter_sejour_en_session(
     session: Session, reservation_id: int, user_id: int | None, *, nom_client: str | None, **champs: Any
 ) -> Sejour:
     sejour = enregistrer_sejour(session, reservation_id=reservation_id, nom_client=_vide(nom_client), **champs)
+    synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
     _journaliser(session, reservation_id, user_id, f"Séjour ajouté : {_decrire(session, sejour)}")
     _adapter_consommations_au_sejour(session, reservation_id)
     return sejour
@@ -562,6 +564,8 @@ def modifier_sejour(
         ancien_debut = existant.date_debut
         ancienne_fin = existant.date_fin
         ancienne_chambre_id = existant.chambre_id
+        anciens_adultes = existant.adultes
+        anciens_enfants = existant.enfants
         statut = session.exec(select(Reservation.statut).where(Reservation.id == reservation_id)).first()
         sejour = enregistrer_sejour(
             session,
@@ -577,6 +581,13 @@ def modifier_sejour(
             type_chambre_id=type_chambre_id,
             sejour_id=sejour_id,
         )
+        if (ancien_debut, ancienne_fin, anciens_adultes, anciens_enfants) != (
+            date_debut,
+            date_fin,
+            adultes,
+            enfants,
+        ):
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=False)
         _adapter_consommations_au_sejour(session, reservation_id, {ancienne_chambre_id: chambre_id})
         _journaliser(session, reservation_id, user_id, f"Séjour modifié : {_decrire(session, sejour)}")
         session.commit()
@@ -1017,11 +1028,7 @@ def supprimer_reglement(
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         reglement = session.get(Reglement, reglement_id)
         # Une autre fiche peut avoir supprimé la ligne depuis l'ouverture du dialogue et SQLite peut réutiliser son ID.
-        if (
-            reglement is None
-            or reglement.reservation_id != reservation_id
-            or reglement.date != date_reglement
-        ):
+        if reglement is None or reglement.reservation_id != reservation_id or reglement.date != date_reglement:
             raise ReglementInvalide("Ce règlement a changé. Vérifiez la ligne avant de réessayer.")
         libelle = _libelle_reglement(session, reglement.mode, conserver=True)
         jour = _en_local(reglement.date).date()

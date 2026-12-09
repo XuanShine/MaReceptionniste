@@ -33,6 +33,8 @@ from ma_receptionniste.models import (
     Reglement,
     Reservation,
     Sejour,
+    SejourTaxeSejour,
+    StatutCollecteTaxe,
     StatutReservation,
     TypeDestinataire,
 )
@@ -52,6 +54,7 @@ from ma_receptionniste.models import (
     VentilationTVA as VentilationTable,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
+from ma_receptionniste.taxes_sejour import montant_taxes_sejour
 
 # Taux français, en millièmes. 100 = 10 %.
 TAUX_TVA_POUR_MILLE = (0, 21, 55, 100, 200)
@@ -127,7 +130,9 @@ def montant_sejour(sejour: Sejour) -> int:
 
 
 def taxe_du_sejour(sejour: Sejour) -> int:
-    return taxe_sejour(sejour.adultes, nuits(sejour.date_debut, sejour.date_fin))
+    if sejour.id is None and not sejour.taxes_sejour:
+        return taxe_sejour(sejour.adultes, nuits(sejour.date_debut, sejour.date_fin))
+    return montant_taxes_sejour(sejour.taxes_sejour)
 
 
 def montant_consommation(consommation: Consommation) -> int:
@@ -432,25 +437,27 @@ def ligne_ttc(
 
 
 def calculer_totaux(lignes: Sequence[LigneFacture]) -> TotauxFacture:
+    prestations_lignes = [ligne for ligne in lignes if ligne.categorie is not CategorieLigne.taxe_sejour]
+    taxe_lignes = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.taxe_sejour]
     bases: dict[int, list[int]] = {}
-    for ligne in lignes:
+    for ligne in prestations_lignes:
         base, tva = bases.setdefault(ligne.taux_tva_pour_mille, [0, 0])
         bases[ligne.taux_tva_pour_mille] = [base + ligne.montant_ht_centimes, tva + ligne.montant_tva_centimes]
-    ventilations = tuple(
-        VentilationTVA(taux, montants[0], montants[1]) for taux, montants in sorted(bases.items())
-    )
+    ventilations = tuple(VentilationTVA(taux, montants[0], montants[1]) for taux, montants in sorted(bases.items()))
     total_ht = sum(ventilation.base_ht_centimes for ventilation in ventilations)
     total_tva = sum(ventilation.montant_tva_centimes for ventilation in ventilations)
-    prestations = sum(ligne.montant_ttc_centimes for ligne in lignes)
+    prestations = sum(ligne.montant_ttc_centimes for ligne in prestations_lignes)
+    taxe = sum(ligne.montant_ttc_centimes for ligne in taxe_lignes)
+    a_payer = prestations + taxe
     return TotauxFacture(
         ventilations=ventilations,
         total_ht_centimes=total_ht,
         total_tva_centimes=total_tva,
         total_prestations_ttc_centimes=prestations,
-        taxe_sejour_centimes=0,
-        total_a_payer_centimes=prestations,
+        taxe_sejour_centimes=taxe,
+        total_a_payer_centimes=a_payer,
         montant_regle_centimes=0,
-        solde_centimes=prestations,
+        solde_centimes=a_payer,
     )
 
 
@@ -737,13 +744,17 @@ def _contenu(
             texte.append(f"Bon de commande {destinataire.reference_commande}")
     chambres = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.chambre]
     extras = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.consommation]
+    taxes = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.taxe_sejour]
     if chambres:
         texte.append("1. Chambres")
         texte.extend(_texte_ligne(ligne) for ligne in chambres)
     if extras:
         texte.append("2. Consommations")
         texte.extend(_texte_ligne(ligne) for ligne in extras)
-    texte.append("3. Règlements")
+    if taxes:
+        texte.append("3. Taxe de séjour (hors base TVA)")
+        texte.extend(_texte_ligne_taxe(ligne) for ligne in taxes)
+    texte.append("4. Règlements")
     texte.append("Acomptes déjà facturés : aucun.")
     if reglements:
         texte.extend(
@@ -796,6 +807,17 @@ def _texte_ligne(ligne: LigneFacture) -> str:
     if ligne.remise_centimes:
         texte += f", remise {format_euros(ligne.remise_centimes)}"
     if ligne.categorie is CategorieLigne.chambre and ligne.periode_debut and ligne.periode_fin:
+        texte += f", du {ligne.periode_debut:%d/%m/%Y} au {ligne.periode_fin:%d/%m/%Y}"
+    return texte
+
+
+def _texte_ligne_taxe(ligne: LigneFacture) -> str:
+    texte = (
+        f"{ligne.libelle} : quantité {ligne.quantite}, "
+        f"tarif unitaire {format_euros(ligne.prix_unitaire_ttc_centimes)}, "
+        f"{format_euros(ligne.montant_ttc_centimes)}"
+    )
+    if ligne.periode_debut and ligne.periode_fin:
         texte += f", du {ligne.periode_debut:%d/%m/%Y} au {ligne.periode_fin:%d/%m/%Y}"
     return texte
 
@@ -875,11 +897,10 @@ def _prestations_de_sejour(
 ) -> tuple[tuple[LigneFacture, ...], tuple[ReglementConstate, ...], TotauxFacture, date | None]:
     lignes = tuple(_lignes_sejour(reservation, taux_hebergement))
     reglements = tuple(_reglements_sejour(session, reservation))
-    taxe = sum(taxe_du_sejour(sejour) for sejour in reservation.sejours)
     totaux_lignes = calculer_totaux(lignes)
     if totaux_lignes.total_prestations_ttc_centimes < 0:
         raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
-    totaux = appliquer_taxe_et_reglements(totaux_lignes, taxe, reglements)
+    totaux = appliquer_taxe_et_reglements(totaux_lignes, totaux_lignes.taxe_sejour_centimes, reglements)
     prestation = min((sejour.date_debut for sejour in reservation.sejours), default=None)
     return lignes, reglements, totaux, prestation
 
@@ -965,9 +986,7 @@ def _controler_date(session, jour: date) -> None:
     derniere_legacy = session.exec(select(func.max(Reservation.date_facture))).one()
     dates = [valeur for valeur in (derniere_facture, derniere_legacy) if valeur is not None]
     if dates and jour < max(dates):
-        raise EmissionImpossible(
-            f"La date d'émission {jour:%d/%m/%Y} serait antérieure à une facture déjà numérotée."
-        )
+        raise EmissionImpossible(f"La date d'émission {jour:%d/%m/%Y} serait antérieure à une facture déjà numérotée.")
 
 
 def _verrouiller_compteur(session) -> None:
@@ -1041,6 +1060,33 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
                 autoriser_negatif=consommation.prix_unitaire_centimes < 0,
             )
         )
+    for sejour in sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0)):
+        for taxe in sorted(
+            sejour.taxes_sejour,
+            key=lambda item: (min((selection.date for selection in item.dates), default=date.max), item.id or 0),
+        ):
+            statut = StatutCollecteTaxe(str(taxe.statut_collecte))
+            if statut is StatutCollecteTaxe.a_collecter and taxe.quantite <= 0:
+                continue
+            libelle = f"{taxe.libelle} — Chambre {sejour.chambre.nom}"
+            if statut is StatutCollecteTaxe.collectee_ota:
+                libelle += " (collectée par l'OTA)"
+            elif statut is StatutCollecteTaxe.exoneree:
+                libelle += f" (exonérée — {taxe.motif_exoneration})" if taxe.motif_exoneration else " (exonérée)"
+            dates = sorted(selection.date for selection in taxe.dates)
+            periode_debut = dates[0] if dates else sejour.date_debut
+            periode_fin = (dates[-1] + timedelta(days=1)) if dates else sejour.date_fin
+            lignes.append(
+                ligne_ttc(
+                    CategorieLigne.taxe_sejour,
+                    libelle,
+                    taxe.quantite if taxe.quantite > 0 else 1,
+                    taxe.prix_unitaire_centimes if statut is StatutCollecteTaxe.a_collecter else 0,
+                    0,
+                    periode_debut=periode_debut,
+                    periode_fin=periode_fin,
+                )
+            )
     return lignes
 
 
@@ -1298,6 +1344,7 @@ def _charger(session, sejour_id: int) -> Reservation | None:
         .options(
             selectinload(Reservation.client),
             selectinload(Reservation.sejours).selectinload(Sejour.chambre).selectinload(Chambre.type_de_chambre),
+            selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates),
             selectinload(Reservation.consommations),
             selectinload(Reservation.reglements),
         )

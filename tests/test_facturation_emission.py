@@ -481,7 +481,12 @@ def test_le_taux_de_la_consommation_reste_celui_de_la_vente(reception: int, base
     with Session(base) as session:
         produit_id = session.exec(select(Produit).where(Produit.nom == "Vin")).one().id
     modifier_produit(produit_id, "Vin", 1200, taux_tva_pour_mille=100)
-    assert preparer_apercu(reservation_id, destinataire()).lignes[-1].taux_tva_pour_mille == 200
+    assert (
+        next(
+            ligne for ligne in preparer_apercu(reservation_id, destinataire()).lignes if ligne.libelle == "Vin"
+        ).taux_tva_pour_mille
+        == 200
+    )
 
 
 def test_la_facture_utilise_la_quantite_totale_des_consommations_recurrentes(reception: int) -> None:

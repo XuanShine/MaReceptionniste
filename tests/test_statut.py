@@ -44,28 +44,28 @@ def test_resume_du_jour() -> None:
 
 
 def test_le_planning_resume_aujourd_hui_meme_sur_une_autre_semaine(base) -> None:
-    session = Session(base)
-    jour = date(2026, 10, 19)
-    client = Client(nom="Dupont")
-    chambres = [Chambre(nom=nom, position=position) for position, nom in enumerate(["101", "102", "103"])]
-    session.add(client)
-    session.add_all(chambres)
-    session.commit()
-    confirmee = Reservation(client_id=client.id, partenaire="Booking.com")
-    annulee = Reservation(client_id=client.id, statut=StatutReservation.annulee)
-    session.add_all([confirmee, annulee])
-    session.commit()
-    session.add_all(
-        [
-            Sejour(reservation_id=confirmee.id, chambre_id=chambres[0].id, date_debut=ARRIVEE, date_fin=jour),
-            Sejour(reservation_id=confirmee.id, chambre_id=chambres[1].id, date_debut=jour, date_fin=DEPART),
-            Sejour(reservation_id=annulee.id, chambre_id=chambres[2].id, date_debut=jour, date_fin=DEPART),
-        ]
-    )
-    session.commit()
+    with Session(base) as session:
+        jour = date(2026, 10, 19)
+        client = Client(nom="Dupont")
+        chambres = [Chambre(nom=nom, position=position) for position, nom in enumerate(["101", "102", "103"])]
+        session.add(client)
+        session.add_all(chambres)
+        session.commit()
+        confirmee = Reservation(client_id=client.id, partenaire="Booking.com")
+        annulee = Reservation(client_id=client.id, statut=StatutReservation.annulee)
+        session.add_all([confirmee, annulee])
+        session.commit()
+        session.add_all(
+            [
+                Sejour(reservation_id=confirmee.id, chambre_id=chambres[0].id, date_debut=ARRIVEE, date_fin=jour),
+                Sejour(reservation_id=confirmee.id, chambre_id=chambres[1].id, date_debut=jour, date_fin=DEPART),
+                Sejour(reservation_id=annulee.id, chambre_id=chambres[2].id, date_debut=jour, date_fin=DEPART),
+            ]
+        )
+        session.commit()
 
-    semaine_suivante = planning(session, date(2026, 10, 26), date(2026, 11, 2), aujourd_hui=jour)
-    cette_semaine = planning(session, date(2026, 10, 19), date(2026, 10, 26), aujourd_hui=jour)
+        semaine_suivante = planning(session, date(2026, 10, 26), date(2026, 11, 2), aujourd_hui=jour)
+        cette_semaine = planning(session, date(2026, 10, 19), date(2026, 10, 26), aujourd_hui=jour)
 
     assert semaine_suivante["sejours"] == []
     assert semaine_suivante["resume"] == ResumeJour(arrivees=1, departs=1, en_maison=1, chambres_non_pretes=3)
@@ -75,50 +75,75 @@ def test_le_planning_resume_aujourd_hui_meme_sur_une_autre_semaine(base) -> None
 
 
 def test_reservations_du_jour(base) -> None:
-    session = Session(base)
-    jour = date(2026, 11, 30)
-    client = Client(nom="Fiche client")
-    chambres = [Chambre(nom=nom, position=position) for position, nom in enumerate(["101", "102", "103", "104"])]
-    session.add(client)
-    session.add_all(chambres)
-    session.commit()
-    arrivee = Reservation(client_id=client.id, nom_occupant="MARTIN Lea", partenaire="Direct")
-    maison = Reservation(client_id=client.id, nom_occupant="BERNARD Paul", statut=StatutReservation.en_cours)
-    depart = Reservation(client_id=client.id, nom_occupant="DURAND Anne", partenaire="Booking.com")
-    groupe = Reservation(client_id=client.id, nom_occupant="GROUPE Morel")
-    futur = Reservation(client_id=client.id, nom_occupant="FUTUR")
-    passe = Reservation(client_id=client.id, nom_occupant="PASSE")
-    annulee = Reservation(client_id=client.id, nom_occupant="ANNULEE", statut=StatutReservation.annulee)
-    session.add_all([arrivee, maison, depart, groupe, futur, passe, annulee])
-    session.commit()
-    session.add_all(
-        [
-            Sejour(reservation_id=arrivee.id, chambre_id=chambres[0].id, date_debut=jour, date_fin=date(2026, 12, 2)),
-            Sejour(
-                reservation_id=maison.id,
-                chambre_id=chambres[1].id,
-                date_debut=date(2026, 11, 28),
-                date_fin=date(2026, 12, 3),
-            ),
-            Sejour(reservation_id=depart.id, chambre_id=chambres[2].id, date_debut=date(2026, 11, 28), date_fin=jour),
-            Sejour(reservation_id=groupe.id, chambre_id=chambres[2].id, date_debut=date(2026, 11, 28), date_fin=jour),
-            Sejour(reservation_id=groupe.id, chambre_id=chambres[0].id, date_debut=jour, date_fin=date(2026, 12, 1)),
-            Sejour(
-                reservation_id=futur.id,
-                chambre_id=chambres[3].id,
-                date_debut=date(2026, 12, 1),
-                date_fin=date(2026, 12, 3),
-            ),
-            Sejour(
-                reservation_id=passe.id,
-                chambre_id=chambres[3].id,
-                date_debut=date(2026, 11, 20),
-                date_fin=date(2026, 11, 29),
-            ),
-            Sejour(reservation_id=annulee.id, chambre_id=chambres[3].id, date_debut=jour, date_fin=date(2026, 12, 2)),
-        ]
-    )
-    session.commit()
+    with Session(base) as session:
+        jour = date(2026, 11, 30)
+        client = Client(nom="Fiche client")
+        chambres = [Chambre(nom=nom, position=position) for position, nom in enumerate(["101", "102", "103", "104"])]
+        session.add(client)
+        session.add_all(chambres)
+        session.commit()
+        arrivee = Reservation(client_id=client.id, nom_occupant="MARTIN Lea", partenaire="Direct")
+        maison = Reservation(client_id=client.id, nom_occupant="BERNARD Paul", statut=StatutReservation.en_cours)
+        depart = Reservation(client_id=client.id, nom_occupant="DURAND Anne", partenaire="Booking.com")
+        groupe = Reservation(client_id=client.id, nom_occupant="GROUPE Morel")
+        futur = Reservation(client_id=client.id, nom_occupant="FUTUR")
+        passe = Reservation(client_id=client.id, nom_occupant="PASSE")
+        annulee = Reservation(client_id=client.id, nom_occupant="ANNULEE", statut=StatutReservation.annulee)
+        session.add_all([arrivee, maison, depart, groupe, futur, passe, annulee])
+        session.commit()
+        session.add_all(
+            [
+                Sejour(
+                    reservation_id=arrivee.id,
+                    chambre_id=chambres[0].id,
+                    date_debut=jour,
+                    date_fin=date(2026, 12, 2),
+                ),
+                Sejour(
+                    reservation_id=maison.id,
+                    chambre_id=chambres[1].id,
+                    date_debut=date(2026, 11, 28),
+                    date_fin=date(2026, 12, 3),
+                ),
+                Sejour(
+                    reservation_id=depart.id,
+                    chambre_id=chambres[2].id,
+                    date_debut=date(2026, 11, 28),
+                    date_fin=jour,
+                ),
+                Sejour(
+                    reservation_id=groupe.id,
+                    chambre_id=chambres[2].id,
+                    date_debut=date(2026, 11, 28),
+                    date_fin=jour,
+                ),
+                Sejour(
+                    reservation_id=groupe.id,
+                    chambre_id=chambres[0].id,
+                    date_debut=jour,
+                    date_fin=date(2026, 12, 1),
+                ),
+                Sejour(
+                    reservation_id=futur.id,
+                    chambre_id=chambres[3].id,
+                    date_debut=date(2026, 12, 1),
+                    date_fin=date(2026, 12, 3),
+                ),
+                Sejour(
+                    reservation_id=passe.id,
+                    chambre_id=chambres[3].id,
+                    date_debut=date(2026, 11, 20),
+                    date_fin=date(2026, 11, 29),
+                ),
+                Sejour(
+                    reservation_id=annulee.id,
+                    chambre_id=chambres[3].id,
+                    date_debut=jour,
+                    date_fin=date(2026, 12, 2),
+                ),
+            ]
+        )
+        session.commit()
 
     lignes = lister_reservations_du_jour(jour)
 

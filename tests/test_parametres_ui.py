@@ -12,6 +12,7 @@ from ma_receptionniste.models import Chambre, ChambreVirtuelle, Client, Reservat
 from ma_receptionniste.modes_paiement import lister_modes_paiement
 from ma_receptionniste.saisie import ajouter_sejour, creer_chambre, creer_reservation, reordonner_chambres
 from ma_receptionniste.wubook import ImportWubookImpossible
+from tests.conftest import url_reservation
 
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
@@ -191,7 +192,7 @@ async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, bas
     code = next(mode.code for mode in lister_modes_paiement() if mode.libelle == "Chèques vacances")
 
     reservation_id = creer_reservation()
-    chemin = f"/reservations/{reservation_id}"
+    chemin = url_reservation(reservation_id)
     await user.open(chemin)
     mode = next(iter(user.find(marker="mode-reglement").elements))
     assert mode.options[code] == "Chèques vacances"

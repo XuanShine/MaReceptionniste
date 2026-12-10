@@ -54,7 +54,7 @@ async def test_une_connexion_en_cours_ne_retablit_pas_une_session_fermee(user: U
         bob = auth.register_user(session, "bob@example.com", "Bob", "mot-de-passe-bob")
 
     verification_terminee = asyncio.Event()
-    io_bound = auth_pages.run.io_bound
+    io_bound = auth_pages.run_io
 
     async def verifier_pendant_une_deconnexion(fonction, *args):
         resultat = await io_bound(fonction, *args)
@@ -64,7 +64,7 @@ async def test_une_connexion_en_cours_ne_retablit_pas_une_session_fermee(user: U
             verification_terminee.set()
         return resultat
 
-    monkeypatch.setattr(auth_pages.run, "io_bound", verifier_pendant_une_deconnexion)
+    monkeypatch.setattr(auth_pages, "run_io", verifier_pendant_une_deconnexion)
     await user.open("/login")
     user.find("Email").type("alice@example.com")
     user.find("Mot de passe").type("mot-de-passe-alice")

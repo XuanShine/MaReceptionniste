@@ -47,6 +47,7 @@ from ma_receptionniste.saisie import (
     reprendre_reservation,
     supprimer_sejour,
 )
+from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
 AUJOURD_HUI = date(2026, 12, 2)
 VEILLE = AUJOURD_HUI - timedelta(days=1)
@@ -70,8 +71,15 @@ def _jours_distants(
 @pytest.fixture
 def env_wubook(monkeypatch):
     monkeypatch.setenv("APP_ENV", "prod")
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-secret-xyz")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+    enregistrer_config_wubook_hotel(
+        lcode="123456",
+        token="token-secret-xyz",
+        sync_auto=True,
+        sync_delai_secondes=600,
+        sync_delai_max_secondes=600,
+        sync_horizon_jours=365,
+    )
     ri.vider_cache_reservations_internet()
     reinitialiser_etat_sync_disponibilites()
     yield
@@ -269,9 +277,12 @@ def test_doublon_wubook_id_refuse(base, catalogue_wubook, env_wubook, monkeypatc
         preparer_upload_disponibilites_wubook(VEILLE, AUJOURD_HUI + timedelta(days=2), aujourd_hui=AUJOURD_HUI)
 
 
-@pytest.mark.parametrize("variable", ["WUBOOK_TOKEN", "WUBOOK_LCODE"])
-def test_configuration_manquante_sans_appel(base, catalogue_wubook, env_wubook, monkeypatch, variable):
-    monkeypatch.delenv(variable)
+@pytest.mark.parametrize("champ", ["token", "lcode"])
+def test_configuration_manquante_sans_appel(base, catalogue_wubook, env_wubook, monkeypatch, champ):
+    if champ == "token":
+        enregistrer_config_wubook_hotel(lcode="123456", effacer_token=True)
+    else:
+        enregistrer_config_wubook_hotel(lcode=None, token="token-secret-xyz")
     monkeypatch.setattr(
         UpdatingAvailability,
         "fetch_rooms_values",
@@ -294,10 +305,16 @@ def test_erreur_distant_masque_le_token(base, catalogue_wubook, env_wubook, monk
 
 def test_sync_auto_groupe_les_modifications_sur_dix_minutes(env_wubook, monkeypatch):
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
-    monkeypatch.delenv("WUBOOK_SYNC_DELAI_SECONDES", raising=False)
-    monkeypatch.delenv("WUBOOK_SYNC_DELAI_MAX_SECONDES", raising=False)
+    enregistrer_config_wubook_hotel(
+        lcode="123456",
+        token="token-secret-xyz",
+        sync_auto=True,
+        sync_delai_secondes=600,
+        sync_delai_max_secondes=600,
+    )
+    base_ts = 1_700_000_000.0
     secondes = 0
-    monkeypatch.setattr(dw, "time", SimpleNamespace(monotonic=lambda: secondes))
+    monkeypatch.setattr(dw, "time", SimpleNamespace(time=lambda: base_ts + secondes))
 
     signaler_modification_disponibilites(VEILLE, AUJOURD_HUI, aujourd_hui=AUJOURD_HUI)
     secondes = 599
@@ -313,7 +330,13 @@ def test_sync_auto_collecte_les_modifications_et_protege_contre_surreservation_o
     base, catalogue_wubook, env_wubook, monkeypatch, modification
 ):
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
-    monkeypatch.setenv("WUBOOK_SYNC_DELAI_SECONDES", "300")
+    enregistrer_config_wubook_hotel(
+        lcode="123456",
+        token="token-secret-xyz",
+        sync_auto=True,
+        sync_delai_secondes=300,
+        sync_delai_max_secondes=300,
+    )
 
     # Simule une réservation Internet en attente le jour J+1 sur Double (non encore importée en local).
     aujourd_hui = date.today()
@@ -331,9 +354,7 @@ def test_sync_auto_collecte_les_modifications_et_protege_contre_surreservation_o
         room_ids=(101,),
         modification=modification,
     )
-    with ri._VERROU_CACHE:
-        ri._cache_reservations[888001] = res_ota
-        ri._telecharge_le = ri.datetime.now(ri.UTC)
+    ri.ecrire_cache_reservations_internet({888001: res_ota})
 
     # Ajoute un séjour local sur Suite le jour j1 (baisse 1 -> 0).
     # Double a 2 en local vs 1 sur WuBook : la hausse doit être bloquée par l'OTA en attente.

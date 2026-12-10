@@ -21,21 +21,23 @@ RUN uv sync --locked --no-dev --no-editable
 FROM python:3.12-slim-trixie
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-liberation libreoffice-writer-nogui tzdata \
+    && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --user-group --uid 1000 app \
     && install -d -o app -g app /data
 
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
+COPY --chown=app:app alembic.ini ./
+COPY --chown=app:app alembic/ alembic/
+COPY --chown=app:app scripts/ scripts/
 
 ENV PATH="/app/.venv/bin:${PATH}" \
     HOME=/home/app \
-    TZ=Europe/Paris \
-    DATABASE_URL=sqlite:////data/ma_receptionniste.db \
-    FACTURES_DIR=/data/factures \
-    NICEGUI_STORAGE_PATH=/data/.nicegui
+    TZ=Europe/Paris
 
 USER app
 EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
 CMD ["ma-receptionniste"]

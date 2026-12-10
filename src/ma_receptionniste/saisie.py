@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
@@ -12,6 +13,7 @@ from ma_receptionniste.disponibilites_wubook import (
     signaler_modification_catalogue_disponibilites,
     signaler_modification_disponibilites,
 )
+from ma_receptionniste.erreurs_pg import est_violation_cle_etrangere, est_violation_unicite, nom_contrainte
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     TAUX_TVA_POUR_MILLE,
@@ -19,6 +21,7 @@ from ma_receptionniste.facturation import (
     destinataire_de_sejour,
     emettre_facture,
     format_euros,
+    fuseau_hotel,
     obtenir_facture_courante,
     preparer_apercu,
 )
@@ -45,6 +48,7 @@ from ma_receptionniste.sejours import (
     enregistrer_sejour,
     verifier_delogements_en_session,
 )
+from ma_receptionniste.tenant import exiger_hotel_id
 
 NOM_PRODUIT_DISCOUNT = "Discount"
 CHAMPS_CLIENT = ("nom", "pays", "telephone", "email", "adresse", "notes_client")
@@ -299,10 +303,11 @@ def supprimer_occupation_chambre(occupation_chambre_id: int) -> None:
 
 
 def _verrouiller_ordre_chambres(session: Session) -> None:
-    connexion = session.connection()
-    if connexion.dialect.name == "sqlite":
-        # L'ordre doit encore être le même entre sa lecture et son écriture.
-        connexion.exec_driver_sql("BEGIN IMMEDIATE")
+    hotel_id = session.info.get("hotel_id") or exiger_hotel_id()
+    session.connection().execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:cle, 0))"),
+        {"cle": f"ordre_chambres:{hotel_id}"},
+    )
 
 
 def creer_chambre(
@@ -662,8 +667,9 @@ def modifier_dates_consommation(
     reservation_id: int, consommation_id: int, chambre_id: int, user_id: int | None, *, jour: date, coche: bool = True
 ) -> bool:
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        ligne = session.get(Consommation, consommation_id)
+        ligne = session.exec(
+            select(Consommation).where(Consommation.id == consommation_id).with_for_update()
+        ).first()
         if ligne is None or ligne.reservation_id != reservation_id or ligne.quantite_par_jour is None:
             raise ProduitInvalide("Cette consommation récurrente est introuvable")
         if ligne.chambre_id != chambre_id:
@@ -694,8 +700,9 @@ def modifier_chambre_consommation(
     user_id: int | None = None,
 ) -> None:
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        ligne = session.get(Consommation, consommation_id)
+        ligne = session.exec(
+            select(Consommation).where(Consommation.id == consommation_id).with_for_update()
+        ).first()
         if ligne is None or ligne.reservation_id != reservation_id:
             raise ProduitInvalide("Cette consommation est introuvable")
         reservation = ligne.reservation
@@ -830,8 +837,9 @@ def ajouter_consommation_produit(
     quantite = _exiger_quantite(quantite)
     prix = _exiger_centimes_entiers(prix_unitaire_centimes) if prix_unitaire_centimes is not None else None
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        reservation = session.get(Reservation, reservation_id)
+        reservation = session.exec(
+            select(Reservation).where(Reservation.id == reservation_id).with_for_update()
+        ).first()
         if reservation is None:
             raise ProduitInvalide("Cette réservation est introuvable")
         produit = session.get(Produit, produit_id)
@@ -866,7 +874,7 @@ def ajouter_consommation_produit(
             session.commit()
         except IntegrityError as erreur:
             session.rollback()
-            if _nom_sqlite(erreur) == "SQLITE_CONSTRAINT_FOREIGNKEY":
+            if est_violation_cle_etrangere(erreur):
                 raise ProduitInvalide("Cette réservation est introuvable") from erreur
             raise
         return consommation.id
@@ -887,11 +895,13 @@ def modifier_consommation(
     prix = _exiger_centimes_entiers(prix_unitaire_centimes) if prix_unitaire_centimes is not None else None
     jour = _exiger_jour(jour) if jour is not None else None
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        consommation = session.get(Consommation, consommation_id)
+        consommation = session.exec(
+            select(Consommation).where(Consommation.id == consommation_id).with_for_update()
+        ).first()
         if consommation is None:
             raise ProduitInvalide("Cette consommation est introuvable")
-        ancien_jour = _en_local(consommation.date).date()
+        tz = fuseau_hotel(session)
+        ancien_jour = _en_local(consommation.date, tz).date()
         if jour is None:
             jour = ancien_jour
         if prix is None:
@@ -920,7 +930,7 @@ def modifier_consommation(
             consommation.quantite = quantite_par_jour * len(consommation.dates)
         consommation.prix_unitaire_centimes = prix
         if jour != ancien_jour:
-            consommation.date = _poser_jour(consommation.date, jour)
+            consommation.date = _poser_jour(consommation.date, jour, tz)
         session.add(consommation)
         montant = format_euros(consommation.quantite * prix)
         _journaliser(
@@ -937,13 +947,13 @@ def supprimer_consommation(
     reservation_id: int, consommation_id: int, date_consommation: datetime, user_id: int | None = None
 ) -> None:
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        consommation = session.get(Consommation, consommation_id)
-        # Une autre fiche peut avoir supprimé la ligne depuis l'ouverture du dialogue et SQLite peut réutiliser son ID.
+        consommation = session.exec(
+            select(Consommation).where(Consommation.id == consommation_id).with_for_update()
+        ).first()
         if (
             consommation is None
             or consommation.reservation_id != reservation_id
-            or consommation.date != date_consommation
+            or not _memes_instants(consommation.date, date_consommation)
         ):
             raise ProduitInvalide("Cette consommation a changé. Vérifiez la ligne avant de réessayer.")
         montant = format_euros(consommation.quantite * consommation.prix_unitaire_centimes)
@@ -1009,17 +1019,17 @@ def supprimer_reglement(
     reservation_id: int, reglement_id: int, date_reglement: datetime, user_id: int | None = None
 ) -> None:
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        reglement = session.get(Reglement, reglement_id)
-        # Une autre fiche peut avoir supprimé la ligne depuis l'ouverture du dialogue et SQLite peut réutiliser son ID.
+        reglement = session.exec(
+            select(Reglement).where(Reglement.id == reglement_id).with_for_update()
+        ).first()
         if (
             reglement is None
             or reglement.reservation_id != reservation_id
-            or reglement.date != date_reglement
+            or not _memes_instants(reglement.date, date_reglement)
         ):
             raise ReglementInvalide("Ce règlement a changé. Vérifiez la ligne avant de réessayer.")
         libelle = _libelle_reglement(session, reglement.mode, conserver=True)
-        jour = _en_local(reglement.date).date()
+        jour = _en_local(reglement.date, fuseau_hotel(session)).date()
         _journaliser(
             session,
             reservation_id,
@@ -1265,7 +1275,8 @@ def _exiger_jour(jour: date) -> date:
 def _libelle_reglement(session: Session, code: str, *, conserver: bool = False) -> str:
     if not isinstance(code, str) or not code:
         raise ReglementInvalide("Ce mode de règlement n'est pas reconnu")
-    mode = session.get(ModePaiement, code)
+    hotel_id = session.info.get("hotel_id") or exiger_hotel_id()
+    mode = session.get(ModePaiement, (hotel_id, code))
     if mode is None:
         if conserver:
             return LIBELLES_MODES_PAR_DEFAUT.get(code, code)
@@ -1289,22 +1300,24 @@ def _exiger_jour_reglement(jour: date) -> date:
     return jour
 
 
-def _en_local(moment: datetime) -> datetime:
-    """SQLite rend les horodatages sans fuseau ; l'application les écrit en UTC."""
-    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone()
+def _memes_instants(a: datetime, b: datetime) -> bool:
+    return (a if a.tzinfo else a.replace(tzinfo=UTC)) == (b if b.tzinfo else b.replace(tzinfo=UTC))
 
 
-def _poser_jour(moment: datetime, jour: date) -> datetime:
-    """Change le jour affiché et conserve l'heure locale, y compris au changement d'heure.
+def _en_local(moment: datetime, tz=None) -> datetime:
+    """Normalise un horodatage UTC/aware vers le fuseau de l'hôtel."""
+    cible = tz or fuseau_hotel()
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone(cible)
 
-    astimezone() rend un décalage fixe (CEST, CET). On l'ajuste jusqu'à ce que l'heure affichée
-    soit celle d'origine.
-    """
-    local = _en_local(moment)
+
+def _poser_jour(moment: datetime, jour: date, tz=None) -> datetime:
+    """Change le jour affiché et conserve l'heure locale, y compris au changement d'heure."""
+    cible = tz or fuseau_hotel()
+    local = _en_local(moment, cible)
     voulu = datetime(jour.year, jour.month, jour.day, local.hour, local.minute, local.second, local.microsecond)
     candidat = voulu.replace(tzinfo=UTC)
     for _ in range(3):
-        affiche = _en_local(candidat).replace(tzinfo=None)
+        affiche = _en_local(candidat, cible).replace(tzinfo=None)
         decalage = voulu - affiche
         if decalage == timedelta(0):
             return candidat
@@ -1324,8 +1337,9 @@ def _commit_produit(session: Session) -> None:
         session.commit()
     except IntegrityError as erreur:
         session.rollback()
-        if _nom_sqlite(erreur) == "SQLITE_CONSTRAINT_UNIQUE":
-            if "produit.wubook_addon_id" in str(erreur.orig):
+        if est_violation_unicite(erreur):
+            contrainte = nom_contrainte(erreur)
+            if "wubook_addon_id" in contrainte or "wubook_addon_id" in str(erreur.orig):
                 raise ProduitInvalide("Cet identifiant de supplément WuBook est déjà lié à un produit") from erreur
             raise ProduitInvalide("Ce produit existe déjà") from erreur
         raise
@@ -1440,17 +1454,14 @@ def _chambre_cite(session: Session, colonne, valeur: int) -> bool:
     return session.exec(select(Chambre.id).where(colonne == valeur)).first() is not None
 
 
-def _nom_sqlite(erreur: IntegrityError) -> str:
-    return getattr(erreur.orig, "sqlite_errorname", "")
-
-
 def _commit_type(session: Session) -> None:
     try:
         session.commit()
     except IntegrityError as erreur:
-        if _nom_sqlite(erreur) != "SQLITE_CONSTRAINT_UNIQUE":
+        if not est_violation_unicite(erreur):
             raise
-        if "nom_raccourci" in str(erreur.orig):
+        contrainte = nom_contrainte(erreur)
+        if "nom_raccourci" in contrainte or "nom_raccourci" in str(erreur.orig):
             raise CatalogueInvalide("Ce nom raccourci existe déjà") from erreur
         raise CatalogueInvalide("Ce type existe déjà") from erreur
 
@@ -1459,7 +1470,7 @@ def _commit_unique(session: Session, message: str) -> None:
     try:
         session.commit()
     except IntegrityError as erreur:
-        if _nom_sqlite(erreur) == "SQLITE_CONSTRAINT_UNIQUE":
+        if est_violation_unicite(erreur):
             raise CatalogueInvalide(message) from erreur
         raise
 
@@ -1468,7 +1479,7 @@ def _commit_utilise(session: Session, message: str) -> None:
     try:
         session.commit()
     except IntegrityError as erreur:
-        if _nom_sqlite(erreur) in {"SQLITE_CONSTRAINT_FOREIGNKEY", "SQLITE_CONSTRAINT_TRIGGER"}:
+        if est_violation_cle_etrangere(erreur):
             raise CatalogueInvalide(message) from erreur
         raise
 
@@ -1477,7 +1488,7 @@ def _commit_lien(session: Session, message: str) -> None:
     try:
         session.commit()
     except IntegrityError as erreur:
-        if _nom_sqlite(erreur) == "SQLITE_CONSTRAINT_FOREIGNKEY":
+        if est_violation_cle_etrangere(erreur):
             raise CatalogueInvalide(message) from erreur
         raise
 
@@ -1486,6 +1497,6 @@ def _commit_liens(session: Session) -> None:
     try:
         session.commit()
     except IntegrityError as erreur:
-        if _nom_sqlite(erreur) == "SQLITE_CONSTRAINT_FOREIGNKEY":
+        if est_violation_cle_etrangere(erreur):
             raise CatalogueInvalide("Ce type, cette occupation ou cette chambre virtuelle est introuvable") from erreur
         raise

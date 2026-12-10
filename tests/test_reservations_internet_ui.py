@@ -5,10 +5,8 @@ import pytest
 from fetching_reservations import DatedBatch, FetchingReservations, _reservation
 from nicegui import ui
 from nicegui.testing import User
-from sqlalchemy import event
-from sqlmodel import Session, create_engine, select, update
+from sqlmodel import Session, select, update
 
-from ma_receptionniste import db
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.facturation import format_euros
@@ -26,6 +24,7 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.reservations_internet import traiter_annulation_internet, vider_cache_reservations_internet
+from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
 
 @pytest.fixture(autouse=True)
@@ -36,19 +35,8 @@ def nettoyer_cache():
 
 
 @pytest.fixture
-def base_import(base, tmp_path, monkeypatch):
-    # Le changement d'onglet peut lire le catalogue pendant la confirmation de l'import.
-    # Comme en production, les sessions doivent utiliser des connexions SQLite distinctes.
-    engine = create_engine(f"sqlite:///{tmp_path / 'import.sqlite3'}")
-
-    @event.listens_for(engine, "connect")
-    def activer_cles_etrangeres(connexion, _) -> None:
-        connexion.execute("PRAGMA foreign_keys=ON")
-
-    db.create_db_and_tables(engine)
-    monkeypatch.setattr(db, "engine", engine)
-    yield engine
-    engine.dispose()
+def base_import(base):
+    return base
 
 
 def _payload(
@@ -182,8 +170,7 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
         ),
     )
 
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
@@ -233,7 +220,9 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
     assert {ligne["rcode"] for ligne in tableau_recharge.rows} == {9001, 9002, 9003, 9004}
 
 
-async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(user: User, base_import, monkeypatch) -> None:
+async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(
+    user: User, base_import, hotel_defaut_id: int, monkeypatch
+) -> None:
     debut = date.today()
     rcode_fiche, rcode_sans_fiche = 9410, 9411
     with Session(base_import) as session:
@@ -252,8 +241,7 @@ async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(user: User, ba
         )
         for rcode, statut in [(rcode_fiche, 6), (rcode_sans_fiche, 5)]
     )
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations, "fetch_bookings", lambda *args, **kwargs: DatedBatch(reservations=annulations)
     )
@@ -291,7 +279,7 @@ async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(user: User, ba
     await user.should_not_see("Réservation introuvable")
     await user.should_see("1 réservation en attente")
     with Session(base_import) as session:
-        assert session.get(ReservationInternetIgnoree, (rcode_sans_fiche, "annulation")) is None
+        assert session.get(ReservationInternetIgnoree, (hotel_defaut_id, rcode_sans_fiche, "annulation")) is None
 
     tableau.trigger("actionReservation", args=ligne)
     await user.should_see("Réservation introuvable")
@@ -322,8 +310,7 @@ async def test_ignorer_afficher_et_reactiver_une_reservation_internet(user: User
         "fetch_bookings",
         _payload(code=9401, status=1, arrival=date.today(), customer_name="Alice", customer_surname="Martin"),
     )
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
@@ -423,8 +410,7 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
     lot = DatedBatch(
         reservations=tuple(_reservation("fetch_bookings", r) for r in (version_originale, version_modifiee))
     )
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(FetchingReservations, "fetch_bookings", lambda *args, **kwargs: lot)
 
     await user.open("/login")
@@ -528,8 +514,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     for jour_item in payload_9101["booked_rooms"][0]["roomdays"]:
         jour_item["price"] = 50.0
     resa = _reservation("fetch_bookings", payload_9101)
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
@@ -654,8 +639,7 @@ async def test_ajouter_ouvre_selecteur_manuel_si_aucune_chambre_libre_du_meme_ty
     chambre_wubook["roomdays"][0]["price"] = 50
     chambre_wubook["roomdays"][1]["board_code"] = "bb"
     chambre_wubook["roomdays"][1]["price"] = 50.01
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "_call",
@@ -750,8 +734,7 @@ async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(
         "total_amount_to_collect_at_property": {"value": "40", "decimals": 1, "currency": "EUR"},
     }
     payload["ancillary"] = {"Payment": {"Amount": "96.25 EUR"}}
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
     await user.open("/login")
     user.find("Email").type("ota@hotel-panorama.fr")

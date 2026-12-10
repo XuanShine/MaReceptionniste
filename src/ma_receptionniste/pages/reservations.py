@@ -1,11 +1,12 @@
 from datetime import date
 
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.consultations import STATUT_SEJOUR, lister_reservations
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.pages.layout import etat_vide, nouvelle_reservation, page
 from ma_receptionniste.pages.theme import date_courte
+from ma_receptionniste.tenant import run_io
 
 COLONNES = [
     {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
@@ -29,6 +30,7 @@ def _ligne_tableau(reservation: dict) -> dict:
     statut = STATUT_SEJOUR[reservation["statut"]]
     return {
         "id": reservation["id"],
+        "uuid": reservation["uuid"],
         "client": reservation["client"],
         "canal": reservation["partenaire"] or "—",
         "chambres": reservation["chambres"] or "—",
@@ -43,7 +45,7 @@ def _ligne_tableau(reservation: dict) -> dict:
 
 @ui.page("/reservations")
 async def reservations() -> None:
-    lignes = await run.io_bound(lister_reservations)
+    lignes = await run_io(lister_reservations)
     # Les réservations sans séjour (juste créées) d'abord, puis de l'arrivée la plus lointaine à la plus ancienne.
     lignes.sort(key=lambda reservation: reservation["date_debut"] or date.max, reverse=True)
 
@@ -74,5 +76,5 @@ async def reservations() -> None:
                 .classes("w-full [&_tbody_tr]:cursor-pointer")
             )
             tableau.add_slot("body-cell-statut", BADGE_STATUT)
-            tableau.on("rowClick", lambda e: ui.navigate.to(f"/reservations/{e.args[1]['id']}"))
+            tableau.on("rowClick", lambda e: ui.navigate.to(f"/reservations/{e.args[1]['uuid']}"))
             recherche.bind_value_to(tableau, "filter")

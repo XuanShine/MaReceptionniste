@@ -10,6 +10,7 @@ from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.db import get_session
 from ma_receptionniste.saisie import creer_produit
+from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
 EMAIL = "produits-ui@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-produits"
@@ -41,8 +42,7 @@ async def test_le_menu_ouvre_la_page_produits(user: User) -> None:
 
 
 async def test_lister_les_supplements_wubook_et_leurs_ids(user: User, monkeypatch) -> None:
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
 
     def fetch_opportunities(token, lcode):
         assert (token, lcode) == ("token-test", 123456)

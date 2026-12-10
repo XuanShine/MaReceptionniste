@@ -17,6 +17,7 @@ from ma_receptionniste.saisie import (
     creer_reservation,
     creer_type_chambre,
 )
+from tests.conftest import url_reservation
 
 EMAIL = "recurrente-ui@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-fiche"
@@ -56,7 +57,7 @@ async def _ouvrir(user: User, email: str, reservation_id: int) -> None:
     user.find("Mot de passe").type(MOT_DE_PASSE)
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
     await user.should_see("Notes internes")
     await user.should_not_see("Consommation récurrente")
     _champ(user, "onglets-fiche").set_value("consommations")
@@ -140,7 +141,7 @@ async def test_le_suivi_depuis_les_consommations_deplace_la_ligne_dans_la_chambr
     assert next(ligne["quantite"] for ligne in fiche["consommations"] if ligne["id"] == consommation) == 0
     assert {ligne["chambre_id"] for ligne in fiche["consommations"]} == {seconde_id}
 
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
     _champ(user, "onglets-fiche").set_value("consommations")
     assert _champ(user, chambre).value == seconde_id
     assert _champ(user, chambre_cafe).value == seconde_id
@@ -207,6 +208,10 @@ async def test_les_lignes_se_cumulent_et_le_total_suit_la_quantite_et_la_suppres
         await asyncio.sleep(0.05)
     assert quantites()[veille_du_depart] == 2
     assert _champ(user, f"case-suivi-{premiere}|{chambre}|{veille_du_depart.isoformat()}").value is True
+    for _ in range(40):
+        if totale.value == 4:
+            break
+        await asyncio.sleep(0.05)
     assert totale.value == 4
 
     quotidienne.set_value(None)

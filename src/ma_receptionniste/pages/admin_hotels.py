@@ -1,0 +1,367 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from fastapi.responses import PlainTextResponse
+from nicegui import ui
+
+from ma_receptionniste.administration import (
+    AccesSuperAdminRefuse,
+    ErreurAdministration,
+    ResultatCreationHotel,
+    ResumeHotelAdmin,
+    creer_hotel_avec_admin,
+    definir_hotel_actif,
+    definir_hotel_template,
+    initialiser_hotel_template,
+    lister_hotels_admin,
+    lister_membres_hotel_admin,
+    ouvrir_hotel_template_super_admin,
+    slugifier_hotel,
+)
+from ma_receptionniste.auth import (
+    CHEMIN_ADMIN_HOTELS,
+    CHEMIN_CHOIX_HOTEL,
+    current_user,
+    est_super_admin_courant,
+    hotels_actifs_utilisateur,
+    logout_user,
+    selectionner_hotel,
+)
+from ma_receptionniste.pages.layout import badge
+from ma_receptionniste.tenant import run_io
+
+_CARTE_DIALOGUE = "w-[36rem] max-w-[94vw] p-5 gap-4"
+
+
+@ui.page(CHEMIN_ADMIN_HOTELS)
+async def console_admin_hotels() -> PlainTextResponse | None:
+    if not est_super_admin_courant():
+        return PlainTextResponse("Accès réservé au super-administrateur.", status_code=403)
+    utilisateur = current_user()
+    if utilisateur is None or utilisateur.id is None:
+        return PlainTextResponse("Accès réservé au super-administrateur.", status_code=403)
+
+    try:
+        hotels = await run_io(lister_hotels_admin) or []
+    except AccesSuperAdminRefuse as erreur:
+        return PlainTextResponse(str(erreur), status_code=403)
+
+    mes_hotels = await run_io(hotels_actifs_utilisateur, utilisateur.id) or []
+
+    async def actualiser() -> None:
+        try:
+            nouveaux = await run_io(lister_hotels_admin) or []
+        except AccesSuperAdminRefuse:
+            ui.navigate.to("/login")
+            return
+        liste_hotels.refresh(nouveaux)
+
+    async def init_template() -> None:
+        try:
+            hotel = await run_io(initialiser_hotel_template, utilisateur.id, copier_storage=True)
+        except ErreurAdministration as erreur:
+            ui.notify(str(erreur), type="negative")
+            return
+        if hotel is not None:
+            ui.notify(f"Hôtel modèle prêt : {hotel.nom}", type="positive")
+        await actualiser()
+
+    async def ouvrir_modele(hotel_id: int) -> None:
+        try:
+            hotel = await run_io(ouvrir_hotel_template_super_admin, hotel_id, selectionner_session=False)
+        except ErreurAdministration as erreur:
+            ui.notify(str(erreur), type="negative")
+            return
+        if hotel is not None:
+            selectionner_hotel(hotel)
+            ui.navigate.to("/")
+
+    def deconnecter() -> None:
+        logout_user()
+        ui.navigate.to("/login")
+
+    @ui.refreshable
+    def liste_hotels(items: list[ResumeHotelAdmin]) -> None:
+        with ui.column().classes("w-full gap-3"):
+            if not items:
+                with ui.card().props("flat bordered").classes("w-full p-6 items-center gap-2 text-ardoise"):
+                    ui.label("Aucun hôtel enregistré pour le moment.").classes("text-sm")
+                    ui.label(
+                        "Initialisez l'hôtel modèle ou créez votre premier établissement ci-dessus."
+                    ).classes("text-xs")
+                return
+            for h in items:
+                with (
+                    ui.card()
+                    .props("flat bordered")
+                    .classes("w-full p-4 gap-3")
+                    .mark(f"hotel-admin-{h.slug}")
+                ):
+                    with ui.row().classes("w-full items-center justify-between gap-3 wrap"):
+                        with ui.column().classes("gap-0.5 min-w-[14rem]"):
+                            with ui.row().classes("items-center gap-2"):
+                                ui.label(h.nom).classes("text-base font-semibold")
+                                if h.est_template:
+                                    badge("Modèle (template)", "primary")
+                                badge("Actif" if h.actif else "Inactif", "positive" if h.actif else "ardoise")
+                            ui.label(
+                                f"slug: {h.slug} · {h.nb_utilisateurs} compte(s) · "
+                                f"{h.timezone} · {h.devise} · taxe {h.taxe_sejour_centimes / 100:.2f} €"
+                            ).classes("text-xs text-ardoise")
+                        with ui.row().classes("items-center gap-2 wrap"):
+                            if h.est_template and h.actif:
+                                ui.button(
+                                    "Ouvrir le modèle",
+                                    icon="open_in_new",
+                                    on_click=lambda hid=h.id: ouvrir_modele(hid),
+                                ).props("outline no-caps").mark(f"ouvrir-modele-{h.slug}")
+                            ui.button(
+                                "Membres",
+                                icon="group",
+                                on_click=lambda hotel=h: _afficher_membres(hotel),
+                            ).props("flat no-caps").mark(f"membres-{h.slug}")
+                            ui.button(
+                                "Retirer modèle" if h.est_template else "Définir modèle",
+                                on_click=lambda hotel=h: _confirmer_action_hotel(
+                                    (
+                                        "Retirer le statut modèle de "
+                                        if hotel.est_template
+                                        else "Définir comme modèle "
+                                    )
+                                    + hotel.nom,
+                                    lambda mdp, hotel=hotel: definir_hotel_template(
+                                        hotel.id, not hotel.est_template, mot_de_passe_super_admin=mdp
+                                    ),
+                                    actualiser,
+                                    "Statut modèle mis à jour",
+                                ),
+                            ).props("flat no-caps").mark(f"toggle-template-{h.slug}")
+                            ui.button(
+                                "Désactiver" if h.actif else "Réactiver",
+                                color="negative" if h.actif else "positive",
+                                on_click=lambda hotel=h: _confirmer_action_hotel(
+                                    f"{'Désactiver' if hotel.actif else 'Réactiver'} {hotel.nom}",
+                                    lambda mdp, hotel=hotel: definir_hotel_actif(
+                                        hotel.id, not hotel.actif, mot_de_passe_super_admin=mdp
+                                    ),
+                                    actualiser,
+                                    "État de l'hôtel mis à jour",
+                                ),
+                            ).props("flat no-caps").mark(f"toggle-actif-{h.slug}")
+
+    ui.page_title("Administration plateforme · Ma Réceptionniste")
+    ui.query("body").classes("bg-fond")
+    with ui.column().classes("w-full max-w-[1200px] mx-auto px-6 py-6 gap-5"):
+        with ui.row().classes("w-full items-center justify-between gap-3 wrap"):
+            with ui.column().classes("gap-0"):
+                ui.label("Administration de la plateforme").classes("text-2xl font-semibold")
+                ui.label(f"Super-administrateur : {utilisateur.nom} ({utilisateur.email})").classes(
+                    "text-sm text-ardoise"
+                )
+            with ui.row().classes("items-center gap-2"):
+                if mes_hotels:
+                    ui.button(
+                        "Choisir un hôtel",
+                        icon="apartment",
+                        on_click=lambda: ui.navigate.to(CHEMIN_CHOIX_HOTEL),
+                    ).props("outline no-caps")
+                ui.button("Se déconnecter", icon="logout", on_click=deconnecter).props("flat no-caps")
+
+        with ui.row().classes("w-full items-center gap-3 wrap"):
+            ui.button(
+                "Créer un hôtel",
+                icon="add_business",
+                on_click=lambda: _ouvrir_dialogue_creation(actualiser),
+            ).props("no-caps").mark("btn-creer-hotel")
+            ui.button(
+                "Initialiser l'hôtel modèle",
+                icon="auto_awesome",
+                on_click=init_template,
+            ).props("outline no-caps").mark("btn-init-template")
+
+        liste_hotels(hotels)
+    return None
+
+
+async def _afficher_membres(hotel: ResumeHotelAdmin) -> None:
+    try:
+        membres = await run_io(lister_membres_hotel_admin, hotel.id) or []
+    except ErreurAdministration as erreur:
+        ui.notify(str(erreur), type="negative")
+        return
+
+    with ui.dialog() as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(f"Comptes de {hotel.nom}").classes("text-lg font-semibold")
+        if not membres:
+            ui.label("Aucun compte rattaché à cet hôtel.").classes("text-sm text-ardoise")
+        else:
+            with ui.column().classes("w-full gap-2 max-h-[50dvh] overflow-y-auto"):
+                for m in membres:
+                    with ui.row().classes("w-full items-center justify-between gap-2 py-1 border-b border-slate-100"):
+                        with ui.column().classes("gap-0"):
+                            ui.label(m.nom).classes("text-sm font-semibold")
+                            ui.label(m.email).classes("text-xs text-ardoise")
+                        with ui.row().classes("items-center gap-1"):
+                            badge("Hôtelier admin" if m.est_admin else "Employé", "ardoise")
+                            badge("Actif" if m.actif else "Inactif", "positive" if m.actif else "ardoise")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Fermer", on_click=dialogue.delete).props("flat no-caps")
+    dialogue.open()
+
+
+def _confirmer_action_hotel(
+    titre: str,
+    operation: Callable[[str], None],
+    actualiser: Callable[[], object],
+    succes: str,
+) -> None:
+    with ui.dialog() as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(titre).classes("text-lg font-semibold")
+        mot_de_passe = ui.input("Votre mot de passe super-admin", password=True).classes("w-full")
+
+        async def valider() -> None:
+            try:
+                await run_io(operation, mot_de_passe.value or "")
+            except ErreurAdministration as erreur:
+                ui.notify(str(erreur), type="negative")
+                return
+            dialogue.delete()
+            ui.notify(succes, type="positive")
+            res = actualiser()
+            if hasattr(res, "__await__"):
+                await res
+
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Annuler", on_click=dialogue.delete).props("flat no-caps")
+            ui.button("Confirmer", on_click=valider).props("no-caps")
+    dialogue.open()
+
+
+async def _ouvrir_dialogue_creation(actualiser: Callable[[], object]) -> None:
+    hotels = await run_io(lister_hotels_admin) or []
+    templates = [h for h in hotels if h.est_template]
+    options_modele: dict[int | str, str] = {"": "Aucun (hôtel vierge)"}
+    for h in templates:
+        options_modele[h.id] = f"{h.nom} (modèle · {h.slug})"
+    for h in hotels:
+        if not h.est_template:
+            options_modele[h.id] = f"{h.nom} ({h.slug})"
+    modele_par_defaut: int | str = templates[0].id if templates else ""
+
+    with ui.dialog() as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label("Créer un établissement isolé").classes("text-lg font-semibold")
+        slug_personnalise = False
+
+        nom = ui.input("Nom de l'hôtel").classes("w-full").mark("admin-nom-hotel")
+        slug = ui.input("Identifiant URL (slug)").classes("w-full").mark("admin-slug-hotel")
+
+        def sur_nom_change(evenement) -> None:
+            if not slug_personnalise:
+                slug.set_value(slugifier_hotel(evenement.value or ""))
+
+        def sur_slug_change(evenement) -> None:
+            nonlocal slug_personnalise
+            brut = (evenement.value or "").strip()
+            slug_personnalise = bool(brut and brut != slugifier_hotel(nom.value or ""))
+
+        nom.on_value_change(sur_nom_change)
+        slug.on_value_change(sur_slug_change)
+
+        with ui.row().classes("w-full gap-2"):
+            timezone = ui.input("Fuseau horaire", value="Europe/Paris").classes("flex-1")
+            devise = ui.input("Devise", value="EUR").classes("w-24")
+            taxe_euros = ui.number("Taxe séjour (€)", value=2.0, min=0, step=0.1, format="%.2f").classes("w-36")
+
+        ui.separator()
+        ui.label("Compte hôtelier administrateur").classes("text-sm font-semibold")
+        admin_nom = ui.input("Nom complet de l'hôtelier").classes("w-full").mark("admin-hotelier-nom")
+        admin_email = ui.input("Email de l'hôtelier").props("type=email").classes("w-full").mark("admin-hotelier-email")
+        admin_mdp = ui.input("Mot de passe initial de l'hôtelier", password=True).classes("w-full").mark(
+            "admin-hotelier-mdp"
+        )
+
+        ui.separator()
+        modele = ui.select(options_modele, value=modele_par_defaut, label="Modèle à cloner").classes("w-full")
+        with ui.column().classes("w-full gap-1") as bloc_clonage:
+            copier_catalogue = ui.checkbox("Copier chambres, produits, étiquettes et événements", value=True)
+            copier_reservations = ui.checkbox(
+                "Copier clients et réservations d'exemple (dates décalées)", value=True
+            )
+            copier_utilisateurs = ui.checkbox("Copier les employés du modèle", value=True)
+            mdp_employes = ui.input(
+                "Mot de passe commun des employés copiés (optionnel, aléatoire si vide)",
+                password=True,
+            ).classes("w-full")
+
+        est_template = ui.checkbox("Marquer ce nouvel hôtel comme modèle (template)", value=False)
+        mdp_super_admin = ui.input("Votre mot de passe super-admin", password=True).classes("w-full").mark(
+            "admin-confirm-mdp"
+        )
+
+        def maj_visibilite_clonage() -> None:
+            bloc_clonage.set_visibility(isinstance(modele.value, int))
+
+        modele.on_value_change(lambda _: maj_visibilite_clonage())
+        maj_visibilite_clonage()
+
+        async def creer() -> None:
+            template_id = modele.value if isinstance(modele.value, int) else None
+            taxe_centimes = max(0, round(float(taxe_euros.value or 0) * 100))
+            mdp_emp = (mdp_employes.value or "").strip() or None
+            try:
+                resultat = await run_io(
+                    creer_hotel_avec_admin,
+                    nom=nom.value or "",
+                    slug=slug.value or "",
+                    admin_email=admin_email.value or "",
+                    admin_nom=admin_nom.value or "",
+                    admin_mot_de_passe=admin_mdp.value or "",
+                    timezone=timezone.value or "Europe/Paris",
+                    devise=devise.value or "EUR",
+                    taxe_sejour_centimes=taxe_centimes,
+                    template_hotel_id=template_id,
+                    copier_catalogue=bool(copier_catalogue.value),
+                    copier_reservations=bool(copier_reservations.value and copier_catalogue.value),
+                    copier_utilisateurs=bool(copier_utilisateurs.value),
+                    mot_de_passe_employes=mdp_emp,
+                    est_template=bool(est_template.value),
+                    mot_de_passe_super_admin=mdp_super_admin.value or "",
+                )
+            except ErreurAdministration as erreur:
+                ui.notify(str(erreur), type="negative")
+                return
+            parent_slot = dialogue.parent_slot
+            dialogue.delete()
+            ui.notify(f"Hôtel « {resultat.hotel.nom} » créé.", type="positive")
+            res = actualiser()
+            if hasattr(res, "__await__"):
+                await res
+            if parent_slot is not None:
+                with parent_slot:
+                    _afficher_identifiants_crees(resultat)
+            else:
+                _afficher_identifiants_crees(resultat)
+
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Annuler", on_click=dialogue.delete).props("flat no-caps")
+            ui.button("Créer l'hôtel", on_click=creer).props("no-caps").mark("admin-valider-creation")
+
+    dialogue.open()
+
+
+def _afficher_identifiants_crees(resultat: ResultatCreationHotel) -> None:
+    with ui.dialog() as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(f"Établissement prêt : {resultat.hotel.nom}").classes("text-lg font-semibold")
+        ui.label(f"Slug : {resultat.hotel.slug} · UUID : {resultat.hotel.uuid}").classes("text-xs text-ardoise")
+        ui.label(
+            f"Compte hôtelier admin : {resultat.admin.nom} — {resultat.admin.email}"
+        ).classes("text-sm font-medium")
+        if resultat.employes_crees:
+            ui.label("Employés copiés (notez ces mots de passe initiaux) :").classes("text-sm font-semibold pt-2")
+            with ui.column().classes("w-full gap-1 max-h-[35dvh] overflow-y-auto"):
+                for emp in resultat.employes_crees:
+                    ui.label(f"• {emp.nom} : {emp.email} / {emp.mot_de_passe}").classes("text-xs font-mono")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Fermer", on_click=dialogue.delete).props("no-caps")
+    dialogue.open()

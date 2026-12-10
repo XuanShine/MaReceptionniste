@@ -2,6 +2,11 @@
 !pyproject.toml
 !uv.lock
 !README.md
+!alembic.ini
+!alembic/
+!alembic/**
+!scripts/
+!scripts/**
 !src/
 !src/**
 !templates/factures/facture_hotel.odt

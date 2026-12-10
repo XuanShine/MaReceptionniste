@@ -5,7 +5,7 @@ from fetching_reservations import _reservation
 from sqlmodel import Session, select
 
 from ma_receptionniste.consultations import planning
-from ma_receptionniste.db import create_db_and_tables, get_session
+from ma_receptionniste.db import get_session
 from ma_receptionniste.evenements import (
     EvenementInvalide,
     creer_evenement,
@@ -24,7 +24,7 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.reservations_internet import (
-    _cache_reservations,
+    ecrire_cache_reservations_internet,
     preparer_brouillon_internet,
     vider_cache_reservations_internet,
 )
@@ -174,19 +174,11 @@ def test_importance_personnalisation_et_idempotence_migration(base) -> None:
     assert modifier_couleur_importance(ImportanceEvenement.bloquant, "#E11D48") is True
     assert modifier_couleur_importance(ImportanceEvenement.bloquant, "#e11d48") is False
 
-    # Une base de l'ancienne version conserve sa couleur et retrouve le nom par défaut.
-    with base.begin() as connexion:
-        connexion.exec_driver_sql("ALTER TABLE couleur_importance DROP COLUMN libelle")
-    create_db_and_tables(base)
-    assert lister_couleurs_importance()[0]["libelle"] == "Bloquant"
-    assert lister_couleurs_importance()[0]["couleur"] == "#e11d48"
-
     with pytest.raises(EvenementInvalide, match="Renseignez un nom"):
         modifier_importance(ImportanceEvenement.bloquant, "#ffffff", libelle=" ")
     assert lister_couleurs_importance()[0]["couleur"] == "#e11d48"
     assert modifier_importance(ImportanceEvenement.bloquant, "#e11d48", libelle="  Prioritaire  ")
 
-    create_db_and_tables(base)
     apres = lister_couleurs_importance()
     assert apres[0]["libelle"] == "Prioritaire"
     assert apres[0]["couleur"] == "#e11d48"
@@ -247,7 +239,7 @@ def test_blocage_souple_autorise_manuel_et_exclut_attribution_auto_wubook(base) 
                 ],
             },
         )
-        _cache_reservations[99001122] = wubook_res
+        ecrire_cache_reservations_internet({99001122: wubook_res})
         brouillon = preparer_brouillon_internet(99001122)
         assert brouillon is not None
         assert brouillon["lignes"][0]["chambre_id"] == c102

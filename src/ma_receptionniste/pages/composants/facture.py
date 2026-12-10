@@ -1,13 +1,14 @@
 """Parcours de facturation : saisie, aperçu, émission, consultation."""
 
-import base64
 from dataclasses import replace
 from functools import partial
 from uuid import uuid4
 
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
-from nicegui import app, context, run, ui
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from nicegui import app, context, ui
 
+from ma_receptionniste.auth import lire_session
+from ma_receptionniste.cache_redis import lire_apercu_pdf, stocker_apercu_pdf
 from ma_receptionniste.facturation import (
     LIBELLES_REGIME_TVA,
     ApercuPerime,
@@ -19,6 +20,7 @@ from ma_receptionniste.facturation import (
     emettre_facture,
     enregistrer_identite,
     lire_facture,
+    lire_facture_par_uuid,
     lire_identite,
     lister_factures,
     numero_sans_archive,
@@ -26,42 +28,80 @@ from ma_receptionniste.facturation import (
     preparer_apercu,
 )
 from ma_receptionniste.facturation_email import BrouillonIndisponible, preparer_brouillon
-from ma_receptionniste.facturation_pdf import archiver_devis, generer_pdf, generer_pdf_apercu, lire_devis
+from ma_receptionniste.facturation_pdf import (
+    archiver_devis,
+    generer_pdf,
+    generer_pdf_apercu,
+    lire_devis,
+    lire_devis_par_uuid,
+    lire_pdf_devis,
+)
 from ma_receptionniste.models import Devis, RegimeTVA, TypeDocument
+from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant, run_io
 
 
-def _pdf(facture_id: int):
-    """Sert le PDF d'une facture déjà émise. L'accès exige une session, comme le reste de l'application."""
-    if app.storage.user.get("user_id") is None:
+def _pdf(facture_uuid: str):
+    """Sert le PDF d'une facture déjà émise de l'hôtel courant."""
+    etat = lire_session()
+    if etat is None or etat.hotel_id is None:
         return RedirectResponse("/login", status_code=303)
-    try:
-        chemin = generer_pdf(facture_id)
-    except PdfIndisponible as erreur:
-        code = 404 if str(erreur) == "Facture introuvable" else 503
-        return PlainTextResponse(str(erreur), status_code=code)
-    return FileResponse(
-        chemin,
-        media_type="application/pdf",
-        filename=chemin.name,
-        content_disposition_type="inline",
-    )
+    with contexte_hotel(etat.hotel_id):
+        facture = lire_facture_par_uuid(facture_uuid)
+        if facture is None:
+            return PlainTextResponse("Facture introuvable", status_code=404)
+        try:
+            archive = generer_pdf(facture.id)
+        except PdfIndisponible as erreur:
+            code = 404 if str(erreur) == "Facture introuvable" else 503
+            return PlainTextResponse(str(erreur), status_code=code)
+        return Response(
+            archive.contenu,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{archive.nom}"'},
+        )
 
 
-def _pdf_devis(devis_id: int) -> Response:
-    if app.storage.user.get("user_id") is None:
+def _pdf_devis(devis_uuid: str) -> Response:
+    etat = lire_session()
+    if etat is None or etat.hotel_id is None:
         return RedirectResponse("/login", status_code=303)
-    devis = lire_devis(devis_id)
-    if devis is None:
-        return PlainTextResponse("Devis introuvable", status_code=404)
+    with contexte_hotel(etat.hotel_id):
+        devis = lire_devis_par_uuid(devis_uuid)
+        if devis is None:
+            return PlainTextResponse("Devis introuvable", status_code=404)
+        try:
+            contenu = lire_pdf_devis(devis)
+        except PdfIndisponible as erreur:
+            return PlainTextResponse(str(erreur), status_code=503)
+        return Response(
+            contenu,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{devis.nom_pdf}"'},
+        )
+
+
+def _pdf_apercu(token: str) -> Response:
+    etat = lire_session()
+    if etat is None or etat.hotel_id is None:
+        return RedirectResponse("/login", status_code=303)
+    contenu = lire_apercu_pdf(token, user_id=etat.user_id, hotel_id=etat.hotel_id)
+    if contenu is None:
+        return PlainTextResponse("Aperçu PDF expiré ou introuvable", status_code=404)
     return Response(
-        devis.pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{devis.nom_pdf}"'}
+        contenu,
+        media_type="application/pdf",
+        headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="apercu.pdf"'},
     )
 
 
 def enregistrer_routes_pdf() -> None:
     """Rétablit aussi les routes si NiceGUI les a vidées entre deux tests."""
     chemins = {getattr(route, "path", None) for route in app.routes}
-    for chemin, obtenir_pdf in (("/factures/{facture_id}.pdf", _pdf), ("/devis/{devis_id}.pdf", _pdf_devis)):
+    for chemin, obtenir_pdf in (
+        ("/factures/apercu/{token}.pdf", _pdf_apercu),
+        ("/factures/{facture_uuid}.pdf", _pdf),
+        ("/devis/{devis_uuid}.pdf", _pdf_devis),
+    ):
         if chemin not in chemins:
             app.add_api_route(chemin, obtenir_pdf, methods=["GET"])
 
@@ -77,7 +117,7 @@ def bouton_devis(sejour_id: int | None, *, actif: bool, avant=None) -> None:
         try:
             if avant is not None:
                 await avant()
-            devis = await run.io_bound(archiver_devis, sejour_id)
+            devis = await run_io(archiver_devis, sejour_id)
         except EmissionImpossible as erreur:
             ui.notify(str(erreur), type="warning")
         else:
@@ -89,7 +129,7 @@ def bouton_devis(sejour_id: int | None, *, actif: bool, avant=None) -> None:
 
 
 async def afficher_devis(devis_id: int) -> None:
-    devis = await run.io_bound(lire_devis, devis_id)
+    devis = await run_io(lire_devis, devis_id)
     if devis is None:
         ui.notify("Devis introuvable", type="warning")
         return
@@ -97,8 +137,8 @@ async def afficher_devis(devis_id: int) -> None:
 
 
 async def _contenu_devis(devis: Devis) -> None:
-    email = await run.io_bound(email_du_sejour, devis.reservation_id)
-    source_pdf = f"/devis/{devis.id}.pdf"
+    email = await run_io(email_du_sejour, devis.reservation_id)
+    source_pdf = f"/devis/{devis.uuid}.pdf"
     with context.client.layout, ui.dialog() as dialogue, ui.card().classes("w-full max-w-3xl gap-3"):
         ui.label(f"Devis n° {devis.numero}").classes("text-lg font-semibold")
         _afficher_pdf(ui.column().classes("w-full"), source_pdf, marker="pdf-devis")
@@ -119,11 +159,11 @@ async def carte_identite_hotel() -> None:
     L'enregistrement accepte une fiche incomplète. L'émission d'une facture,
     elle, refuse tant qu'une mention obligatoire manque.
     """
-    identite = await run.io_bound(lire_identite)
+    identite = await run_io(lire_identite)
 
     async def enregistrer() -> None:
         try:
-            await run.io_bound(
+            await run_io(
                 enregistrer_identite,
                 replace(
                     identite,
@@ -175,11 +215,11 @@ async def ouvrir_facturation(sejour_id: int, *, user_id: int | None, apres) -> N
     ouvre un message. Sinon le formulaire de saisie s'ouvre.
     ``sejour_id`` est l'identifiant de la réservation. ``apres`` recharge la fiche.
     """
-    courante = await run.io_bound(obtenir_facture_courante, sejour_id)
+    courante = await run_io(obtenir_facture_courante, sejour_id)
     if courante is not None:
         await afficher_facture(courante.id, apres=apres)
         return
-    heritage = await run.io_bound(numero_sans_archive, sejour_id)
+    heritage = await run_io(numero_sans_archive, sejour_id)
     if heritage is not None:
         _dialogue_sans_archive(heritage.numero, heritage.date_facture)
         return
@@ -199,7 +239,7 @@ async def ouvrir_dialogue_facturation(
     l'occupant. ``remplace_id`` indique la facture qu'une validation remplacera.
     """
     try:
-        suggestion = await run.io_bound(destinataire_de_sejour, sejour_id)
+        suggestion = await run_io(destinataire_de_sejour, sejour_id)
     except EmissionImpossible as erreur:
         ui.notify(str(erreur), type="warning")
         return
@@ -208,20 +248,20 @@ async def ouvrir_dialogue_facturation(
 
 async def afficher_facture(facture_id: int, *, apres=None) -> None:
     """Charge une facture émise et ouvre sa fenêtre de consultation."""
-    facture = await run.io_bound(lire_facture, facture_id)
+    facture = await run_io(lire_facture, facture_id)
     if facture is None:
         ui.notify("Facture introuvable", type="warning")
         return
     try:
-        await run.io_bound(generer_pdf, facture_id)
+        await run_io(generer_pdf, facture_id)
         erreur_pdf = None
     except PdfIndisponible as erreur:
         if str(erreur) == "Facture introuvable":
             ui.notify(str(erreur), type="warning")
             return
         erreur_pdf = str(erreur)
-    historique = await run.io_bound(lister_factures, facture.sejour_id)
-    email = await run.io_bound(email_du_sejour, facture.sejour_id)
+    historique = await run_io(lister_factures, facture.sejour_id)
+    email = await run_io(email_du_sejour, facture.sejour_id)
     user_id = app.storage.user.get("user_id")
     page = context.client
 
@@ -244,13 +284,13 @@ def _contenu_facture(facture, historique, email: str, user_id: int | None, apres
             ui.label(f"La facture n° {facture.numero} est enregistrée. {erreur_pdf}").classes("text-sm")
             ui.button(
                 "Produire le PDF",
-                on_click=lambda: _reessayer_pdf(colonne, facture.id),
+                on_click=lambda: _reessayer_pdf(colonne, facture.id, facture.uuid),
             ).props("outline").mark("reessayer-pdf")
         else:
-            _afficher_pdf(colonne, f"/factures/{facture.id}.pdf")
+            _afficher_pdf(colonne, f"/factures/{facture.uuid}.pdf")
         if not facture.courante:
             ui.label("Cette version est conservée.").classes("text-sm text-ardoise")
-        _actions_document(TypeDocument.facture, facture.id, f"/factures/{facture.id}.pdf", email)
+        _actions_document(TypeDocument.facture, facture.id, f"/factures/{facture.uuid}.pdf", email)
         with ui.row().classes("w-full justify-end"):
             if facture.courante:
                 ui.button(
@@ -319,19 +359,32 @@ def _dialogues(
         for cle, element in champs.items():
             saisie[cle] = element.value
         try:
-            apercu = await run.io_bound(
+            apercu = await run_io(
                 partial(preparer_apercu, sejour_id, _destinataire(), remplace_id=remplace_id)
             )
-            pdf = await run.io_bound(generer_pdf_apercu, apercu)
+            pdf = await run_io(generer_pdf_apercu, apercu)
         except EmissionImpossible as erreur:
             ui.notify(str(erreur), type="warning")
             return
         finally:
             etat["en_cours"] = False
             bouton_apercu.enable()
+        if pdf is None:
+            return
+        etat_session = lire_session()
+        uid = user_id if user_id is not None else (etat_session.user_id if etat_session else 0)
+        hid = hotel_id_courant()
+        if hid is None and etat_session is not None:
+            hid = etat_session.hotel_id
+        if hid is None:
+            ui.notify("Aucun hôtel actif pour afficher l'aperçu PDF.", type="warning")
+            return
+        token = await run_io(stocker_apercu_pdf, pdf, user_id=uid, hotel_id=hid)
+        if not token:
+            return
         etat["apercu"] = apercu
         etat["cle"] = uuid4()
-        _afficher_pdf(colonne, "data:application/pdf;base64," + base64.b64encode(pdf).decode())
+        _afficher_pdf(colonne, f"/factures/apercu/{token}.pdf")
         dialogue_nom.close()
         dialogue_apercu.open()
 
@@ -345,13 +398,13 @@ def _dialogues(
             return
         etat["en_cours"] = True
         try:
-            facture = await run.io_bound(partial(emettre_facture, etat["apercu"], etat["cle"], user_id=user_id))
+            facture = await run_io(partial(emettre_facture, etat["apercu"], etat["cle"], user_id=user_id))
         except ApercuPerime as erreur:
             ui.notify(str(erreur), type="warning")
             return
         except PdfIndisponible as erreur:
             ui.notify(str(erreur), type="warning")
-            courante = await run.io_bound(obtenir_facture_courante, sejour_id)
+            courante = await run_io(obtenir_facture_courante, sejour_id)
             dialogue_apercu.close()
             if apres is not None:
                 await apres()
@@ -400,14 +453,19 @@ def _afficher_pdf(conteneur: ui.column, source: str, *, marker: str = "pdf-factu
         )
 
 
-async def _reessayer_pdf(conteneur: ui.column, facture_id: int) -> None:
+async def _reessayer_pdf(conteneur: ui.column, facture_id: int, facture_uuid: str | None = None) -> None:
     """Produit à nouveau le PDF d'une facture déjà émise. N'émet pas une autre facture."""
     try:
-        await run.io_bound(generer_pdf, facture_id)
+        archive = await run_io(generer_pdf, facture_id)
     except PdfIndisponible as erreur:
         ui.notify(str(erreur), type="warning")
         return
-    _afficher_pdf(conteneur, f"/factures/{facture_id}.pdf")
+    cible_uuid = facture_uuid
+    if not cible_uuid:
+        facture = await run_io(lire_facture, facture_id)
+        cible_uuid = facture.uuid if facture is not None else str(facture_id)
+    del archive
+    _afficher_pdf(conteneur, f"/factures/{cible_uuid}.pdf")
     ui.notify("PDF produit", type="positive")
 
 
@@ -417,7 +475,7 @@ def _actions_document(type_document: TypeDocument, document_id: int, source_pdf:
             return
         bouton.disable()
         try:
-            nom, brouillon = await run.io_bound(preparer_brouillon, type_document, document_id, champ.value or "")
+            nom, brouillon = await run_io(preparer_brouillon, type_document, document_id, champ.value or "")
         except (BrouillonIndisponible, PdfIndisponible) as erreur:
             ui.notify(str(erreur), type="warning")
         else:
@@ -442,11 +500,11 @@ async def _remplacer(dialogue, sejour_id: int, facture_id: int, user_id: int | N
     La facture d'origine reste en place. Une nouvelle n'existe qu'après Enregistrer.
     """
     page = context.client
-    facture = await run.io_bound(lire_facture, facture_id)
+    facture = await run_io(lire_facture, facture_id)
     if facture is None:
         return
     try:
-        await run.io_bound(partial(preparer_apercu, sejour_id, facture.destinataire, remplace_id=facture_id))
+        await run_io(partial(preparer_apercu, sejour_id, facture.destinataire, remplace_id=facture_id))
     except EmissionImpossible as erreur:
         ui.notify(str(erreur), type="warning")
         return

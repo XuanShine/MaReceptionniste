@@ -25,7 +25,13 @@ from ma_receptionniste.facturation import (
     preparer_apercu,
 )
 from ma_receptionniste.facturation_email import enregistrer_modele_email
-from ma_receptionniste.facturation_pdf import TYPE_MIME_ODT, archiver_devis, generer_pdf, generer_pdf_apercu
+from ma_receptionniste.facturation_pdf import (
+    TYPE_MIME_ODT,
+    archiver_devis,
+    generer_pdf,
+    generer_pdf_apercu,
+    lire_pdf_devis,
+)
 from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA, Reservation, TypeDocument
 from ma_receptionniste.saisie import (
     ajouter_sejour,
@@ -35,6 +41,7 @@ from ma_receptionniste.saisie import (
     creer_type_chambre,
     enregistrer_fiche,
 )
+from tests.conftest import url_reservation
 
 MOT_DE_PASSE = "panorama-facture"
 
@@ -102,7 +109,7 @@ async def _ouvrir(user: User, email: str, reservation_id: int) -> None:
     user.find("Mot de passe").type(MOT_DE_PASSE)
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
     await user.should_see("Facturer")
 
 
@@ -171,17 +178,17 @@ async def test_remplacer_les_modeles_odt_depuis_les_parametres(base, user: User)
     apercu = preparer_apercu(reservation_id, destinataire_de_sejour(reservation_id))
     assert "F-CLIENT" in texte_pdf(generer_pdf_apercu(apercu))
     facture_emise = emettre_facture(apercu, uuid4())
-    facture_archivage = generer_pdf(facture_emise.id).read_bytes()
+    facture_archivage = generer_pdf(facture_emise.id).contenu
     assert "F-CLIENT" in texte_pdf(facture_archivage)
-    assert "DEVIS CLIENT" in texte_pdf(archiver_devis(reservation_id).pdf)
-    archive = await user.http_client.get(f"/devis/{ancien_devis.id}.pdf")
-    assert archive.content == ancien_devis.pdf
+    assert "DEVIS CLIENT" in texte_pdf(lire_pdf_devis(archiver_devis(reservation_id)))
+    archive = await user.http_client.get(f"/devis/{ancien_devis.uuid}.pdf")
+    assert archive.content == lire_pdf_devis(ancien_devis)
     assert "DEVIS PROFORMA" in texte_pdf(archive.content)
 
     await uploader(facture, origine_facture)
     await user.should_not_see(marker="telecharger-modele-origine-facture", retries=120)
     assert await telecharger(facture) == origine_facture
-    assert generer_pdf(facture_emise.id).read_bytes() == facture_archivage
+    assert generer_pdf(facture_emise.id).contenu == facture_archivage
 
 
 async def test_devis_telecharge_un_proforma_sans_emettre_de_facture(base, user: User, monkeypatch) -> None:
@@ -271,7 +278,7 @@ async def test_menu_devis_facture_regroupe_et_rouvre_les_documents(base, user: U
     for client, archive in (("ALICE DEVIS", devis_alice), ("ÉMILE DEVIS", devis_emile)):
         reponse = await user.http_client.get(devis[client]["pdf"])
         assert reponse.status_code == 200
-        assert reponse.content == archive.pdf
+        assert reponse.content == lire_pdf_devis(archive)
         assert reponse.headers["content-disposition"] == f'inline; filename="{archive.nom_pdf}"'
 
     consulter = next(e for e in tableau._event_listeners.values() if e.type == "consulter")
@@ -281,7 +288,7 @@ async def test_menu_devis_facture_regroupe_et_rouvre_les_documents(base, user: U
     brouillon = BytesParser(policy=policy.default).parsebytes((await user.download.next(timeout=5)).content)
     assert brouillon["Subject"] == "Proposition pour ALICE DEVIS"
     assert "Panorama SAS vous propose un séjour à 141,64" in brouillon.get_body().get_content()
-    assert next(brouillon.iter_attachments()).get_payload(decode=True) == devis_alice.pdf
+    assert next(brouillon.iter_attachments()).get_payload(decode=True) == lire_pdf_devis(devis_alice)
     user.find("Fermer", kind=ui.button).click()
 
     filtre = next(iter(user.find(kind=ui.select, content="Type de document").elements))
@@ -320,7 +327,7 @@ async def test_apercu_puis_enregistrement(base, user: User) -> None:
     await user.open("/parametres/facturation")
     assert _champ(user, "sujet-email-devis").value == "Votre offre {{ numero_document }}"
     assert _champ(user, "sujet-email-facture").value == "Facture {{ numero_document }} pour {{ nom_client }}"
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
 
     user.find("Facturer").click()
     await user.should_see("Aperçu", retries=20)
@@ -371,7 +378,7 @@ async def test_apercu_puis_enregistrement(base, user: User) -> None:
     [piece_jointe] = brouillon.iter_attachments()
     assert piece_jointe.get_filename() == f"facture-{numero}.pdf"
     assert piece_jointe.get_content_type() == "application/pdf"
-    reponse = await user.http_client.get(f"/factures/{facture.id}.pdf")
+    reponse = await user.http_client.get(f"/factures/{facture.uuid}.pdf")
     assert reponse.status_code == 200
     assert piece_jointe.get_payload(decode=True) == reponse.content
 

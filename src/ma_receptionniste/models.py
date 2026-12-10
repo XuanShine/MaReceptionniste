@@ -1,12 +1,77 @@
 from datetime import UTC, date, datetime
 from datetime import date as Jour
 from enum import StrEnum
+from typing import Any
+from uuid import uuid4
 
-from sqlalchemy import Index, UniqueConstraint
+import sqlalchemy as sa
+from sqlalchemy import DateTime, Index, UniqueConstraint, text
 from sqlmodel import AutoString, Field, Relationship, SQLModel
+
+SQLModel.metadata.naming_convention = {
+    "pk": "pk_%(table_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "ix": "ix_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+}
 
 # La base applique RESTRICT ou SET NULL. L'ORM ne réécrit pas les liens avant un DELETE.
 _LA_BASE_DECIDE = {"passive_deletes": "all"}
+_HOTEL_ID_SERVER_DEFAULT = text("(NULLIF(current_setting('app.current_hotel_id'::text, true), ''::text))::integer")
+
+
+def champ_hotel_id(*, primary_key: bool = False) -> Any:
+    """Colonne hotel_id multi-tenant avec défaut PostgreSQL issu de app.current_hotel_id."""
+    kwargs: dict[str, Any] = {
+        "default": None,
+        "nullable": False,
+        "foreign_key": "hotel.id",
+        "ondelete": "RESTRICT",
+        "sa_column_kwargs": {"server_default": _HOTEL_ID_SERVER_DEFAULT},
+    }
+    if primary_key:
+        kwargs["primary_key"] = True
+    else:
+        kwargs["index"] = True
+    return Field(**kwargs)
+
+
+TABLES_GLOBALES = frozenset({"hotel", "utilisateur", "utilisateur_hotel"})
+
+TABLES_MULTI_TENANT: tuple[str, ...] = (
+    "client",
+    "type_chambre",
+    "chambre_virtuelle",
+    "chambre_chambre_virtuelle",
+    "occupation_chambre",
+    "chambre",
+    "couleur_importance",
+    "evenement",
+    "evenement_chambre",
+    "reservation",
+    "reservation_internet_ignoree",
+    "annulation_internet_traitee",
+    "etiquette",
+    "sejour_etiquette",
+    "sejour",
+    "produit",
+    "consommation",
+    "consommationdate",
+    "mode_paiement",
+    "reglement",
+    "historique",
+    "identite_facturation",
+    "compteur_facture",
+    "modele_email_facturation",
+    "parametres_planning",
+    "devis",
+    "facture",
+    "ligne_facture",
+    "ventilation_tva",
+    "reglement_facture",
+)
+TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
 
 class EtatChambre(StrEnum):
@@ -104,53 +169,109 @@ RANG_IMPORTANCE: dict[ImportanceEvenement, int] = {
 }
 
 
+class Hotel(SQLModel, table=True):
+    __tablename__ = "hotel"
+
+    id: int | None = Field(default=None, primary_key=True)
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    slug: str = Field(max_length=80, unique=True, index=True)
+    nom: str
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    est_template: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    date_reference_template: date | None = None
+    timezone: str = Field(default="Europe/Paris", sa_column_kwargs={"server_default": sa.text("'Europe/Paris'")})
+    devise: str = Field(default="EUR", max_length=3, sa_column_kwargs={"server_default": sa.text("'EUR'")})
+    taxe_sejour_centimes: int = Field(default=200, sa_column_kwargs={"server_default": sa.text("200")})
+    wubook_lcode: str | None = None
+    wubook_token_chiffre: str | None = None
+    wubook_sync_auto: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    wubook_sync_delai_secondes: int = Field(default=600, sa_column_kwargs={"server_default": sa.text("600")})
+    wubook_sync_delai_max_secondes: int = Field(default=600, sa_column_kwargs={"server_default": sa.text("600")})
+    wubook_sync_horizon_jours: int = Field(default=365, sa_column_kwargs={"server_default": sa.text("365")})
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+    adhesions: list["UtilisateurHotel"] = Relationship(back_populates="hotel", sa_relationship_kwargs=_LA_BASE_DECIDE)
+
+
 class User(SQLModel, table=True):
+    __tablename__ = "utilisateur"
+
     id: int | None = Field(default=None, primary_key=True)
     email: str = Field(index=True, unique=True)
     nom: str
     password_hash: str
-    cree_le: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    actif: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
-    est_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
-    code_pin_hash: str | None = None
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    est_super_admin: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
+    adhesions: list["UtilisateurHotel"] = Relationship(back_populates="user", sa_relationship_kwargs=_LA_BASE_DECIDE)
     historiques: list["Historique"] = Relationship(back_populates="user", sa_relationship_kwargs=_LA_BASE_DECIDE)
 
 
-class TentativesReleve(SQLModel, table=True):
-    __tablename__ = "tentatives_releve"
+Utilisateur = User
 
-    cle: str = Field(primary_key=True)
-    echecs: int = 0
-    expire_le: float = Field(index=True)
+
+class UtilisateurHotel(SQLModel, table=True):
+    __tablename__ = "utilisateur_hotel"
+
+    user_id: int = Field(foreign_key="utilisateur.id", ondelete="CASCADE", primary_key=True)
+    hotel_id: int = Field(foreign_key="hotel.id", ondelete="CASCADE", primary_key=True, index=True)
+    est_admin: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    code_pin_hash: str | None = None
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+    user: User = Relationship(back_populates="adhesions")
+    hotel: Hotel = Relationship(back_populates="adhesions")
 
 
 class Client(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     nom: str = Field(index=True)
     pays: str | None = None
     telephone: str | None = None
     email: str | None = None
     adresse: str | None = None
     notes: str | None = None
-    cree_le: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
 
     reservations: list["Reservation"] = Relationship(back_populates="client", sa_relationship_kwargs=_LA_BASE_DECIDE)
 
 
 class TypeChambre(SQLModel, table=True):
     __tablename__ = "type_chambre"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "libelle", name="uq_type_chambre_hotel_libelle"),
+        Index("uq_type_chambre_hotel_nom_raccourci", "hotel_id", "nom_raccourci", unique=True),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     wubook_id: int | None = None
-    libelle: str = Field(unique=True)
-    description: str = Field(default="", sa_column_kwargs={"server_default": ""})
-    disponibilite: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
-    # L'unicité est un index, pas une contrainte de colonne : SQLite refuse UNIQUE dans un ALTER.
+    libelle: str
+    description: str = Field(default="", sa_column_kwargs={"server_default": sa.text("''")})
+    disponibilite: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     nom_raccourci: str | None = Field(default=None, max_length=4)
-    prix_defaut: float = Field(default=0, sa_column_kwargs={"server_default": "0"})
-    prix_mini: float = Field(default=0, sa_column_kwargs={"server_default": "0"})
-    channel_manager_uniquement: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    prix_defaut: float = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    prix_mini: float = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    channel_manager_uniquement: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
     chambres: list["Chambre"] = Relationship(back_populates="type_de_chambre", sa_relationship_kwargs=_LA_BASE_DECIDE)
     chambres_virtuelles: list["ChambreVirtuelle"] = Relationship(
@@ -161,6 +282,7 @@ class TypeChambre(SQLModel, table=True):
 class ChambreChambreVirtuelle(SQLModel, table=True):
     __tablename__ = "chambre_chambre_virtuelle"
 
+    hotel_id: int | None = champ_hotel_id()
     chambre_id: int = Field(foreign_key="chambre.id", ondelete="CASCADE", primary_key=True)
     chambre_virtuelle_id: int = Field(
         foreign_key="chambre_virtuelle.id", ondelete="CASCADE", primary_key=True, index=True
@@ -169,13 +291,14 @@ class ChambreChambreVirtuelle(SQLModel, table=True):
 
 class ChambreVirtuelle(SQLModel, table=True):
     __tablename__ = "chambre_virtuelle"
+    __table_args__ = (UniqueConstraint("hotel_id", "nom_raccourci", name="uq_chambre_virtuelle_hotel_nom_raccourci"),)
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     wubook_id: int | None = None
     type_chambre_id: int = Field(foreign_key="type_chambre.id", ondelete="RESTRICT", index=True)
-    description: str = Field(default="", sa_column_kwargs={"server_default": ""})
-    # Propre aux chambres virtuelles : pas le même espace d'unicité que TypeChambre.nom_raccourci.
-    nom_raccourci: str = Field(max_length=4, unique=True)
+    description: str = Field(default="", sa_column_kwargs={"server_default": sa.text("''")})
+    nom_raccourci: str = Field(max_length=4)
     prix_defaut: float
     prix_mini: float
 
@@ -189,9 +312,10 @@ class ChambreVirtuelle(SQLModel, table=True):
 
 class OccupationChambre(SQLModel, table=True):
     __tablename__ = "occupation_chambre"
-    __table_args__ = (UniqueConstraint("nombre_personnes", "type_lits"),)
+    __table_args__ = (UniqueConstraint("hotel_id", "nombre_personnes", "type_lits", name="uq_occupation_hotel_lits"),)
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     nombre_personnes: int
     type_lits: str
 
@@ -201,15 +325,19 @@ class OccupationChambre(SQLModel, table=True):
 class EvenementChambre(SQLModel, table=True):
     __tablename__ = "evenement_chambre"
 
+    hotel_id: int | None = champ_hotel_id()
     evenement_id: int = Field(foreign_key="evenement.id", ondelete="CASCADE", primary_key=True)
     chambre_id: int = Field(foreign_key="chambre.id", ondelete="CASCADE", primary_key=True, index=True)
 
 
 class Chambre(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("hotel_id", "nom", name="uq_chambre_hotel_nom"),)
+
     id: int | None = Field(default=None, primary_key=True)
-    nom: str = Field(unique=True)
+    hotel_id: int | None = champ_hotel_id()
+    nom: str
     position: int
-    etage: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    etage: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     etat: EtatChambre = Field(default=EtatChambre.non_pret, sa_type=AutoString)
     type_chambre_id: int | None = Field(default=None, foreign_key="type_chambre.id", ondelete="RESTRICT", index=True)
     occupation_chambre_id: int | None = Field(
@@ -234,6 +362,7 @@ class Chambre(SQLModel, table=True):
 class CouleurImportance(SQLModel, table=True):
     __tablename__ = "couleur_importance"
 
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
     code: ImportanceEvenement = Field(primary_key=True, sa_type=AutoString)
     couleur: str
     libelle: str | None = None
@@ -243,13 +372,18 @@ class Evenement(SQLModel, table=True):
     __tablename__ = "evenement"
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     date_debut: date = Field(index=True)
     date_fin: date = Field(index=True)
     importance: ImportanceEvenement = Field(sa_type=AutoString)
-    note: str = Field(default="", sa_column_kwargs={"server_default": ""})
-    bloquer_reservations: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
-    toutes_chambres: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
-    cree_le: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    note: str = Field(default="", sa_column_kwargs={"server_default": sa.text("''")})
+    bloquer_reservations: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    toutes_chambres: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
 
     chambres: list["Chambre"] = Relationship(
         back_populates="evenements",
@@ -259,17 +393,21 @@ class Evenement(SQLModel, table=True):
 
 
 class Reservation(SQLModel, table=True):
-    # L'unicité est un index, pas une contrainte de colonne : SQLite refuse UNIQUE dans un ALTER.
-    __table_args__ = (Index("uq_reservation_rcode", "rcode", unique=True),)
+    __table_args__ = (Index("uq_reservation_hotel_rcode", "hotel_id", "rcode", unique=True),)
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
     client_id: int | None = Field(default=None, foreign_key="client.id", index=True)
     rcode: int | None = None
     statut: StatutReservation = Field(default=StatutReservation.confirmee, sa_type=AutoString)
-    date_creation: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    date_creation: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
     partenaire: str | None = None
     numero_reservation_partenaire: str | None = None
-    # Une colonne NOT NULL ajoutée après coup a besoin d'un DEFAULT en base pour les lignes existantes.
     nom_occupant: str | None = None
     telephone_occupant: str | None = None
     email_occupant: str | None = None
@@ -294,6 +432,7 @@ class Reservation(SQLModel, table=True):
 class ReservationInternetIgnoree(SQLModel, table=True):
     __tablename__ = "reservation_internet_ignoree"
 
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
     rcode: int = Field(primary_key=True)
     statut: str = Field(primary_key=True)
 
@@ -301,21 +440,25 @@ class ReservationInternetIgnoree(SQLModel, table=True):
 class AnnulationInternetTraitee(SQLModel, table=True):
     __tablename__ = "annulation_internet_traitee"
 
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
     rcode: int = Field(primary_key=True)
 
 
 class SejourEtiquette(SQLModel, table=True):
     __tablename__ = "sejour_etiquette"
 
+    hotel_id: int | None = champ_hotel_id()
     sejour_id: int = Field(foreign_key="sejour.id", ondelete="CASCADE", primary_key=True)
     etiquette_id: int = Field(foreign_key="etiquette.id", ondelete="CASCADE", primary_key=True, index=True)
 
 
 class Etiquette(SQLModel, table=True):
     __tablename__ = "etiquette"
+    __table_args__ = (UniqueConstraint("hotel_id", "nom", name="uq_etiquette_hotel_nom"),)
 
     id: int | None = Field(default=None, primary_key=True)
-    nom: str = Field(unique=True)
+    hotel_id: int | None = champ_hotel_id()
+    nom: str
     couleur: str
 
     sejours: list["Sejour"] = Relationship(
@@ -326,18 +469,24 @@ class Etiquette(SQLModel, table=True):
 
 
 class Sejour(SQLModel, table=True):
+    __table_args__ = (
+        Index("ix_sejour_hotel_dates", "hotel_id", "date_debut", "date_fin"),
+        Index("ix_sejour_hotel_chambre_dates", "hotel_id", "chambre_id", "date_debut", "date_fin"),
+    )
+
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
     chambre_id: int = Field(foreign_key="chambre.id", index=True)
     type_chambre_id: int | None = Field(default=None, foreign_key="type_chambre.id", ondelete="RESTRICT", index=True)
     date_debut: date
     date_fin: date
     nom_client: str | None = None
-    adultes: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
-    enfants: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
-    prix_nuit_centimes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    adultes: int = Field(default=1, sa_column_kwargs={"server_default": sa.text("1")})
+    enfants: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    prix_nuit_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     montant_total_centimes: int | None = None
-    arrive: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    arrive: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
     reservation: Reservation = Relationship(back_populates="sejours")
     chambre: Chambre = Relationship(back_populates="sejours")
@@ -350,28 +499,34 @@ class Sejour(SQLModel, table=True):
 
 
 class Produit(SQLModel, table=True):
-    __table_args__ = (Index("uq_produit_wubook_addon_id", "wubook_addon_id", unique=True),)
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "nom", name="uq_produit_hotel_nom"),
+        Index("uq_produit_hotel_wubook_addon_id", "hotel_id", "wubook_addon_id", unique=True),
+    )
 
     # Pas de lien vers Consommation : une vente copie le nom et le prix acceptés.
     id: int | None = Field(default=None, primary_key=True)
-    nom: str = Field(unique=True)
-    prix_unitaire_centimes: int = Field(sa_column_kwargs={"server_default": "0"})
+    hotel_id: int | None = champ_hotel_id()
+    nom: str
+    prix_unitaire_centimes: int = Field(sa_column_kwargs={"server_default": sa.text("0")})
     # Millièmes : 200 = 20 %, 100 = 10 %, 55 = 5,5 %, 21 = 2,1 %, 0 = exonéré.
-    taux_tva_pour_mille: int = Field(default=100, sa_column_kwargs={"server_default": "100"})
-    actif: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    taux_tva_pour_mille: int = Field(default=100, sa_column_kwargs={"server_default": sa.text("100")})
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
     # Petit-déjeuner et autres produits suivis par jour de séjour.
-    recurrent: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    recurrent: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     wubook_addon_id: int | None = None
-    wubook_quantite_par_jour: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    wubook_quantite_par_jour: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
 
 class ConsommationDate(SQLModel, table=True):
+    hotel_id: int | None = champ_hotel_id()
     consommation_id: int = Field(foreign_key="consommation.id", ondelete="CASCADE", primary_key=True)
     date: Jour = Field(primary_key=True)
 
 
 class Consommation(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
     chambre_id: int | None = Field(default=None, foreign_key="chambre.id", ondelete="SET NULL")
     # NULL pour les lignes historiques dont l'origine n'a jamais été enregistrée.
@@ -379,13 +534,13 @@ class Consommation(SQLModel, table=True):
     libelle: str
     quantite: int = 1
     quantite_par_jour: int | None = None
-    # NOT NULL sur une table déjà créée : SQLite n'ajoute la colonne que s'il a un DEFAULT constant.
-    prix_unitaire_centimes: int = Field(sa_column_kwargs={"server_default": "0"})
+    prix_unitaire_centimes: int = Field(sa_column_kwargs={"server_default": sa.text("0")})
     # Copié à la vente : un changement de taux du produit ne réécrit pas une consommation déjà notée.
-    taux_tva_pour_mille: int = Field(default=100, sa_column_kwargs={"server_default": "100"})
+    taux_tva_pour_mille: int = Field(default=100, sa_column_kwargs={"server_default": sa.text("100")})
     date: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
-        sa_column_kwargs={"server_default": "1970-01-01 00:00:00"},
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
     )
 
     reservation: Reservation = Relationship(back_populates="consommations")
@@ -396,22 +551,26 @@ class Consommation(SQLModel, table=True):
 
 class ModePaiement(SQLModel, table=True):
     __tablename__ = "mode_paiement"
+    __table_args__ = (UniqueConstraint("hotel_id", "cle_libelle", name="uq_mode_paiement_hotel_cle_libelle"),)
 
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
     code: str = Field(primary_key=True)
     libelle: str
-    cle_libelle: str = Field(unique=True)
-    actif: bool = True
-    ota: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    cle_libelle: str
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    ota: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
 
 class Reglement(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
     mode: str
-    montant_centimes: int = Field(sa_column_kwargs={"server_default": "0"})
+    montant_centimes: int = Field(sa_column_kwargs={"server_default": sa.text("0")})
     date: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
-        sa_column_kwargs={"server_default": "1970-01-01 00:00:00"},
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
     )
 
     reservation: Reservation = Relationship(back_populates="reglements")
@@ -419,21 +578,22 @@ class Reglement(SQLModel, table=True):
 
 class Historique(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     reservation_id: int | None = Field(default=None, foreign_key="reservation.id", ondelete="SET NULL", index=True)
-    user_id: int | None = Field(default=None, foreign_key="user.id", ondelete="SET NULL")
+    user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
     description: str
-    date: datetime
+    date: datetime = Field(sa_type=DateTime(timezone=True))
 
     reservation: Reservation | None = Relationship(back_populates="historiques")
     user: User | None = Relationship(back_populates="historiques")
 
 
 class IdentiteFacturation(SQLModel, table=True):
-    """Une seule ligne, id 1. Une facture émise en copie les champs : cette ligne ne les réécrit pas."""
+    """Une seule ligne par hôtel (PK hotel_id). Une facture émise en copie les champs."""
 
     __tablename__ = "identite_facturation"
 
-    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
     nom_commercial: str | None = None
     denomination: str | None = None
     forme_juridique: FormeJuridique | None = Field(default=None, sa_type=AutoString)
@@ -445,8 +605,8 @@ class IdentiteFacturation(SQLModel, table=True):
     immatriculation: str | None = None
     numero_tva: str | None = None
     regime_tva: RegimeTVA | None = Field(default=None, sa_type=AutoString)
-    taux_hebergement_pour_mille: int = Field(default=100, sa_column_kwargs={"server_default": "100"})
-    delai_paiement_jours: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    taux_hebergement_pour_mille: int = Field(default=100, sa_column_kwargs={"server_default": sa.text("100")})
+    delai_paiement_jours: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     conditions_paiement: str | None = None
     escompte: str | None = None
     penalites: str | None = None
@@ -456,13 +616,14 @@ class IdentiteFacturation(SQLModel, table=True):
 class CompteurFacture(SQLModel, table=True):
     __tablename__ = "compteur_facture"
 
-    id: int | None = Field(default=None, primary_key=True)
-    dernier_numero: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
+    dernier_numero: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
 
 
 class ModeleEmailFacturation(SQLModel, table=True):
     __tablename__ = "modele_email_facturation"
 
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
     type_document: TypeDocument = Field(primary_key=True, sa_type=AutoString)
     sujet: str
     message: str
@@ -489,27 +650,30 @@ class ReglagesPlanning(SQLModel):
     jours_precedents: int = Field(default=1, ge=0, le=JOURS_CHARGEMENT_PLANNING_MAX)
     zoom: ZoomPlanning = Field(default=ZoomPlanning.normal, sa_type=AutoString)
     hauteur: HauteurPlanning = Field(default=HauteurPlanning.normale, sa_type=AutoString)
-    afficher_partenaire: bool = True
-    afficher_reglement: bool = True
-    surligner_week_ends: bool = True
+    afficher_partenaire: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    afficher_reglement: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    surligner_week_ends: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
 
 
 class ParametresPlanning(ReglagesPlanning, table=True):
-    """Réglages de l'établissement enregistrés dans la ligne d'identifiant 1."""
+    """Réglages de l'établissement enregistrés par hotel_id."""
 
     __tablename__ = "parametres_planning"
 
-    id: int = Field(primary_key=True)
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
 
 
 class Devis(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
     reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
     numero: str
     date_emission: date
     destinataire_nom: str
     total_a_payer_centimes: int
-    pdf: bytes
+    pdf_chemin: str
+    pdf_empreinte: str
 
     @property
     def nom_pdf(self) -> str:
@@ -518,12 +682,32 @@ class Devis(SQLModel, table=True):
 
 class Facture(SQLModel, table=True):
     __tablename__ = "facture"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "numero", name="uq_facture_hotel_numero"),
+        UniqueConstraint("hotel_id", "cle_idempotence", name="uq_facture_hotel_cle_idempotence"),
+        Index(
+            "uq_facture_hotel_courante",
+            "hotel_id",
+            "reservation_id",
+            unique=True,
+            postgresql_where=text("courante IS TRUE"),
+        ),
+        Index(
+            "uq_facture_hotel_remplace",
+            "hotel_id",
+            "remplace_id",
+            unique=True,
+            postgresql_where=text("remplace_id IS NOT NULL"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
     reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
-    numero: int = Field(unique=True)
-    cle_idempotence: str = Field(unique=True)
-    courante: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    numero: int
+    cle_idempotence: str
+    courante: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
     remplace_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT")
     date_emission: date
     date_prestation: date | None = None
@@ -579,9 +763,10 @@ class Facture(SQLModel, table=True):
 
 class LigneFacture(SQLModel, table=True):
     __tablename__ = "ligne_facture"
-    __table_args__ = (UniqueConstraint("facture_id", "ordre"),)
+    __table_args__ = (UniqueConstraint("facture_id", "ordre", name="uq_ligne_facture_facture_ordre"),)
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     facture_id: int = Field(foreign_key="facture.id", ondelete="RESTRICT", index=True)
     ordre: int
     categorie: CategorieLigne = Field(sa_type=AutoString)
@@ -591,7 +776,7 @@ class LigneFacture(SQLModel, table=True):
     quantite: int
     prix_unitaire_ht_centimes: int
     prix_unitaire_ttc_centimes: int
-    remise_centimes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    remise_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     taux_tva_pour_mille: int
     montant_ht_centimes: int
     montant_tva_centimes: int
@@ -602,9 +787,10 @@ class LigneFacture(SQLModel, table=True):
 
 class VentilationTVA(SQLModel, table=True):
     __tablename__ = "ventilation_tva"
-    __table_args__ = (UniqueConstraint("facture_id", "taux_tva_pour_mille"),)
+    __table_args__ = (UniqueConstraint("facture_id", "taux_tva_pour_mille", name="uq_ventilation_tva_facture_taux"),)
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     facture_id: int = Field(foreign_key="facture.id", ondelete="RESTRICT", index=True)
     taux_tva_pour_mille: int
     base_ht_centimes: int
@@ -617,6 +803,7 @@ class ReglementFacture(SQLModel, table=True):
     __tablename__ = "reglement_facture"
 
     id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
     facture_id: int = Field(foreign_key="facture.id", ondelete="RESTRICT", index=True)
     date_reglement: date
     mode: str

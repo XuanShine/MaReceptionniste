@@ -4,14 +4,19 @@ from datetime import date, timedelta
 from typing import Literal
 
 from fastapi.responses import RedirectResponse, Response
-from nicegui import app, events, run, ui
+from nicegui import app, events, ui
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from ma_receptionniste.auth import autoriser_page, current_user, lire_session
+from ma_receptionniste.auth import autoriser_page, current_user, hotel_courant_info, lire_session
 from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
-from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES, PdfIndisponible, format_euros
+from ma_receptionniste.facturation import (
+    PdfIndisponible,
+    enregistrer_taxe_sejour_hotel,
+    format_euros,
+    lire_taxe_sejour_hotel,
+)
 from ma_receptionniste.facturation_email import (
     VARIABLES_EMAIL,
     ModeleEmail,
@@ -23,8 +28,9 @@ from ma_receptionniste.facturation_pdf import (
     TAILLE_MAX_MODELE_ODT,
     TYPE_MIME_ODT,
     enregistrer_modele_odt,
-    modele_odt_actif,
+    lire_modele_odt,
     modele_odt_origine,
+    modele_odt_personnalise_existe,
 )
 from ma_receptionniste.models import JOURS_CHARGEMENT_PLANNING_MAX, HauteurPlanning, ReglagesPlanning, TypeDocument
 from ma_receptionniste.pages.composants.etiquettes import carte_etiquettes
@@ -39,7 +45,6 @@ from ma_receptionniste.pages.layout import (
     CHEMIN_PARAMETRES,
     CHEMIN_REGLAGES_PLANNING,
     CHEMIN_TAXE_SEJOUR,
-    NOM_ETABLISSEMENT,
     badge,
     etat_vide,
     page,
@@ -63,7 +68,13 @@ from ma_receptionniste.saisie import (
     supprimer_occupation_chambre,
     supprimer_type_chambre,
 )
-from ma_receptionniste.wubook import ImportWubookImpossible, mettre_a_jour_types_wubook
+from ma_receptionniste.tenant import contexte_hotel, run_io
+from ma_receptionniste.wubook import (
+    ImportWubookImpossible,
+    enregistrer_config_wubook_hotel,
+    lire_config_wubook_hotel,
+    mettre_a_jour_types_wubook,
+)
 
 _AVERTISSEMENTS = frozenset(
     {
@@ -195,28 +206,58 @@ def _avec_choix(options: dict[int | None, str], identifiant: int | None, libelle
     return {**options, identifiant: libelle or "—"}
 
 
-@app.get("/chambres")
-@app.get(CHEMIN_PARAMETRES)
 def anciennes_adresses_parametres() -> RedirectResponse:
     return RedirectResponse(CHEMIN_GESTION_CHAMBRES)
+
+
+def telecharger_modele_odt(type_document: Literal["facture", "devis"], origine: bool = False) -> Response:
+    etat = lire_session()
+    if etat is None or etat.hotel_id is None:
+        return RedirectResponse("/login", status_code=303)
+    document = TypeDocument[type_document]
+    with contexte_hotel(etat.hotel_id):
+        try:
+            nom, contenu = lire_modele_odt(document, origine=origine)
+        except PdfIndisponible as erreur:
+            return Response(str(erreur), status_code=503, media_type="text/plain")
+    return Response(
+        contenu,
+        media_type=TYPE_MIME_ODT,
+        headers={"Content-Disposition": f'attachment; filename="{nom}"'},
+    )
+
+
+def enregistrer_routes_modeles() -> None:
+    """Rétablit les routes auxiliaires des paramètres si NiceGUI les a vidées entre deux tests."""
+    chemins = {getattr(route, "path", None) for route in app.routes}
+    for chemin in ("/chambres", CHEMIN_PARAMETRES):
+        if chemin not in chemins:
+            app.add_api_route(chemin, anciennes_adresses_parametres, methods=["GET"])
+    chemin_odt = f"{CHEMIN_FACTURATION}/modeles/{{type_document}}.odt"
+    if chemin_odt not in chemins:
+        app.add_api_route(chemin_odt, telecharger_modele_odt, methods=["GET"])
+
+
+enregistrer_routes_modeles()
 
 
 @ui.page(CHEMIN_INFORMATIONS_HOTEL)
 async def informations_hotel() -> None:
     with page(CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel"):
-        _faits_etablissement()
+        await _faits_etablissement()
         await carte_identite_hotel()
+        await _carte_wubook()
 
 
 @ui.page(CHEMIN_TAXE_SEJOUR)
-def taxe_de_sejour() -> None:
+async def taxe_de_sejour() -> None:
     with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour"):
-        _carte_taxe()
+        await _carte_taxe()
 
 
 @ui.page(CHEMIN_REGLAGES_PLANNING)
 async def parametres_planning() -> None:
-    reglages = await run.io_bound(lire_reglages_planning)
+    reglages = await run_io(lire_reglages_planning)
 
     async def enregistrer() -> None:
         try:
@@ -229,7 +270,7 @@ async def parametres_planning() -> None:
             return
         bouton.disable()
         try:
-            await run.io_bound(enregistrer_reglages_planning, nouveaux)
+            await run_io(enregistrer_reglages_planning, nouveaux)
         except SQLAlchemyError:
             _LOGGER.exception("Impossible d’enregistrer les réglages du planning")
             ui.notify("Impossible d’enregistrer les réglages du planning.", type="negative")
@@ -286,25 +327,12 @@ async def parametres_planning() -> None:
             bouton = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-reglages-planning")
 
 
-@app.get(f"{CHEMIN_FACTURATION}/modeles/{{type_document}}.odt")
-def telecharger_modele_odt(type_document: Literal["facture", "devis"], origine: bool = False) -> Response:
-    document = TypeDocument[type_document]
-    modele = modele_odt_origine(document) if origine else modele_odt_actif(document)
-    try:
-        contenu = modele.read_bytes()
-    except FileNotFoundError:
-        contenu = modele_odt_origine(document).read_bytes()
-    return Response(
-        contenu,
-        media_type=TYPE_MIME_ODT,
-        headers={"Content-Disposition": f'attachment; filename="{modele.name}"'},
-    )
-
-
 @ui.page(CHEMIN_FACTURATION)
 async def parametres_facturation() -> None:
-    facture = await run.io_bound(lire_modele_email, TypeDocument.facture)
-    devis = await run.io_bound(lire_modele_email, TypeDocument.devis)
+    facture = await run_io(lire_modele_email, TypeDocument.facture)
+    devis = await run_io(lire_modele_email, TypeDocument.devis)
+    personnalise_facture = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.facture))
+    personnalise_devis = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.devis))
     with page(CHEMIN_FACTURATION, "Facturation"):
         with ui.column().classes("w-full gap-2"):
             ui.label("Modèles de document LibreOffice").classes("text-base font-semibold")
@@ -313,8 +341,8 @@ async def parametres_facturation() -> None:
                 "Conservez les champs automatiques, puis déposez le fichier .odt."
             ).classes("text-sm text-ardoise")
         with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
-            _carte_modele_odt(TypeDocument.facture)
-            _carte_modele_odt(TypeDocument.devis)
+            _carte_modele_odt(TypeDocument.facture, personnalise_initial=personnalise_facture)
+            _carte_modele_odt(TypeDocument.devis, personnalise_initial=personnalise_devis)
         with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
             _carte_modele_email(TypeDocument.facture, facture)
             _carte_modele_email(TypeDocument.devis, devis)
@@ -327,14 +355,17 @@ async def parametres_facturation() -> None:
                     ui.label(libelle).classes("text-ardoise")
 
 
-def _carte_modele_odt(document: TypeDocument) -> None:
+def _carte_modele_odt(document: TypeDocument, *, personnalise_initial: bool = False) -> None:
     origine = modele_odt_origine(document)
     url = f"{CHEMIN_FACTURATION}/modeles/{document.name}.odt"
 
-    def actualiser() -> None:
-        personnalise = modele_odt_actif(document) != origine
+    def definir_etat(personnalise: bool) -> None:
         etat.set_text("Modèle personnalisé actif" if personnalise else "Modèle d’origine actif")
         bouton_origine.set_visibility(personnalise)
+
+    async def actualiser() -> None:
+        personnalise = bool(await run_io(modele_odt_personnalise_existe, document))
+        definir_etat(personnalise)
 
     def rejeter() -> None:
         ui.notify("Choisissez un fichier .odt de 5 Mo maximum.", type="warning")
@@ -353,7 +384,7 @@ def _carte_modele_odt(document: TypeDocument) -> None:
             if session is None or not autoriser_page(e.client.request, session) or current_user() is None:
                 ui.notify("Reconnectez-vous pour modifier le modèle.", type="warning")
                 return
-            await run.io_bound(enregistrer_modele_odt, document, contenu)
+            await run_io(enregistrer_modele_odt, document, contenu)
         except PdfIndisponible as erreur:
             ui.notify(str(erreur), type="negative")
         except OSError:
@@ -362,7 +393,7 @@ def _carte_modele_odt(document: TypeDocument) -> None:
         else:
             ui.notify(f"Modèle de {document.value.lower()} enregistré.", type="positive")
         finally:
-            actualiser()
+            await actualiser()
             depot.reset()
             depot.enable()
 
@@ -396,7 +427,7 @@ def _carte_modele_odt(document: TypeDocument) -> None:
             .classes("w-full")
             .mark(f"deposer-modele-odt-{document.name}")
         )
-        actualiser()
+        definir_etat(personnalise_initial)
 
 
 def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> None:
@@ -404,7 +435,7 @@ def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> Non
 
     async def enregistrer() -> None:
         try:
-            await run.io_bound(enregistrer_modele_email, type_document, sujet.value or "", message.value or "")
+            await run_io(enregistrer_modele_email, type_document, sujet.value or "", message.value or "")
         except ModeleEmailInvalide as erreur:
             ui.notify(str(erreur), type="warning")
             return
@@ -444,7 +475,7 @@ async def parametres() -> None:
     async def actualiser_disponibilites() -> None:
         async with verrou_disponibilites:
             jour = date.today()
-            matrice = await run.io_bound(matrice_disponibilites, jour, jour + timedelta(days=1))
+            matrice = await run_io(matrice_disponibilites, jour, jour + timedelta(days=1))
             if matrice is None:
                 return
             totaux = disponibilites_par_type(matrice)
@@ -456,7 +487,7 @@ async def parametres() -> None:
 
     @ui.refreshable
     async def corps() -> None:
-        ecran = await run.io_bound(ecran_parametres)
+        ecran = await run_io(ecran_parametres)
         options_types = _options_types(ecran["types"])
         options_occupations = _options_occupations(ecran["occupations"])
         options_virtuelles = _options_virtuelles(ecran["virtuelles"])
@@ -551,7 +582,7 @@ async def parametres() -> None:
             ):
                 return
             await _sauver(
-                lambda: run.io_bound(
+                lambda: run_io(
                     enregistrer_type_chambre,
                     ligne["id"],
                     libelle.value or "",
@@ -569,7 +600,7 @@ async def parametres() -> None:
         channel.on_value_change(enregistrer)
 
         async def supprimer() -> None:
-            await _sauver(lambda: run.io_bound(supprimer_type_chambre, ligne["id"]), None)
+            await _sauver(lambda: run_io(supprimer_type_chambre, ligne["id"]), None)
 
         with ui.element("div").classes(f"{_CELLULE} justify-end gap-1 no-wrap"):
             _menu_virtuelles(ligne)
@@ -620,7 +651,7 @@ async def parametres() -> None:
                 if _virtuelle_inchangee(virtuelle, raccourci.value, prix.value, mini.value, description.value):
                     return
                 await _sauver(
-                    lambda: run.io_bound(
+                    lambda: run_io(
                         enregistrer_chambre_virtuelle,
                         virtuelle["id"],
                         raccourci.value or "",
@@ -635,7 +666,7 @@ async def parametres() -> None:
                 champ.on("blur", enregistrer).on("keydown.enter", enregistrer)
 
             async def supprimer() -> None:
-                await _sauver(lambda: run.io_bound(supprimer_chambre_virtuelle, virtuelle["id"]), None)
+                await _sauver(lambda: run_io(supprimer_chambre_virtuelle, virtuelle["id"]), None)
 
             ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
 
@@ -654,7 +685,7 @@ async def parametres() -> None:
 
             async def ajouter() -> None:
                 try:
-                    virtuelle_id = await run.io_bound(
+                    virtuelle_id = await run_io(
                         creer_chambre_virtuelle,
                         type_chambre_id,
                         raccourci.value or "",
@@ -701,7 +732,7 @@ async def parametres() -> None:
             if personnes_saisies == ligne["nombre_personnes"] and lits_saisis == ligne["type_lits"]:
                 return
             await _sauver(
-                lambda: run.io_bound(
+                lambda: run_io(
                     modifier_occupation_chambre,
                     ligne["id"],
                     personnes_saisies,
@@ -714,7 +745,7 @@ async def parametres() -> None:
         lits.on("blur", enregistrer).on("keydown.enter", enregistrer)
 
         async def supprimer() -> None:
-            await _sauver(lambda: run.io_bound(supprimer_occupation_chambre, ligne["id"]), None)
+            await _sauver(lambda: run_io(supprimer_occupation_chambre, ligne["id"]), None)
 
         with ui.element("div").classes(f"{_CELLULE} justify-end"):
             ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
@@ -730,7 +761,7 @@ async def parametres() -> None:
             try:
                 if not isinstance(ordre, list):
                     raise CatalogueInvalide("L'ordre des chambres est invalide")
-                if await run.io_bound(reordonner_chambres, ordre, ordre_affiche):
+                if await run_io(reordonner_chambres, ordre, ordre_affiche):
                     ui.notify("Ordre des chambres enregistré", type="positive")
             except CatalogueInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
@@ -807,7 +838,7 @@ async def parametres() -> None:
             if etage.value == chambre["etage"]:
                 return
             await _sauver(
-                lambda: run.io_bound(modifier_etage_chambre, chambre["id"], etage.value),
+                lambda: run_io(modifier_etage_chambre, chambre["id"], etage.value),
                 "Étage enregistré",
             )
 
@@ -825,7 +856,7 @@ async def parametres() -> None:
 
         async def changer_type() -> None:
             await _sauver(
-                lambda: run.io_bound(attribuer_type_chambre, chambre["id"], _lien(select_type.value)),
+                lambda: run_io(attribuer_type_chambre, chambre["id"], _lien(select_type.value)),
                 "Type enregistré",
             )
 
@@ -840,7 +871,7 @@ async def parametres() -> None:
 
         async def changer_virtuelles() -> None:
             await _sauver(
-                lambda: run.io_bound(
+                lambda: run_io(
                     attribuer_chambres_virtuelles, chambre["id"], [int(valeur) for valeur in select_virtuelles.value]
                 ),
                 "Chambres virtuelles enregistrées",
@@ -859,7 +890,7 @@ async def parametres() -> None:
 
         async def changer_occupation() -> None:
             await _sauver(
-                lambda: run.io_bound(attribuer_occupation_chambre, chambre["id"], _lien(select_occupation.value)),
+                lambda: run_io(attribuer_occupation_chambre, chambre["id"], _lien(select_occupation.value)),
                 "Occupation enregistrée",
             )
 
@@ -868,7 +899,7 @@ async def parametres() -> None:
             badge(chambre["etat_label"], "positive" if prete else "warning")
 
         async def basculer() -> None:
-            await run.io_bound(basculer_etat, chambre["id"])
+            await run_io(basculer_etat, chambre["id"])
             await corps.refresh()
 
         with ui.element("div").classes(f"{_CELLULE} justify-end"):
@@ -883,7 +914,7 @@ async def parametres() -> None:
         bouton_confirmer.disable()
         bouton_confirmer.props("loading")
         try:
-            resultat = await run.io_bound(mettre_a_jour_types_wubook)
+            resultat = await run_io(mettre_a_jour_types_wubook)
             if resultat is None:
                 return
             nombre_types, nombre_virtuelles = resultat
@@ -905,7 +936,7 @@ async def parametres() -> None:
 
     async def ajouter_occupation() -> None:
         try:
-            occupation_id = await run.io_bound(
+            occupation_id = await run_io(
                 creer_occupation_chambre,
                 int(personnes_nouvelles.value or 0),
                 lits_nouveaux.value or "",
@@ -925,7 +956,7 @@ async def parametres() -> None:
             ui.notify("Le nom est obligatoire", type="warning")
             return
         try:
-            chambre_id = await run.io_bound(
+            chambre_id = await run_io(
                 creer_chambre,
                 nom.value,
                 type_chambre_id=_lien(type_nouvelle.value),
@@ -1068,19 +1099,106 @@ def _type_inchange(
     )
 
 
-def _faits_etablissement() -> None:
+async def _faits_etablissement() -> None:
+    hotel = await run_io(hotel_courant_info)
     with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):
-        with ui.row().classes("w-full items-start gap-10"):
-            _fait("Établissement", NOM_ETABLISSEMENT)
-            _fait("Devise", "EUR")
+        with ui.row().classes("w-full items-start gap-10 wrap"):
+            _fait("Établissement", hotel.nom if hotel is not None else "—")
+            if hotel is not None:
+                _fait("Identifiant (slug)", hotel.slug)
+                _fait("Fuseau horaire", hotel.timezone)
+            _fait("Devise", hotel.devise if hotel is not None else "EUR")
 
 
-def _carte_taxe() -> None:
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-1"):
+async def _carte_wubook() -> None:
+    cfg = await run_io(lire_config_wubook_hotel)
+
+    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
+        with ui.row().classes("w-full items-center justify-between"):
+            ui.label("Synchronisation WuBook").classes("text-sm font-semibold")
+            statut_badge = badge(
+                "Token configuré" if cfg.token_configure else "Token non configuré",
+                "positive" if cfg.token_configure else "ardoise",
+            )
+        with ui.grid(columns=2).classes("w-full gap-3"):
+            lcode = ui.input("Code établissement WuBook (LCODE)", value=cfg.lcode or "").mark("wubook-lcode")
+            token = ui.input("Clé API WuBook (laisser vide pour conserver)", password=True).mark("wubook-token")
+            effacer_token = ui.checkbox("Supprimer la clé API enregistrée").classes("col-span-2")
+            sync_auto = ui.switch("Synchronisation automatique des disponibilités", value=cfg.sync_auto).classes(
+                "col-span-2"
+            )
+            sync_delai = ui.number(
+                "Délai min avant synchronisation (s)",
+                value=cfg.sync_delai_secondes,
+                min=1,
+                step=1,
+            )
+            sync_horizon = ui.number(
+                "Horizon de synchronisation (jours)",
+                value=cfg.sync_horizon_jours,
+                min=1,
+                max=730,
+                step=1,
+            )
+
+        async def enregistrer_wubook() -> None:
+            try:
+                await run_io(
+                    enregistrer_config_wubook_hotel,
+                    lcode=lcode.value,
+                    token=token.value,
+                    effacer_token=bool(effacer_token.value),
+                    sync_auto=bool(sync_auto.value),
+                    sync_delai_secondes=int(sync_delai.value or 600),
+                    sync_delai_max_secondes=max(int(sync_delai.value or 600), cfg.sync_delai_max_secondes),
+                    sync_horizon_jours=int(sync_horizon.value or 365),
+                )
+            except ImportWubookImpossible as erreur:
+                ui.notify(str(erreur), type="warning")
+                return
+            token.set_value("")
+            effacer_token.set_value(False)
+            nouvelle = await run_io(lire_config_wubook_hotel)
+            if nouvelle is not None and statut_badge is not None:
+                statut_badge.set_text("Token configuré" if nouvelle.token_configure else "Token non configuré")
+            ui.notify("Configuration WuBook enregistrée.", type="positive")
+
+        ui.button("Enregistrer WuBook", on_click=enregistrer_wubook).mark("enregistrer-wubook")
+
+
+async def _carte_taxe() -> None:
+    centimes_actuels = await run_io(lire_taxe_sejour_hotel)
+    if centimes_actuels is None:
+        centimes_actuels = 200
+    with ui.card().props("flat bordered").classes("w-full max-w-md rounded-lg px-4 py-3 gap-3"):
         ui.label("Taxe de séjour").classes("text-sm font-semibold")
-        ui.label(format_euros(TAXE_SEJOUR_CENTIMES)).classes("text-sm font-semibold")
-        ui.label("par adulte et par nuit").classes("text-xs text-ardoise")
+        resume = ui.label(f"{format_euros(centimes_actuels)} par adulte et par nuit").classes("text-sm font-semibold")
         ui.label("Les enfants en sont exonérés.").classes("text-sm text-ardoise")
+        montant = (
+            ui.number(
+                "Montant par adulte et par nuit (€)",
+                value=centimes_actuels / 100,
+                min=0,
+                precision=2,
+                step=0.05,
+                format="%.2f",
+                suffix="€",
+            )
+            .props("outlined dense")
+            .mark("taxe-sejour-montant")
+        )
+
+        async def enregistrer_taxe() -> None:
+            valeur_euros = montant.value
+            if valeur_euros is None or float(valeur_euros) < 0:
+                ui.notify("Saisissez un montant positif ou nul.", type="warning")
+                return
+            nouveaux_centimes = round(float(valeur_euros) * 100)
+            await run_io(enregistrer_taxe_sejour_hotel, nouveaux_centimes)
+            resume.set_text(f"{format_euros(nouveaux_centimes)} par adulte et par nuit")
+            ui.notify("Taxe de séjour enregistrée.", type="positive")
+
+        ui.button("Enregistrer", on_click=enregistrer_taxe).mark("enregistrer-taxe-sejour")
 
 
 def _fait(titre: str, valeur: str) -> None:

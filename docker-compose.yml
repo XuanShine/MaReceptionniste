@@ -1,30 +1,172 @@
 services:
-  receptionniste:
-    build: .
-    init: true
+  caddy:
+    image: caddy:2-alpine
     restart: unless-stopped
     ports:
-      - "${APP_BIND_IP:?Indiquez l'adresse IPv4 locale du serveur dans APP_BIND_IP}:${APP_PORT:-8080}:8080"
-    volumes:
-      - type: bind
-        source: ${APP_DATA_DIR:-./data}
-        target: /data
-        bind:
-          create_host_path: false
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
     environment:
-      - STORAGE_SECRET=${STORAGE_SECRET:?Définissez un secret de session dans STORAGE_SECRET}
-      - APP_ENV=${APP_ENV:-test}
-      - SQL_ECHO
-      - TAXE_SEJOUR_CENTIMES
-      - WUBOOK_TOKEN
-      - WUBOOK_LCODE
-      - WUBOOK_SYNC_AUTO
-      - WUBOOK_SYNC_DELAI_SECONDES
-      - WUBOOK_SYNC_DELAI_MAX_SECONDES
-      - WUBOOK_SYNC_HORIZON_JOURS
-      - SMTP_HOST
-      - SMTP_PORT
-      - SMTP_TLS
-      - SMTP_USER
-      - SMTP_PASSWORD
-      - SMTP_FROM
+      APP_DOMAIN: ${APP_DOMAIN:-hotelbonjour.hotelgrasse.fr}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - app_net
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ma_receptionniste}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définissez POSTGRES_PASSWORD}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Définissez POSTGRES_MIGRATOR_PASSWORD}
+      POSTGRES_RUNTIME_PASSWORD: ${POSTGRES_RUNTIME_PASSWORD:?Définissez POSTGRES_RUNTIME_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ma_receptionniste}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app_net
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${REDIS_PASSWORD:?Définissez REDIS_PASSWORD}",
+        "--maxmemory",
+        "256mb",
+        "--maxmemory-policy",
+        "volatile-lru",
+      ]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app_net
+
+  garage:
+    image: dxflrs/garage:v2.6.0
+    restart: unless-stopped
+    command: ["/garage", "-c", "/etc/garage.toml", "server"]
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?Définissez GARAGE_RPC_SECRET}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?Définissez GARAGE_ADMIN_TOKEN}
+    volumes:
+      - ./deploy/garage.toml:/etc/garage.toml:ro
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "-c", "/etc/garage.toml", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app_net
+
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    restart: unless-stopped
+    command: ["gotenberg", "--chromium-disable-routes", "--api-timeout=45s"]
+    mem_limit: 1g
+    cpus: "1.5"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - pdf_net
+
+  migrate:
+    build: .
+    image: ma-receptionniste:prod
+    restart: "no"
+    command: ["sh", "-c", "alembic upgrade head && python -m ma_receptionniste.comptes bootstrap-env"]
+    environment:
+      APP_ENV: prod
+      DATABASE_URL: postgresql+psycopg://app_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-ma_receptionniste}
+      DATABASE_MIGRATION_URL: postgresql+psycopg://app_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-ma_receptionniste}
+      STORAGE_SECRET: ${STORAGE_SECRET:?Définissez STORAGE_SECRET}
+      PIN_SECRET: ${PIN_SECRET:?Définissez PIN_SECRET}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?Définissez DATA_ENCRYPTION_KEY}
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
+      SUPER_ADMIN_NOM: ${SUPER_ADMIN_NOM:-Super Admin}
+      INIT_TEMPLATE_HOTEL: ${INIT_TEMPLATE_HOTEL:-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - app_net
+
+  app:
+    build: .
+    image: ma-receptionniste:prod
+    init: true
+    restart: unless-stopped
+    environment:
+      APP_ENV: prod
+      APP_DOMAIN: ${APP_DOMAIN:-hotelbonjour.hotelgrasse.fr}
+      HOST: 0.0.0.0
+      PORT: 8080
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+      STORAGE_SECRET: ${STORAGE_SECRET:?Définissez STORAGE_SECRET}
+      PIN_SECRET: ${PIN_SECRET:?Définissez PIN_SECRET}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?Définissez DATA_ENCRYPTION_KEY}
+      DATABASE_URL: postgresql+psycopg://app_runtime:${POSTGRES_RUNTIME_PASSWORD}@postgres:5432/${POSTGRES_DB:-ma_receptionniste}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      NICEGUI_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      NICEGUI_REDIS_KEY_PREFIX: ${NICEGUI_REDIS_KEY_PREFIX:-mr:}
+      S3_ENDPOINT_URL: http://garage:3900
+      S3_BUCKET: ${S3_BUCKET:-ma-receptionniste}
+      S3_REGION: ${S3_REGION:-garage}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Définissez S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Définissez S3_SECRET_ACCESS_KEY}
+      GOTENBERG_URL: http://gotenberg:3000
+      SQL_ECHO: ${SQL_ECHO:-0}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      garage:
+        condition: service_healthy
+      gotenberg:
+        condition: service_healthy
+    networks:
+      - app_net
+      - pdf_net
+
+networks:
+  app_net:
+  pdf_net:
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pg_data:
+  redis_data:
+  garage_meta:
+  garage_data:

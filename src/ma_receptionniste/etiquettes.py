@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
 from ma_receptionniste.db import get_session
+from ma_receptionniste.erreurs_pg import est_violation_unicite
 from ma_receptionniste.models import Chambre, Etiquette, Historique, Sejour, SejourEtiquette
 
 COULEUR_ETIQUETTE_PAR_DEFAUT = "#3b82f6"
@@ -43,10 +44,7 @@ def _commit_unique(session: Session) -> None:
         session.commit()
     except IntegrityError as erreur:
         session.rollback()
-        if getattr(erreur.orig, "sqlite_errorname", None) in (
-            "SQLITE_CONSTRAINT_UNIQUE",
-            "SQLITE_CONSTRAINT_PRIMARYKEY",
-        ):
+        if est_violation_unicite(erreur):
             raise EtiquetteInvalide("Cette étiquette existe déjà") from erreur
         raise
 

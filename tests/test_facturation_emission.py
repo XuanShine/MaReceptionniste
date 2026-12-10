@@ -1,9 +1,11 @@
 """Aperçu, émission, remplacement, PDF et email : ce qu'un séjour laisse après coup."""
 
 import hashlib
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -12,7 +14,6 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 
 from ma_receptionniste.consultations import fiche_sejour
-from ma_receptionniste.db import _preparer_facturation
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     ApercuPerime,
@@ -47,7 +48,7 @@ from ma_receptionniste.facturation_odt import (
     convertir_pdf,
     rendre_odt,
 )
-from ma_receptionniste.facturation_pdf import dossier_factures, generer_pdf, generer_pdf_apercu
+from ma_receptionniste.facturation_pdf import generer_pdf, generer_pdf_apercu
 from ma_receptionniste.models import (
     CategorieLigne,
     CompteurFacture,
@@ -79,6 +80,8 @@ from ma_receptionniste.saisie import (
     modifier_consommation,
     modifier_dates_consommation,
 )
+from ma_receptionniste.stockage import obtenir_stockage
+from ma_receptionniste.tenant import contexte_hotel
 
 ARRIVEE = date(2026, 10, 18)
 DEPART = date(2026, 10, 20)
@@ -277,18 +280,29 @@ def test_un_numero_deja_pose_n_est_pas_reutilise(reception: int, base) -> None:
     assert fiche_sejour(reservation_id)["reservation"]["numero_facture"] == 7
 
 
-def test_le_compteur_reprend_le_maximum_apres_suppression_de_la_ligne(base) -> None:
-    reservation_id = creer_reservation(creer_client("ANCIEN"))
+def test_le_compteur_reprend_le_maximum_apres_suppression_de_la_ligne(base, reception: int) -> None:
+    reservation_id = sejour_facture(reception)
     with Session(base) as session:
         reservation = session.get(Reservation, reservation_id)
+        chambre_id = reservation.sejours[0].chambre_id
         reservation.numero_facture = 4
         session.add(reservation)
         session.commit()
         session.execute(text("DELETE FROM compteur_facture"))
         session.commit()
-    _preparer_facturation(base)
+    autre = creer_reservation(creer_client("SUIVANT", adresse="4 rue du Port"))
+    ajouter_sejour(
+        autre,
+        chambre_id,
+        date.today() + timedelta(days=10),
+        date.today() + timedelta(days=12),
+        prix_nuit_centimes=8000,
+    )
+    enregistrer_identite(identite())
+    suivante = emettre_facture(preparer_apercu(autre, destinataire(nom="SUIVANT")), uuid4())
+    assert suivante.numero == 5
     with Session(base) as session:
-        assert session.get(CompteurFacture, 1).dernier_numero == 4
+        assert session.get(CompteurFacture, 1).dernier_numero == 5
 
 
 def test_remplacement_d_une_facture_impayee(reception: int) -> None:
@@ -347,25 +361,8 @@ def test_la_date_ne_peut_pas_reculer(reception: int, base) -> None:
         assert session.get(CompteurFacture, 1).dernier_numero == 1
 
 
-def test_deux_emissions_concurrentes_n_attribuent_qu_un_numero(tmp_path, monkeypatch) -> None:
-    from sqlalchemy import event
-    from sqlmodel import create_engine
-
-    from ma_receptionniste import db
-    from ma_receptionniste.db import create_db_and_tables
-
-    moteur = create_engine(
-        f"sqlite:///{tmp_path}/concurrent.db",
-        connect_args={"check_same_thread": False, "timeout": 30},
-    )
-
-    @event.listens_for(moteur, "connect")
-    def _cles(connexion, _) -> None:
-        connexion.execute("PRAGMA foreign_keys=ON")
-
-    create_db_and_tables(moteur)
-    monkeypatch.setattr(db, "engine", moteur)
-    with Session(moteur) as session:
+def test_deux_emissions_concurrentes_n_attribuent_qu_un_numero(base, hotel_defaut_id: int) -> None:
+    with Session(base) as session:
         utilisateur = User(email="concurrent@hotel.fr", nom="Réception", password_hash="x")
         session.add(utilisateur)
         session.commit()
@@ -374,11 +371,12 @@ def test_deux_emissions_concurrentes_n_attribuent_qu_un_numero(tmp_path, monkeyp
     apercu = preparer_apercu(reservation_id, destinataire())
 
     def emettre():
-        try:
-            return emettre_facture(apercu, uuid4()).numero
-        except EmissionImpossible:
-            courante = obtenir_facture_courante(reservation_id)
-            return None if courante is None else courante.numero
+        with contexte_hotel(hotel_defaut_id):
+            try:
+                return emettre_facture(apercu, uuid4()).numero
+            except EmissionImpossible:
+                courante = obtenir_facture_courante(reservation_id)
+                return None if courante is None else courante.numero
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         numeros = list(pool.map(lambda _: emettre(), range(2)))
@@ -393,15 +391,15 @@ def test_pdf_apercu_et_archive_stable(reception: int) -> None:
     assert premier.startswith(b"%PDF")
     assert generer_pdf_apercu(apercu).startswith(b"%PDF")
     facture = emettre_facture(apercu, uuid4())
-    chemin = generer_pdf(facture.id)
-    empreinte = hashlib.sha256(chemin.read_bytes()).hexdigest()
+    archive = generer_pdf(facture.id)
+    empreinte = hashlib.sha256(archive.contenu).hexdigest()
     assert lire_facture(facture.id).pdf_empreinte == empreinte
-    chemin.unlink()
+    obtenir_stockage().supprimer(archive.cle)
     with pytest.raises(PdfIndisponible, match="Restaurez"):
         generer_pdf(facture.id)
     assert lire_facture(facture.id).pdf_empreinte == empreinte
-    chemin.write_bytes(premier)
-    chemin.write_bytes(b"modifie")
+    obtenir_stockage().ecrire(archive.cle, premier, content_type="application/pdf")
+    obtenir_stockage().ecrire(archive.cle, b"modifie", content_type="application/pdf")
     with pytest.raises(PdfIndisponible, match="modifié"):
         generer_pdf(facture.id)
     assert "Aperçu — facture non émise" not in contenu_facture(lire_facture(facture.id))
@@ -438,7 +436,7 @@ def test_brouillon_refuse_adresse_invalide_et_archive_manquante(reception: int) 
     historique = fiche_sejour(reservation_id)["historique"]
     with pytest.raises(BrouillonIndisponible, match="pas valide"):
         preparer_brouillon(TypeDocument.facture, facture.id, "client@hotel.fr, autre@hotel.fr")
-    generer_pdf(facture.id).unlink()
+    obtenir_stockage().supprimer(generer_pdf(facture.id).cle)
     with pytest.raises(PdfIndisponible, match="Restaurez"):
         preparer_brouillon(TypeDocument.facture, facture.id, "client@hotel.fr")
     assert len(lister_factures(reservation_id)) == 1
@@ -631,16 +629,16 @@ def test_modele_independant_du_repertoire(tmp_path, monkeypatch) -> None:
 def test_apercu_necrit_pas_d_archive(reception: int) -> None:
     reservation_id = sejour_facture(reception)
     generer_pdf_apercu(preparer_apercu(reservation_id, destinataire()))
-    assert list(dossier_factures().glob("*.pdf")) == []
+    assert list(Path(os.environ["FACTURES_DIR"]).rglob("*.pdf")) == []
     assert lister_factures(reservation_id) == []
 
 
-def test_generation_simultanee_une_archive(reception: int) -> None:
+def test_generation_simultanee_une_archive(reception: int, hotel_defaut_id: int) -> None:
     from ma_receptionniste.db import get_session
 
     reservation_id = sejour_facture(reception)
     facture = emettre_facture(preparer_apercu(reservation_id, destinataire()), uuid4())
-    (dossier_factures() / "facture-1.pdf").unlink()
+    obtenir_stockage().supprimer(lire_facture(facture.id).pdf_chemin)
     with get_session() as session:
         ligne = session.get(FactureTable, facture.id)
         ligne.pdf_empreinte = None
@@ -649,13 +647,16 @@ def test_generation_simultanee_une_archive(reception: int) -> None:
         session.commit()
 
     def produire(_):
-        return generer_pdf(facture.id).read_bytes()
+        with contexte_hotel(hotel_defaut_id):
+            return generer_pdf(facture.id).contenu
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         rendus = list(pool.map(produire, range(2)))
-    archive = dossier_factures() / "facture-1.pdf"
-    assert rendus[0] == rendus[1] == archive.read_bytes()
-    assert hashlib.sha256(archive.read_bytes()).hexdigest() == lire_facture(facture.id).pdf_empreinte
+    facture_maj = lire_facture(facture.id)
+    archive = obtenir_stockage().lire(facture_maj.pdf_chemin)
+    assert archive is not None
+    assert rendus[0] == rendus[1] == archive
+    assert hashlib.sha256(archive).hexdigest() == facture_maj.pdf_empreinte
 
 
 def test_conversion_timeout_et_binaire_absent(monkeypatch, tmp_path) -> None:

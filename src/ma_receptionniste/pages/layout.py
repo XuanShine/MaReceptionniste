@@ -1,14 +1,24 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import date
 from weakref import WeakKeyDictionary
 
-from nicegui import Client, app, run, ui
+from nicegui import Client, app, ui
 
-from ma_receptionniste.auth import current_user
+from ma_receptionniste.auth import (
+    CHEMIN_ADMIN_HOTELS,
+    CHEMIN_CHOIX_HOTEL,
+    current_user,
+    est_admin_hotel_courant,
+    est_super_admin_courant,
+    hotel_courant_info,
+    hotels_actifs_utilisateur,
+)
+from ma_receptionniste.consultations import uuid_reservation
+from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.saisie import creer_reservation
+from ma_receptionniste.tenant import run_io
 
 RESERVATION_OUVERTE = "reservation_ouverte"
 ACTIF_DETAIL = "detail"
@@ -24,7 +34,6 @@ CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 CHEMIN_REGLAGES_PLANNING = "/parametres/planning"
 CHEMIN_ETIQUETTES = "/parametres/etiquettes"
 CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
-NOM_ETABLISSEMENT = "Hôtel Panorama"
 _CLE_MENU = "menu_etat"
 _CLE_LARGEUR_MENU = "menu_largeur"
 _ETAT_OUVERT = "ouvert"
@@ -134,8 +143,10 @@ def _commande_affichage_menu() -> None:
     _AFFICHAGE_PAR_CLIENT[ui.context.client] = (bouton, _infobulle(bouton, texte))
 
 
-def ouvrir_reservation(reservation_id: int) -> None:
-    app.storage.user[RESERVATION_OUVERTE] = reservation_id
+def ouvrir_reservation(reservation_uuid: str | int) -> None:
+    valeur = reservation_uuid if isinstance(reservation_uuid, str) else uuid_reservation(reservation_uuid)
+    if valeur is not None:
+        app.storage.user[RESERVATION_OUVERTE] = valeur
     _rafraichir_menu_courant()
 
 
@@ -185,8 +196,7 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
         (CHEMIN_REGLAGES_PLANNING, "Réglages Planning", "calendar_month", CHEMIN_REGLAGES_PLANNING),
         (CHEMIN_ETIQUETTES, "Étiquettes", "label", CHEMIN_ETIQUETTES),
     )
-    compte = current_user()
-    if compte is not None and compte.est_admin:
+    if est_admin_hotel_courant():
         entrees += ((CHEMIN_UTILISATEURS, "Utilisateurs", "manage_accounts", CHEMIN_UTILISATEURS),)
     return entrees
 
@@ -214,7 +224,7 @@ def page(
                     _commande_affichage_menu()
                     ui.label(titre).classes("text-xl font-semibold")
                 with ui.row().classes("items-center gap-4 no-wrap"):
-                    ui.label(date_longue(date.today())).classes("text-sm text-ardoise first-letter:uppercase")
+                    ui.label(date_longue(aujourd_hui_hotel())).classes("text-sm text-ardoise first-letter:uppercase")
                     ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
         yield
 
@@ -233,6 +243,13 @@ def etat_vide(icone: str, phrase: str, action: str | None = None, cible: str | N
 
 def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None:
     nom = app.storage.user.get("nom", "")
+    nom_etablissement = (app.storage.user.get("hotel_nom") or "").strip()
+    if not nom_etablissement:
+        hotel_info = hotel_courant_info()
+        nom_etablissement = hotel_info.nom if hotel_info is not None else "Ma Réceptionniste"
+    utilisateur = current_user()
+    nb_hotels = len(hotels_actifs_utilisateur(utilisateur.id)) if utilisateur is not None and utilisateur.id else 0
+    super_admin = est_super_admin_courant()
     if toujours_visible and _menu_cache():
         _definir_etat_menu(_largeur_menu())
 
@@ -249,7 +266,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
         with ui.row().classes("w-full items-center no-wrap gap-2 justify-between px-3 pt-4 pb-3") as en_tete:
             marque = ui.column().classes("gap-0 min-w-0").mark("marque-menu")
             with marque:
-                ui.label(NOM_ETABLISSEMENT).classes("text-lg font-semibold text-primary leading-tight")
+                ui.label(nom_etablissement).classes("text-lg font-semibold text-primary leading-tight")
                 ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
             texte_reduction = _texte_reduction(reduit)
             bouton_reduire = (
@@ -264,7 +281,33 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             info_reduire = _infobulle(bouton_reduire, texte_reduction)
         conteneur_entrees = ui.column().classes("w-full gap-1 px-3 min-h-0 overflow-y-auto")
         ui.space()
+        barre_multi = ui.column().classes("w-full gap-1 px-3 pb-2")
         pied = ui.row().classes("w-full items-center gap-2 px-4 py-3 border-t border-slate-200 no-wrap")
+
+        def remplir_multi() -> None:
+            if barre_multi.is_deleted:
+                return
+            est_reduit = _menu_reduit()
+            barre_multi.set_visibility(nb_hotels > 1 or super_admin)
+            barre_multi.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
+            barre_multi.clear()
+            with barre_multi:
+                if nb_hotels > 1:
+                    _entree_menu(
+                        CHEMIN_CHOIX_HOTEL,
+                        "Changer d'hôtel",
+                        "swap_horiz",
+                        courant=actif == CHEMIN_CHOIX_HOTEL,
+                        reduit=est_reduit,
+                    )
+                if super_admin:
+                    _entree_menu(
+                        CHEMIN_ADMIN_HOTELS,
+                        "Plateforme (Admin)",
+                        "admin_panel_settings",
+                        courant=actif == CHEMIN_ADMIN_HOTELS,
+                        reduit=est_reduit,
+                    )
 
         def remplir_entrees() -> None:
             if conteneur_entrees.is_deleted:
@@ -332,6 +375,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             bouton_reduire.props["aria-label"] = texte
             info_reduire.set_text(texte)
             remplir_entrees()
+            remplir_multi()
             remplir_pied()
             _ajuster_affichage_menu()
 
@@ -396,9 +440,15 @@ async def nouvelle_reservation() -> None:
     await ouvrir_nouvelle_reservation()
 
 
+def _creer_et_uuid(client_id: int | None = None) -> str | None:
+    reservation_id = creer_reservation(client_id)
+    return uuid_reservation(reservation_id)
+
+
 async def ouvrir_nouvelle_reservation(client_id: int | None = None) -> None:
-    reservation_id = await run.io_bound(creer_reservation, client_id)
-    ui.navigate.to(f"/reservations/{reservation_id}")
+    reservation_uuid = await run_io(_creer_et_uuid, client_id)
+    if reservation_uuid:
+        ui.navigate.to(f"/reservations/{reservation_uuid}")
 
 
 def _initiales(nom: str) -> str:

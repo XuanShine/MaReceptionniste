@@ -1,12 +1,11 @@
-from collections.abc import Iterator
 from datetime import date
 
 import pytest
-from sqlalchemy import event
-from sqlalchemy.engine import Engine
+from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
+from ma_receptionniste.db import get_session
 from ma_receptionniste.models import (
     Chambre,
     ChambreChambreVirtuelle,
@@ -20,11 +19,8 @@ from ma_receptionniste.models import (
 )
 
 
-def test_creer_client() -> None:
-    engine = create_engine("sqlite://")
-    SQLModel.metadata.create_all(engine)
-
-    with Session(engine) as session:
+def test_creer_client(base: Engine) -> None:
+    with Session(base) as session:
         session.add(Client(nom="Dupont", email="dupont@example.com"))
         session.commit()
         client = session.exec(select(Client)).one()
@@ -34,27 +30,26 @@ def test_creer_client() -> None:
 
 
 @pytest.fixture
-def base_relations() -> Iterator[Engine]:
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def activer_cles_etrangeres(connexion, _enregistrement) -> None:
-        connexion.execute("PRAGMA foreign_keys=ON")
-
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        session.add(TypeChambre(id=1, libelle="Double"))
-        session.add_all([Chambre(id=i, nom=f"10{i}", position=i) for i in range(1, 4)])
-        session.commit()
+def base_relations(base: Engine) -> Engine:
+    with Session(base) as session:
+        type_chambre = TypeChambre(libelle="Double")
+        session.add(type_chambre)
+        chambres = [Chambre(nom=f"10{i}", position=i) for i in range(1, 4)]
+        session.add_all(chambres)
+        session.flush()
         session.add_all(
             [
-                ChambreVirtuelle(id=i, type_chambre_id=1, nom_raccourci=f"V{i}", prix_defaut=80, prix_mini=50)
+                ChambreVirtuelle(
+                    type_chambre_id=type_chambre.id,
+                    nom_raccourci=f"V{i}",
+                    prix_defaut=80,
+                    prix_mini=50,
+                )
                 for i in range(1, 4)
             ]
         )
         session.commit()
-    yield engine
-    engine.dispose()
+    return base
 
 
 def test_relations_chambres_virtuelles_dans_les_deux_sens(base_relations: Engine) -> None:
@@ -77,9 +72,6 @@ def test_relations_chambres_virtuelles_dans_les_deux_sens(base_relations: Engine
 
 
 def test_liaison_unique_et_cles_etrangeres_actives(base_relations: Engine) -> None:
-    with base_relations.connect() as connexion:
-        assert connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
-
     with Session(base_relations) as session:
         session.add(ChambreChambreVirtuelle(chambre_id=1, chambre_virtuelle_id=1))
         session.commit()
@@ -109,9 +101,9 @@ def test_suppression_en_cascade_des_liaisons(base_relations: Engine, cote: str, 
 
     if mode == "sql":
         table = "chambre" if cote == "chambre" else "chambre_virtuelle"
-        with base_relations.begin() as connexion:
-            assert connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
-            connexion.exec_driver_sql(f"DELETE FROM {table} WHERE id = 1")
+        with get_session() as session:
+            session.execute(text(f"DELETE FROM {table} WHERE id = 1"))
+            session.commit()
     else:
         with Session(base_relations) as session:
             objet = session.get(Chambre if cote == "chambre" else ChambreVirtuelle, 1)
@@ -128,11 +120,8 @@ def test_suppression_en_cascade_des_liaisons(base_relations: Engine, cote: str, 
         assert liens == ({(2, 1), (2, 2)} if cote == "chambre" else {(1, 2), (2, 2)})
 
 
-def test_reservation_rcode_nullable_et_unique() -> None:
-    engine = create_engine("sqlite://")
-    SQLModel.metadata.create_all(engine)
-
-    with Session(engine) as session:
+def test_reservation_rcode_nullable_et_unique(base: Engine) -> None:
+    with Session(base) as session:
         client = Client(nom="Dupont")
         session.add(client)
         session.flush()
@@ -155,40 +144,30 @@ def test_reservation_rcode_nullable_et_unique() -> None:
 
 
 @pytest.fixture
-def base_etiquettes() -> Iterator[Engine]:
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def activer_cles_etrangeres(connexion, _enregistrement) -> None:
-        connexion.execute("PRAGMA foreign_keys=ON")
-
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        session.add(Client(id=1, nom="Dupont"))
-        session.add(Reservation(id=1, client_id=1))
-        session.add_all([Chambre(id=i, nom=f"20{i}", position=i) for i in range(1, 4)])
+def base_etiquettes(base: Engine) -> Engine:
+    with Session(base) as session:
+        client = Client(nom="Dupont")
+        session.add(client)
+        session.flush()
+        reservation = Reservation(client_id=client.id)
+        session.add(reservation)
+        chambres = [Chambre(nom=f"20{i}", position=i) for i in range(1, 4)]
+        session.add_all(chambres)
         session.flush()
         session.add_all(
             [
                 Sejour(
-                    id=i,
-                    reservation_id=1,
-                    chambre_id=i,
+                    reservation_id=reservation.id,
+                    chambre_id=chambre.id,
                     date_debut=date(2026, 7, 1),
                     date_fin=date(2026, 7, 3),
                 )
-                for i in range(1, 4)
+                for chambre in chambres
             ]
         )
-        session.add_all(
-            [
-                Etiquette(id=i, nom=f"Tag {i}", couleur=f"#11223{i}")
-                for i in range(1, 4)
-            ]
-        )
+        session.add_all([Etiquette(nom=f"Tag {i}", couleur=f"#11223{i}") for i in range(1, 4)])
         session.commit()
-    yield engine
-    engine.dispose()
+    return base
 
 
 def test_relations_etiquettes_sejours_dans_les_deux_sens(base_etiquettes: Engine) -> None:
@@ -211,9 +190,6 @@ def test_relations_etiquettes_sejours_dans_les_deux_sens(base_etiquettes: Engine
 
 
 def test_liaison_sejour_etiquette_unique_et_cles_etrangeres_actives(base_etiquettes: Engine) -> None:
-    with base_etiquettes.connect() as connexion:
-        assert connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
-
     with Session(base_etiquettes) as session:
         session.add(SejourEtiquette(sejour_id=1, etiquette_id=1))
         session.commit()
@@ -244,9 +220,9 @@ def test_suppression_en_cascade_etiquettes_et_sejours(base_etiquettes: Engine, c
 
     if mode == "sql":
         table = "sejour" if cote == "sejour" else "etiquette"
-        with base_etiquettes.begin() as connexion:
-            assert connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
-            connexion.exec_driver_sql(f"DELETE FROM {table} WHERE id = 1")
+        with get_session() as session:
+            session.execute(text(f"DELETE FROM {table} WHERE id = 1"))
+            session.commit()
     else:
         with Session(base_etiquettes) as session:
             objet = session.get(Sejour if cote == "sejour" else Etiquette, 1)

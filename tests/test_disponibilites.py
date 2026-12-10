@@ -125,6 +125,8 @@ def test_quatre_requetes_independamment_de_la_periode(base, catalogue, nombre_nu
     requetes = []
 
     def observer(connexion, curseur, requete, parametres, contexte, multiple):
+        if "set_config('app.current_hotel_id'" in requete:
+            return
         requetes.append(requete)
 
     event.listen(base, "before_cursor_execute", observer)

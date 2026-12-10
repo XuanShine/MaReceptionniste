@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from datetime import date, timedelta
 from itertools import pairwise
 
-from nicegui import app, events, run, ui
+from nicegui import app, events, ui
 
 from ma_receptionniste.consultations import (
     ETAT_LABEL,
@@ -27,6 +27,7 @@ from ma_receptionniste.pages.theme import JOURS, MOIS, couleur_texte_lisible, da
 from ma_receptionniste.reglages_planning import ZOOMS, lire_reglages_planning
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
+from ma_receptionniste.tenant import run_io
 
 _LARGEUR_CHAMBRE_PX = 208
 
@@ -455,7 +456,7 @@ async def planning() -> None:
     ui.add_css(_CSS_PLANNING, shared=False)
     ui.add_body_html(f"<script>{_JS_PLANNING}</script>")
     aujourd_hui = date.today()
-    reglages = await run.io_bound(lire_reglages_planning)
+    reglages = await run_io(lire_reglages_planning)
     debut_initial = aujourd_hui - timedelta(days=reglages.jours_avant)
     fin_initiale = aujourd_hui + timedelta(days=reglages.jours_apres + 1)
     ancre_initiale = aujourd_hui - timedelta(days=min(reglages.jours_precedents, reglages.jours_avant))
@@ -580,7 +581,7 @@ async def planning() -> None:
             return
         sauvegarde_en_cours = True
         try:
-            deplaces = await run.io_bound(deloger_sejours, brouillon.deplacements, app.storage.user.get("user_id"))
+            deplaces = await run_io(deloger_sejours, brouillon.deplacements, app.storage.user.get("user_id"))
         except SejourInvalide as erreur:
             ui.notify(str(erreur), type="negative")
             return
@@ -627,7 +628,7 @@ async def planning() -> None:
         brouillon_initial = brouillon
         if not candidat.est_vide:
             try:
-                await run.io_bound(verifier_delogements, candidat.deplacements)
+                await run_io(verifier_delogements, candidat.deplacements)
             except SejourInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
                 return
@@ -641,7 +642,7 @@ async def planning() -> None:
         nonlocal origines_visibles, chambres_visibles, scroll_zone, produit_recurrent
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
-        data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
+        data = await run_io(charger_planning, debut_fenetre, fin_fenetre)
         produits_recurrents: list[str] = data.get("produits_recurrents", [])
         if produit_recurrent is not None and produit_recurrent not in produits_recurrents:
             produit_recurrent = None
@@ -650,7 +651,7 @@ async def planning() -> None:
         couleur_produit_actif = palette_produits.get(produit_affiche) if produit_affiche is not None else None
         brouillon_affiche = brouillon
         mode_delogement = brouillon_affiche is not None
-        types_chambre = await run.io_bound(options_types_chambre) if mode_delogement else {}
+        types_chambre = await run_io(options_types_chambre) if mode_delogement else {}
         origines_visibles = {sejour["id"]: sejour["chambre_id"] for sejour in data["sejours"]}
         chambres_visibles = {chambre["id"] for chambre in data["chambres"]}
         if brouillon_affiche is None:
@@ -1053,7 +1054,7 @@ def _pastille_etat(chambre_id: int, etat_initial: EtatChambre) -> None:
 
     async def basculer() -> None:
         async with verrou:
-            etat = await run.io_bound(basculer_etat, chambre_id)
+            etat = await run_io(basculer_etat, chambre_id)
             if etat is not None and not bouton.is_deleted:
                 afficher(etat)
 
@@ -1191,7 +1192,9 @@ def _bloc_produit_recurrent(
         else:
             carte.on(
                 "click",
-                lambda reservation_id=sejour["reservation_id"]: ui.navigate.to(f"/reservations/{reservation_id}"),
+                lambda reservation_uuid=sejour["reservation_uuid"]: ui.navigate.to(
+                    f"/reservations/{reservation_uuid}"
+                ),
             )
         with carte:
             fond_actif, texte_actif = couleur_produit
@@ -1340,7 +1343,9 @@ def _bloc(
         else:
             carte.on(
                 "click",
-                lambda reservation_id=sejour["reservation_id"]: ui.navigate.to(f"/reservations/{reservation_id}"),
+                lambda reservation_uuid=sejour["reservation_uuid"]: ui.navigate.to(
+                    f"/reservations/{reservation_uuid}"
+                ),
             )
         with carte:
             largeur_barre = "w-px" if joint_a_gauche else "w-1"

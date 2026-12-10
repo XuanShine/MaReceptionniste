@@ -11,12 +11,16 @@ from nicegui import Client, app
 from sqlmodel import Session, select
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from ma_receptionniste.db import get_session
-from ma_receptionniste.models import User
+from ma_receptionniste.cache_redis import rafraichir_ttl_session_nicegui
+from ma_receptionniste.db import get_session_globale
+from ma_receptionniste.models import Hotel, User, UtilisateurHotel
+from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
 
 CHEMIN_VERROUILLAGE = "/session/verrouillee"
-PUBLIC_ROUTES = {"/login", CHEMIN_VERROUILLAGE}
-MIN_PASSWORD_LENGTH = 4
+CHEMIN_CHOIX_HOTEL = "/choisir-hotel"
+CHEMIN_ADMIN_HOTELS = "/admin/hotels"
+PUBLIC_ROUTES = {"/login", CHEMIN_VERROUILLAGE, "/healthz", "/readyz"}
+MIN_PASSWORD_LENGTH = 8
 DUREE_SESSION = 30 * 60
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
@@ -29,6 +33,7 @@ class EmailDejaUtilise(ValueError):
 @dataclass(frozen=True)
 class SessionReception:
     user_id: int
+    hotel_id: int | None
     generation: str
     echeance: float
 
@@ -54,16 +59,46 @@ def verify_password(password: str, password_hash: str) -> bool:
     return hmac.compare_digest(candidate, bytes.fromhex(digest))
 
 
+_HASH_FACTICE = hash_password("mot-de-passe-factice-protection-timing")
+
+
 def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-def register_user(session: Session, email: str, nom: str, password: str) -> User:
+def register_user(
+    session: Session,
+    email: str,
+    nom: str,
+    password: str,
+    *,
+    hotel_id: int | None = None,
+    est_admin: bool = False,
+    est_super_admin: bool = False,
+    rattacher_hotel: bool = True,
+) -> User:
     email = normalize_email(email)
     if session.exec(select(User).where(User.email == email)).first():
         raise EmailDejaUtilise(email)
-    user = User(email=email, nom=nom.strip(), password_hash=hash_password(password))
+    user = User(
+        email=email,
+        nom=nom.strip(),
+        password_hash=hash_password(password),
+        est_super_admin=est_super_admin,
+    )
     session.add(user)
+    session.flush()
+    if rattacher_hotel:
+        cible_hotel_id = hotel_id if hotel_id is not None else hotel_id_courant()
+        if cible_hotel_id is not None:
+            session.add(
+                UtilisateurHotel(
+                    user_id=user.id,
+                    hotel_id=cible_hotel_id,
+                    est_admin=est_admin,
+                    actif=True,
+                )
+            )
     session.commit()
     session.refresh(user)
     return user
@@ -71,30 +106,112 @@ def register_user(session: Session, email: str, nom: str, password: str) -> User
 
 def authenticate(session: Session, email: str, password: str) -> User | None:
     user = session.exec(select(User).where(User.email == normalize_email(email))).first()
-    if user is None or not user.actif or not verify_password(password, user.password_hash):
+    if user is None:
+        verify_password(password, _HASH_FACTICE)
+        return None
+    if not user.actif or not verify_password(password, user.password_hash):
         return None
     return user
 
 
-def login_user(user: User) -> None:
-    _ouvrir_session(user, secrets.token_urlsafe(16))
+def hotels_actifs_utilisateur(user_id: int) -> list[Hotel]:
+    with get_session_globale() as session:
+        hotels = list(
+            session.exec(
+                select(Hotel)
+                .join(UtilisateurHotel, UtilisateurHotel.hotel_id == Hotel.id)
+                .where(
+                    UtilisateurHotel.user_id == user_id,
+                    UtilisateurHotel.actif.is_(True),
+                    Hotel.actif.is_(True),
+                )
+                .order_by(Hotel.est_template.asc(), Hotel.nom.asc(), Hotel.id.asc())
+            ).all()
+        )
+        for hotel in hotels:
+            session.expunge(hotel)
+        return hotels
 
 
-def _ouvrir_session(user: User, generation: str) -> None:
-    if app.storage.user.get("user_id") != user.id:
+def adhesion_utilisateur(user_id: int, hotel_id: int) -> UtilisateurHotel | None:
+    with get_session_globale() as session:
+        adhesion = session.get(UtilisateurHotel, (user_id, hotel_id))
+        if adhesion is None or not adhesion.actif:
+            return None
+        session.expunge(adhesion)
+        return adhesion
+
+
+def hotel_courant_info() -> Hotel | None:
+    hid = hotel_id_courant()
+    if hid is None:
+        try:
+            etat = lire_session()
+            hid = etat.hotel_id if etat is not None else None
+        except RuntimeError:
+            hid = None
+    if hid is None:
+        return None
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hid)
+        if hotel is not None:
+            session.expunge(hotel)
+        return hotel
+
+
+def login_user(user: User, *, hotel: Hotel | None = None) -> None:
+    cible = hotel
+    if cible is None and user.id is not None:
+        actifs = hotels_actifs_utilisateur(user.id)
+        if len(actifs) == 1:
+            cible = actifs[0]
+    _ouvrir_session(user, cible, secrets.token_urlsafe(16))
+
+
+def selectionner_hotel(hotel: Hotel) -> None:
+    stockage = app.storage.user
+    if stockage.get("user_id") is None:
+        return
+    if stockage.get("hotel_id") != hotel.id:
+        stockage.pop("reservation_ouverte", None)
+    stockage.update(
+        hotel_id=hotel.id,
+        hotel_uuid=hotel.uuid,
+        hotel_nom=hotel.nom,
+        generation_session=secrets.token_urlsafe(16),
+        echeance_session=time() + DUREE_SESSION,
+    )
+
+
+def _ouvrir_session(user: User, hotel: Hotel | None, generation: str) -> None:
+    if app.storage.user.get("user_id") != user.id or app.storage.user.get("hotel_id") != (hotel.id if hotel else None):
         app.storage.user.pop("reservation_ouverte", None)
     app.storage.user.update(
-        user_id=user.id, nom=user.nom, generation_session=generation, echeance_session=time() + DUREE_SESSION
+        user_id=user.id,
+        nom=user.nom,
+        hotel_id=hotel.id if hotel is not None else None,
+        hotel_uuid=hotel.uuid if hotel is not None else None,
+        hotel_nom=hotel.nom if hotel is not None else None,
+        generation_session=generation,
+        echeance_session=time() + DUREE_SESSION,
     )
 
 
 def lire_session() -> SessionReception | None:
     stockage = app.storage.user
     user_id = stockage.get("user_id")
+    hotel_id = stockage.get("hotel_id")
     generation = stockage.get("generation_session")
     echeance = stockage.get("echeance_session")
-    if isinstance(user_id, int) and isinstance(generation, str) and isinstance(echeance, int | float):
-        return SessionReception(user_id, generation, echeance)
+    hotel_valide = hotel_id is None or (isinstance(hotel_id, int) and not isinstance(hotel_id, bool))
+    if (
+        isinstance(user_id, int)
+        and not isinstance(user_id, bool)
+        and hotel_valide
+        and isinstance(generation, str)
+        and isinstance(echeance, int | float)
+    ):
+        return SessionReception(user_id, hotel_id, generation, echeance)
     return None
 
 
@@ -103,10 +220,16 @@ def generation_navigateur() -> str | None:
 
 
 def confirmer_releve(avant: SessionReception, user: User) -> bool:
-    if lire_session() != avant:
+    actuelle = lire_session()
+    if actuelle != avant or avant.hotel_id is None:
         return False
     generation = avant.generation if avant.user_id == user.id else secrets.token_urlsafe(16)
-    _ouvrir_session(user, generation)
+    hotel = None
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, avant.hotel_id)
+        if hotel is not None:
+            session.expunge(hotel)
+    _ouvrir_session(user, hotel, generation)
     return True
 
 
@@ -121,9 +244,31 @@ def current_user(*, ignorer_echeance: bool = False) -> User | None:
     etat = lire_session()
     if etat is None or (not ignorer_echeance and etat.verrouillee):
         return None
-    with get_session() as session:
+    with get_session_globale() as session:
         user = session.get(User, etat.user_id)
-        return user if user is not None and user.actif else None
+        if user is None or not user.actif:
+            return None
+        session.expunge(user)
+        return user
+
+
+def est_admin_hotel_courant() -> bool:
+    user = current_user()
+    if user is None or user.id is None or not user.actif:
+        return False
+    hid = hotel_id_courant()
+    if hid is None:
+        etat = lire_session()
+        hid = etat.hotel_id if etat is not None else None
+    if hid is None:
+        return False
+    adhesion = adhesion_utilisateur(user.id, hid)
+    return adhesion is not None and adhesion.actif and adhesion.est_admin
+
+
+def est_super_admin_courant() -> bool:
+    user = current_user()
+    return bool(user is not None and user.actif and user.est_super_admin)
 
 
 def safe_redirect(target: str | None) -> str:
@@ -149,7 +294,22 @@ def cible_locale(request: Request) -> str:
 
 def autoriser_page(request: Request, etat: SessionReception) -> bool:
     montage = getattr(request.state, "session_reception", None)
-    return montage is not None and montage.generation == etat.generation and not etat.verrouillee
+    return (
+        montage is not None
+        and montage.generation == etat.generation
+        and montage.hotel_id == etat.hotel_id
+        and not etat.verrouillee
+    )
+
+
+def _verifier_hotel_actif(user_id: int, hotel_id: int) -> Hotel | None:
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hotel_id)
+        adhesion = session.get(UtilisateurHotel, (user_id, hotel_id))
+        if hotel is None or not hotel.actif or adhesion is None or not adhesion.actif:
+            return None
+        session.expunge(hotel)
+        return hotel
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -161,22 +321,85 @@ class AuthMiddleware(BaseHTTPMiddleware):
         elif path in PUBLIC_ROUTES or path.startswith(("/_nicegui/", "/_nicegui_ws/")):
             return await call_next(request)
 
+        session_id = request.session.get("id")
+        if isinstance(session_id, str) and session_id:
+            rafraichir_ttl_session_nicegui(session_id)
+
         etat = lire_session()
         if client_upload is not None:
             client = Client.instances.get(client_upload)
+            user = current_user() if etat is not None else None
             if (
                 etat is None
                 or client is None
-                or client.request.session["id"] != request.session["id"]
+                or client.request.session.get("id") != request.session.get("id")
                 or not autoriser_page(client.request, etat)
-                or current_user() is None
+                or user is None
             ):
                 return PlainTextResponse("Session indisponible", status_code=403)
-        elif etat is None or current_user(ignorer_echeance=True) is None:
+            chemin_client = client.request.url.path
+            if chemin_client.startswith("/admin/"):
+                if not user.est_super_admin:
+                    return PlainTextResponse("Session indisponible", status_code=403)
+                return await call_next(request)
+            if etat.hotel_id is None or _verifier_hotel_actif(user.id, etat.hotel_id) is None:
+                return PlainTextResponse("Session indisponible", status_code=403)
+            with contexte_hotel(etat.hotel_id):
+                return await call_next(request)
+
+        if etat is None:
+            return RedirectResponse(adresse_auth("/login", cible_locale(request)))
+
+        user = current_user(ignorer_echeance=True)
+        if user is None:
             logout_user()
             return RedirectResponse(adresse_auth("/login", cible_locale(request)))
-        elif etat.verrouillee:
+
+        if etat.verrouillee:
             return RedirectResponse(adresse_auth(CHEMIN_VERROUILLAGE, cible_locale(request)))
 
+        if path == CHEMIN_ADMIN_HOTELS or path.startswith("/admin/"):
+            if not user.est_super_admin:
+                return PlainTextResponse("Accès réservé au super-administrateur.", status_code=403)
+            request.state.session_reception = etat
+            with contexte_hotel(None):
+                return await call_next(request)
+
+        if path == CHEMIN_CHOIX_HOTEL:
+            request.state.session_reception = etat
+            with contexte_hotel(None):
+                return await call_next(request)
+
+        hotel: Hotel | None = None
+        if etat.hotel_id is not None:
+            hotel = _verifier_hotel_actif(user.id, etat.hotel_id)
+            if hotel is None:
+                app.storage.user.update(
+                    hotel_id=None,
+                    hotel_uuid=None,
+                    hotel_nom=None,
+                    generation_session=secrets.token_urlsafe(16),
+                )
+                etat = lire_session()
+
+        if hotel is None:
+            hotels = hotels_actifs_utilisateur(user.id)
+            if len(hotels) == 1:
+                hotel = hotels[0]
+                selectionner_hotel(hotel)
+                etat = lire_session()
+            elif len(hotels) > 1:
+                return RedirectResponse(adresse_auth(CHEMIN_CHOIX_HOTEL, cible_locale(request)))
+            elif user.est_super_admin:
+                return RedirectResponse(CHEMIN_ADMIN_HOTELS)
+            else:
+                logout_user()
+                return RedirectResponse(adresse_auth("/login", cible_locale(request)))
+
+        if app.storage.user.get("hotel_nom") != hotel.nom or app.storage.user.get("hotel_uuid") != hotel.uuid:
+            app.storage.user.update(hotel_nom=hotel.nom, hotel_uuid=hotel.uuid)
+
+        assert etat is not None and etat.hotel_id == hotel.id
         request.state.session_reception = etat
-        return await call_next(request)
+        with contexte_hotel(hotel.id):
+            return await call_next(request)

@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import os
-import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -12,6 +11,7 @@ from xmlrpc.client import Error as XmlRpcError
 
 from nicegui import run
 from pydantic import ValidationError
+from sqlmodel import select
 from wubook.updating_availability import (
     DayPatch,
     RoomGrid,
@@ -20,7 +20,13 @@ from wubook.updating_availability import (
     UpdatingAvailability,
 )
 
+from ma_receptionniste.cache_redis import ecrire_json, lire_json, supprimer_cle, verrou_distribue
+from ma_receptionniste.chiffrement import ErreurChiffrement, dechiffrer_secret
+from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
+from ma_receptionniste.facturation import aujourd_hui_hotel
+from ma_receptionniste.models import Hotel
+from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id, hotel_id_courant
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,20 +128,6 @@ class EtatSyncDisponibilites:
     dates_reportees_ota: tuple[date, ...]
 
 
-_VERROU_ENVOI = threading.Lock()
-_VERROU_FILE = threading.Lock()
-
-_dates_en_attente: set[date] = set()
-_premiere_modif_monotone: float | None = None
-_derniere_modif_monotone: float | None = None
-_prochain_envoi_monotone: float | None = None
-_prochain_envoi_utc: datetime | None = None
-_backoff_jusqu_a_monotone: float | None = None
-_echecs_consecutifs = 0
-_dates_reportees_ota: set[date] = set()
-_dernier_envoi_le: datetime | None = None
-_dernier_resultat: ResultatUploadDisponibilites | None = None
-_derniere_erreur: str | None = None
 _tache_sync_auto: asyncio.Task[None] | None = None
 
 
@@ -154,47 +146,120 @@ def upload_disponibilites_autorise() -> bool:
     return est_instance_production()
 
 
-def _identifiants_wubook() -> tuple[str, str] | None:
-    token = (os.environ.get("WUBOOK_TOKEN") or "").strip()
-    lcode = (os.environ.get("WUBOOK_LCODE") or "").strip()
-    if not token or not lcode:
-        return None
-    return token, lcode
-
-
-def sync_auto_active() -> bool:
-    if not upload_disponibilites_autorise() or _identifiants_wubook() is None:
-        return False
+def _wubook_sync_auto_global() -> bool:
     brut = (os.environ.get("WUBOOK_SYNC_AUTO") or "1").strip().lower()
     return brut not in _VALEURS_FAUSSES
 
 
-def _entier_env(nom: str, defaut: int, *, minimum: int, maximum: int | None = None) -> int:
-    brut = (os.environ.get(nom) or "").strip()
-    if not brut:
-        return defaut
+def _hotel_wubook_config(hotel_id: int | None = None) -> tuple[Hotel | None, str | None]:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hid)
+        if hotel is None:
+            return None, None
+        session.expunge(hotel)
+    lcode = (hotel.wubook_lcode or "").strip()
+    token_chiffre = (hotel.wubook_token_chiffre or "").strip()
+    if not lcode or not token_chiffre:
+        return hotel, None
     try:
-        valeur = int(brut)
-    except ValueError:
-        return defaut
-    valeur = max(valeur, minimum)
-    if maximum is not None:
-        valeur = min(valeur, maximum)
-    return valeur
+        token = dechiffrer_secret(token_chiffre).strip()
+    except ErreurChiffrement as erreur:
+        raise UploadWubookImpossible("Le token WuBook enregistré est illisible.") from erreur
+    return hotel, token or None
 
 
-def _delai_sync_auto() -> float:
-    return float(_entier_env("WUBOOK_SYNC_DELAI_SECONDES", DELAI_SYNC_AUTO_DEFAUT, minimum=1))
+def _identifiants_wubook(hotel_id: int | None = None) -> tuple[str, str] | None:
+    hotel, token = _hotel_wubook_config(hotel_id)
+    if hotel is None or not token or not hotel.wubook_lcode:
+        return None
+    return token, hotel.wubook_lcode.strip()
 
 
-def _delai_max_sync_auto() -> float:
-    delai = int(_delai_sync_auto())
-    defaut_max = max(DELAI_SYNC_AUTO_MAX_DEFAUT, delai)
-    return float(_entier_env("WUBOOK_SYNC_DELAI_MAX_SECONDES", defaut_max, minimum=delai))
+def sync_auto_active(hotel_id: int | None = None) -> bool:
+    if not upload_disponibilites_autorise() or not _wubook_sync_auto_global():
+        return False
+    hid = hotel_id if hotel_id is not None else hotel_id_courant()
+    if hid is None:
+        return False
+    hotel, token = _hotel_wubook_config(hid)
+    return bool(
+        hotel is not None
+        and hotel.actif
+        and hotel.wubook_sync_auto
+        and token
+        and (hotel.wubook_lcode or "").strip()
+    )
 
 
-def _horizon_sync_auto() -> int:
-    return _entier_env("WUBOOK_SYNC_HORIZON_JOURS", HORIZON_SYNC_AUTO_DEFAUT, minimum=1, maximum=730)
+def _parametres_sync(hotel_id: int) -> tuple[float, float, int]:
+    hotel, _ = _hotel_wubook_config(hotel_id)
+    if hotel is None:
+        return float(DELAI_SYNC_AUTO_DEFAUT), float(DELAI_SYNC_AUTO_MAX_DEFAUT), HORIZON_SYNC_AUTO_DEFAUT
+    delai = max(int(hotel.wubook_sync_delai_secondes), 1)
+    delai_max = max(int(hotel.wubook_sync_delai_max_secondes), delai)
+    horizon = min(max(int(hotel.wubook_sync_horizon_jours), 1), 730)
+    return float(delai), float(delai_max), horizon
+
+
+def _cle_etat(hotel_id: int) -> str:
+    return f"wubook:sync:{hotel_id}"
+
+
+def _etat_vide() -> dict:
+    return {
+        "dates_en_attente": [],
+        "dates_reportees_ota": [],
+        "premiere_modif": None,
+        "derniere_modif": None,
+        "prochain_envoi": None,
+        "backoff_jusqu_a": None,
+        "echecs_consecutifs": 0,
+        "dernier_envoi_le": None,
+        "dernier_resultat": None,
+        "derniere_erreur": None,
+    }
+
+
+def _lire_etat_brut(hotel_id: int) -> dict:
+    brut = lire_json(_cle_etat(hotel_id))
+    if not isinstance(brut, dict):
+        return _etat_vide()
+    etat = _etat_vide()
+    etat.update(brut)
+    return etat
+
+
+def _ecrire_etat_brut(hotel_id: int, etat: dict) -> None:
+    ecrire_json(_cle_etat(hotel_id), etat)
+
+
+def _resultat_depuis_dict(brut: dict | None) -> ResultatUploadDisponibilites | None:
+    if not isinstance(brut, dict):
+        return None
+    return ResultatUploadDisponibilites(
+        debut=date.fromisoformat(brut["debut"]),
+        fin=date.fromisoformat(brut["fin"]),
+        nb_types_modifies=int(brut["nb_types_modifies"]),
+        nb_nuits_modifiees=int(brut["nb_nuits_modifiees"]),
+        nb_appels=int(brut["nb_appels"]),
+        methode=brut["methode"],
+        envoye_le=datetime.fromisoformat(brut["envoye_le"]),
+        nb_hausses_reportees_ota=int(brut.get("nb_hausses_reportees_ota", 0)),
+    )
+
+
+def _resultat_vers_dict(resultat: ResultatUploadDisponibilites) -> dict:
+    return {
+        "debut": resultat.debut.isoformat(),
+        "fin": resultat.fin.isoformat(),
+        "nb_types_modifies": resultat.nb_types_modifies,
+        "nb_nuits_modifiees": resultat.nb_nuits_modifiees,
+        "nb_appels": resultat.nb_appels,
+        "methode": resultat.methode,
+        "envoye_le": resultat.envoye_le.isoformat(),
+        "nb_hausses_reportees_ota": resultat.nb_hausses_reportees_ota,
+    }
 
 
 def _horizon_wubook(reference: date) -> date:
@@ -228,10 +293,10 @@ def _resumer_erreur_wubook(erreur: BaseException, *, secret: str = "") -> str:
     return texte[:199] + "…" if len(texte) > 200 else texte
 
 
-def _ouvrir_client() -> tuple[UpdatingAvailability, str]:
-    identifiants = _identifiants_wubook()
+def _ouvrir_client(hotel_id: int | None = None) -> tuple[UpdatingAvailability, str]:
+    identifiants = _identifiants_wubook(hotel_id)
     if identifiants is None:
-        raise UploadWubookImpossible("Configurez WUBOOK_TOKEN et WUBOOK_LCODE avant l'envoi")
+        raise UploadWubookImpossible("Configurez les identifiants WuBook de l'hôtel avant l'envoi.")
     token, lcode = identifiants
     client = UpdatingAvailability()
     client.token = token
@@ -290,7 +355,8 @@ def preparer_upload_disponibilites_wubook(
     if date_fin <= date_debut:
         raise UploadWubookImpossible("La date de fin doit être après la date de début")
 
-    reference = aujourd_hui or date.today()
+    hotel_id = exiger_hotel_id()
+    reference = aujourd_hui or aujourd_hui_hotel()
     plancher = _plancher_wubook(reference)
     if date_fin <= plancher:
         raise UploadWubookImpossible(
@@ -306,7 +372,7 @@ def preparer_upload_disponibilites_wubook(
         raise UploadWubookImpossible(f"WuBook n'accepte pas de dates au-delà du {horizon:%d/%m/%Y}")
 
     # Vérifie les identifiants avant de lire la base ou d'appeler le serveur.
-    client, token = _ouvrir_client()
+    client, token = _ouvrir_client(hotel_id)
     try:
         disponibilites = disponibilites_par_type(matrice_disponibilites(debut_effectif, date_fin))
         types_lies: list[tuple[int, str, list[int]]] = []
@@ -347,8 +413,6 @@ def preparer_upload_disponibilites_wubook(
             )
 
         try:
-            # Ne demande que les types réels : les chambres virtuelles n'ont pas de champ `avail`
-            # dans fetch_rooms_values (WuBook ignore aussi silencieusement un ancien wubook_id absent).
             ids_reels = [wubook_id for wubook_id, _, _ in types_lies]
             valeurs_distantes = client.fetch_rooms_values(debut_effectif, fin_incluse, rooms=ids_reels)
         except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
@@ -465,6 +529,7 @@ def envoyer_disponibilites_wubook(
             f"L'envoi des disponibilités sur WuBook est désactivé hors production "
             f"(APP_ENV={environnement_instance()} ; définissez APP_ENV=prod pour l'activer)."
         )
+    hotel_id = exiger_hotel_id()
     ecarts_a_envoyer: list[EcartDisponibilite] = []
     dates_reportees: set[date] = set()
     nb_hausses_reportees = 0
@@ -487,11 +552,11 @@ def envoyer_disponibilites_wubook(
             envoye_le=maintenant,
             nb_hausses_reportees_ota=nb_hausses_reportees,
         )
-        _enregistrer_succes_envoi(resultat, dates_reportees=dates_reportees)
+        _enregistrer_succes_envoi(hotel_id, resultat, dates_reportees=dates_reportees)
         return resultat
 
-    with _VERROU_ENVOI:
-        client, token = _ouvrir_client()
+    with verrou_distribue(f"wubook:envoi:{hotel_id}"):
+        client, token = _ouvrir_client(hotel_id)
         try:
             methode = _choisir_methode(ecarts_a_envoyer)
             nb_appels = 0
@@ -524,69 +589,64 @@ def envoyer_disponibilites_wubook(
         envoye_le=maintenant,
         nb_hausses_reportees_ota=nb_hausses_reportees,
     )
-    _enregistrer_succes_envoi(resultat, dates_reportees=dates_reportees)
+    _enregistrer_succes_envoi(hotel_id, resultat, dates_reportees=dates_reportees)
     return resultat
 
 
 def _enregistrer_succes_envoi(
+    hotel_id: int,
     resultat: ResultatUploadDisponibilites,
     *,
     dates_reportees: set[date],
 ) -> None:
-    global _dernier_envoi_le, _dernier_resultat, _derniere_erreur
-    global _echecs_consecutifs, _backoff_jusqu_a_monotone
-    global _premiere_modif_monotone, _derniere_modif_monotone, _prochain_envoi_monotone, _prochain_envoi_utc
-    with _VERROU_FILE:
-        _dernier_envoi_le = resultat.envoye_le
-        _dernier_resultat = resultat
-        _derniere_erreur = None
-        _echecs_consecutifs = 0
-        _backoff_jusqu_a_monotone = None
+    with verrou_distribue(f"wubook:etat:{hotel_id}"):
+        etat = _lire_etat_brut(hotel_id)
+        attente = {date.fromisoformat(j) for j in etat["dates_en_attente"]}
+        reportees = {date.fromisoformat(j) for j in etat["dates_reportees_ota"]}
         jour = resultat.debut
         while jour < resultat.fin:
             if jour not in dates_reportees:
-                _dates_en_attente.discard(jour)
-                _dates_reportees_ota.discard(jour)
+                attente.discard(jour)
+                reportees.discard(jour)
             jour += timedelta(days=1)
-        _dates_reportees_ota.update(dates_reportees)
-        if not _dates_en_attente:
-            _premiere_modif_monotone = None
-            _derniere_modif_monotone = None
-            _prochain_envoi_monotone = None
-            _prochain_envoi_utc = None
+        reportees.update(dates_reportees)
+        etat["dates_en_attente"] = sorted(j.isoformat() for j in attente)
+        etat["dates_reportees_ota"] = sorted(j.isoformat() for j in reportees)
+        etat["dernier_envoi_le"] = resultat.envoye_le.isoformat()
+        etat["dernier_resultat"] = _resultat_vers_dict(resultat)
+        etat["derniere_erreur"] = None
+        etat["echecs_consecutifs"] = 0
+        etat["backoff_jusqu_a"] = None
+        if not attente:
+            etat["premiere_modif"] = None
+            etat["derniere_modif"] = None
+            etat["prochain_envoi"] = None
+        _ecrire_etat_brut(hotel_id, etat)
 
 
-def etat_sync_disponibilites() -> EtatSyncDisponibilites:
-    with _VERROU_FILE:
-        return EtatSyncDisponibilites(
-            environnement=environnement_instance(),
-            upload_autorise=upload_disponibilites_autorise(),
-            dernier_envoi_le=_dernier_envoi_le,
-            dernier_resultat=_dernier_resultat,
-            derniere_erreur=_derniere_erreur,
-            nb_jours_en_attente=len(_dates_en_attente),
-            prochain_envoi_le=_prochain_envoi_utc,
-            auto_active=sync_auto_active(),
-            dates_reportees_ota=tuple(sorted(_dates_reportees_ota)),
-        )
+def etat_sync_disponibilites(hotel_id: int | None = None) -> EtatSyncDisponibilites:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    etat = _lire_etat_brut(hid)
+    prochain_ts = etat["prochain_envoi"]
+    dernier_ts = etat["dernier_envoi_le"]
+    return EtatSyncDisponibilites(
+        environnement=environnement_instance(),
+        upload_autorise=upload_disponibilites_autorise(),
+        dernier_envoi_le=datetime.fromisoformat(dernier_ts) if dernier_ts else None,
+        dernier_resultat=_resultat_depuis_dict(etat["dernier_resultat"]),
+        derniere_erreur=etat["derniere_erreur"],
+        nb_jours_en_attente=len(etat["dates_en_attente"]),
+        prochain_envoi_le=datetime.fromtimestamp(prochain_ts, UTC) if prochain_ts is not None else None,
+        auto_active=sync_auto_active(hid),
+        dates_reportees_ota=tuple(sorted(date.fromisoformat(j) for j in etat["dates_reportees_ota"])),
+    )
 
 
-def reinitialiser_etat_sync_disponibilites() -> None:
-    global _premiere_modif_monotone, _derniere_modif_monotone, _prochain_envoi_monotone, _prochain_envoi_utc
-    global _backoff_jusqu_a_monotone, _echecs_consecutifs
-    global _dernier_envoi_le, _dernier_resultat, _derniere_erreur
-    with _VERROU_FILE:
-        _dates_en_attente.clear()
-        _dates_reportees_ota.clear()
-        _premiere_modif_monotone = None
-        _derniere_modif_monotone = None
-        _prochain_envoi_monotone = None
-        _prochain_envoi_utc = None
-        _backoff_jusqu_a_monotone = None
-        _echecs_consecutifs = 0
-        _dernier_envoi_le = None
-        _dernier_resultat = None
-        _derniere_erreur = None
+def reinitialiser_etat_sync_disponibilites(hotel_id: int | None = None) -> None:
+    hid = hotel_id if hotel_id is not None else hotel_id_courant()
+    if hid is None:
+        return
+    supprimer_cle(_cle_etat(hid))
 
 
 def signaler_modification_disponibilites(
@@ -596,11 +656,11 @@ def signaler_modification_disponibilites(
     aujourd_hui: date | None = None,
 ) -> None:
     """Enregistre des dates [date_debut, date_fin) pour la synchronisation automatique différée."""
-    global _premiere_modif_monotone, _derniere_modif_monotone, _prochain_envoi_monotone, _prochain_envoi_utc
-    if not sync_auto_active() or date_fin <= date_debut:
+    hotel_id = hotel_id_courant()
+    if hotel_id is None or not sync_auto_active(hotel_id) or date_fin <= date_debut:
         return
 
-    reference = aujourd_hui or date.today()
+    reference = aujourd_hui or aujourd_hui_hotel()
     plancher = _plancher_wubook(reference)
     borne_fin = _horizon_wubook(reference) + timedelta(days=1)
     debut = max(date_debut, plancher)
@@ -608,33 +668,37 @@ def signaler_modification_disponibilites(
     if fin <= debut:
         return
 
-    maintenant_m = time.monotonic()
-    delai = _delai_sync_auto()
-    delai_max = _delai_max_sync_auto()
+    maintenant = time.time()
+    delai, delai_max, _ = _parametres_sync(hotel_id)
 
-    with _VERROU_FILE:
+    with verrou_distribue(f"wubook:etat:{hotel_id}"):
+        etat = _lire_etat_brut(hotel_id)
+        attente = {date.fromisoformat(j) for j in etat["dates_en_attente"]}
         jour = debut
         while jour < fin:
-            _dates_en_attente.add(jour)
+            attente.add(jour)
             jour += timedelta(days=1)
-        if _premiere_modif_monotone is None:
-            _premiere_modif_monotone = maintenant_m
-        _derniere_modif_monotone = maintenant_m
-        cible = min(maintenant_m + delai, _premiere_modif_monotone + delai_max)
-        if _backoff_jusqu_a_monotone is not None:
-            cible = max(cible, _backoff_jusqu_a_monotone)
-        _prochain_envoi_monotone = cible
-        _prochain_envoi_utc = datetime.now(UTC) + timedelta(seconds=max(cible - maintenant_m, 0.0))
+        premiere = etat["premiere_modif"] if etat["premiere_modif"] is not None else maintenant
+        cible = min(maintenant + delai, premiere + delai_max)
+        if etat["backoff_jusqu_a"] is not None:
+            cible = max(cible, float(etat["backoff_jusqu_a"]))
+        etat["dates_en_attente"] = sorted(j.isoformat() for j in attente)
+        etat["premiere_modif"] = premiere
+        etat["derniere_modif"] = maintenant
+        etat["prochain_envoi"] = cible
+        _ecrire_etat_brut(hotel_id, etat)
 
 
 def signaler_modification_catalogue_disponibilites(*, aujourd_hui: date | None = None) -> None:
     """Planifie une resynchronisation complète sur l'horizon configuré (avec 1 nuit passée)."""
-    if not sync_auto_active():
+    hotel_id = hotel_id_courant()
+    if hotel_id is None or not sync_auto_active(hotel_id):
         return
-    reference = aujourd_hui or date.today()
+    _, _, horizon = _parametres_sync(hotel_id)
+    reference = aujourd_hui or aujourd_hui_hotel()
     signaler_modification_disponibilites(
         _plancher_wubook(reference),
-        reference + timedelta(days=_horizon_sync_auto()),
+        reference + timedelta(days=horizon),
         aujourd_hui=reference,
     )
 
@@ -661,15 +725,16 @@ def _fusionner_dates_en_plages(
     return plages
 
 
-def sync_auto_due() -> bool:
-    if not sync_auto_active():
+def sync_auto_due(hotel_id: int | None = None) -> bool:
+    hid = hotel_id if hotel_id is not None else hotel_id_courant()
+    if hid is None or not sync_auto_active(hid):
         return False
-    with _VERROU_FILE:
-        return (
-            bool(_dates_en_attente)
-            and _prochain_envoi_monotone is not None
-            and (time.monotonic() >= _prochain_envoi_monotone)
-        )
+    etat = _lire_etat_brut(hid)
+    return (
+        bool(etat["dates_en_attente"])
+        and etat["prochain_envoi"] is not None
+        and time.time() >= float(etat["prochain_envoi"])
+    )
 
 
 def executer_sync_auto_en_attente(
@@ -678,26 +743,28 @@ def executer_sync_auto_en_attente(
     aujourd_hui: date | None = None,
 ) -> list[ResultatUploadDisponibilites]:
     """Traite la file des dates modifiées si l'échéance est atteinte (ou si ``forcer=True``)."""
-    global _premiere_modif_monotone, _derniere_modif_monotone, _prochain_envoi_monotone, _prochain_envoi_utc
-    global _backoff_jusqu_a_monotone, _echecs_consecutifs, _derniere_erreur
-    if not sync_auto_active():
+    hotel_id = exiger_hotel_id()
+    if not sync_auto_active(hotel_id):
         return []
 
-    reference = aujourd_hui or date.today()
+    reference = aujourd_hui or aujourd_hui_hotel()
     plancher = _plancher_wubook(reference)
     borne_fin = _horizon_wubook(reference) + timedelta(days=1)
 
-    with _VERROU_FILE:
-        if not _dates_en_attente:
+    with verrou_distribue(f"wubook:etat:{hotel_id}"):
+        etat = _lire_etat_brut(hotel_id)
+        attente = {date.fromisoformat(j) for j in etat["dates_en_attente"]}
+        if not attente:
             return []
-        if not forcer and (_prochain_envoi_monotone is None or time.monotonic() < _prochain_envoi_monotone):
+        prochain = etat["prochain_envoi"]
+        if not forcer and (prochain is None or time.time() < float(prochain)):
             return []
-        a_traiter = sorted(jour for jour in _dates_en_attente if plancher <= jour < borne_fin)
-        _dates_en_attente.clear()
-        _premiere_modif_monotone = None
-        _derniere_modif_monotone = None
-        _prochain_envoi_monotone = None
-        _prochain_envoi_utc = None
+        a_traiter = sorted(jour for jour in attente if plancher <= jour < borne_fin)
+        etat["dates_en_attente"] = []
+        etat["premiere_modif"] = None
+        etat["derniere_modif"] = None
+        etat["prochain_envoi"] = None
+        _ecrire_etat_brut(hotel_id, etat)
 
     if not a_traiter:
         return []
@@ -713,36 +780,70 @@ def executer_sync_auto_en_attente(
             )
             resultats.append(resultat)
         except UploadWubookImpossible as erreur:
-            _LOGGER.warning("Synchronisation automatique WuBook échouée (%s -> %s) : %s", debut, fin, erreur)
+            _LOGGER.warning(
+                "Synchronisation automatique WuBook échouée (hotel=%s, %s -> %s) : %s",
+                hotel_id,
+                debut,
+                fin,
+                erreur,
+            )
             restantes = {
                 jour
                 for plage_debut, plage_fin in plages[index:]
                 for jour in a_traiter
                 if plage_debut <= jour < plage_fin
             }
-            maintenant_m = time.monotonic()
-            with _VERROU_FILE:
-                _dates_en_attente.update(restantes)
-                _echecs_consecutifs += 1
-                attente = min(BACKOFF_INIT_SECONDES * (2 ** (_echecs_consecutifs - 1)), BACKOFF_MAX_SECONDES)
-                _backoff_jusqu_a_monotone = maintenant_m + attente
-                _premiere_modif_monotone = _premiere_modif_monotone or maintenant_m
-                _derniere_modif_monotone = maintenant_m
-                _prochain_envoi_monotone = _backoff_jusqu_a_monotone
-                _prochain_envoi_utc = datetime.now(UTC) + timedelta(seconds=attente)
-                _derniere_erreur = str(erreur)
+            maintenant = time.time()
+            with verrou_distribue(f"wubook:etat:{hotel_id}"):
+                etat = _lire_etat_brut(hotel_id)
+                attente = {date.fromisoformat(j) for j in etat["dates_en_attente"]}
+                attente.update(restantes)
+                echecs = int(etat["echecs_consecutifs"]) + 1
+                attente_sec = min(BACKOFF_INIT_SECONDES * (2 ** (echecs - 1)), BACKOFF_MAX_SECONDES)
+                etat["dates_en_attente"] = sorted(j.isoformat() for j in attente)
+                etat["echecs_consecutifs"] = echecs
+                etat["backoff_jusqu_a"] = maintenant + attente_sec
+                etat["premiere_modif"] = etat["premiere_modif"] or maintenant
+                etat["derniere_modif"] = maintenant
+                etat["prochain_envoi"] = etat["backoff_jusqu_a"]
+                etat["derniere_erreur"] = str(erreur)
+                _ecrire_etat_brut(hotel_id, etat)
             break
 
     return resultats
 
 
+def _hotels_sync_auto_actifs() -> list[int]:
+    if not upload_disponibilites_autorise() or not _wubook_sync_auto_global():
+        return []
+    with get_session_globale() as session:
+        return list(
+            session.exec(
+                select(Hotel.id).where(
+                    Hotel.actif.is_(True),
+                    Hotel.wubook_sync_auto.is_(True),
+                    Hotel.wubook_lcode.is_not(None),
+                    Hotel.wubook_token_chiffre.is_not(None),
+                )
+            ).all()
+        )
+
+
+def _traiter_sync_auto_tous_hotels() -> None:
+    for hid in _hotels_sync_auto_actifs():
+        with contexte_hotel(hid):
+            if sync_auto_due(hid):
+                try:
+                    executer_sync_auto_en_attente()
+                except Exception:
+                    _LOGGER.exception("Erreur inattendue dans la synchronisation WuBook de l'hôtel %s", hid)
+
+
 async def _boucle_sync_auto() -> None:
     while True:
         await asyncio.sleep(INTERVALLE_VERIFICATION_SYNC_AUTO)
-        if not sync_auto_due():
-            continue
         try:
-            await run.io_bound(executer_sync_auto_en_attente)
+            await run.io_bound(_traiter_sync_auto_tous_hotels)
         except asyncio.CancelledError:
             raise
         except Exception:

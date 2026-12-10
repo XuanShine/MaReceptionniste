@@ -10,6 +10,7 @@ from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, creer_etiquette, lister_etiquettes
 from ma_receptionniste.models import Sejour
 from ma_receptionniste.saisie import ajouter_sejour, creer_chambre, creer_client, creer_reservation, creer_type_chambre
+from tests.conftest import url_reservation
 
 EMAIL = "etiquettes-ui@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-etiquettes"
@@ -100,7 +101,7 @@ async def test_fiche_reservation_gere_les_etiquettes_du_sejour(user: User, base)
     sejour_1 = ajouter_sejour(reservation_id, chambre_1, jour, jour + timedelta(days=2))
     sejour_2 = ajouter_sejour(reservation_id, chambre_2, jour, jour + timedelta(days=2))
 
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
     await user.should_see("Réservations (2)", retries=20)
 
     bouton_etiq = _champ(user, f"etiquettes-sejour-{sejour_1}")
@@ -140,7 +141,7 @@ async def test_fiche_reservation_gere_les_etiquettes_du_sejour(user: User, base)
         await user.should_see(marker=f"ajouter-etiquette-sejour-{tag_vip}")
         user.find("Fermer").click()
 
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
     await user.should_see("Réservations (2)", retries=20)
     assert [e["id"] for e in fiche_sejour(reservation_id)["lignes"][0]["etiquettes"]] == [tag_calme]
     assert [e["id"] for e in fiche_sejour(reservation_id)["lignes"][1]["etiquettes"]] == []
@@ -245,7 +246,7 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
     sejour_1 = ajouter_sejour(reservation_id, chambre_1, jour, jour + timedelta(days=2))
     sejour_2 = ajouter_sejour(reservation_id, chambre_2, jour, jour + timedelta(days=2))
 
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
     await user.should_see("Réservations (2)", retries=20)
     await user.should_not_see(marker="etiquettes-entete-reservation")
 
@@ -304,7 +305,7 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
         await user.should_not_see(kind=ui.tooltip, content="Chambres 301, 302")
 
     # Rechargement de la page -> VIP est toujours visible dans l'en-tête.
-    await user.open(f"/reservations/{reservation_id}")
+    await user.open(url_reservation(reservation_id))
     await user.should_see(marker=f"etiquette-entete-{tag_vip}", retries=20)
     assert _champ(user, "etiquettes-entete-reservation").visible is True
 

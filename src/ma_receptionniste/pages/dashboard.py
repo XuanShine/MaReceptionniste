@@ -1,10 +1,11 @@
 import unicodedata
 
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.consultations import STATUT_SEJOUR, ResumeJour, charger_resume, lister_reservations_du_jour
 from ma_receptionniste.pages.layout import etat_vide, page
 from ma_receptionniste.pages.theme import date_courte
+from ma_receptionniste.tenant import run_io
 
 COLONNES = [
     {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
@@ -31,6 +32,7 @@ def _ligne_tableau(reservation: dict) -> dict:
     statut = STATUT_SEJOUR[reservation["statut"]]
     return {
         "id": reservation["id"],
+        "uuid": reservation["uuid"],
         "client": reservation["client"],
         "canal": reservation["partenaire"] or "—",
         "chambres": reservation["chambres"] or "—",
@@ -55,7 +57,7 @@ def _normaliser_recherche(texte: str) -> str:
 @ui.page("/dashboard")
 async def dashboard() -> None:
     with page("/dashboard", "Dashboard"):
-        resume, reservations = await run.io_bound(_donnees)
+        resume, reservations = await run_io(_donnees)
         _indicateurs(resume)
         _reservations(reservations)
 
@@ -108,4 +110,4 @@ def _reservations(lignes: list[dict]) -> None:
         tableau.add_slot("body-cell-arrivee", '<q-td :props="props">{{ props.row.arrivee_affichee }}</q-td>')
         tableau.add_slot("body-cell-depart", '<q-td :props="props">{{ props.row.depart_affiche }}</q-td>')
         tableau.add_slot("body-cell-statut", BADGE_STATUT)
-        tableau.on("rowClick", lambda evenement: ui.navigate.to(f"/reservations/{evenement.args[1]['id']}"))
+        tableau.on("rowClick", lambda evenement: ui.navigate.to(f"/reservations/{evenement.args[1]['uuid']}"))

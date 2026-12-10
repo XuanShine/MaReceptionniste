@@ -24,6 +24,7 @@ from ma_receptionniste.saisie import (
     enregistrer_fiche,
     modifier_dates_consommation,
 )
+from tests.conftest import url_reservation
 
 EMAIL = "planning-symbole@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-planning"
@@ -88,7 +89,7 @@ def _sejour_en_base(sejour_id: int) -> Sejour:
 
 
 def _a_lien_detail(user: User, reservation_id: int) -> bool:
-    return any(lien.props.get("href") == f"/reservations/{reservation_id}" for lien in user.find(ui.link).elements)
+    return any(lien.props.get("href") == url_reservation(reservation_id) for lien in user.find(ui.link).elements)
 
 
 async def test_le_planning_place_le_symbole_devant_le_nom(user: User) -> None:
@@ -149,7 +150,7 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     assert pastille.props["aria-label"] == "Reste à régler"
     await user.should_see(kind=ui.tooltip, content="Reste à régler")
 
-    await user.open(f"/reservations/{reservation}")
+    await user.open(url_reservation(reservation))
     user.find(marker="ajouter-reglement").click()
     await user.should_see("Règlement enregistré")
     assert fiche_sejour(reservation)["totaux"].solde == 0
@@ -194,7 +195,7 @@ async def test_delogement_est_off_par_defaut_et_ferme_le_detail_a_l_activation(u
     await user.should_see("Délogement : OFF")
     await user.should_not_see("Annuler")
 
-    await user.open(f"/reservations/{res_id}")
+    await user.open(url_reservation(res_id))
     await user.should_see("Dupont")
     await user.open("/")
     await user.should_see("Délogement : OFF")

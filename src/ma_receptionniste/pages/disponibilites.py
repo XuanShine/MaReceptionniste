@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from nicegui import background_tasks, run, ui
+from nicegui import background_tasks, ui
 
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
 from ma_receptionniste.disponibilites_wubook import (
@@ -14,6 +14,7 @@ from ma_receptionniste.disponibilites_wubook import (
 )
 from ma_receptionniste.pages.layout import CHEMIN_RESERVATIONS_INTERNET, page
 from ma_receptionniste.pages.theme import date_heure
+from ma_receptionniste.tenant import run_io
 
 _COLONNES_APERCU = [
     {"name": "libelle", "label": "Type de chambre", "field": "libelle", "align": "left"},
@@ -122,7 +123,7 @@ def disponibilites() -> None:
         bouton.disable()
         chargement.set_visibility(True)
         try:
-            resultat = await run.io_bound(_charger_disponibilites, debut, fin)
+            resultat = await run_io(_charger_disponibilites, debut, fin)
             if resultat is None:
                 return
             tableau.columns = [
@@ -233,7 +234,7 @@ def disponibilites() -> None:
         bouton_wubook.disable()
         chargement.set_visibility(True)
         try:
-            apercu = await run.io_bound(preparer_upload_disponibilites_wubook, debut_envoi, fin)
+            apercu = await run_io(preparer_upload_disponibilites_wubook, debut_envoi, fin)
         except UploadWubookImpossible as erreur:
             ui.notify(str(erreur), type="negative")
             return
@@ -261,7 +262,7 @@ def disponibilites() -> None:
         bouton_confirmer_upload.disable()
         bouton_confirmer_upload.props("loading")
         try:
-            resultat = await run.io_bound(envoyer_disponibilites_wubook, apercu)
+            resultat = await run_io(envoyer_disponibilites_wubook, apercu)
         except UploadWubookImpossible as erreur:
             ui.notify(str(erreur), type="negative")
             return
@@ -285,7 +286,7 @@ def disponibilites() -> None:
             return
         bouton_sync_maintenant.disable()
         try:
-            resultats = await run.io_bound(executer_sync_auto_en_attente, forcer=True)
+            resultats = await run_io(executer_sync_auto_en_attente, forcer=True)
         finally:
             bouton_sync_maintenant.enable()
             rafraichir_etat_wubook()

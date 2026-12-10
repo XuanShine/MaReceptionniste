@@ -1,0 +1,11 @@
+[Unit]
+Description=Sauvegarde chiffrée Restic de Ma Réceptionniste
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ma-receptionniste
+ExecStart=/opt/ma-receptionniste/deploy/backup-restic.sh
+Nice=10
+IOSchedulingClass=best-effort

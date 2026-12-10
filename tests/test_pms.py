@@ -8,10 +8,11 @@ Un autre séjour peut donc commencer le 12.
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
+from ma_receptionniste.db import get_session
 from ma_receptionniste.models import (
     Chambre,
     Client,
@@ -36,32 +37,19 @@ DEPART_14 = date(2026, 10, 14)
 
 
 @pytest.fixture
-def session():
-    # SQLite n'applique les clés étrangères que si ce pragma est posé
-    # sur chaque connexion. Sans lui, un client_id inventé serait accepté.
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def _activer_cles_etrangeres(dbapi_connection, _):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
+def session(base):
+    with get_session() as session:
         yield session
 
 
 def colonnes_indexees(session: Session, table: str) -> set[str]:
-    # Une FK SQLite n'a pas d'index automatique. On vérifie que les colonnes
-    # utilisées pour chercher les séjours d'une chambre, etc., sont bien indexées.
-    connection = session.connection()
-    index_names = [row[1] for row in connection.exec_driver_sql(f"PRAGMA index_list('{table}')")]
-    colonnes: set[str] = set()
-    for name in index_names:
-        for info in connection.exec_driver_sql(f"PRAGMA index_info('{name}')"):
-            colonnes.add(info[2])
-    return colonnes
+    inspecteur = inspect(session.get_bind())
+    return {
+        colonne
+        for index in inspecteur.get_indexes(table)
+        for colonne in index["column_names"]
+        if colonne is not None
+    }
 
 
 def dossier(session: Session, *, nom_chambre: str = "101", position: int = 1):

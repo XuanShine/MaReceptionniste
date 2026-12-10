@@ -1,12 +1,15 @@
 from collections import Counter
 from dataclasses import dataclass
 
-from nicegui import Client, app, core, run, ui
+from nicegui import Client, app, core, ui
 from sqlmodel import select
 
 from ma_receptionniste.auth import (
+    CHEMIN_ADMIN_HOTELS,
+    CHEMIN_CHOIX_HOTEL,
     SessionReception,
     adresse_auth,
+    autoriser_page,
     cible_locale,
     confirmer_releve,
     current_user,
@@ -14,8 +17,9 @@ from ma_receptionniste.auth import (
     logout_user,
 )
 from ma_receptionniste.comptes import IdentifiantsInvalides, TentativesBloquees, compte_desactive, verifier_releve
-from ma_receptionniste.db import get_session
-from ma_receptionniste.models import User
+from ma_receptionniste.db import get_session_globale
+from ma_receptionniste.models import User, UtilisateurHotel
+from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id, run_io
 
 _CLE_RELEVE = "releve"
 
@@ -28,11 +32,22 @@ class _Profil:
     code_configure: bool
 
 
-def _profils() -> list[_Profil]:
-    with get_session() as session:
+def _profils(hotel_id: int | None = None) -> list[_Profil]:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    with get_session_globale() as session:
         requete = (
-            select(User.id, User.nom, User.email, User.code_pin_hash.is_not(None))
-            .where(User.actif.is_(True))
+            select(
+                User.id,
+                User.nom,
+                User.email,
+                UtilisateurHotel.code_pin_hash.is_not(None),
+            )
+            .join(UtilisateurHotel, UtilisateurHotel.user_id == User.id)
+            .where(
+                UtilisateurHotel.hotel_id == hid,
+                UtilisateurHotel.actif.is_(True),
+                User.actif.is_(True),
+            )
             .order_by(User.nom, User.email)
         )
         return [_Profil(*ligne) for ligne in session.exec(requete)]
@@ -64,8 +79,9 @@ class Releve:
         compte_desactive.subscribe(self._invalider_compte)
         self.client.on_connect(self._surveiller)
 
-    def _invalider_compte(self, user_id: int) -> None:
-        if self.etat_montage.user_id == user_id:
+    def _invalider_compte(self, cible: tuple[int | None, int]) -> None:
+        hotel_id, user_id = cible
+        if self.etat_montage.user_id == user_id and (hotel_id is None or self.etat_montage.hotel_id == hotel_id):
             self.compte_revoque = True
 
     def _surveiller(self) -> None:
@@ -120,7 +136,7 @@ class Releve:
 
     def _lister(self) -> None:
         self.contenu.clear()
-        profils = _profils()
+        profils = _profils(self.etat_montage.hotel_id)
         occurrences = Counter(profil.nom for profil in profils)
         with self.contenu:
             with ui.column().classes("w-full max-h-[45dvh] overflow-y-auto gap-2"):
@@ -160,7 +176,7 @@ class Releve:
                 bouton.disable()
                 champ.set_value("")
                 try:
-                    compte = await run.io_bound(verifier_releve, self.navigateur, profil.id, secret)
+                    compte = await run_io(verifier_releve, self.navigateur, profil.id, secret)
                 except IdentifiantsInvalides:
                     if not erreur.is_deleted:
                         erreur.set_text("Code incorrect." if profil.code_configure else "Mot de passe incorrect.")
@@ -223,8 +239,33 @@ def enregistrer_controle_evenements() -> None:
         with client:
             releve = client.storage.get(_CLE_RELEVE)
             if releve is None:
-                if client.request.url.path != "/login" or lire_session() is not None:
+                chemin = client.request.url.path
+                if chemin == "/login":
+                    if lire_session() is not None:
+                        return
+                    client.handle_event(message)
                     return
-            elif not releve.autorise_evenement(message.get("id")):
+                if chemin == CHEMIN_CHOIX_HOTEL:
+                    etat = lire_session()
+                    if etat is None or not autoriser_page(client.request, etat) or current_user() is None:
+                        return
+                    client.handle_event(message)
+                    return
+                if chemin == CHEMIN_ADMIN_HOTELS or chemin.startswith("/admin/"):
+                    etat = lire_session()
+                    user = current_user()
+                    if (
+                        etat is None
+                        or not autoriser_page(client.request, etat)
+                        or user is None
+                        or not user.est_super_admin
+                    ):
+                        return
+                    with contexte_hotel(None):
+                        client.handle_event(message)
+                    return
                 return
-            client.handle_event(message)
+            if not releve.autorise_evenement(message.get("id")):
+                return
+            with contexte_hotel(releve.etat_montage.hotel_id):
+                client.handle_event(message)

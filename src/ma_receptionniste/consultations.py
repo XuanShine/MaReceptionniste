@@ -8,11 +8,11 @@ from typing import NamedTuple
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from ma_receptionniste.consommation_recurrente import quantites_par_chambre_et_jour
+from ma_receptionniste.consommation_recurrente import jours_du_sejour, quantites_par_chambre_et_jour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.etiquettes import etiquettes_triees
 from ma_receptionniste.evenements import couleurs_importance_en_session, evenements_visibles_en_session
-from ma_receptionniste.facturation import montant_consommation, montant_sejour, nuits, taxe_du_sejour, totaux
+from ma_receptionniste.facturation import Totaux, montant_consommation, montant_sejour, nuits, taxe_du_sejour, totaux
 from ma_receptionniste.models import (
     Chambre,
     ChambreChambreVirtuelle,
@@ -123,6 +123,8 @@ def _libelle_type(type_chambre: TypeChambre | None) -> str | None:
 
 def _chambre_dict(chambre: Chambre) -> dict:
     etat = _etat(chambre.etat)
+    type_chambre = chambre.type_de_chambre
+    occupation = chambre.occupation
     return {
         "id": chambre.id,
         "nom": chambre.nom,
@@ -130,18 +132,75 @@ def _chambre_dict(chambre: Chambre) -> dict:
         "etage": chambre.etage,
         "etat": etat,
         "etat_label": ETAT_LABEL.get(EtatChambre(etat), etat),
-        "type_chambre": _libelle_type(chambre.type_de_chambre),
+        "type_chambre": _libelle_type(type_chambre),
         "type_chambre_id": chambre.type_chambre_id,
+        "type_description": (type_chambre.description or "").strip() if type_chambre else "",
+        "type_prix_defaut": type_chambre.prix_defaut if type_chambre else None,
         "occupation_chambre_id": chambre.occupation_chambre_id,
+        "occupation_personnes": occupation.nombre_personnes if occupation else None,
+        "occupation_lits": (occupation.type_lits or "").strip() if occupation else None,
+        "chambres_virtuelles": sorted(
+            (
+                v.nom_raccourci.strip()
+                for v in chambre.chambres_virtuelles
+                if v.nom_raccourci and v.nom_raccourci.strip()
+            ),
+            key=str.casefold,
+        ),
     }
 
 
 def _requete_chambres():
-    return select(Chambre).options(selectinload(Chambre.type_de_chambre)).order_by(Chambre.position, Chambre.nom)
+    return (
+        select(Chambre)
+        .options(
+            selectinload(Chambre.type_de_chambre),
+            selectinload(Chambre.occupation),
+            selectinload(Chambre.chambres_virtuelles),
+        )
+        .order_by(Chambre.position, Chambre.nom)
+    )
 
 
 def _lire_chambres(session: Session) -> list[dict]:
     return [_chambre_dict(chambre) for chambre in session.exec(_requete_chambres())]
+
+
+def _numeros_factures_actives(reservation: Reservation) -> list[int]:
+    if reservation.factures:
+        annulees_ids = {f.annule_facture_id for f in reservation.factures if f.annule_facture_id is not None}
+        return sorted(
+            f.numero
+            for f in reservation.factures
+            if f.courante and TypeFacture(str(f.type_facture)) is TypeFacture.facture and f.id not in annulees_ids
+        )
+    if reservation.numero_facture is not None:
+        return [reservation.numero_facture]
+    return []
+
+
+def _resume_produits_recurrents_sejour(
+    produits_chambre: dict[str, dict[date, int]],
+    jours_sejour: list[date],
+) -> list[dict]:
+    resume: list[dict] = []
+    nb_nuits_sejour = len(jours_sejour)
+    for nom in sorted(produits_chambre, key=str.casefold):
+        jours_produit = produits_chambre[nom]
+        qtes = [qte for jour in jours_sejour if (qte := jours_produit.get(jour, 0)) > 0]
+        if not qtes:
+            continue
+        uniques = set(qtes)
+        resume.append(
+            {
+                "libelle": nom,
+                "quantite_par_jour": next(iter(uniques)) if len(uniques) == 1 else None,
+                "nb_jours": len(qtes),
+                "nb_nuits_sejour": nb_nuits_sejour,
+                "total": sum(qtes),
+            }
+        )
+    return resume
 
 
 def _sejours_visibles(
@@ -151,6 +210,7 @@ def _sejours_visibles(
     *,
     avec_reglement: bool = False,
     avec_consommations: bool = False,
+    avec_details: bool = False,
 ) -> list[dict]:
     requete = (
         select(Sejour, Reservation, Client)
@@ -162,14 +222,23 @@ def _sejours_visibles(
         .where(Sejour.date_fin > debut)
         .order_by(Sejour.date_debut)
     )
-    if avec_reglement or avec_consommations:
+    if avec_reglement or avec_consommations or avec_details:
         requete = requete.options(
             selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates),
             selectinload(Reservation.consommations).selectinload(Consommation.dates),
             selectinload(Reservation.reglements),
         )
-    reservations_reglees: dict[int, bool] = {}
+    if avec_details:
+        requete = requete.options(
+            selectinload(Sejour.chambre).selectinload(Chambre.type_de_chambre),
+            selectinload(Sejour.type_de_chambre),
+            selectinload(Reservation.sejours).selectinload(Sejour.chambre),
+            selectinload(Reservation.factures),
+        )
+    totaux_reservations: dict[int, Totaux] = {}
     quantites_reservations: dict[int, dict[int, dict[str, dict[date, int]]]] = {}
+    chambres_reservations: dict[int, list[str]] = {}
+    factures_reservations: dict[int, list[int]] = {}
     sejours = []
     for sejour, reservation, client in session.exec(requete):
         nuits_visibles = nuits_entre(sejour.date_debut, sejour.date_fin, debut, fin)
@@ -187,23 +256,91 @@ def _sejours_visibles(
             "etiquettes": etiquettes_triees(sejour.etiquettes),
             "nuits": nuits_visibles,
         }
-        if avec_reglement:
-            reservation_id = sejour.reservation_id
-            if reservation_id not in reservations_reglees:
-                solde = totaux(reservation.sejours, reservation.consommations, reservation.reglements).solde
-                reservations_reglees[reservation_id] = solde <= 0
-            visible["reservation_reglee"] = reservations_reglees[reservation_id]
-        if avec_consommations:
-            reservation_id = sejour.reservation_id
+        reservation_id = sejour.reservation_id
+        if avec_reglement or avec_details:
+            if reservation_id not in totaux_reservations:
+                totaux_reservations[reservation_id] = totaux(
+                    reservation.sejours, reservation.consommations, reservation.reglements
+                )
+            tot = totaux_reservations[reservation_id]
+            if avec_reglement:
+                visible["reservation_reglee"] = tot.solde <= 0
+        if avec_consommations or avec_details:
             if reservation_id not in quantites_reservations:
                 quantites_reservations[reservation_id] = quantites_par_chambre_et_jour(reservation.consommations)
             produits_chambre = quantites_reservations[reservation_id].get(sejour.chambre_id, {})
-            recurrents_sejour: dict[str, dict[date, int]] = {}
-            for produit_nom, jours_produit in produits_chambre.items():
-                par_jour = {jour: qte for jour in nuits_visibles if (qte := jours_produit.get(jour, 0)) > 0}
-                if par_jour:
-                    recurrents_sejour[produit_nom] = par_jour
-            visible["produits_recurrents"] = recurrents_sejour
+            if avec_consommations:
+                recurrents_sejour: dict[str, dict[date, int]] = {}
+                for produit_nom, jours_produit in produits_chambre.items():
+                    par_jour = {jour: qte for jour in nuits_visibles if (qte := jours_produit.get(jour, 0)) > 0}
+                    if par_jour:
+                        recurrents_sejour[produit_nom] = par_jour
+                visible["produits_recurrents"] = recurrents_sejour
+        if avec_details:
+            if reservation_id not in chambres_reservations:
+                chambres_reservations[reservation_id] = list(
+                    dict.fromkeys(
+                        s.chambre.nom for s in sorted(reservation.sejours, key=lambda s: (s.date_debut, s.id or 0))
+                    )
+                )
+                factures_reservations[reservation_id] = _numeros_factures_actives(reservation)
+            consommations_ponctuelles = [
+                {
+                    "libelle": c.libelle,
+                    "quantite": c.quantite,
+                    "montant_centimes": montant_consommation(c),
+                }
+                for c in sorted(reservation.consommations, key=lambda c: (c.date, c.id or 0))
+                if c.quantite_par_jour is None and c.quantite != 0 and c.chambre_id in (None, sejour.chambre_id)
+            ]
+            telephone = (
+                (reservation.telephone_occupant or "").strip()
+                or (client.telephone.strip() if client and client.telephone else "")
+                or None
+            )
+            email = (
+                (reservation.email_occupant or "").strip()
+                or (client.email.strip() if client and client.email else "")
+                or None
+            )
+            visible.update(
+                {
+                    "nb_nuits": nuits(sejour.date_debut, sejour.date_fin),
+                    "adultes": sejour.adultes,
+                    "enfants": sejour.enfants,
+                    "chambre_nom": sejour.chambre.nom,
+                    "chambre_type": _libelle_type(sejour.chambre.type_de_chambre),
+                    "type_chambre": _libelle_type(sejour.type_de_chambre),
+                    "chambres_reservation": chambres_reservations[reservation_id],
+                    "nb_sejours_reservation": len(reservation.sejours),
+                    "heure_check_in": (reservation.heure_check_in or "").strip() or None,
+                    "heure_check_out": (reservation.heure_check_out or "").strip() or None,
+                    "numero_reservation_partenaire": (reservation.numero_reservation_partenaire or "").strip() or None,
+                    "rcode": reservation.rcode,
+                    "prix_nuit_centimes": sejour.prix_nuit_centimes,
+                    "montant_total_sejour_centimes": sejour.montant_total_centimes,
+                    "montant_sejour_centimes": montant_sejour(sejour),
+                    "total_centimes": tot.total,
+                    "regle_centimes": tot.regle,
+                    "solde_centimes": tot.solde,
+                    "hebergement_centimes": tot.hebergement,
+                    "taxe_sejour_centimes": tot.taxe_sejour,
+                    "consommations_centimes": tot.consommations,
+                    "resume_produits_recurrents": _resume_produits_recurrents_sejour(
+                        produits_chambre, jours_du_sejour(sejour)
+                    ),
+                    "consommations_ponctuelles": consommations_ponctuelles,
+                    "client_nom": (client.nom or "").strip() if client else "",
+                    "telephone": telephone,
+                    "email": email,
+                    "pays": ((client.pays if client else None) or "").strip() or None,
+                    "notes": (reservation.notes or "").strip() or None,
+                    "notes_internes": (reservation.notes_internes or "").strip() or None,
+                    "notes_client": ((client.notes if client else None) or "").strip() or None,
+                    "facturation": (reservation.facturation or "").strip() or None,
+                    "numeros_factures": factures_reservations[reservation_id],
+                }
+            )
         sejours.append(visible)
     return sejours
 
@@ -220,7 +357,9 @@ def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None 
     )
     return {
         "chambres": chambres,
-        "sejours": _sejours_visibles(session, debut, fin, avec_reglement=True, avec_consommations=True),
+        "sejours": _sejours_visibles(
+            session, debut, fin, avec_reglement=True, avec_consommations=True, avec_details=True
+        ),
         "evenements": evenements_visibles_en_session(session, debut, fin, couleurs=couleurs),
         "couleurs_importance": {imp.value: couleur for imp, couleur in couleurs.items()},
         "produits_recurrents": produits_recurrents,

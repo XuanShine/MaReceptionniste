@@ -12,15 +12,22 @@ from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
 from ma_receptionniste.migration_consommations import SUIVI, migrer_consommations
 from ma_receptionniste.models import (
     Chambre,
+    ChambreVirtuelle,
     Client,
     Consommation,
+    ConsommationDate,
+    Facture,
     ModeReglement,
+    OccupationChambre,
     Produit,
     Reglement,
     Reservation,
     Sejour,
     StatutReservation,
     TaxeSejour,
+    TypeChambre,
+    TypeDestinataire,
+    TypeFacture,
 )
 from ma_receptionniste.taxes_sejour import NOM_TAXE_DEFAUT, synchroniser_taxes_sejour_en_session
 
@@ -245,3 +252,182 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
     par_id_partiel = {sejour["id"]: sejour["produits_recurrents"] for sejour in data_partielle["sejours"]}
     assert par_id_partiel[s101.id] == {"Petit-Déjeuner": {NUIT_10: 2}}
     assert par_id_partiel[s102_ancienne.id] == {"Parking": {NUIT_11: 1}}
+
+
+def test_planning_expose_details_chambres_et_sejours_pour_infobulles(session: Session) -> None:
+    type_double = TypeChambre(libelle="Double", description="Vue jardin", prix_defaut=110.0)
+    type_suite = TypeChambre(libelle="Suite", prix_defaut=180.0)
+    occupation = OccupationChambre(nombre_personnes=2, type_lits="1 lit double")
+    session.add_all([type_double, type_suite, occupation])
+    session.flush()
+
+    virtuelle_z = ChambreVirtuelle(type_chambre_id=type_double.id, nom_raccourci="Z-V2", prix_defaut=100, prix_mini=60)
+    virtuelle_a = ChambreVirtuelle(type_chambre_id=type_double.id, nom_raccourci="a-v1", prix_defaut=95, prix_mini=55)
+    c101 = Chambre(
+        nom="101",
+        position=1,
+        etage=2,
+        type_chambre_id=type_double.id,
+        occupation_chambre_id=occupation.id,
+    )
+    c102 = Chambre(nom="102", position=2, etage=0, type_chambre_id=type_suite.id)
+    session.add_all([virtuelle_z, virtuelle_a, c101, c102])
+    session.flush()
+    c101.chambres_virtuelles.extend([virtuelle_z, virtuelle_a])
+
+    client = Client(
+        nom="Dupont Titulaire",
+        telephone="0601020304",
+        email="client@example.com",
+        pays="France",
+        notes="Client fidèle",
+    )
+    session.add(client)
+    session.flush()
+
+    reservation = Reservation(
+        client_id=client.id,
+        rcode=554433,
+        partenaire="Booking.com",
+        numero_reservation_partenaire="BK-1234",
+        nom_occupant="Dupont Occupant",
+        telephone_occupant="0699887766",
+        heure_check_in="16:00",
+        heure_check_out="11:00",
+        notes="Lit bébé",
+        notes_internes="Prévoir accueil",
+        facturation="Société ABC",
+    )
+    session.add(reservation)
+    session.flush()
+
+    nuit_12 = DEPART_12
+    depart_13 = date(2026, 10, 13)
+    s1 = Sejour(
+        reservation_id=reservation.id,
+        chambre_id=c101.id,
+        type_chambre_id=type_suite.id,
+        date_debut=NUIT_10,
+        date_fin=depart_13,
+        adultes=2,
+        enfants=1,
+        prix_nuit_centimes=9000,
+        arrive=True,
+    )
+    s2 = Sejour(
+        reservation_id=reservation.id,
+        chambre_id=c102.id,
+        type_chambre_id=type_suite.id,
+        date_debut=NUIT_10,
+        date_fin=NUIT_11,
+        prix_nuit_centimes=15000,
+    )
+    session.add_all([s1, s2])
+    session.flush()
+
+    pdj = Consommation(
+        reservation_id=reservation.id,
+        chambre_id=c101.id,
+        libelle="Petit-Déjeuner",
+        quantite=4,
+        quantite_par_jour=2,
+        prix_unitaire_centimes=1000,
+        dates=[ConsommationDate(date=NUIT_10), ConsommationDate(date=nuit_12)],
+    )
+    champagne = Consommation(
+        reservation_id=reservation.id,
+        chambre_id=c101.id,
+        libelle="Champagne",
+        quantite=1,
+        prix_unitaire_centimes=4500,
+    )
+    dossier = Consommation(
+        reservation_id=reservation.id,
+        chambre_id=None,
+        libelle="Dossier",
+        quantite=1,
+        prix_unitaire_centimes=500,
+    )
+    autre_chambre = Consommation(
+        reservation_id=reservation.id,
+        chambre_id=c102.id,
+        libelle="Parking",
+        quantite=1,
+        prix_unitaire_centimes=1200,
+    )
+    reglement = Reglement(reservation_id=reservation.id, mode=ModeReglement.carte.value, montant_centimes=10000)
+
+    def _facture(numero: int, *, courante: bool, type_facture: TypeFacture, annule_id: int | None = None) -> Facture:
+        return Facture(
+            reservation_id=reservation.id,
+            numero=numero,
+            cle_idempotence=f"cle-{numero}",
+            courante=courante,
+            type_facture=type_facture,
+            annule_facture_id=annule_id,
+            date_emission=NUIT_10,
+            date_echeance=NUIT_10,
+            nom_facture="Dupont",
+            destinataire_type=TypeDestinataire.particulier,
+            destinataire_nom="Dupont",
+            destinataire_adresse="1 rue Test",
+            hotel_taux_hebergement_pour_mille=100,
+            hotel_delai_paiement_jours=0,
+            taxe_sejour_centimes=0,
+            total_ht_centimes=1000,
+            total_tva_centimes=100,
+            total_prestations_ttc_centimes=1100,
+            total_a_payer_centimes=1100,
+            montant_regle_centimes=0,
+            solde_centimes=1100,
+        )
+
+    f10 = _facture(10, courante=False, type_facture=TypeFacture.facture)
+    f11 = _facture(11, courante=True, type_facture=TypeFacture.facture)
+    f12 = _facture(12, courante=True, type_facture=TypeFacture.facture)
+    session.add_all([pdj, champagne, dossier, autre_chambre, reglement, f10, f11, f12])
+    session.flush()
+    session.add(_facture(13, courante=True, type_facture=TypeFacture.avoir, annule_id=f12.id))
+    session.commit()
+
+    data = planning(session, NUIT_10, NUIT_11, aujourd_hui=NUIT_10)
+
+    ch101 = data["chambres"][0]
+    assert ch101["type_description"] == "Vue jardin"
+    assert ch101["type_prix_defaut"] == 110.0
+    assert ch101["occupation_personnes"] == 2
+    assert ch101["occupation_lits"] == "1 lit double"
+    assert ch101["chambres_virtuelles"] == ["a-v1", "Z-V2"]
+
+    par_id = {sejour["id"]: sejour for sejour in data["sejours"]}
+    sejour = par_id[s1.id]
+    assert sejour["produits_recurrents"] == {"Petit-Déjeuner": {NUIT_10: 2}}
+    assert sejour["resume_produits_recurrents"] == [
+        {
+            "libelle": "Petit-Déjeuner",
+            "quantite_par_jour": 2,
+            "nb_jours": 2,
+            "nb_nuits_sejour": 3,
+            "total": 4,
+        }
+    ]
+    assert [(c["libelle"], c["quantite"], c["montant_centimes"]) for c in sejour["consommations_ponctuelles"]] == [
+        ("Champagne", 1, 4500),
+        ("Dossier", 1, 500),
+    ]
+    assert sejour["nb_nuits"] == 3
+    assert (sejour["adultes"], sejour["enfants"]) == (2, 1)
+    assert (sejour["chambre_nom"], sejour["chambre_type"], sejour["type_chambre"]) == ("101", "Double", "Suite")
+    assert sejour["chambres_reservation"] == ["101", "102"]
+    assert sejour["nb_sejours_reservation"] == 2
+    assert (sejour["heure_check_in"], sejour["heure_check_out"]) == ("16:00", "11:00")
+    assert (sejour["numero_reservation_partenaire"], sejour["rcode"]) == ("BK-1234", 554433)
+    assert (sejour["prix_nuit_centimes"], sejour["montant_sejour_centimes"]) == (9000, 27000)
+    assert sejour["total_centimes"] == 27000 + 15000 + 4000 + 4500 + 500 + 1200
+    assert sejour["regle_centimes"] == 10000
+    assert sejour["solde_centimes"] == sejour["total_centimes"] - 10000
+    assert sejour["client_nom"] == "Dupont Titulaire"
+    assert (sejour["telephone"], sejour["email"], sejour["pays"]) == ("0699887766", "client@example.com", "France")
+    assert (sejour["notes"], sejour["notes_internes"]) == ("Lit bébé", "Prévoir accueil")
+    assert (sejour["notes_client"], sejour["facturation"]) == ("Client fidèle", "Société ABC")
+    assert sejour["numeros_factures"] == [11]

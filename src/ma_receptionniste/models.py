@@ -676,6 +676,21 @@ class ReglagesPlanning(SQLModel):
     afficher_partenaire: bool = True
     afficher_reglement: bool = True
     surligner_week_ends: bool = True
+    infobulles_actives: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_delai_ms: int = Field(default=400, ge=0, le=2000, sa_column_kwargs={"server_default": "400"})
+    infobulle_chambre_en_tete: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_occupation: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_chambre_groupe: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_horaires: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_partenaire: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_reglement: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_etiquettes: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_consommations: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_notes: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_notes_internes: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_evenements: bool = Field(default=True, sa_column_kwargs={"server_default": "1"})
+    infobulle_coordonnees: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    infobulle_notes_client_facturation: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
 
 class ParametresPlanning(ReglagesPlanning, table=True):

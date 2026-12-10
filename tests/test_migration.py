@@ -20,6 +20,7 @@ from ma_receptionniste.models import (
     ModePaiement,
     ModeReglement,
     OccupationChambre,
+    ParametresPlanning,
     Produit,
     Reglement,
     Reservation,
@@ -935,3 +936,54 @@ def test_le_mode_ota_est_initialise_sans_modifier_les_modes_existants(ancien_sch
     with Session(engine) as session:
         assert session.get(ModePaiement, ModeReglement.ota).ota is ancien_schema
 
+
+def test_migration_parametres_planning_ajoute_colonnes_infobulles_et_conserve_reglages() -> None:
+    engine = ancienne_base(
+        """
+        CREATE TABLE parametres_planning (
+            id INTEGER NOT NULL,
+            jours_avant INTEGER NOT NULL,
+            jours_apres INTEGER NOT NULL,
+            jours_precedents INTEGER NOT NULL,
+            zoom VARCHAR NOT NULL,
+            hauteur VARCHAR NOT NULL,
+            afficher_partenaire BOOLEAN NOT NULL,
+            afficher_reglement BOOLEAN NOT NULL,
+            surligner_week_ends BOOLEAN NOT NULL,
+            PRIMARY KEY (id)
+        );
+        INSERT INTO parametres_planning (
+            id, jours_avant, jours_apres, jours_precedents, zoom, hauteur,
+            afficher_partenaire, afficher_reglement, surligner_week_ends
+        ) VALUES (1, 15, 60, 4, 'compact', 'large', 0, 0, 0);
+        """
+    )
+
+    create_db_and_tables(engine)
+    create_db_and_tables(engine)
+
+    with Session(engine) as session:
+        reglages = session.get(ParametresPlanning, 1)
+        assert reglages is not None
+        assert (reglages.jours_avant, reglages.jours_apres, reglages.jours_precedents) == (15, 60, 4)
+        assert (reglages.zoom, reglages.hauteur) == ("compact", "large")
+        assert (
+            reglages.afficher_partenaire,
+            reglages.afficher_reglement,
+            reglages.surligner_week_ends,
+        ) == (False, False, False)
+        assert reglages.infobulles_actives is True
+        assert reglages.infobulle_delai_ms == 400
+        assert reglages.infobulle_chambre_en_tete is True
+        assert reglages.infobulle_occupation is True
+        assert reglages.infobulle_chambre_groupe is True
+        assert reglages.infobulle_horaires is True
+        assert reglages.infobulle_partenaire is True
+        assert reglages.infobulle_reglement is True
+        assert reglages.infobulle_etiquettes is True
+        assert reglages.infobulle_consommations is True
+        assert reglages.infobulle_notes is True
+        assert reglages.infobulle_notes_internes is True
+        assert reglages.infobulle_evenements is True
+        assert reglages.infobulle_coordonnees is False
+        assert reglages.infobulle_notes_client_facturation is False

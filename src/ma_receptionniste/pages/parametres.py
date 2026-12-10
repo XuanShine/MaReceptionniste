@@ -45,7 +45,12 @@ from ma_receptionniste.pages.layout import (
     etat_vide,
     page,
 )
-from ma_receptionniste.reglages_planning import ZOOMS, enregistrer_reglages_planning, lire_reglages_planning
+from ma_receptionniste.reglages_planning import (
+    DELAIS_INFOBULLE,
+    ZOOMS,
+    enregistrer_reglages_planning,
+    lire_reglages_planning,
+)
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
     attribuer_chambres_virtuelles,
@@ -242,6 +247,7 @@ async def parametres_planning() -> None:
     champs = {}
     with page(CHEMIN_REGLAGES_PLANNING, "Réglages Planning"):
         with ui.card().props("flat bordered").classes("w-full max-w-3xl rounded-lg gap-4"):
+            ui.label("Grille du planning").classes("text-base font-semibold")
             ui.label("Ces réglages s’appliquent à tous les utilisateurs.").classes("text-sm text-ardoise")
             with ui.grid().classes("w-full grid-cols-1 sm:grid-cols-2 gap-4"):
                 for cle, libelle in (
@@ -284,7 +290,54 @@ async def parametres_planning() -> None:
                     ("surligner_week_ends", "Mettre en évidence les week-ends"),
                 ):
                     champs[cle] = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
-            bouton = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-reglages-planning")
+
+        with ui.card().props("flat bordered").classes("w-full max-w-3xl rounded-lg gap-4"):
+            ui.label("Infobulles du planning").classes("text-base font-semibold")
+            ui.label(
+                "Choisissez les informations affichées au survol des séjours et des chambres, "
+                "indépendamment des blocs de la grille."
+            ).classes("text-sm text-ardoise")
+            with ui.column().classes("gap-1"):
+                for cle, libelle in (
+                    ("infobulles_actives", "Activer les infobulles sur les séjours"),
+                    (
+                        "infobulle_chambre_en_tete",
+                        "Afficher une infobulle détaillée sur les chambres (colonne de gauche)",
+                    ),
+                ):
+                    champs[cle] = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
+            champs["infobulle_delai_ms"] = (
+                ui.select(
+                    DELAIS_INFOBULLE,
+                    label="Délai d’apparition",
+                    value=reglages.infobulle_delai_ms,
+                )
+                .props("outlined dense")
+                .classes("w-full sm:w-64")
+                .mark("infobulle_delai_ms")
+            )
+            ui.separator()
+            ui.label("Informations affichées dans l’infobulle des séjours").classes("text-sm font-medium")
+            with ui.grid().classes("w-full grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1"):
+                for cle, libelle in (
+                    ("infobulle_occupation", "Occupation (adultes / enfants)"),
+                    ("infobulle_chambre_groupe", "Chambre, type et groupe (multi-chambres)"),
+                    ("infobulle_horaires", "Horaires check-in / check-out"),
+                    ("infobulle_partenaire", "Partenaire et référence de réservation"),
+                    ("infobulle_reglement", "Montants et détail du règlement"),
+                    ("infobulle_etiquettes", "Étiquettes"),
+                    ("infobulle_consommations", "Produits récurrents et consommations"),
+                    ("infobulle_notes", "Notes de la réservation"),
+                    ("infobulle_notes_internes", "Notes internes"),
+                    ("infobulle_evenements", "Événements recouverts"),
+                    ("infobulle_coordonnees", "Coordonnées (téléphone, email, pays)"),
+                    ("infobulle_notes_client_facturation", "Notes client et facturation"),
+                ):
+                    interrupteur = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
+                    interrupteur.bind_enabled_from(champs["infobulles_actives"], "value")
+                    champs[cle] = interrupteur
+
+        bouton = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-reglages-planning")
 
 
 @app.get(f"{CHEMIN_FACTURATION}/modeles/{{type_document}}.odt")

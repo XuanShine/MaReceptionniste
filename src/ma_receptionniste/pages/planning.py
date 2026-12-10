@@ -14,7 +14,8 @@ from ma_receptionniste.consultations import (
     options_types_chambre,
     repartir_sous_lignes,
 )
-from ma_receptionniste.models import EtatChambre, HauteurPlanning, ReglagesPlanning
+from ma_receptionniste.facturation import centimes, format_euros
+from ma_receptionniste.models import EtatChambre, HauteurPlanning, ReglagesPlanning, StatutReservation
 from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import (
     CHEMIN_GESTION_CHAMBRES,
@@ -141,6 +142,20 @@ _CSS_PLANNING = """
 [data-planning-scroll="1"].planning-pan-actif * {
   cursor: grabbing !important;
   user-select: none !important;
+}
+.infobulle-planning-carte {
+  background-color: #ffffff !important;
+  color: #1e293b !important;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.18), 0 4px 10px -4px rgba(15, 23, 42, 0.1);
+  padding: 0.625rem 0.75rem !important;
+  font-size: 12px !important;
+  line-height: 1.4;
+  width: max-content;
+  min-width: 15rem;
+  max-width: 22rem;
+  white-space: normal;
 }
 """
 
@@ -642,6 +657,8 @@ async def planning() -> None:
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
         data = await run.io_bound(charger_planning, debut_fenetre, fin_fenetre)
+        if data is None or ui.context.client.is_deleted:
+            return
         produits_recurrents: list[str] = data.get("produits_recurrents", [])
         if produit_recurrent is not None and produit_recurrent not in produits_recurrents:
             produit_recurrent = None
@@ -850,6 +867,311 @@ def _texte_infobulle_evenements(evenements: list[dict]) -> str:
     return "\n".join(_texte_infobulle_evenement(ev) for ev in evenements)
 
 
+def _tronquer_texte(texte: str, limite: int = 160) -> str:
+    propre = " ".join(texte.split())
+    if len(propre) <= limite:
+        return propre
+    coupe = propre[: limite - 1].rstrip()
+    if " " in coupe:
+        coupe = coupe.rsplit(" ", 1)[0] or coupe
+    return f"{coupe}…"
+
+
+def _libelle_nuits(n: int) -> str:
+    return "1 nuit" if n == 1 else f"{n} nuits"
+
+
+def _libelle_occupation(adultes: int, enfants: int) -> str:
+    morceaux = [f"{adultes} adulte{'s' if adultes > 1 else ''}"]
+    if enfants > 0:
+        morceaux.append(f"{enfants} enfant{'s' if enfants > 1 else ''}")
+    return ", ".join(morceaux)
+
+
+def _libelle_etage(etage: int) -> str:
+    if etage == 0:
+        return "RDC"
+    if etage < 0:
+        return f"Sous-sol {abs(etage)}"
+    return f"Étage {etage}"
+
+
+def _formater_produit_recurrent(item: dict) -> str:
+    libelle = item["libelle"]
+    qte_jour = item["quantite_par_jour"]
+    nb_jours = item["nb_jours"]
+    nb_nuits = item["nb_nuits_sejour"]
+    if qte_jour is not None and nb_jours == nb_nuits:
+        return f"{libelle} ({qte_jour}/j)"
+    if qte_jour is not None:
+        return f"{libelle} ({qte_jour}/j · {nb_jours} j)"
+    return f"{libelle} ({item['total']} sur {nb_jours} j)"
+
+
+def _formater_extras(ponctuelles: list[dict]) -> str:
+    if len(ponctuelles) <= 2:
+        return ", ".join(
+            f"{item['libelle']} ×{item['quantite']} ({format_euros(item['montant_centimes'])})" for item in ponctuelles
+        )
+    premiers = ", ".join(item["libelle"] for item in ponctuelles[:2])
+    reste = len(ponctuelles) - 2
+    total = sum(item["montant_centimes"] for item in ponctuelles)
+    return f"{premiers} + {reste} autre{'s' if reste > 1 else ''} ({format_euros(total)})"
+
+
+def _separateur_infobulle() -> None:
+    ui.element("div").classes("w-full h-px bg-slate-200")
+
+
+def _infobulle_chambre(cible: ui.element, chambre: dict, reglages: ReglagesPlanning) -> Callable[[EtatChambre], None]:
+    tooltip = (
+        ui.tooltip()
+        .classes("infobulle-planning-carte")
+        .props('anchor="center right" self="center left"')
+        .mark("infobulle-chambre", f"infobulle-chambre-{chambre['id']}")
+    )
+    tooltip.props["target"] = f"#{cible.html_id}"
+    tooltip.props["delay"] = reglages.infobulle_delai_ms
+    with tooltip:
+        with ui.column().classes("w-full gap-1"):
+            with ui.row().classes("w-full items-center justify-between gap-2 no-wrap"):
+                ui.label(f"Chambre {chambre['nom']}").classes("text-[13px] font-semibold text-slate-900")
+                badge_etat = ui.label().classes("px-1.5 py-0.5 rounded text-[11px] font-medium shrink-0")
+            etage = _libelle_etage(chambre.get("etage", 0))
+            type_chambre = chambre.get("type_chambre")
+            ui.label(f"{etage} · {type_chambre}" if type_chambre else etage).classes("text-ardoise")
+            description = (chambre.get("type_description") or "").strip()
+            if description:
+                ui.label(_tronquer_texte(description)).classes("text-slate-700")
+            prix_defaut = chambre.get("type_prix_defaut")
+            if prix_defaut is not None and prix_defaut > 0:
+                ui.label(f"Tarif par défaut : {format_euros(centimes(prix_defaut))}/nuit").classes("text-slate-700")
+            personnes = chambre.get("occupation_personnes")
+            lits = (chambre.get("occupation_lits") or "").strip()
+            if personnes is not None or lits:
+                morceaux_occ = []
+                if personnes is not None:
+                    morceaux_occ.append(f"{personnes} pers.")
+                if lits:
+                    morceaux_occ.append(lits)
+                ui.label(f"Capacité : {' · '.join(morceaux_occ)}").classes("text-slate-700")
+            virtuelles = chambre.get("chambres_virtuelles") or []
+            if virtuelles:
+                ui.label(f"Chambres virtuelles : {', '.join(virtuelles)}").classes("text-slate-700")
+
+    def maj_etat(etat: EtatChambre) -> None:
+        badge_etat.set_text(ETAT_LABEL[etat])
+        if etat == EtatChambre.pret:
+            badge_etat.classes(add="bg-positive-soft text-positive", remove="bg-warning-soft text-warning")
+        else:
+            badge_etat.classes(add="bg-warning-soft text-warning", remove="bg-positive-soft text-positive")
+
+    maj_etat(EtatChambre(chambre["etat"]))
+    return maj_etat
+
+
+def _ajouter_bandeau_produit(
+    jour_produit: tuple[date, str, int],
+    couleur_produit: tuple[str, str] | None,
+) -> None:
+    nuit, libelle_produit, quantite = jour_produit
+    if quantite > 0 and couleur_produit is not None:
+        fond, texte = couleur_produit
+        bordure = texte
+    else:
+        fond, texte = _COULEUR_PRODUIT_ZERO
+        bordure = "#cbd5e1"
+    with (
+        ui.element("div")
+        .classes("w-full rounded px-2 py-1 flex items-center justify-between gap-2 font-semibold")
+        .style(f"background-color: {fond}; color: {texte}; border: 1px solid {bordure};")
+    ):
+        ui.label(f"{date_courte(nuit)} · {libelle_produit} : {quantite}")
+    _separateur_infobulle()
+
+
+def _ajouter_entete_infobulle(sejour: dict, nom: str) -> None:
+    statut = sejour["statut"]
+    affichage_statut = STATUT_SEJOUR[statut]
+    with ui.row().classes("w-full items-start justify-between gap-2 no-wrap"):
+        ui.label(nom).classes("text-[13px] font-semibold text-slate-900 leading-snug min-w-0 break-words")
+        with ui.row().classes("items-center gap-1 shrink-0 no-wrap"):
+            if sejour.get("nb_sejours_reservation", 1) > 1 and statut in (
+                StatutReservation.confirmee,
+                StatutReservation.en_cours,
+            ):
+                etat_arrivee = "Arrivé" if sejour.get("arrive") else "Attendu"
+                classe_arrivee = "bg-primary-soft text-primary" if sejour.get("arrive") else "bg-slate-100 text-ardoise"
+                ui.label(etat_arrivee).classes(f"{classe_arrivee} px-1.5 py-0.5 rounded text-[11px] font-medium")
+            ui.label(affichage_statut.libelle).classes(
+                f"bg-{affichage_statut.couleur}-soft text-{affichage_statut.couleur} "
+                "px-1.5 py-0.5 rounded text-[11px] font-medium"
+            )
+    nb_nuits = sejour.get("nb_nuits") or (sejour["date_fin"] - sejour["date_debut"]).days
+    periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])} ({_libelle_nuits(nb_nuits)})"
+    ui.label(periode).classes("text-ardoise")
+
+
+def _ajouter_details_infobulle(sejour: dict, chambre: dict, reglages: ReglagesPlanning) -> None:
+    with ui.column().classes("w-full gap-0.5 text-[11.5px]"):
+        if reglages.infobulle_chambre_groupe:
+            chambre_type = chambre.get("type_chambre")
+            ligne_chambre = f"Ch. {chambre['nom']} ({chambre_type})" if chambre_type else f"Ch. {chambre['nom']}"
+            ui.label(ligne_chambre).classes("text-slate-700")
+            type_reserve = sejour.get("type_chambre")
+            if type_reserve and type_reserve != chambre_type:
+                ui.label(f"Type réservé : {type_reserve}").classes("text-warning font-medium")
+            chambres_res = sejour.get("chambres_reservation") or []
+            if len(chambres_res) > 1:
+                ui.label(f"Groupe · {len(chambres_res)} chambres ({', '.join(chambres_res)})").classes("text-slate-700")
+            if sejour.get("deloge"):
+                ui.label("Délogement en cours").classes("text-accent font-medium")
+        if reglages.infobulle_occupation:
+            ui.label(_libelle_occupation(sejour.get("adultes", 1), sejour.get("enfants", 0))).classes("text-slate-700")
+        if reglages.infobulle_horaires:
+            h_in = sejour.get("heure_check_in")
+            h_out = sejour.get("heure_check_out")
+            if h_in or h_out:
+                horaires = " · ".join(
+                    filter(None, (f"Check-in {h_in}" if h_in else None, f"Check-out {h_out}" if h_out else None))
+                )
+                ui.label(horaires).classes("text-slate-700")
+        if reglages.infobulle_partenaire:
+            partenaire = (sejour.get("partenaire") or "").strip() or None
+            num_part = sejour.get("numero_reservation_partenaire")
+            rcode = sejour.get("rcode")
+            ref = f"Réf. {num_part}" if num_part else (f"WuBook #{rcode}" if rcode is not None else None)
+            ligne_partenaire = " · ".join(filter(None, (partenaire, ref)))
+            if ligne_partenaire:
+                ui.label(ligne_partenaire).classes("text-slate-700")
+        if reglages.infobulle_coordonnees:
+            client_nom = sejour.get("client_nom") or ""
+            if client_nom and client_nom != sejour.get("nom"):
+                ui.label(f"Titulaire : {client_nom}").classes("text-slate-700")
+            contact = " · ".join(filter(None, (sejour.get("telephone"), sejour.get("email"), sejour.get("pays"))))
+            if contact:
+                ui.label(contact).classes("text-slate-700 break-words")
+
+
+def _ajouter_reglement_infobulle(sejour: dict) -> None:
+    _separateur_infobulle()
+    solde = sejour.get("solde_centimes", 0 if sejour.get("reservation_reglee") else 1)
+    total = sejour.get("total_centimes", 0)
+    regle = sejour.get("regle_centimes", 0)
+    with ui.row().classes("w-full items-center gap-1.5 no-wrap"):
+        ui.element("span").classes(f"w-2 h-2 rounded-full shrink-0 {'bg-positive' if solde <= 0 else 'bg-negative'}")
+        if solde > 0:
+            ui.label(f"Reste à régler : {format_euros(solde)}").classes("text-negative font-semibold")
+        elif solde < 0:
+            ui.label(f"Réservation réglée · Trop-perçu : {format_euros(-solde)}").classes("text-positive font-semibold")
+        else:
+            ui.label("Réservation réglée").classes("text-positive font-semibold")
+    if total > 0 or regle > 0:
+        ui.label(f"Total {format_euros(total)} · Réglé {format_euros(regle)}").classes("text-ardoise")
+    montant_forfait = sejour.get("montant_total_sejour_centimes")
+    prix_nuit = sejour.get("prix_nuit_centimes", 0)
+    if montant_forfait is not None:
+        ui.label(f"Séjour : {format_euros(sejour.get('montant_sejour_centimes', 0))} (forfait)").classes("text-ardoise")
+    elif prix_nuit > 0:
+        ui.label(f"Chambre : {format_euros(prix_nuit)}/nuit").classes("text-ardoise")
+
+
+def _ajouter_notes_infobulle(sejour: dict, reglages: ReglagesPlanning) -> None:
+    note_resa = sejour.get("notes") if reglages.infobulle_notes else None
+    note_interne = sejour.get("notes_internes") if reglages.infobulle_notes_internes else None
+    afficher_client_fact = reglages.infobulle_notes_client_facturation
+    if not (note_resa or note_interne or afficher_client_fact):
+        return
+    _separateur_infobulle()
+    if note_resa:
+        ui.label(f"Notes : {_tronquer_texte(note_resa)}").classes("text-slate-700 break-words")
+    if note_interne:
+        with ui.element("div").classes(
+            "w-full rounded px-2 py-1 bg-amber-50/70 border border-amber-200/80 text-slate-800"
+        ):
+            ui.label(f"Notes internes : {_tronquer_texte(note_interne)}").classes("break-words")
+    if afficher_client_fact:
+        note_client = sejour.get("notes_client")
+        facturation = sejour.get("facturation")
+        numeros_factures = sejour.get("numeros_factures") or []
+        if note_client:
+            ui.label(f"Notes client : {_tronquer_texte(note_client)}").classes("text-slate-700 break-words")
+        if facturation:
+            ui.label(f"Facturation : {_tronquer_texte(facturation)}").classes("text-slate-700 break-words")
+        if len(numeros_factures) == 1:
+            etat_facture = f"Facture n° {numeros_factures[0]}"
+        elif len(numeros_factures) > 1:
+            etat_facture = f"Factures n° {', '.join(str(n) for n in numeros_factures)}"
+        else:
+            etat_facture = "Non facturée"
+        ui.label(etat_facture).classes("text-ardoise")
+
+
+def _infobulle_sejour(
+    cible: ui.element,
+    sejour: dict,
+    chambre: dict,
+    *,
+    nom: str,
+    reglages: ReglagesPlanning,
+    evenements_recouverts: list[dict] | None = None,
+    jour_produit: tuple[date, str, int] | None = None,
+    couleur_produit: tuple[str, str] | None = None,
+) -> None:
+    if not reglages.infobulles_actives:
+        return
+    if jour_produit is not None:
+        marqueurs = ("infobulle-sejour", f"infobulle-produit-{sejour['id']}-{jour_produit[0].isoformat()}")
+    else:
+        marqueurs = ("infobulle-sejour", f"infobulle-sejour-{sejour['id']}")
+    tooltip = ui.tooltip().classes("infobulle-planning-carte").mark(*marqueurs)
+    tooltip.props["target"] = f"#{cible.html_id}"
+    tooltip.props["delay"] = reglages.infobulle_delai_ms
+    with tooltip:
+        with ui.column().classes("w-full gap-1.5"):
+            if jour_produit is not None:
+                _ajouter_bandeau_produit(jour_produit, couleur_produit)
+            _ajouter_entete_infobulle(sejour, nom)
+            if (
+                reglages.infobulle_chambre_groupe
+                or reglages.infobulle_occupation
+                or reglages.infobulle_horaires
+                or reglages.infobulle_partenaire
+                or reglages.infobulle_coordonnees
+            ):
+                _ajouter_details_infobulle(sejour, chambre, reglages)
+            if reglages.infobulle_reglement:
+                _ajouter_reglement_infobulle(sejour)
+            if reglages.infobulle_consommations:
+                resume_recurrents = sejour.get("resume_produits_recurrents") or []
+                ponctuelles = sejour.get("consommations_ponctuelles") or []
+                if resume_recurrents or ponctuelles:
+                    _separateur_infobulle()
+                    if resume_recurrents:
+                        texte_recurrents = ", ".join(_formater_produit_recurrent(item) for item in resume_recurrents)
+                        ui.label(f"Produits : {texte_recurrents}").classes("text-slate-700")
+                    if ponctuelles:
+                        ui.label(f"Extras : {_formater_extras(ponctuelles)}").classes("text-slate-700")
+            if reglages.infobulle_etiquettes:
+                etiquettes = sejour.get("etiquettes") or []
+                if etiquettes:
+                    with ui.row().classes("w-full items-center gap-1 flex-wrap"):
+                        for etiquette in etiquettes:
+                            couleur_fond = etiquette["couleur"]
+                            ui.label(etiquette["nom"]).classes(
+                                "px-1.5 py-0.5 rounded text-[11px] font-medium leading-tight"
+                            ).style(f"background-color: {couleur_fond}; color: {couleur_texte_lisible(couleur_fond)};")
+            _ajouter_notes_infobulle(sejour, reglages)
+            if reglages.infobulle_evenements and evenements_recouverts:
+                _separateur_infobulle()
+                for ev in evenements_recouverts:
+                    with ui.row().classes("w-full items-start gap-1.5 no-wrap"):
+                        ui.element("span").classes(
+                            "w-2.5 h-2.5 rounded-sm shrink-0 mt-0.5 border border-slate-300"
+                        ).style(f"background-color: {ev['couleur']};")
+                        ui.label(_texte_infobulle_evenement(ev)).classes("text-slate-700 min-w-0")
+
+
 def _segments_evenements_chambre(
     jours: list[date],
     evenements_chambre: list[dict],
@@ -962,6 +1284,7 @@ def _grille(
             .style(_style_grille(jours, aujourd_hui, col_px))
             .mark("grille-planning")
         )
+        conteneur_infobulles = ui.element("div").mark("infobulles-planning")
         grille.style(f"--planning-hauteur-ligne: {_HAUTEURS_LIGNE_PX[reglages.hauteur]}px;")
         if reglages.hauteur == HauteurPlanning.compacte:
             grille.style("--planning-marge-sejour: 1px;")
@@ -1006,6 +1329,7 @@ def _grille(
                     reglages=reglages,
                     mode_delogement=mode_delogement,
                     palette=palette,
+                    conteneur_infobulles=conteneur_infobulles,
                     produit_recurrent=produit_recurrent,
                     couleur_produit=couleur_produit,
                 )
@@ -1034,7 +1358,12 @@ def _entete_jour(jour: date, aujourd_hui: date, surligner_week_ends: bool) -> No
         ui.label(str(jour.day)).classes(f"text-xs font-semibold tabular-nums leading-none {couleur}")
 
 
-def _pastille_etat(chambre_id: int, etat_initial: EtatChambre) -> None:
+def _pastille_etat(
+    chambre_id: int,
+    etat_initial: EtatChambre,
+    *,
+    sur_changement_etat: Callable[[EtatChambre], None] | None = None,
+) -> None:
     with (
         ui.element("button")
         .props("type=button")
@@ -1048,6 +1377,8 @@ def _pastille_etat(chambre_id: int, etat_initial: EtatChambre) -> None:
         couleur = "bg-positive" if etat == EtatChambre.pret else "bg-warning"
         pastille.classes(add=couleur, remove="bg-positive bg-warning")
         infobulle.set_text(f"{ETAT_LABEL[etat]} · cliquer pour basculer")
+        if sur_changement_etat is not None:
+            sur_changement_etat(etat)
 
     verrou = Lock()
 
@@ -1071,6 +1402,7 @@ def _ligne(
     reglages: ReglagesPlanning,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
+    conteneur_infobulles: ui.element,
     produit_recurrent: str | None = None,
     couleur_produit: tuple[str, str] | None = None,
 ) -> None:
@@ -1087,8 +1419,12 @@ def _ligne(
     else:
         fond, texte = couleurs_chambre
         entete.style(f"background-color: {fond}; color: {texte};")
+    maj_infobulle: Callable[[EtatChambre], None] | None = None
+    if reglages.infobulle_chambre_en_tete:
+        with conteneur_infobulles:
+            maj_infobulle = _infobulle_chambre(entete, chambre, reglages)
     with entete:
-        _pastille_etat(chambre["id"], EtatChambre(chambre["etat"]))
+        _pastille_etat(chambre["id"], EtatChambre(chambre["etat"]), sur_changement_etat=maj_infobulle)
         ui.label(chambre["nom"]).classes("font-semibold tabular-nums")
         if chambre["type_chambre"]:
             ui.label(chambre["type_chambre"]).classes("text-xs text-ardoise truncate")
@@ -1142,9 +1478,10 @@ def _ligne(
                 sejour,
                 jours,
                 placement=f"grid-row: {rang}; grid-column: {colonne} / span {len(nuits)};",
-                chambre_id=chambre["id"],
+                chambre=chambre,
                 reglages=reglages,
                 mode_delogement=mode_delogement,
+                conteneur_infobulles=conteneur_infobulles,
                 couleurs=palette.get(sejour["type_chambre_id"]),
                 evenements_recouverts=ev_recouverts,
                 produit_recurrent=produit_recurrent,
@@ -1158,17 +1495,17 @@ def _bloc_produit_recurrent(
     sejour: dict,
     *,
     placement: str,
-    chambre_id: int,
+    chambre: dict,
     mode_delogement: bool,
     reglages: ReglagesPlanning,
+    conteneur_infobulles: ui.element,
     produit_recurrent: str,
     couleur_produit: tuple[str, str],
     evenements_recouverts: list[dict] | None = None,
 ) -> None:
+    chambre_id = chambre["id"]
     nuits = sejour["nuits"]
     nom = nom_planning(sejour["nom"], sejour["statut"], arrive=bool(sejour.get("arrive")))
-    libelle_reglement = "Réservation réglée" if sejour["reservation_reglee"] else "Reste à régler"
-    periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
     quantites_jour = sejour.get("produits_recurrents", {}).get(produit_recurrent, {})
     fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
     cellule = (
@@ -1233,23 +1570,18 @@ def _bloc_produit_recurrent(
                     case.props["data-produit-quantite"] = str(quantite)
                     with case:
                         ui.label(str(quantite)).classes(classe_nombre)
-                        texte_jour = " · ".join(
-                            filter(
-                                None,
-                                (
-                                    nom,
-                                    date_courte(nuit),
-                                    f"{produit_recurrent} : {quantite}",
-                                    sejour["partenaire"] if reglages.afficher_partenaire else None,
-                                    periode,
-                                    libelle_reglement if reglages.afficher_reglement else None,
-                                ),
-                            )
+                    ev_nuit = [ev for ev in evenements_recouverts or () if nuit in ev["jours"]]
+                    with conteneur_infobulles:
+                        _infobulle_sejour(
+                            case,
+                            sejour,
+                            chambre,
+                            nom=nom,
+                            reglages=reglages,
+                            evenements_recouverts=ev_nuit,
+                            jour_produit=(nuit, produit_recurrent, quantite),
+                            couleur_produit=couleur_produit,
                         )
-                        ev_nuit = [ev for ev in evenements_recouverts or () if nuit in ev["jours"]]
-                        if ev_nuit:
-                            texte_jour = f"{texte_jour}\n{_texte_infobulle_evenements(ev_nuit)}"
-                        ui.tooltip(texte_jour).classes("whitespace-pre-line")
 
 
 def _style_etiquettes(etiquettes: list[dict]) -> tuple[str, str, bool] | None:
@@ -1283,9 +1615,10 @@ def _bloc(
     jours: list[date],
     *,
     placement: str,
-    chambre_id: int,
+    chambre: dict,
     reglages: ReglagesPlanning,
     mode_delogement: bool,
+    conteneur_infobulles: ui.element,
     couleurs: tuple[str, str] | None = None,
     evenements_recouverts: list[dict] | None = None,
     produit_recurrent: str | None = None,
@@ -1297,14 +1630,16 @@ def _bloc(
         _bloc_produit_recurrent(
             sejour,
             placement=placement,
-            chambre_id=chambre_id,
+            chambre=chambre,
             mode_delogement=mode_delogement,
             reglages=reglages,
+            conteneur_infobulles=conteneur_infobulles,
             produit_recurrent=produit_recurrent,
             couleur_produit=couleur_produit,
             evenements_recouverts=evenements_recouverts,
         )
         return
+    chambre_id = chambre["id"]
     nom = nom_planning(sejour["nom"], sejour["statut"], arrive=bool(sejour.get("arrive")))
     reglee = sejour["reservation_reglee"]
     couleur_reglement = "bg-positive" if reglee else "bg-negative"
@@ -1382,12 +1717,15 @@ def _bloc(
                     ui.label(nom).classes("min-w-0 text-[13px] font-semibold leading-tight truncate")
                 partenaire = sejour["partenaire"] if reglages.afficher_partenaire else None
                 if partenaire:
-                    ui.label(partenaire).classes("text-[11px] leading-tight opacity-75 truncate")
-            periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])}"
-            reglement = libelle_reglement if reglages.afficher_reglement else None
-            noms_etiquettes = ", ".join(etiquette["nom"] for etiquette in etiquettes)
-            libelle_etiquettes = f"Étiquettes : {noms_etiquettes}" if noms_etiquettes else None
-            texte_sejour = " · ".join(filter(None, (nom, partenaire, periode, reglement, libelle_etiquettes)))
-            if evenements_recouverts:
-                texte_sejour = f"{texte_sejour}\n{_texte_infobulle_evenements(evenements_recouverts)}"
-            ui.tooltip(texte_sejour).classes("whitespace-pre-line")
+                    ui.label(partenaire).classes("text-[11px] leading-tight opacity-75 truncate").mark(
+                        "partenaire-bloc-sejour"
+                    )
+        with conteneur_infobulles:
+            _infobulle_sejour(
+                carte,
+                sejour,
+                chambre,
+                nom=nom,
+                reglages=reglages,
+                evenements_recouverts=evenements_recouverts,
+            )

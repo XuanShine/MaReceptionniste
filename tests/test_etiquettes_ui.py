@@ -218,8 +218,12 @@ async def test_planning_affiche_couleurs_et_lignes_multiples_etiquettes(user: Us
     colonne_s3 = cartes[s3].default_slot.children[1]
     assert colonne_s3.style.get("background-color") == "rgba(255, 255, 255, 0.86)"
 
-    await user.should_see(kind=ui.tooltip, content="Étiquettes : A-Clair, B-Rose")
-    await user.should_see(kind=ui.tooltip, content="Étiquettes : C-Foncé, D-Jaune")
+    with user.scope(marker=f"infobulle-sejour-{s2}"):
+        await user.should_see("A-Clair")
+        await user.should_see("B-Rose")
+    with user.scope(marker=f"infobulle-sejour-{s3}"):
+        await user.should_see("C-Foncé")
+        await user.should_see("D-Jaune")
 
     # En mode Délogement, les couleurs de type de chambre restent prioritaires.
     user.find("Délogement : OFF").click()

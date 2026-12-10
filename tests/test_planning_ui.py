@@ -8,20 +8,35 @@ from sqlmodel import Session, select
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Chambre, EtatChambre, Sejour, StatutReservation
+from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, creer_etiquette
+from ma_receptionniste.evenements import creer_evenement
+from ma_receptionniste.models import (
+    Chambre,
+    Client,
+    EtatChambre,
+    ImportanceEvenement,
+    ModeReglement,
+    Reservation,
+    Sejour,
+    StatutReservation,
+)
 from ma_receptionniste.models import User as Compte
 from ma_receptionniste.saisie import (
     ajouter_consommation_produit,
+    ajouter_reglement,
     ajouter_sejour,
     annuler_reservation,
     creer_chambre,
+    creer_chambre_virtuelle,
     creer_client,
+    creer_occupation_chambre,
     creer_produit,
     creer_reservation,
     creer_type_chambre,
     definir_arrivee_sejour,
     definir_produit_actif,
     enregistrer_fiche,
+    enregistrer_type_chambre,
     modifier_dates_consommation,
 )
 
@@ -147,7 +162,8 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     pastille = next(iter(user.find(marker="pastille-reglement").elements))
     assert "bg-negative" in pastille.classes
     assert pastille.props["aria-label"] == "Reste à régler"
-    await user.should_see(kind=ui.tooltip, content="Reste à régler")
+    with user.scope(marker="infobulle-sejour"):
+        await user.should_see("Reste à régler")
 
     await user.open(f"/reservations/{reservation}")
     user.find(marker="ajouter-reglement").click()
@@ -159,7 +175,8 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     pastille = next(iter(user.find(marker="pastille-reglement").elements))
     assert "bg-positive" in pastille.classes
     assert pastille.props["aria-label"] == "Réservation réglée"
-    await user.should_see(kind=ui.tooltip, content="Réservation réglée")
+    with user.scope(marker="infobulle-sejour"):
+        await user.should_see("Réservation réglée")
 
 
 async def test_pastille_change_etat_sans_reconstruire_le_planning(user: User, base) -> None:
@@ -798,7 +815,8 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
     assert col_pdj != col_zero
     assert col_s2_j1 == col_zero
     assert col_s2_j2 == col_zero
-    await user.should_see(kind=ui.tooltip, content="Petit-Déjeuner : 3")
+    with user.scope(marker=f"infobulle-produit-{s1}-{jour_3.isoformat()}"):
+        await user.should_see("Petit-Déjeuner : 3")
 
     # Sélection unique : choisir Parking remplace Petit-Déjeuner avec une couleur distincte.
     _cliquer_option("Parking")
@@ -874,3 +892,168 @@ async def test_entete_du_jour_est_mise_en_evidence_en_degrade_rouge_gris(user: U
     assert all("text-ardoise" in label.classes for entete in autres_entetes for label in entete.default_slot.children)
     assert ".entete-jour-aujourdhui" in _CSS_PLANNING
     assert "linear-gradient(" in _CSS_PLANNING
+
+
+async def test_infobulle_sejour_mini_carte_structuree_et_masquage_options_par_defaut(user: User, base) -> None:
+    user_id = await _connecter(user, base)
+    jour = date.today()
+    fin = jour + timedelta(days=2)
+
+    type_double = creer_type_chambre("Double")
+    type_suite = creer_type_chambre("Suite")
+    c101 = creer_chambre("101", 1, type_chambre_id=type_double)
+    c102 = creer_chambre("102", 2, type_chambre_id=type_suite)
+
+    client_id = creer_client("Dupont Titulaire")
+    with Session(base) as session:
+        client = session.get(Client, client_id)
+        client.telephone = "0611223344"
+        client.email = "dupont@example.com"
+        client.pays = "France"
+        client.notes = "Note confidentielle client"
+        session.commit()
+
+    res_id = creer_reservation(client_id)
+    s1 = ajouter_sejour(
+        res_id,
+        c101,
+        jour,
+        fin,
+        adultes=2,
+        enfants=1,
+        prix_nuit_centimes=9000,
+        type_chambre_id=type_suite,
+    )
+    s2 = ajouter_sejour(res_id, c102, jour, jour + timedelta(days=1), prix_nuit_centimes=12000)
+    definir_arrivee_sejour(s1, True)
+    enregistrer_fiche(
+        res_id,
+        user_id,
+        {
+            "statut": StatutReservation.confirmee.value,
+            "nom_occupant": "Dupont Occupant",
+            "partenaire": "Booking.com",
+            "numero_reservation_partenaire": "BK-9988",
+            "heure_check_in": "16:30",
+            "heure_check_out": "11:00",
+            "notes": "Lit bébé demandé",
+            "facturation": "Société Facture",
+        },
+    )
+    with Session(base) as session:
+        reservation = session.get(Reservation, res_id)
+        reservation.notes_internes = "Prévenir la gouvernante"
+        reservation.numero_facture = 77
+        session.commit()
+
+    pdj = creer_produit("Petit-Déjeuner", 1000, recurrent=True)
+    cafe = creer_produit("Café", 300, recurrent=False)
+    ajouter_consommation_produit(res_id, pdj, 2, user_id=user_id)
+    ajouter_consommation_produit(res_id, cafe, 2, user_id=user_id)
+    ajouter_reglement(res_id, ModeReglement.carte.value, 10000, user_id=user_id)
+
+    tag_vip = creer_etiquette("VIP", "#f59e0b")
+    ajouter_etiquette_sejour(s1, tag_vip)
+    creer_evenement(
+        date_debut=jour,
+        date_fin=jour,
+        importance=ImportanceEvenement.attention,
+        note="Travaux façade",
+        bloquer_reservations=False,
+        chambres_ids=[c101],
+    )
+
+    await user.open("/")
+    await user.should_see("▶️ Dupont Occupant", retries=20)
+
+    with user.scope(marker=f"infobulle-sejour-{s1}"):
+        await user.should_see("▶️ Dupont Occupant")
+        await user.should_see("Confirmé")
+        await user.should_see("Arrivé")
+        await user.should_see("2 nuits")
+        await user.should_see("Ch. 101 (Double)")
+        await user.should_see("Type réservé : Suite")
+        await user.should_see("Groupe · 2 chambres (101, 102)")
+        await user.should_see("2 adultes, 1 enfant")
+        await user.should_see("Check-in 16:30 · Check-out 11:00")
+        await user.should_see("Booking.com · Réf. BK-9988")
+        await user.should_see("Reste à régler")
+        await user.should_see("Total")
+        await user.should_see("Réglé")
+        await user.should_see("Chambre : 90,00")
+        await user.should_see("Produits : Petit-Déjeuner (2/j)")
+        await user.should_see("Extras : Café ×2")
+        await user.should_see("VIP")
+        await user.should_see("Notes : Lit bébé demandé")
+        await user.should_see("Notes internes : Prévenir la gouvernante")
+        await user.should_see("Travaux façade")
+        await user.should_not_see("0611223344")
+        await user.should_not_see("dupont@example.com")
+        await user.should_not_see("Note confidentielle client")
+        await user.should_not_see("Société Facture")
+        await user.should_not_see("Facture n° 77")
+
+    with user.scope(marker=f"infobulle-sejour-{s2}"):
+        await user.should_see("Attendu")
+
+
+async def test_infobulle_vue_produits_recurrents_affiche_bandeau_et_details_sejour(user: User, base) -> None:
+    user_id = await _connecter(user, base)
+    jour = date.today()
+    fin = jour + timedelta(days=2)
+    c101 = creer_chambre("101", 1)
+    res_id = creer_reservation(creer_client("Martin"))
+    s1 = ajouter_sejour(res_id, c101, jour, fin, adultes=2, enfants=1)
+    enregistrer_fiche(res_id, user_id, {"notes": "Sans gluten pour 1 personne"})
+    pdj = creer_produit("Petit-Déjeuner", 1000, recurrent=True)
+    ajouter_consommation_produit(res_id, pdj, 2, user_id=user_id)
+
+    await user.open("/")
+    await user.should_see("📁 Martin", retries=20)
+    for element in user.find(marker="option-produit-recurrent").elements:
+        if element.props.get("data-produit-recurrent") == "Petit-Déjeuner":
+            marque_unique = next(m for m in element._markers if m != "option-produit-recurrent")
+            user.find(marker=marque_unique).click()
+            break
+    await user.should_see("Produits récurrents : Petit-Déjeuner")
+
+    with user.scope(marker=f"infobulle-produit-{s1}-{jour.isoformat()}"):
+        await user.should_see("Petit-Déjeuner : 2")
+        await user.should_see("📁 Martin")
+        await user.should_see("2 adultes, 1 enfant")
+        await user.should_see("Notes : Sans gluten pour 1 personne")
+
+
+async def test_infobulle_chambre_affiche_details_et_suit_le_basculement_d_etat(user: User, base) -> None:
+    await _connecter(user, base)
+    type_double = creer_type_chambre("Double", prix_defaut=110.0)
+    enregistrer_type_chambre(type_double, "Double", None, 110.0, 80.0, False, description="Balcon côté cour")
+    occ_id = creer_occupation_chambre(2, "1 lit double")
+    virt_id = creer_chambre_virtuelle(type_double, "DBL", 110.0, 80.0)
+    chambre_id = creer_chambre(
+        "201",
+        1,
+        type_chambre_id=type_double,
+        occupation_chambre_id=occ_id,
+        etage=2,
+        chambres_virtuelles_ids=[virt_id],
+    )
+
+    await user.open("/")
+    await user.should_see(marker=f"infobulle-chambre-{chambre_id}", retries=20)
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+
+    with user.scope(marker=f"infobulle-chambre-{chambre_id}"):
+        await user.should_see("Chambre 201")
+        await user.should_see("Non prête")
+        await user.should_see("Étage 2 · Double")
+        await user.should_see("Balcon côté cour")
+        await user.should_see("Tarif par défaut : 110,00")
+        await user.should_see("Capacité : 2 pers. · 1 lit double")
+        await user.should_see("Chambres virtuelles : DBL")
+
+    user.find(marker="pastille-etat-chambre").click()
+    with user.scope(marker=f"infobulle-chambre-{chambre_id}"):
+        await user.should_see("Prête")
+        await user.should_not_see("Non prête")
+    assert user.find(marker="conteneur-planning").elements == {conteneur}

@@ -9,6 +9,12 @@ ZOOMS: dict[str, tuple[int, int]] = {
     ZoomPlanning.normal: (14, 88),
     ZoomPlanning.compact: (30, 48),
 }
+DELAIS_INFOBULLE: dict[int, str] = {
+    0: "Instantané (0 ms)",
+    200: "Rapide (200 ms)",
+    400: "Normal (400 ms)",
+    700: "Lent (700 ms)",
+}
 
 
 def lire_reglages_planning() -> ReglagesPlanning:

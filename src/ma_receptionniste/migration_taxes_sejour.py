@@ -26,7 +26,7 @@ def migrer_taxes_sejour(engine: Engine) -> None:
         if connexion.exec_driver_sql("SELECT 1 FROM migration_donnees WHERE nom = ?", (marque,)).first():
             return
 
-        tarif_defaut = int(os.environ.get("TAXE_SEJOUR_CENTIMES", "200"))
+        tarif_defaut = int(os.environ.get("TAXE_SEJOUR_CENTIMES") or "200")
         taxe = session.exec(select(TaxeSejour).limit(1)).first()
         if taxe is None:
             taxe = TaxeSejour(

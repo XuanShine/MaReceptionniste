@@ -89,7 +89,7 @@ LIBELLE_NATURE = {
 }
 MENTION_40 = "indemnité forfaitaire de recouvrement de 40 €"
 
-TAXE_SEJOUR_CENTIMES = int(os.environ.get("TAXE_SEJOUR_CENTIMES", "200"))
+TAXE_SEJOUR_CENTIMES = int(os.environ.get("TAXE_SEJOUR_CENTIMES") or "200")
 
 _ESPACE_FINE = "\u202f"
 _ESPACE_INSECABLE = "\u00a0"

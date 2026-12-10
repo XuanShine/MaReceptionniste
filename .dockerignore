@@ -6,6 +6,7 @@
 !src/**
 !templates/factures/facture_hotel.odt
 !templates/factures/devis_hotel.odt
+!templates/factures/avoir_hotel.odt
 !templates/factures/exemple_contexte.json
 **/__pycache__/
 **/*.py[oc]

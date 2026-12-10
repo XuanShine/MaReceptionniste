@@ -11,7 +11,6 @@ from ma_receptionniste.consultations import (
     ecran_parametres,
     fiche_sejour,
     libelle_client,
-    lister_clients,
     lister_reservations,
     normaliser_nom,
     rechercher_clients,

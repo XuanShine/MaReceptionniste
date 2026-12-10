@@ -11,7 +11,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_STORED, ZipFile
 
-from scripts.template_facture_odt import DOSSIER, construire_modele, rendre_modele
+from scripts.template_facture_odt import DOSSIER, ROOT, construire_modele, rendre_modele
 
 TEXT_NS = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 
@@ -207,6 +207,28 @@ class TemplateFactureTests(unittest.TestCase):
                 if long:
                     self.assertIn("Chambre test 059", texte_pdf)
                     self.assertGreater(texte_pdf.count("DÉSIGNATION / DATES"), 2)
+
+
+def test_liens_modeles_inclus_dans_docker() -> None:
+    dockerignore = {ligne.strip() for ligne in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()}
+    lignes_copy = [
+        ligne.strip()
+        for ligne in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+        if ligne.strip().startswith("COPY ")
+    ]
+    dossier_paquet = ROOT / "src" / "ma_receptionniste"
+    liens = [
+        entree
+        for entree in dossier_paquet.iterdir()
+        if entree.is_symlink() and entree.resolve().is_relative_to(ROOT / "templates")
+    ]
+    assert liens
+    for lien in liens:
+        cible = lien.resolve()
+        assert cible.is_file(), f"Lien symbolique cassé : {lien}"
+        relatif = cible.relative_to(ROOT).as_posix()
+        assert f"!{relatif}" in dockerignore, f"{relatif} absent de .dockerignore"
+        assert any(relatif in ligne for ligne in lignes_copy), f"{relatif} absent du Dockerfile"
 
 
 if __name__ == "__main__":

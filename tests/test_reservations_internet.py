@@ -18,6 +18,7 @@ from ma_receptionniste import reservations_internet
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.facturation import (
+    SelectionFacture,
     destinataire_de_sejour,
     emettre_facture,
     format_euros,
@@ -1343,3 +1344,140 @@ def test_modification_wubook_preserve_ou_met_a_jour_heure_check_in(base, monkeyp
     assert fiche_2["reservation"]["heure_check_in"] == "17:45"
     assert fiche_2["reservation"]["heure_check_out"] == "11:00"
     assert "Heure check-in : 14:00 → 17:45" in fiche_2["reservation"]["notes_informatiques"]
+
+
+def test_modification_wubook_refuse_sejour_ou_consommation_deja_factures(base, monkeypatch) -> None:
+    debut = date(2026, 12, 1)
+    fin = debut + timedelta(days=2)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add_all(
+            [
+                double,
+                IdentiteFacturation(
+                    id=1,
+                    nom_commercial="Hôtel Panorama",
+                    denomination="Hôtel Panorama SAS",
+                    adresse_siege="1 rue de la Gare, 06130 Grasse",
+                    siren="123456789",
+                    siret="12345678900012",
+                    regime_tva=RegimeTVA.assujetti,
+                    taux_hebergement_pour_mille=100,
+                ),
+            ]
+        )
+        session.flush()
+        chambre = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        session.add(chambre)
+        session.flush()
+
+        resa_sejour = Reservation(rcode=8601)
+        resa_conso = Reservation(rcode=8701)
+        session.add_all([resa_sejour, resa_conso])
+        session.flush()
+
+        sejour_facture = Sejour(
+            reservation_id=resa_sejour.id,
+            chambre_id=chambre.id,
+            date_debut=debut,
+            date_fin=fin,
+            prix_nuit_centimes=10000,
+        )
+        sejour_libre = Sejour(
+            reservation_id=resa_conso.id,
+            chambre_id=chambre.id,
+            date_debut=debut + timedelta(days=5),
+            date_fin=fin + timedelta(days=5),
+            prix_nuit_centimes=10000,
+        )
+        conso_facturee = Consommation(
+            reservation_id=resa_conso.id,
+            chambre_id=chambre.id,
+            importee_wubook=True,
+            libelle="Petit-déjeuner",
+            quantite=2,
+            prix_unitaire_centimes=1200,
+        )
+        session.add_all([sejour_facture, sejour_libre, conso_facturee])
+        session.flush()
+        synchroniser_taxes_sejour_en_session(session, sejour_facture, nouveau=True)
+        synchroniser_taxes_sejour_en_session(session, sejour_libre, nouveau=True)
+        session.commit()
+        resa_sejour_id, sejour_facture_id = resa_sejour.id, sejour_facture.id
+        resa_conso_id, conso_facturee_id = resa_conso.id, conso_facturee.id
+
+    emettre_facture(preparer_apercu(resa_sejour_id, destinataire_de_sejour(resa_sejour_id)), uuid4())
+    emettre_facture(
+        preparer_apercu(
+            resa_conso_id,
+            destinataire_de_sejour(resa_conso_id),
+            selection=SelectionFacture(consommation_ids=(conso_facturee_id,)),
+        ),
+        uuid4(),
+    )
+
+    modif_sejour = _resa_wubook(
+        code=8602,
+        arrival=debut,
+        departure=fin + timedelta(days=1),
+        amount=180.0,
+        modified_reservations=[8601],
+        extra={
+            "booked_rooms": [
+                {
+                    "room_id": 329039,
+                    "roomdays": [
+                        {"day": (debut + timedelta(days=i)).strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0}
+                        for i in range(3)
+                    ],
+                }
+            ]
+        },
+    )
+    modif_conso = _resa_wubook(
+        code=8702,
+        arrival=debut + timedelta(days=5),
+        departure=fin + timedelta(days=5),
+        amount=100.0,
+        modified_reservations=[8701],
+    )
+    sources = {8602: modif_sejour, 8702: modif_conso}
+    monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lambda code: sources.get(code))
+    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
+    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    monkeypatch.setattr(FetchingReservations, "fetch_booking", lambda _self, _code: None)
+
+    brouillon_sejour = preparer_brouillon_internet(8602, modification=True)
+    with pytest.raises(ErreurImportInternet, match="avoir"):
+        enregistrer_reservation_internet(
+            8602,
+            None,
+            brouillon_sejour["reservation"],
+            None,
+            brouillon_sejour["lignes"],
+            brouillon_sejour["consommations"],
+            modification=brouillon_sejour["modification_internet"],
+        )
+
+    brouillon_conso = preparer_brouillon_internet(8702, modification=True)
+    with pytest.raises(ErreurImportInternet, match="avoir"):
+        enregistrer_reservation_internet(
+            8702,
+            None,
+            brouillon_conso["reservation"],
+            None,
+            brouillon_conso["lignes"],
+            brouillon_conso["consommations"],
+            modification=brouillon_conso["modification_internet"],
+        )
+
+    with Session(base) as session:
+        resa_1 = session.get(Reservation, resa_sejour_id)
+        sejour_1 = session.get(Sejour, sejour_facture_id)
+        assert resa_1.rcode == 8601
+        assert (sejour_1.date_debut, sejour_1.date_fin) == (debut, fin)
+
+        resa_2 = session.get(Reservation, resa_conso_id)
+        conso_2 = session.get(Consommation, conso_facturee_id)
+        assert resa_2.rcode == 8701
+        assert conso_2 is not None and conso_2.facture_id is not None

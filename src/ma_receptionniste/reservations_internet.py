@@ -766,6 +766,49 @@ def _joindre_notes(*blocs: str | None) -> str | None:
     return "\n\n".join(bloc for bloc in blocs if bloc) or None
 
 
+def _sejour_modifie_pour_facture(ancienne_ligne: Sejour, ligne: dict) -> bool:
+    type_chambre_id = ligne.get("type_chambre_id", INCHANGE)
+    return (
+        int(ligne["chambre_id"]) != ancienne_ligne.chambre_id
+        or ligne["date_debut"] != ancienne_ligne.date_debut
+        or ligne["date_fin"] != ancienne_ligne.date_fin
+        or _vide(ligne.get("nom_client")) != ancienne_ligne.nom_client
+        or int(ligne["adultes"]) != ancienne_ligne.adultes
+        or int(ligne["enfants"]) != ancienne_ligne.enfants
+        or int(ligne["prix_nuit_centimes"]) != ancienne_ligne.prix_nuit_centimes
+        or ligne.get("montant_total_centimes") != ancienne_ligne.montant_total_centimes
+        or (type_chambre_id is not INCHANGE and type_chambre_id != ancienne_ligne.type_chambre_id)
+    )
+
+
+def _verifier_elements_non_factures(
+    modifications_sejours: list[tuple[Sejour | None, dict | None]],
+    consos_remplacees: list[Consommation],
+) -> None:
+    for ancienne_ligne, ligne in modifications_sejours:
+        if ancienne_ligne is None:
+            continue
+        if ligne is None:
+            if ancienne_ligne.facture_id is not None or any(
+                taxe.facture_id is not None for taxe in ancienne_ligne.taxes_sejour
+            ):
+                raise ErreurImportInternet(
+                    "Un séjour (ou sa taxe de séjour) de cette réservation est déjà facturé. "
+                    "Annulez la facture par un avoir avant d’appliquer la modification."
+                )
+            continue
+        if ancienne_ligne.facture_id is not None and _sejour_modifie_pour_facture(ancienne_ligne, ligne):
+            raise ErreurImportInternet(
+                "Un séjour de cette réservation est déjà facturé. "
+                "Annulez la facture par un avoir avant d’appliquer la modification."
+            )
+    if any(ligne.facture_id is not None for ligne in consos_remplacees):
+        raise ErreurImportInternet(
+            "Une consommation de cette réservation est déjà facturée. "
+            "Annulez la facture par un avoir avant d’appliquer la modification."
+        )
+
+
 def _associer_sejours_modifies(anciens: list[Sejour], nouveaux: list[dict]) -> list[tuple[Sejour | None, dict | None]]:
     restantes = anciens.copy()
     associes: dict[int, Sejour] = {}
@@ -970,6 +1013,7 @@ def enregistrer_reservation_internet(
                 for ligne in reservation.consommations
                 if ligne.importee_wubook or (ligne.importee_wubook is None and ligne.id in consommations_a_remplacer)
             ]
+            _verifier_elements_non_factures(modifications_sejours, consos_remplacees)
             note = _note_modification_wubook(
                 session, reservation, champs_reservation, modifications_sejours, consos_remplacees, consommations
             )

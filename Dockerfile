@@ -14,7 +14,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY src/ src/
-COPY templates/factures/facture_hotel.odt templates/factures/devis_hotel.odt templates/factures/
+COPY templates/factures/facture_hotel.odt templates/factures/devis_hotel.odt templates/factures/avoir_hotel.odt templates/factures/
 COPY templates/factures/exemple_contexte.json templates/factures/
 RUN uv sync --locked --no-dev --no-editable
 

@@ -60,6 +60,10 @@ from ma_receptionniste.taxes_sejour import montant_taxes_sejour
 # Taux français, en millièmes. 100 = 10 %.
 TAUX_TVA_POUR_MILLE = (0, 21, 55, 100, 200)
 TAUX_TVA_DEFAUT = 100
+MESSAGE_SOLDE_NEGATIF_REGLEMENT = (
+    "Montant à payer négatif. Désélectionnez le règlement. "
+    'Vous pouvez imprimer la facture avec un montant à payer et écrire "Réglé" avec un coup de tampon.'
+)
 FORMES_AVEC_CAPITAL = frozenset(
     {FormeJuridique.eurl, FormeJuridique.sarl, FormeJuridique.sasu, FormeJuridique.sas, FormeJuridique.sa}
 )
@@ -1240,6 +1244,8 @@ def _composer(
     if totaux_lignes.total_prestations_ttc_centimes < 0:
         raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
     totaux_facture = appliquer_taxe_et_reglements(totaux_lignes, totaux_lignes.taxe_sejour_centimes, reglements)
+    if reglements and totaux_facture.solde_centimes < 0:
+        raise EmissionImpossible(MESSAGE_SOLDE_NEGATIF_REGLEMENT)
 
     prestation = min((sejour.date_debut for sejour in sejours_choisis), default=None)
     if prestation is None:

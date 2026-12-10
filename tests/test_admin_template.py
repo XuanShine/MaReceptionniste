@@ -37,6 +37,9 @@ from ma_receptionniste.models import (
     Produit,
     Reservation,
     Sejour,
+    SejourTaxeSejour,
+    SejourTaxeSejourDate,
+    TaxeSejour,
     TypeChambre,
     User,
     UtilisateurHotel,
@@ -131,11 +134,14 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
         nb_chambres = len(session_tpl.exec(select(Chambre)).all())
         nb_occ = len(session_tpl.exec(select(OccupationChambre)).all())
         nb_produits = len(session_tpl.exec(select(Produit)).all())
+        nb_taxes = len(session_tpl.exec(select(TaxeSejour)).all())
         nb_etiquettes = len(session_tpl.exec(select(Etiquette)).all())
         nb_evenements = len(session_tpl.exec(select(Evenement)).all())
         nb_clients = len(session_tpl.exec(select(Client)).all())
         resas_tpl = session_tpl.exec(select(Reservation)).all()
         sejours_tpl = session_tpl.exec(select(Sejour)).all()
+        sejour_taxes_tpl = session_tpl.exec(select(SejourTaxeSejour)).all()
+        sejour_taxe_dates_tpl = session_tpl.exec(select(SejourTaxeSejourDate)).all()
         evts_tpl = session_tpl.exec(select(Evenement)).all()
         conso_dates_tpl = session_tpl.exec(select(ConsommationDate)).all()
 
@@ -143,14 +149,18 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
         assert nb_chambres > 0
         assert nb_occ > 0
         assert nb_produits > 0
+        assert nb_taxes > 0
         assert nb_etiquettes > 0
         assert nb_evenements > 0
         assert nb_clients > 0
         assert len(resas_tpl) > 0
         assert len(sejours_tpl) > 0
+        assert len(sejour_taxes_tpl) > 0
+        assert len(sejour_taxe_dates_tpl) > 0
 
         min_debut_tpl = min(s.date_debut for s in sejours_tpl)
         min_evt_tpl = min(e.date_debut for e in evts_tpl)
+        min_taxe_date_tpl = min(d.date for d in sejour_taxe_dates_tpl)
         min_conso_tpl = min(c.date for c in conso_dates_tpl) if conso_dates_tpl else None
 
         # Simuler un template configuré il y a 10 jours + identifiants WuBook à ne pas copier.
@@ -160,6 +170,9 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
         prod_tpl = session_tpl.exec(select(Produit)).first()
         assert prod_tpl is not None
         prod_tpl.wubook_addon_id = 554433
+        taxe_tpl = session_tpl.exec(select(TaxeSejour)).first()
+        assert taxe_tpl is not None
+        taxe_tpl.wubook_addon_id = 665544
         resas_tpl[0].rcode = 445566
         session_tpl.commit()
 
@@ -222,7 +235,9 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
     with db.get_session(clone.hotel.id) as session_c:
         assert len(session_c.exec(select(Chambre)).all()) == nb_chambres
         assert len(session_c.exec(select(Produit)).all()) == nb_produits
+        assert len(session_c.exec(select(TaxeSejour)).all()) == nb_taxes
         assert len(session_c.exec(select(Reservation)).all()) == len(resas_tpl)
+        assert len(session_c.exec(select(SejourTaxeSejour)).all()) == len(sejour_taxes_tpl)
 
         # Champs fiscaux, WuBook et compteur réinitialisés / nettoyés.
         identite_clone = session_c.exec(select(IdentiteFacturation)).one()
@@ -234,14 +249,18 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
         assert session_c.get(CompteurFacture, clone.hotel.id).dernier_numero == 0
         assert all(tc.wubook_id is None for tc in session_c.exec(select(TypeChambre)).all())
         assert all(p.wubook_addon_id is None for p in session_c.exec(select(Produit)).all())
+        assert all(t.wubook_addon_id is None for t in session_c.exec(select(TaxeSejour)).all())
+        assert all(st.facture_id is None for st in session_c.exec(select(SejourTaxeSejour)).all())
         assert all(r.rcode is None for r in session_c.exec(select(Reservation)).all())
 
         # Décalage de dates de +10 jours par rapport au template.
         sejours_clone = session_c.exec(select(Sejour)).all()
         evts_clone = session_c.exec(select(Evenement)).all()
+        sejour_taxe_dates_clone = session_c.exec(select(SejourTaxeSejourDate)).all()
         conso_dates_clone = session_c.exec(select(ConsommationDate)).all()
         assert min(s.date_debut for s in sejours_clone) == min_debut_tpl + timedelta(days=decalage)
         assert min(e.date_debut for e in evts_clone) == min_evt_tpl + timedelta(days=decalage)
+        assert min(d.date for d in sejour_taxe_dates_clone) == min_taxe_date_tpl + timedelta(days=decalage)
         if min_conso_tpl is not None:
             assert min(c.date for c in conso_dates_clone) == min_conso_tpl + timedelta(days=decalage)
 

@@ -15,6 +15,7 @@ from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
+    MESSAGE_SOLDE_NEGATIF_REGLEMENT,
     IdentiteFacturation,
     destinataire_de_sejour,
     emettre_facture,
@@ -32,8 +33,18 @@ from ma_receptionniste.facturation_pdf import (
     generer_pdf_apercu,
     lire_pdf_devis,
 )
-from ma_receptionniste.models import CompteurFacture, FormeJuridique, RegimeTVA, Reservation, TypeDocument
+from ma_receptionniste.models import (
+    CompteurFacture,
+    FormeJuridique,
+    ModeReglement,
+    RegimeTVA,
+    Reservation,
+    TypeDocument,
+    TypeFacture,
+)
 from ma_receptionniste.saisie import (
+    ajouter_consommation,
+    ajouter_reglement,
     ajouter_sejour,
     creer_chambre,
     creer_client,
@@ -333,16 +344,19 @@ async def test_apercu_puis_enregistrement(base, user: User) -> None:
     await user.should_see("Aperçu", retries=20)
     await user.should_not_see("Nom de la facture")
     await user.should_not_see("Aperçu — facture non émise")
-    assert _champ(user, "nom-facture").value == "MARTIN OCCUPANT"
+    assert _champ(user, "nom-facture").value == "MARTIN FACTURE\n1 rue du Port, 29200 Brest"
+    assert _champ(user, "email-facture-saisie").value == "client@hotel.fr"
     _champ(user, "nom-facture").set_value("Facturation Client")
+    _champ(user, "email-facture-saisie").set_value("compta@hotel.fr")
     user.find(marker="retour-nom").click()
     assert fiche_sejour(reservation_id)["reservation"]["numero_facture"] is None
     assert lister_factures(reservation_id) == []
 
     user.find("Facturer").click()
     await user.should_see("Aperçu", retries=20)
-    assert _champ(user, "nom-facture").value == "MARTIN OCCUPANT"
+    assert _champ(user, "nom-facture").value == "MARTIN FACTURE\n1 rue du Port, 29200 Brest"
     _champ(user, "nom-facture").set_value("Facturation Client")
+    _champ(user, "email-facture-saisie").set_value("compta@hotel.fr")
     user.find(marker="apercu-facture").click()
     await _attendre_apercu(user)
     assert fiche_sejour(reservation_id)["reservation"]["numero_facture"] is None
@@ -351,26 +365,28 @@ async def test_apercu_puis_enregistrement(base, user: User) -> None:
     user.find(marker="retour-apercu").click()
     await user.should_see("Aperçu", retries=10)
     assert _champ(user, "nom-facture").value == "Facturation Client"
+    assert _champ(user, "email-facture-saisie").value == "compta@hotel.fr"
 
     user.find(marker="apercu-facture").click()
     await _attendre_apercu(user)
     user.find(marker="enregistrer-facture").click()
     await user.should_see(marker="envoyer-facture", retries=120)
     await user.should_see("Imprimer")
-    await user.should_see("Annule et remplace")
+    await user.should_see("Annuler (avoir)")
+    await user.should_not_see("Annule et remplace")
     assert user.find(marker="pdf-facture").elements
 
     fiche = fiche_sejour(reservation_id)
     numero = fiche["reservation"]["numero_facture"]
     assert numero is not None
-    assert fiche["reservation"]["facturation"] == "Facturation Client"
+    assert fiche["reservation"]["facturation"] is None
     [facture] = lister_factures(reservation_id)
     await user.should_see(f"Facture n° {numero}")
-    assert _champ(user, "email-facture").value == "client@hotel.fr"
+    assert _champ(user, "email-facture").value == "compta@hotel.fr"
     user.find(marker="envoyer-facture").click()
     brouillon = BytesParser(policy=policy.default).parsebytes((await user.download.next(timeout=5)).content)
     assert brouillon["X-Unsent"] == "1"
-    assert brouillon["To"] == "client@hotel.fr"
+    assert brouillon["To"] == "compta@hotel.fr"
     assert brouillon["Subject"] == f"Facture {numero} pour Facturation Client"
     assert brouillon.get_body().get_content().strip() == (
         f"Bonjour Facturation Client,\r\n\r\nÉmis le {facture.date_emission:%d/%m/%Y}."
@@ -383,14 +399,148 @@ async def test_apercu_puis_enregistrement(base, user: User) -> None:
     assert piece_jointe.get_payload(decode=True) == reponse.content
 
     user.find("Fermer").click()
-    user.find(marker="numero-facture").click()
+    await user.should_see(marker=f"voir-facture-{facture.id}", retries=20)
+    await user.should_see(marker=f"annuler-facture-{facture.id}")
+    user.find(marker=f"voir-facture-{facture.id}").click()
     await user.should_see(f"Facture n° {numero}", retries=20)
-    await user.should_see("Annule et remplace")
-    user.find(marker="annule-remplace").click()
-    await user.should_see("Aperçu", retries=20)
-    assert _champ(user, "nom-facture").value == "Facturation Client"
-    user.find(marker="retour-nom").click()
-    assert len(lister_factures(reservation_id)) == 1
+    await user.should_see(marker="annuler-facture-avoir")
+    user.find("Fermer").click()
+
+
+async def test_facturation_selective_multi_factures_et_avoir_ui(user: User) -> None:
+    _identite()
+    email = "multi-ui@hotel-panorama.fr"
+    reservation_id = _sejour("MULTI UI", email)
+    ajouter_consommation(reservation_id, "Petit-déjeuner", 2, 1200)
+    ajouter_reglement(reservation_id, ModeReglement.carte, 5000)
+
+    initiale = fiche_sejour(reservation_id)
+    sejour_id = initiale["lignes"][0]["id"]
+    taxe_id = initiale["lignes"][0]["taxes_sejour"][0]["id"]
+    conso_id = initiale["consommations"][0]["id"]
+    reglement_id = initiale["reglements"][0]["id"]
+
+    await _ouvrir(user, email, reservation_id)
+
+    # 1. Facture partielle : séjour + règlement (en séparant consommation et taxe de séjour)
+    user.find("Facturer").click()
+    await user.should_see(marker="dialogue-selection-facturation", retries=20)
+    assert _champ(user, f"sel-sejour-{sejour_id}").value is True
+    assert _champ(user, f"sel-conso-{conso_id}").value is True
+    assert _champ(user, f"sel-taxe-{taxe_id}").value is True
+    assert _champ(user, f"sel-reglement-{reglement_id}").value is True
+
+    _champ(user, f"sel-conso-{conso_id}").set_value(False)
+    _champ(user, f"sel-taxe-{taxe_id}").set_value(False)
+    user.find(marker="apercu-facture").click()
+    await _attendre_apercu(user)
+    user.find(marker="enregistrer-facture").click()
+    await user.should_see(marker="envoyer-facture", retries=120)
+    user.find("Fermer").click()
+
+    [f1] = lister_factures(reservation_id)
+    assert f1.totaux.taxe_sejour_centimes == 0
+    assert f1.totaux.total_a_payer_centimes == 13764
+    assert f1.totaux.montant_regle_centimes == 5000
+    await user.should_see(f"n° {f1.numero}", retries=20)
+    assert _champ(user, f"voir-facture-{f1.id}").enabled
+    assert _champ(user, f"annuler-facture-{f1.id}").enabled
+
+    # 2. Seconde facture : uniquement la consommation et la taxe de séjour restantes
+    user.find("Facturer").click()
+    await user.should_see(marker="dialogue-selection-facturation", retries=20)
+    await user.should_not_see(marker=f"sel-sejour-{sejour_id}")
+    await user.should_not_see(marker=f"sel-reglement-{reglement_id}")
+    assert _champ(user, f"sel-conso-{conso_id}").value is True
+    assert _champ(user, f"sel-taxe-{taxe_id}").value is True
+    user.find(marker="apercu-facture").click()
+    await _attendre_apercu(user)
+    user.find(marker="enregistrer-facture").click()
+    await user.should_see(marker="envoyer-facture", retries=120)
+    user.find("Fermer").click()
+
+    [f1, f2] = lister_factures(reservation_id)
+    assert f2.totaux.total_a_payer_centimes == 2800
+
+    # 3. Tout est facturé -> message d'information
+    user.find("Facturer").click()
+    await user.should_see("Tous les éléments de la réservation sont déjà facturés", retries=20)
+
+    # 4. Annulation de la première facture via un avoir depuis la liste de la fiche
+    user.find(marker=f"annuler-facture-{f1.id}").click()
+    await user.should_see(marker="confirmer-annuler-facture", retries=20)
+    user.find(marker="confirmer-annuler-facture").click()
+    await user.should_see(marker="envoyer-avoir", retries=120)
+    await user.should_see("Avoir n° ")
+    user.find("Fermer").click()
+
+    factures = lister_factures(reservation_id)
+    assert len(factures) == 3
+    avoir = next(item for item in factures if item.type_facture is TypeFacture.avoir)
+    await user.should_see(marker=f"ligne-facture-{avoir.id}", retries=20)
+
+    ligne_f1 = _champ(user, f"ligne-facture-{f1.id}")
+    ligne_avoir = _champ(user, f"ligne-facture-{avoir.id}")
+    ligne_f2 = _champ(user, f"ligne-facture-{f2.id}")
+    assert "bg-slate-100" in ligne_f1._classes
+    assert "text-slate-400" in ligne_f1._classes
+    assert "bg-slate-100" in ligne_avoir._classes
+    assert "text-slate-400" in ligne_avoir._classes
+    assert "bg-slate-100" not in ligne_f2._classes
+
+    assert not _champ(user, f"annuler-facture-{f1.id}").enabled
+    assert not _champ(user, f"annuler-facture-{avoir.id}").enabled
+    assert _champ(user, f"voir-facture-{f1.id}").enabled
+    assert _champ(user, f"voir-facture-{avoir.id}").enabled
+    assert _champ(user, f"annuler-facture-{f2.id}").enabled
+
+    # 5. Liste globale /devis-factures : filtre Avoir et badge Annulée
+    await user.open("/devis-factures")
+    tableau = _champ(user, "documents-facturation")
+    filtre = next(iter(user.find(kind=ui.select, content="Type de document").elements))
+    filtre.set_value(TypeDocument.avoir.value)
+    assert [ligne["numero"] for ligne in tableau.rows] == [str(avoir.numero)]
+    filtre.set_value(TypeDocument.facture.value)
+    par_numero = {ligne["numero"]: ligne for ligne in tableau.rows}
+    assert par_numero[str(f1.numero)]["annulee"] is True
+    assert par_numero[str(f2.numero)]["annulee"] is False
+
+
+async def test_selection_solde_negatif_avec_reglement_bloque_apercu(user: User) -> None:
+    _identite()
+    email = "solde-negatif-ui@hotel-panorama.fr"
+    reservation_id = _sejour("SOLDE NEGATIF", email)
+    ajouter_consommation(reservation_id, "Dîner", 1, 2000)
+    ajouter_reglement(reservation_id, ModeReglement.carte, 16164)
+
+    initiale = fiche_sejour(reservation_id)
+    conso_id = initiale["consommations"][0]["id"]
+    reglement_id = initiale["reglements"][0]["id"]
+
+    await _ouvrir(user, email, reservation_id)
+    user.find("Facturer").click()
+    await user.should_see(marker="dialogue-selection-facturation", retries=20)
+
+    await user.should_not_see(marker="alerte-solde-negatif-facture")
+    assert _champ(user, "apercu-facture").enabled
+
+    _champ(user, f"sel-conso-{conso_id}").set_value(False)
+    await user.should_see(marker="alerte-solde-negatif-facture")
+    await user.should_see(MESSAGE_SOLDE_NEGATIF_REGLEMENT)
+    assert not _champ(user, "apercu-facture").enabled
+
+    _champ(user, f"sel-reglement-{reglement_id}").set_value(False)
+    await user.should_not_see(marker="alerte-solde-negatif-facture")
+    assert _champ(user, "apercu-facture").enabled
+
+    user.find(marker="apercu-facture").click()
+    await _attendre_apercu(user)
+    user.find(marker="enregistrer-facture").click()
+    await user.should_see(marker="envoyer-facture", retries=120)
+
+    [facture] = lister_factures(reservation_id)
+    assert facture.totaux.montant_regle_centimes == 0
+    assert facture.totaux.solde_centimes == facture.totaux.total_a_payer_centimes
 
 
 async def test_apercu_bloque_sans_mentions(user: User) -> None:

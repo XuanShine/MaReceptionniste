@@ -158,18 +158,11 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     assert resa["telephone_occupant"] == "06 11 22 33 44"
     assert resa["email_occupant"] == "resa@example.com"
 
-    # Date facture et N° facture dans l'onglet Facturation client
-    date_facture = _champ(user, "date-facture")
+    # Liste des factures dans l'onglet Facturation client
+    liste_factures = _champ(user, "liste-factures-reservation")
     zone_facturation = _champ(user, "facturation-reservation")
     panneau_facturation = zone_facturation.parent_slot.parent
-    assert any(
-        parent is panneau_facturation
-        for parent in (
-            date_facture.parent_slot.parent,
-            date_facture.parent_slot.parent.parent_slot.parent,
-            date_facture.parent_slot.parent.parent_slot.parent.parent_slot.parent,
-        )
-    )
+    assert liste_factures.parent_slot.parent.parent_slot.parent is panneau_facturation
 
 
 async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
@@ -250,7 +243,7 @@ async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
     assert _champ(user, "type-sejour-modification").value == type_reserve_id
     _champ(user, "chambre-dialogue-ligne").set_value(autre_chambre_id)
     user.find(marker="enregistrer-ligne").click()
-    await user.should_see(kind=ui.label, content=f"408-{reservation_id}", retries=20)
+    await user.should_see("Ligne modifiée", retries=30)
     ligne_affichee = _champ(user, f"ligne-sejour-{ligne['id']}")
     libelles = [element.text for element in ligne_affichee.descendants() if isinstance(element, ui.label)]
     assert libelles[:2] == ["Double réservé", f"408-{reservation_id}"]
@@ -416,6 +409,13 @@ async def _ouvrir_session(user: User, email: str) -> None:
 
 def _champ(user: User, marker: str):
     return next(iter(user.find(marker=marker).elements))
+
+
+async def _champ_actif(user: User, marker: str):
+    async with asyncio.timeout(3):
+        while not (champ := _champ(user, marker)).enabled:
+            await asyncio.sleep(0.01)
+    return champ
 
 
 async def _ligne_consommation(
@@ -765,7 +765,7 @@ async def test_une_consommation_se_modifie_dans_la_ligne(user: User, monkeypatch
     assert fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 4
     await user.should_see("10,00")
 
-    prix_ligne = _champ(user, f"prix-ligne-{identifiant}")
+    prix_ligne = await _champ_actif(user, f"prix-ligne-{identifiant}")
     assert "sans-fleches" in prix_ligne._classes
     assert prix_ligne._props.get("step") == "any"
     prix_ligne.set_value(1.5)
@@ -773,7 +773,7 @@ async def test_une_consommation_se_modifie_dans_la_ligne(user: User, monkeypatch
     ligne = await _ligne_consommation(reservation_id, prix_unitaire_centimes=150)
     assert (ligne["quantite"], ligne["prix_unitaire_centimes"], ligne["montant"]) == (4, 150, 600)
 
-    date_ligne = _champ(user, f"date-ligne-{identifiant}")
+    date_ligne = await _champ_actif(user, f"date-ligne-{identifiant}")
     assert not any(isinstance(element, (ui.button, ui.icon)) for element in date_ligne.descendants())
     menu_date = _champ(user, f"menu-date-ligne-{identifiant}")
     assert menu_date.value is False
@@ -789,6 +789,7 @@ async def test_une_consommation_se_modifie_dans_la_ligne(user: User, monkeypatch
     assert (ligne["libelle"], ligne["quantite"], ligne["prix_unitaire_centimes"]) == ("Café ligne", 4, 150)
     assert next(produit.prix_unitaire_centimes for produit in lister_produits() if produit.id == cafe) == 250
 
+    await _champ_actif(user, f"quantite-ligne-{identifiant}")
     user.find(marker=f"quantite-ligne-{identifiant}").clear().trigger("blur")
     await user.should_see("La quantité doit être un entier supérieur à 0")
     assert fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 4
@@ -856,7 +857,7 @@ async def test_un_reglement_se_modifie_dans_la_ligne(user: User, monkeypatch: py
     ligne = await _ligne_reglement(reservation_id, mode=ModeReglement.virement)
     assert (ligne["mode"], ligne["montant_centimes"]) == (ModeReglement.virement, 5000)
 
-    montant_ligne = _champ(user, f"montant-reglement-{identifiant}")
+    montant_ligne = await _champ_actif(user, f"montant-reglement-{identifiant}")
     assert "sans-fleches" in montant_ligne._classes
     assert montant_ligne._props.get("step") == "any"
     montant_ligne.set_value(75.5)
@@ -864,7 +865,7 @@ async def test_un_reglement_se_modifie_dans_la_ligne(user: User, monkeypatch: py
     ligne = await _ligne_reglement(reservation_id, montant_centimes=7550)
     assert (ligne["mode"], ligne["montant_centimes"]) == (ModeReglement.virement, 7550)
 
-    date_ligne = _champ(user, f"date-reglement-{identifiant}")
+    date_ligne = await _champ_actif(user, f"date-reglement-{identifiant}")
     assert not any(isinstance(element, (ui.button, ui.icon)) for element in date_ligne.descendants())
     menu_date = _champ(user, f"menu-date-reglement-{identifiant}")
     assert menu_date.value is False
@@ -879,6 +880,7 @@ async def test_un_reglement_se_modifie_dans_la_ligne(user: User, monkeypatch: py
     assert jour_affiche == date(2026, 1, 5)
     assert (ligne["mode"], ligne["montant_centimes"]) == (ModeReglement.virement, 7550)
 
+    await _champ_actif(user, f"montant-reglement-{identifiant}")
     user.find(marker=f"montant-reglement-{identifiant}").clear().trigger("blur")
     await user.should_see("Indiquez un montant")
     assert fiche_sejour(reservation_id)["reglements"][0]["montant_centimes"] == 7550
@@ -968,8 +970,11 @@ async def test_changement_onglet_consommation_vers_reglement_enregistre_sans_rec
     user.find("Règlements (0)").click()
     assert onglets.value == "reglements"
 
-    for _ in range(40):
-        if fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 5:
+    for _ in range(60):
+        if (
+            fiche_sejour(reservation_id)["consommations"][0]["quantite"] == 5
+            and _champ(user, "montant-reglement").value == 186.64
+        ):
             break
         await asyncio.sleep(0.05)
 
@@ -1089,6 +1094,7 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     _champ(user, f"prix-ligne-{conso_id}").set_value(7.5)
     user.find(marker=f"prix-ligne-{conso_id}").trigger("blur")
     await _ligne_consommation(reservation_id, prix_unitaire_centimes=750)
+    await _champ_actif(user, f"prix-ligne-{conso_id}")
     assert "qsdf 10:05 - Consommation - Petit-dej - PU TTC - 9,00\u00a0€ -> 7,50\u00a0€" in _entrees_ctrl_z(user)
 
     user.find(marker=f"supprimer-consommation-{conso_id}").click()
@@ -1128,7 +1134,7 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     user.find(marker=f"supprimer-consommation-{suivi_id}").click()
     with user.scope(kind=ui.dialog, marker="confirmation-suppression-consommation"):
         user.find(kind=ui.button, content="Supprimer").click()
-    await user.should_not_see(marker=f"ligne-consommation-{suivi_id}")
+    await user.should_not_see(marker=f"ligne-consommation-{suivi_id}", retries=30)
 
     # Modification puis suppression du séjour.
     user.find("Réservations (1)").click()
@@ -1457,3 +1463,61 @@ async def test_supprimer_un_reglement_actualise_la_fiche(user: User) -> None:
     assert _champ(user, "montant-reglement").value == 74.0
     assert fiche["historique"][0]["description"].startswith("Règlement supprimé : Carte bancaire (40,00\u00a0€) le ")
     assert any("Règlement - Carte bancaire - Suppression - 40,00\u00a0€" in texte for texte in _entrees_ctrl_z(user))
+
+
+async def test_heures_check_in_et_check_out_sur_la_fiche(user: User) -> None:
+    await _ouvrir_session(user, "heures-fiche@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Heure check-in")
+    await user.should_see("Heure check-out")
+    champ_in = _champ(user, "heure-check-in")
+    champ_out = _champ(user, "heure-check-out")
+    assert champ_in.picker._props.get("format24h") is True
+    assert champ_out.picker._props.get("format24h") is True
+    assert champ_in.value == ""
+    assert champ_out.value == ""
+
+    champ_in.set_value("9h30")
+    user.find(marker="heure-check-in").trigger("blur")
+    for _ in range(40):
+        if (
+            fiche_sejour(reservation_id)["reservation"]["heure_check_in"] == "09:30"
+            and champ_in.value == "09:30"
+        ):
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_in"] == "09:30"
+    assert champ_in.value == "09:30"
+
+    champ_out.set_value("11:00")
+    user.find(marker="heure-check-out").trigger("keydown.enter")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "11:00":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "11:00"
+
+    champ_out.picker.set_value("10:15")
+    champ_out.menu.close()
+    user.find(marker="menu-heure-check-out").trigger("hide")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "10:15":
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_out"] == "10:15"
+
+    champ_in.set_value("25:99")
+    user.find(marker="heure-check-in").trigger("blur")
+    await user.should_see("Format d’heure invalide (HH:MM)", retries=20)
+    assert champ_in.value == "09:30"
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_in"] == "09:30"
+
+    champ_out.set_value("")
+    user.find(marker="heure-check-out").trigger("blur")
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["reservation"]["heure_check_out"] is None:
+            break
+        await asyncio.sleep(0.05)
+    assert fiche_sejour(reservation_id)["reservation"]["heure_check_out"] is None

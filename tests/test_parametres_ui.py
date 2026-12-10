@@ -10,7 +10,16 @@ from ma_receptionniste.auth import logout_user, register_user
 from ma_receptionniste.consultations import charger_planning, ecran_parametres, fiche_sejour
 from ma_receptionniste.models import Chambre, ChambreVirtuelle, Client, Reservation, Sejour, TypeChambre
 from ma_receptionniste.modes_paiement import lister_modes_paiement
-from ma_receptionniste.saisie import ajouter_sejour, creer_chambre, creer_reservation, reordonner_chambres
+from ma_receptionniste.saisie import (
+    ajouter_consommation_produit,
+    ajouter_sejour,
+    creer_chambre,
+    creer_client,
+    creer_produit,
+    creer_reservation,
+    enregistrer_fiche,
+    reordonner_chambres,
+)
 from ma_receptionniste.wubook import ImportWubookImpossible
 from tests.conftest import url_reservation
 
@@ -145,7 +154,10 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
     assert grille.style["--planning-hauteur-ligne"] == "34px"
     assert grille.style["--planning-fond-week-end"] == "transparent"
     assert all("bg-slate-50" not in element.classes for element in grille.default_slot.children)
-    await user.should_not_see("Agence Démo")
+    await user.should_not_see(marker="partenaire-bloc-sejour")
+    with user.scope(marker="infobulle-sejour"):
+        await user.should_see("Agence Démo")
+        await user.should_see("Reste à régler")
     await user.should_not_see(marker="pastille-reglement")
 
     await user.open(CHEMIN_REGLAGES_PLANNING)
@@ -158,22 +170,28 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
     await user.should_see("Réglages du planning enregistrés.")
 
     await user.open("/")
-    await user.should_see("Martin")
+    await user.should_see("Martin", retries=30)
     [conteneur] = user.find(marker="conteneur-planning").elements
     assert conteneur.props["data-debut"] == aujourd_hui.isoformat()
     assert conteneur.props["data-nb-jours"] == "1"
     user.find(marker="planning-suivant").click()
-    for _ in range(30):
-        [conteneur] = user.find(marker="conteneur-planning").elements
-        if int(conteneur.props["data-nb-jours"]) > 1:
-            break
+    for _ in range(60):
+        try:
+            [conteneur] = user.find(marker="conteneur-planning").elements
+            if int(conteneur.props["data-nb-jours"]) > 1:
+                break
+        except AssertionError:
+            pass
         await asyncio.sleep(0.05)
     assert int(conteneur.props["data-nb-jours"]) > 1
     user.find("Aujourd'hui").click()
-    for _ in range(30):
-        [conteneur] = user.find(marker="conteneur-planning").elements
-        if conteneur.props["data-nb-jours"] == "1":
-            break
+    for _ in range(60):
+        try:
+            [conteneur] = user.find(marker="conteneur-planning").elements
+            if conteneur.props["data-nb-jours"] == "1":
+                break
+        except AssertionError:
+            pass
         await asyncio.sleep(0.05)
     assert conteneur.props["data-debut"] == aujourd_hui.isoformat()
     assert conteneur.props["data-nb-jours"] == "1"
@@ -550,12 +568,113 @@ async def test_timer_actualise_les_labels_sans_effacer_la_saisie(
     assert next(iter(user.find(marker=f"description-type-{type_id}").elements)) is champ
     assert champ.value == "Saisie en cours"
 
-    class Demain(date):
-        @classmethod
-        def today(cls):
-            return aujourd_hui + timedelta(days=1)
-
-    monkeypatch.setattr("ma_receptionniste.pages.parametres.date", Demain)
+    monkeypatch.setattr("ma_receptionniste.pages.parametres.aujourd_hui_hotel", lambda: aujourd_hui + timedelta(days=1))
     await timer.callback()
     assert label.text == "1"
     assert champ.value == "Saisie en cours"
+
+
+async def test_parametres_infobulles_planning_personnalisent_et_desactivent_les_infobulles(user: User, base) -> None:
+    await _ouvrir_parametres(user, base, CHEMIN_REGLAGES_PLANNING)
+    chambre = creer_chambre("101", 1)
+    client_id = creer_client("Durand")
+    with Session(base) as session:
+        client = session.get(Client, client_id)
+        client.telephone = "0612345678"
+        client.email = "durand@example.com"
+        client.pays = "Belgique"
+        client.notes = "Note client visible si active"
+        session.commit()
+
+    reservation = creer_reservation(client_id)
+    jour = date.today()
+    ajouter_sejour(reservation, chambre, jour, jour + timedelta(days=2))
+    enregistrer_fiche(
+        reservation,
+        1,
+        {
+            "partenaire": "Expedia",
+            "numero_reservation_partenaire": "EXP-42",
+            "notes": "Arrivée tardive",
+            "facturation": "Facturer l'entreprise",
+        },
+    )
+    with Session(base) as session:
+        res_db = session.get(Reservation, reservation)
+        res_db.notes_internes = "Note interne cachée ensuite"
+        res_db.numero_facture = 42
+        session.commit()
+
+    pdj = creer_produit("Petit-Déjeuner", 1000, recurrent=True)
+    ajouter_consommation_produit(reservation, pdj, 1, user_id=1)
+
+    sous_interrupteurs = (
+        "infobulle_occupation",
+        "infobulle_chambre_groupe",
+        "infobulle_horaires",
+        "infobulle_partenaire",
+        "infobulle_reglement",
+        "infobulle_etiquettes",
+        "infobulle_consommations",
+        "infobulle_notes",
+        "infobulle_notes_internes",
+        "infobulle_evenements",
+        "infobulle_coordonnees",
+        "infobulle_notes_client_facturation",
+    )
+
+    await user.should_see("Infobulles du planning")
+    assert all(next(iter(user.find(marker=cle).elements)).enabled for cle in sous_interrupteurs)
+
+    for cle, valeur in (
+        ("infobulle_delai_ms", 700),
+        ("infobulle_coordonnees", True),
+        ("infobulle_notes_client_facturation", True),
+        ("infobulle_partenaire", False),
+        ("infobulle_notes_internes", False),
+        ("infobulle_chambre_en_tete", False),
+    ):
+        next(iter(user.find(marker=cle).elements)).set_value(valeur)
+
+    user.find(marker="enregistrer-reglages-planning").click()
+    await user.should_see("Réglages du planning enregistrés.")
+
+    await user.open("/")
+    await user.should_see("📁 Durand", retries=20)
+    await user.should_not_see(marker="infobulle-chambre")
+    await user.should_see(marker="partenaire-bloc-sejour")
+
+    tooltip = next(iter(user.find(marker="infobulle-sejour").elements))
+    assert tooltip.props["delay"] == 700
+    with user.scope(marker="infobulle-sejour"):
+        await user.should_see("0612345678")
+        await user.should_see("durand@example.com")
+        await user.should_see("Belgique")
+        await user.should_see("Notes client : Note client visible si active")
+        await user.should_see("Facturation : Facturer l'entreprise")
+        await user.should_see("Facture n° 42")
+        await user.should_see("Notes : Arrivée tardive")
+        await user.should_not_see("EXP-42")
+        await user.should_not_see("Note interne cachée ensuite")
+
+    await user.open(CHEMIN_REGLAGES_PLANNING)
+    await user.should_see("Infobulles du planning")
+    next(iter(user.find(marker="infobulles_actives").elements)).set_value(False)
+    await asyncio.sleep(0.2)
+    assert all(not next(iter(user.find(marker=cle).elements)).enabled for cle in sous_interrupteurs)
+
+    user.notify.messages.clear()
+    user.find(marker="enregistrer-reglages-planning").click()
+    await user.should_see("Réglages du planning enregistrés.")
+
+    await user.open("/")
+    await user.should_see("📁 Durand", retries=20)
+    await user.should_not_see(marker="infobulle-sejour")
+
+    for element in user.find(marker="option-produit-recurrent").elements:
+        if element.props.get("data-produit-recurrent") == "Petit-Déjeuner":
+            marque_unique = next(m for m in element._markers if m != "option-produit-recurrent")
+            user.find(marker=marque_unique).click()
+            break
+    await user.should_see("Produits récurrents : Petit-Déjeuner")
+    await user.should_not_see(marker="infobulle-sejour")

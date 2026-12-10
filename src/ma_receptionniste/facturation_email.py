@@ -46,6 +46,12 @@ _MODELES_PAR_DEFAUT = {
         "Veuillez trouver votre facture en pièce jointe.\n\n"
         "Cordialement,\n{{ nom_hotel }}",
     ),
+    TypeDocument.avoir: ModeleEmail(
+        "Votre facture d’avoir n° {{ numero_document }}",
+        "Bonjour {{ nom_client }},\n\n"
+        "Veuillez trouver votre facture d’avoir en pièce jointe.\n\n"
+        "Cordialement,\n{{ nom_hotel }}",
+    ),
     TypeDocument.devis: ModeleEmail(
         "Votre devis n° {{ numero_document }}",
         "Bonjour {{ nom_client }},\n\n"
@@ -99,7 +105,7 @@ def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str
     except (HeaderParseError, ValueError) as erreur:
         raise BrouillonIndisponible("L’adresse email n’est pas valide.") from erreur
 
-    if type_document is TypeDocument.facture:
+    if type_document in (TypeDocument.facture, TypeDocument.avoir):
         facture = lire_facture(document_id)
         if facture is None:
             raise BrouillonIndisponible("Facture introuvable.")

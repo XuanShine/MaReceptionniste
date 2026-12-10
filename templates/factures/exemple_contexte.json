@@ -46,6 +46,15 @@
       "remise": ""
     }
   ],
+  "taxes_sejour": [
+    {
+      "libelle": "Taxe de séjour — Chambre 202",
+      "periode": "Du 15/11/2026 au 16/11/2026 · 1 nuit",
+      "quantite": "1",
+      "prix_unitaire": "2,00 €",
+      "montant": "2,00 €"
+    }
+  ],
   "reglements": [],
   "acomptes": "Acomptes déjà facturés : aucun.",
   "ventilations": [

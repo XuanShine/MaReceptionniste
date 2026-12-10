@@ -11,7 +11,39 @@ from alembic import op
 import sqlalchemy as sa
 import sqlmodel
 
-from ma_receptionniste.models import TABLES_MULTI_TENANT
+# Tables créées par cette révision.
+TABLES_MULTI_TENANT = (
+    "client",
+    "type_chambre",
+    "chambre_virtuelle",
+    "chambre_chambre_virtuelle",
+    "occupation_chambre",
+    "chambre",
+    "couleur_importance",
+    "evenement",
+    "evenement_chambre",
+    "reservation",
+    "reservation_internet_ignoree",
+    "annulation_internet_traitee",
+    "etiquette",
+    "sejour_etiquette",
+    "sejour",
+    "produit",
+    "consommation",
+    "consommationdate",
+    "mode_paiement",
+    "reglement",
+    "historique",
+    "identite_facturation",
+    "compteur_facture",
+    "modele_email_facturation",
+    "parametres_planning",
+    "devis",
+    "facture",
+    "ligne_facture",
+    "ventilation_tva",
+    "reglement_facture",
+)
 
 
 # revision identifiers, used by Alembic.

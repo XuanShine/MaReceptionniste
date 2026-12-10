@@ -11,7 +11,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_STORED, ZipFile
 
-from scripts.template_facture_odt import DOSSIER, construire_modele, rendre_modele
+from scripts.template_facture_odt import DOSSIER, ROOT, construire_modele, rendre_modele
 
 TEXT_NS = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 
@@ -39,7 +39,12 @@ class TemplateFactureTests(unittest.TestCase):
         return sortie, "\n".join(textes)
 
     def test_archive_odt_et_modele_livre(self) -> None:
-        for fichier in (self.modele, DOSSIER / "facture_hotel.odt"):
+        for fichier in (
+            self.modele,
+            DOSSIER / "facture_hotel.odt",
+            DOSSIER / "avoir_hotel.odt",
+            construire_modele(self.dossier / "avoir.odt", avoir=True),
+        ):
             with ZipFile(fichier) as archive:
                 self.assertIsNone(archive.testzip())
                 self.assertEqual(archive.namelist()[0], "mimetype")
@@ -49,6 +54,26 @@ class TemplateFactureTests(unittest.TestCase):
                     ET.fromstring(archive.read(nom))
                 ET.fromstring(archive.read("Pictures/paysage.svg"))
                 self.assertIn(b'text:description="table-row"', archive.read("content.xml"))
+
+    def test_rendu_modele_avoir(self) -> None:
+        modele_avoir = construire_modele(self.dossier / "modele_avoir.odt", avoir=True)
+        contexte = copy.deepcopy(self.contexte)
+        contexte["facture"]["numero"] = "12"
+        contexte["facture"]["remplacement"] = "Annule la facture n° 11 du 16/11/2026"
+        contexte["totaux"]["a_payer"] = "-102,00 €"
+        contexte["totaux"]["solde"] = "-102,00 €"
+        sortie = rendre_modele(contexte, self.dossier / "rendu_avoir.odt", modele_avoir)
+        textes = []
+        with ZipFile(sortie) as archive:
+            for nom in ("content.xml", "styles.xml"):
+                xml = archive.read(nom).decode()
+                racine = ET.fromstring(xml)
+                self.assertNotIn("{{", xml)
+                self.assertNotIn("{%", xml)
+                textes.append(" ".join(racine.itertext()))
+        texte = "\n".join(textes)
+        for attendu in ("AVOIR", "Annule la facture n° 11 du 16/11/2026", "MONTANT DE L'AVOIR", "-102,00 €"):
+            self.assertIn(attendu, texte)
 
     def test_donnees_facture_existante(self) -> None:
         _, texte = self.rendre()
@@ -182,6 +207,28 @@ class TemplateFactureTests(unittest.TestCase):
                 if long:
                     self.assertIn("Chambre test 059", texte_pdf)
                     self.assertGreater(texte_pdf.count("DÉSIGNATION / DATES"), 2)
+
+
+def test_liens_modeles_inclus_dans_docker() -> None:
+    dockerignore = {ligne.strip() for ligne in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()}
+    lignes_copy = [
+        ligne.strip()
+        for ligne in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+        if ligne.strip().startswith("COPY ")
+    ]
+    dossier_paquet = ROOT / "src" / "ma_receptionniste"
+    liens = [
+        entree
+        for entree in dossier_paquet.iterdir()
+        if entree.is_symlink() and entree.resolve().is_relative_to(ROOT / "templates")
+    ]
+    assert liens
+    for lien in liens:
+        cible = lien.resolve()
+        assert cible.is_file(), f"Lien symbolique cassé : {lien}"
+        relatif = cible.relative_to(ROOT).as_posix()
+        assert f"!{relatif}" in dockerignore, f"{relatif} absent de .dockerignore"
+        assert any(relatif in ligne for ligne in lignes_copy), f"{relatif} absent du Dockerfile"
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ from ma_receptionniste.models import (
     Produit,
     RegimeTVA,
     Reservation,
+    TaxeSejour,
     TypeChambre,
     UtilisateurHotel,
 )
@@ -133,7 +134,7 @@ def test_rls_postgres_et_isolation_compteurs_entre_hotels(base, hotel_defaut_id:
             ),
             {"tables": sorted(TABLES_MULTI_TENANT_SET)},
         ).scalar_one()
-        assert nb_tables_rls == len(TABLES_MULTI_TENANT_SET) == 30
+        assert nb_tables_rls == len(TABLES_MULTI_TENANT_SET) == 33
 
     creation_b = creer_hotel_avec_admin(
         nom="Hôtel Azur",
@@ -189,7 +190,7 @@ def test_rls_postgres_et_isolation_compteurs_entre_hotels(base, hotel_defaut_id:
         assert session_b.get(CompteurFacture, hotel_b).dernier_numero == 1
         assert all(r.hotel_id == hotel_b for r in session_b.exec(select(Reservation)).all())
 
-    # Sans contexte hôtel (app.current_hotel_id = ''), RLS masque les 30 tables multi-tenant.
+    # Sans contexte hôtel (app.current_hotel_id = ''), RLS masque les 33 tables multi-tenant.
     with db.get_session_globale() as session_globale:
         for table in sorted(TABLES_MULTI_TENANT_SET):
             compte = session_globale.execute(text(f'SELECT count(*) FROM "{table}"')).scalar_one()
@@ -485,6 +486,8 @@ def test_wubook_cache_et_sync_disponibilites_isoles_par_hotel(hotel_defaut_id: i
                 importance=ImportanceEvenement.informative,
             )
         )
+        session_a.add(TaxeSejour(nom="Taxe Isolée A", prix_unitaire_centimes=150, wubook_addon_id=777111))
         session_a.commit()
     with db.get_session(hotel_b) as session_b:
         assert session_b.exec(select(Evenement)).all() == []
+        assert session_b.exec(select(TaxeSejour).where(TaxeSejour.nom == "Taxe Isolée A")).all() == []

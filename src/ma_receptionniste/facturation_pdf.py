@@ -33,7 +33,7 @@ from ma_receptionniste.models import (
     Devis as DevisTable,
 )
 from ma_receptionniste.models import Facture as FactureTable
-from ma_receptionniste.models import TypeDocument
+from ma_receptionniste.models import TypeDocument, TypeFacture
 from ma_receptionniste.stockage import ErreurStockage, obtenir_stockage
 from ma_receptionniste.tenant import exiger_hotel_id
 
@@ -260,7 +260,9 @@ def generer_pdf(facture_id: int) -> PdfArchive:
         facture = lire_facture(facture_id)
         if facture is None:
             raise PdfIndisponible("Facture introuvable")
-        nom_fichier = f"facture-{facture.numero}.pdf"
+        type_document = TypeDocument.avoir if facture.type_facture is TypeFacture.avoir else TypeDocument.facture
+        prefixe_doc = "avoir" if type_document is TypeDocument.avoir else "facture"
+        nom_fichier = f"{prefixe_doc}-{facture.numero}.pdf"
         cle = facture.pdf_chemin or f"{prefixe}/factures/{nom_fichier}"
         try:
             stockage = obtenir_stockage()
@@ -273,11 +275,18 @@ def generer_pdf(facture_id: int) -> PdfArchive:
             raise PdfIndisponible(
                 f"L'archive {nom_fichier} est absente. Restaurez ce fichier avant de le régénérer."
             )
-        return _produire(facture_id, facture, nom_fichier, cle)
+        return _produire(facture_id, facture, nom_fichier, cle, type_document)
 
 
-def _produire(facture_id: int, facture, nom_fichier: str, cle: str) -> PdfArchive:
-    data = _rendre_pdf_document(TypeDocument.facture, contexte_facture(facture), f"facture-{facture.numero}")
+def _produire(
+    facture_id: int,
+    facture,
+    nom_fichier: str,
+    cle: str,
+    type_document: TypeDocument = TypeDocument.facture,
+) -> PdfArchive:
+    prefixe_doc = "avoir" if type_document is TypeDocument.avoir else "facture"
+    data = _rendre_pdf_document(type_document, contexte_facture(facture), f"{prefixe_doc}-{facture.numero}")
     empreinte = hashlib.sha256(data).hexdigest()
     try:
         obtenir_stockage().ecrire(cle, data, content_type="application/pdf")

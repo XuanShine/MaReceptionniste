@@ -1,6 +1,6 @@
 import logging
 from asyncio import Lock
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Literal
 
 from fastapi.responses import RedirectResponse, Response
@@ -11,12 +11,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ma_receptionniste.auth import autoriser_page, current_user, hotel_courant_info, lire_session
 from ma_receptionniste.consultations import ecran_parametres
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
-from ma_receptionniste.facturation import (
-    PdfIndisponible,
-    enregistrer_taxe_sejour_hotel,
-    format_euros,
-    lire_taxe_sejour_hotel,
-)
+from ma_receptionniste.facturation import PdfIndisponible, aujourd_hui_hotel
 from ma_receptionniste.facturation_email import (
     VARIABLES_EMAIL,
     ModeleEmail,
@@ -36,6 +31,7 @@ from ma_receptionniste.models import JOURS_CHARGEMENT_PLANNING_MAX, HauteurPlann
 from ma_receptionniste.pages.composants.etiquettes import carte_etiquettes
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
 from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
+from ma_receptionniste.pages.composants.taxes_sejour import carte_taxes_sejour
 from ma_receptionniste.pages.layout import (
     CHEMIN_ETIQUETTES,
     CHEMIN_FACTURATION,
@@ -49,7 +45,12 @@ from ma_receptionniste.pages.layout import (
     etat_vide,
     page,
 )
-from ma_receptionniste.reglages_planning import ZOOMS, enregistrer_reglages_planning, lire_reglages_planning
+from ma_receptionniste.reglages_planning import (
+    DELAIS_INFOBULLE,
+    ZOOMS,
+    enregistrer_reglages_planning,
+    lire_reglages_planning,
+)
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
     attribuer_chambres_virtuelles,
@@ -210,7 +211,9 @@ def anciennes_adresses_parametres() -> RedirectResponse:
     return RedirectResponse(CHEMIN_GESTION_CHAMBRES)
 
 
-def telecharger_modele_odt(type_document: Literal["facture", "devis"], origine: bool = False) -> Response:
+def telecharger_modele_odt(
+    type_document: Literal["facture", "avoir", "devis"], origine: bool = False
+) -> Response:
     etat = lire_session()
     if etat is None or etat.hotel_id is None:
         return RedirectResponse("/login", status_code=303)
@@ -252,7 +255,7 @@ async def informations_hotel() -> None:
 @ui.page(CHEMIN_TAXE_SEJOUR)
 async def taxe_de_sejour() -> None:
     with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour"):
-        await _carte_taxe()
+        await carte_taxes_sejour()
 
 
 @ui.page(CHEMIN_REGLAGES_PLANNING)
@@ -282,6 +285,7 @@ async def parametres_planning() -> None:
     champs = {}
     with page(CHEMIN_REGLAGES_PLANNING, "Réglages Planning"):
         with ui.card().props("flat bordered").classes("w-full max-w-3xl rounded-lg gap-4"):
+            ui.label("Grille du planning").classes("text-base font-semibold")
             ui.label("Ces réglages s’appliquent à tous les utilisateurs.").classes("text-sm text-ardoise")
             with ui.grid().classes("w-full grid-cols-1 sm:grid-cols-2 gap-4"):
                 for cle, libelle in (
@@ -324,14 +328,63 @@ async def parametres_planning() -> None:
                     ("surligner_week_ends", "Mettre en évidence les week-ends"),
                 ):
                     champs[cle] = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
-            bouton = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-reglages-planning")
+
+        with ui.card().props("flat bordered").classes("w-full max-w-3xl rounded-lg gap-4"):
+            ui.label("Infobulles du planning").classes("text-base font-semibold")
+            ui.label(
+                "Choisissez les informations affichées au survol des séjours et des chambres, "
+                "indépendamment des blocs de la grille."
+            ).classes("text-sm text-ardoise")
+            with ui.column().classes("gap-1"):
+                for cle, libelle in (
+                    ("infobulles_actives", "Activer les infobulles sur les séjours"),
+                    (
+                        "infobulle_chambre_en_tete",
+                        "Afficher une infobulle détaillée sur les chambres (colonne de gauche)",
+                    ),
+                ):
+                    champs[cle] = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
+            champs["infobulle_delai_ms"] = (
+                ui.select(
+                    DELAIS_INFOBULLE,
+                    label="Délai d’apparition",
+                    value=reglages.infobulle_delai_ms,
+                )
+                .props("outlined dense")
+                .classes("w-full sm:w-64")
+                .mark("infobulle_delai_ms")
+            )
+            ui.separator()
+            ui.label("Informations affichées dans l’infobulle des séjours").classes("text-sm font-medium")
+            with ui.grid().classes("w-full grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1"):
+                for cle, libelle in (
+                    ("infobulle_occupation", "Occupation (adultes / enfants)"),
+                    ("infobulle_chambre_groupe", "Chambre, type et groupe (multi-chambres)"),
+                    ("infobulle_horaires", "Horaires check-in / check-out"),
+                    ("infobulle_partenaire", "Partenaire et référence de réservation"),
+                    ("infobulle_reglement", "Montants et détail du règlement"),
+                    ("infobulle_etiquettes", "Étiquettes"),
+                    ("infobulle_consommations", "Produits récurrents et consommations"),
+                    ("infobulle_notes", "Notes de la réservation"),
+                    ("infobulle_notes_internes", "Notes internes"),
+                    ("infobulle_evenements", "Événements recouverts"),
+                    ("infobulle_coordonnees", "Coordonnées (téléphone, email, pays)"),
+                    ("infobulle_notes_client_facturation", "Notes client et facturation"),
+                ):
+                    interrupteur = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
+                    interrupteur.bind_enabled_from(champs["infobulles_actives"], "value")
+                    champs[cle] = interrupteur
+
+        bouton = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-reglages-planning")
 
 
 @ui.page(CHEMIN_FACTURATION)
 async def parametres_facturation() -> None:
     facture = await run_io(lire_modele_email, TypeDocument.facture)
+    avoir = await run_io(lire_modele_email, TypeDocument.avoir)
     devis = await run_io(lire_modele_email, TypeDocument.devis)
     personnalise_facture = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.facture))
+    personnalise_avoir = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.avoir))
     personnalise_devis = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.devis))
     with page(CHEMIN_FACTURATION, "Facturation"):
         with ui.column().classes("w-full gap-2"):
@@ -340,11 +393,13 @@ async def parametres_facturation() -> None:
                 "Téléchargez le modèle actif et modifiez sa mise en page dans LibreOffice Writer. "
                 "Conservez les champs automatiques, puis déposez le fichier .odt."
             ).classes("text-sm text-ardoise")
-        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
+        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-3"):
             _carte_modele_odt(TypeDocument.facture, personnalise_initial=personnalise_facture)
+            _carte_modele_odt(TypeDocument.avoir, personnalise_initial=personnalise_avoir)
             _carte_modele_odt(TypeDocument.devis, personnalise_initial=personnalise_devis)
-        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-2"):
+        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-3"):
             _carte_modele_email(TypeDocument.facture, facture)
+            _carte_modele_email(TypeDocument.avoir, avoir)
             _carte_modele_email(TypeDocument.devis, devis)
         with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-2"):
             ui.label("Variables disponibles").classes("text-sm font-semibold")
@@ -431,7 +486,12 @@ def _carte_modele_odt(document: TypeDocument, *, personnalise_initial: bool = Fa
 
 
 def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> None:
-    document = "la facture" if type_document is TypeDocument.facture else "le devis"
+    libelles = {
+        TypeDocument.facture: "la facture",
+        TypeDocument.avoir: "la facture d’avoir",
+        TypeDocument.devis: "le devis",
+    }
+    document = libelles[type_document]
 
     async def enregistrer() -> None:
         try:
@@ -474,7 +534,7 @@ async def parametres() -> None:
 
     async def actualiser_disponibilites() -> None:
         async with verrou_disponibilites:
-            jour = date.today()
+            jour = await run_io(aujourd_hui_hotel)
             matrice = await run_io(matrice_disponibilites, jour, jour + timedelta(days=1))
             if matrice is None:
                 return
@@ -1164,43 +1224,6 @@ async def _carte_wubook() -> None:
             ui.notify("Configuration WuBook enregistrée.", type="positive")
 
         ui.button("Enregistrer WuBook", on_click=enregistrer_wubook).mark("enregistrer-wubook")
-
-
-async def _carte_taxe() -> None:
-    centimes_actuels = await run_io(lire_taxe_sejour_hotel)
-    if centimes_actuels is None:
-        centimes_actuels = 200
-    with ui.card().props("flat bordered").classes("w-full max-w-md rounded-lg px-4 py-3 gap-3"):
-        ui.label("Taxe de séjour").classes("text-sm font-semibold")
-        resume = ui.label(f"{format_euros(centimes_actuels)} par adulte et par nuit").classes("text-sm font-semibold")
-        ui.label("Les enfants en sont exonérés.").classes("text-sm text-ardoise")
-        montant = (
-            ui.number(
-                "Montant par adulte et par nuit (€)",
-                value=centimes_actuels / 100,
-                min=0,
-                precision=2,
-                step=0.05,
-                format="%.2f",
-                suffix="€",
-            )
-            .props("outlined dense")
-            .mark("taxe-sejour-montant")
-        )
-
-        async def enregistrer_taxe() -> None:
-            valeur_euros = montant.value
-            if valeur_euros is None or float(valeur_euros) < 0:
-                ui.notify("Saisissez un montant positif ou nul.", type="warning")
-                return
-            nouveaux_centimes = round(float(valeur_euros) * 100)
-            await run_io(enregistrer_taxe_sejour_hotel, nouveaux_centimes)
-            resume.set_text(f"{format_euros(nouveaux_centimes)} par adulte et par nuit")
-            ui.notify("Taxe de séjour enregistrée.", type="positive")
-
-        ui.button("Enregistrer", on_click=enregistrer_taxe).mark("enregistrer-taxe-sejour")
-
-
 def _fait(titre: str, valeur: str) -> None:
     with ui.column().classes("gap-0"):
         ui.label(titre).classes("text-xs text-ardoise")

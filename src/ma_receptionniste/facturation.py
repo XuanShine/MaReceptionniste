@@ -9,13 +9,13 @@ import hashlib
 import json
 import os
 from collections.abc import Iterable, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, func, select
@@ -34,8 +34,11 @@ from ma_receptionniste.models import (
     Reglement,
     Reservation,
     Sejour,
+    SejourTaxeSejour,
+    StatutCollecteTaxe,
     StatutReservation,
     TypeDestinataire,
+    TypeFacture,
 )
 from ma_receptionniste.models import (
     Facture as FactureTable,
@@ -53,11 +56,16 @@ from ma_receptionniste.models import (
     VentilationTVA as VentilationTable,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
+from ma_receptionniste.taxes_sejour import montant_taxes_sejour
 from ma_receptionniste.tenant import exiger_hotel_id, hotel_id_courant
 
 # Taux français, en millièmes. 100 = 10 %.
 TAUX_TVA_POUR_MILLE = (0, 21, 55, 100, 200)
 TAUX_TVA_DEFAUT = 100
+MESSAGE_SOLDE_NEGATIF_REGLEMENT = (
+    "Montant à payer négatif. Désélectionnez le règlement. "
+    'Vous pouvez imprimer la facture avec un montant à payer et écrire "Réglé" avec un coup de tampon.'
+)
 FORMES_AVEC_CAPITAL = frozenset(
     {FormeJuridique.eurl, FormeJuridique.sarl, FormeJuridique.sasu, FormeJuridique.sas, FormeJuridique.sa}
 )
@@ -83,7 +91,7 @@ LIBELLE_NATURE = {
 }
 MENTION_40 = "indemnité forfaitaire de recouvrement de 40 €"
 
-TAXE_SEJOUR_CENTIMES = int(os.environ.get("TAXE_SEJOUR_CENTIMES", "200"))
+TAXE_SEJOUR_CENTIMES = int(os.environ.get("TAXE_SEJOUR_CENTIMES") or "200")
 
 
 def _hotel_id_session(session: Session | None) -> int | None:
@@ -193,7 +201,9 @@ def montant_sejour(sejour: Sejour) -> int:
 
 
 def taxe_du_sejour(sejour: Sejour, tarif_centimes: int | None = None) -> int:
-    return taxe_sejour(sejour.adultes, nuits(sejour.date_debut, sejour.date_fin), tarif_centimes=tarif_centimes)
+    if sejour.id is None and not sejour.taxes_sejour:
+        return taxe_sejour(sejour.adultes, nuits(sejour.date_debut, sejour.date_fin), tarif_centimes=tarif_centimes)
+    return montant_taxes_sejour(sejour.taxes_sejour)
 
 
 def montant_consommation(consommation: Consommation) -> int:
@@ -330,6 +340,7 @@ class DestinataireFacture:
     siren: str | None
     numero_tva: str | None
     reference_commande: str | None
+    email: str | None = None
 
 
 @dataclass(frozen=True)
@@ -346,6 +357,9 @@ class LigneFacture:
     montant_ht_centimes: int
     montant_tva_centimes: int
     montant_ttc_centimes: int
+    sejour_id: int | None = None
+    sejour_taxe_sejour_id: int | None = None
+    consommation_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -362,10 +376,35 @@ class ReglementConstate:
     montant_centimes: int
     nature: NatureReglement
     libelle_mode: str | None = None
+    reglement_id: int | None = None
 
     @property
     def libelle(self) -> str:
         return self.libelle_mode or LIBELLES_MODES_PAR_DEFAUT.get(self.mode, self.mode)
+
+
+@dataclass(frozen=True)
+class SelectionFacture:
+    sejour_ids: tuple[int, ...] = ()
+    taxe_sejour_ids: tuple[int, ...] = ()
+    consommation_ids: tuple[int, ...] = ()
+    reglement_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class ElementsAFacturer:
+    sejour_id: int
+    sejours: tuple[dict, ...]
+    consommations: tuple[dict, ...]
+    taxes_sejour: tuple[dict, ...]
+    reglements: tuple[dict, ...]
+    destinataire_texte_defaut: str
+    email_defaut: str
+    destinataire: DestinataireFacture
+
+    @property
+    def a_elements_facturables(self) -> bool:
+        return bool(self.sejours or self.consommations or self.taxes_sejour)
 
 
 @dataclass(frozen=True)
@@ -393,6 +432,9 @@ class ApercuFacture:
     remplace_numero: int | None
     remplace_date: date | None
     empreinte: str
+    selection: SelectionFacture = field(default_factory=SelectionFacture)
+    sejour_reference: str = ""
+    sejour_periode: str = ""
 
 
 @dataclass(frozen=True)
@@ -427,6 +469,13 @@ class Facture:
     remplace_date: date | None
     pdf_empreinte: str | None
     pdf_chemin: str | None = None
+    type_facture: TypeFacture = TypeFacture.facture
+    annule_facture_id: int | None = None
+    annule_facture_numero: int | None = None
+    annule_facture_date: date | None = None
+    est_annulee: bool = False
+    sejour_reference: str | None = None
+    sejour_periode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -476,6 +525,9 @@ def ligne_ttc(
     periode_fin: date | None = None,
     remise_centimes: int = 0,
     autoriser_negatif: bool = False,
+    sejour_id: int | None = None,
+    sejour_taxe_sejour_id: int | None = None,
+    consommation_id: int | None = None,
 ) -> LigneFacture:
     if isinstance(quantite, bool) or not isinstance(quantite, int) or quantite <= 0:
         raise EmissionImpossible("La quantité doit être un entier supérieur à 0")
@@ -502,29 +554,34 @@ def ligne_ttc(
         montant_ht_centimes=montant_ht,
         montant_tva_centimes=montant_ttc - montant_ht,
         montant_ttc_centimes=montant_ttc,
+        sejour_id=sejour_id,
+        sejour_taxe_sejour_id=sejour_taxe_sejour_id,
+        consommation_id=consommation_id,
     )
 
 
 def calculer_totaux(lignes: Sequence[LigneFacture]) -> TotauxFacture:
+    prestations_lignes = [ligne for ligne in lignes if ligne.categorie is not CategorieLigne.taxe_sejour]
+    taxe_lignes = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.taxe_sejour]
     bases: dict[int, list[int]] = {}
-    for ligne in lignes:
+    for ligne in prestations_lignes:
         base, tva = bases.setdefault(ligne.taux_tva_pour_mille, [0, 0])
         bases[ligne.taux_tva_pour_mille] = [base + ligne.montant_ht_centimes, tva + ligne.montant_tva_centimes]
-    ventilations = tuple(
-        VentilationTVA(taux, montants[0], montants[1]) for taux, montants in sorted(bases.items())
-    )
+    ventilations = tuple(VentilationTVA(taux, montants[0], montants[1]) for taux, montants in sorted(bases.items()))
     total_ht = sum(ventilation.base_ht_centimes for ventilation in ventilations)
     total_tva = sum(ventilation.montant_tva_centimes for ventilation in ventilations)
-    prestations = sum(ligne.montant_ttc_centimes for ligne in lignes)
+    prestations = sum(ligne.montant_ttc_centimes for ligne in prestations_lignes)
+    taxe = sum(ligne.montant_ttc_centimes for ligne in taxe_lignes)
+    a_payer = prestations + taxe
     return TotauxFacture(
         ventilations=ventilations,
         total_ht_centimes=total_ht,
         total_tva_centimes=total_tva,
         total_prestations_ttc_centimes=prestations,
-        taxe_sejour_centimes=0,
-        total_a_payer_centimes=prestations,
+        taxe_sejour_centimes=taxe,
+        total_a_payer_centimes=a_payer,
         montant_regle_centimes=0,
-        solde_centimes=prestations,
+        solde_centimes=a_payer,
     )
 
 
@@ -572,6 +629,7 @@ def normaliser_destinataire(destinataire: DestinataireFacture) -> DestinataireFa
         siren=_code(destinataire.siren),
         numero_tva=_tva(destinataire.numero_tva),
         reference_commande=_vide(destinataire.reference_commande),
+        email=_vide(destinataire.email),
     )
 
 
@@ -612,9 +670,9 @@ def enregistrer_identite(identite: IdentiteFacturation) -> None:
 def email_du_sejour(sejour_id: int) -> str:
     with get_session() as session:
         reservation = session.get(Reservation, sejour_id)
-        if reservation is None or reservation.client is None:
+        if reservation is None:
             return ""
-        return reservation.client.email or ""
+        return _email_reservation(reservation)
 
 
 def destinataire_de_sejour(sejour_id: int) -> DestinataireFacture:
@@ -625,16 +683,139 @@ def destinataire_de_sejour(sejour_id: int) -> DestinataireFacture:
         return _destinataire_reservation(reservation)
 
 
-def _destinataire_reservation(reservation: Reservation, *, nom_par_defaut: str = "") -> DestinataireFacture:
-    nom = (reservation.facturation or "").strip() or (reservation.nom_occupant or "").strip() or nom_par_defaut.strip()
-    return DestinataireFacture(
+def destinataire_depuis_saisie(
+    texte: str,
+    email: str = "",
+    base: DestinataireFacture | None = None,
+) -> DestinataireFacture:
+    lignes = (texte or "").splitlines()
+    while lignes and not lignes[0].strip():
+        lignes.pop(0)
+    while lignes and not lignes[-1].strip():
+        lignes.pop()
+    nom = lignes[0].strip() if lignes else ""
+    adresse = "\n".join(ligne.rstrip() for ligne in lignes[1:]).strip()
+    modele = base or DestinataireFacture(
         type=TypeDestinataire.particulier,
-        nom=nom,
-        adresse=(reservation.client.adresse or "").strip() if reservation.client else "",
+        nom="",
+        adresse="",
         adresse_facturation=None,
         siren=None,
         numero_tva=None,
         reference_commande=None,
+    )
+    return replace(modele, nom=nom, adresse=adresse, email=_vide(email))
+
+
+def _email_reservation(reservation: Reservation) -> str:
+    if reservation.client is not None:
+        return (reservation.client.email or "").strip() or (reservation.email_occupant or "").strip()
+    return (reservation.email_occupant or "").strip()
+
+
+def _premier_nom_sejour(reservation: Reservation) -> str:
+    for sejour in sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0)):
+        nom = (sejour.nom_client or "").strip()
+        if nom:
+            return nom
+    return ""
+
+
+def _destinataire_reservation(reservation: Reservation, *, nom_par_defaut: str = "") -> DestinataireFacture:
+    if reservation.client is not None:
+        nom = (reservation.client.nom or "").strip() or nom_par_defaut.strip()
+        adresse = (reservation.client.adresse or "").strip()
+    else:
+        nom = (reservation.nom_occupant or "").strip() or _premier_nom_sejour(reservation) or nom_par_defaut.strip()
+        adresse = ""
+    return DestinataireFacture(
+        type=TypeDestinataire.particulier,
+        nom=nom,
+        adresse=adresse,
+        adresse_facturation=None,
+        siren=None,
+        numero_tva=None,
+        reference_commande=None,
+        email=_vide(_email_reservation(reservation)),
+    )
+
+
+def _texte_destinataire_defaut(destinataire: DestinataireFacture) -> str:
+    if destinataire.nom and destinataire.adresse:
+        return f"{destinataire.nom}\n{destinataire.adresse}"
+    return destinataire.nom or destinataire.adresse
+
+
+def elements_a_facturer(sejour_id: int) -> ElementsAFacturer:
+    with get_session() as session:
+        reservation = _charger(session, sejour_id)
+        if reservation is None:
+            raise EmissionImpossible("Réservation introuvable")
+        if reservation.statut == StatutReservation.annulee:
+            raise EmissionImpossible("Une réservation annulée ne peut pas être facturée")
+        if _est_legacy_sans_archive(session, reservation):
+            raise EmissionImpossible("Une facture est déjà émise pour ce séjour")
+        sejours_tries = sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0))
+        sejours_dispos = tuple(
+            {
+                "id": sejour.id,
+                "libelle": _libelle_ligne_sejour(sejour),
+                "chambre_nom": sejour.chambre.nom,
+                "date_debut": sejour.date_debut,
+                "date_fin": sejour.date_fin,
+                "nuits": nuits(sejour.date_debut, sejour.date_fin),
+                "montant_centimes": montant_sejour(sejour),
+            }
+            for sejour in sejours_tries
+            if sejour.id is not None and sejour.facture_id is None and nuits(sejour.date_debut, sejour.date_fin) > 0
+        )
+        consommations_dispos = tuple(
+            {
+                "id": consommation.id,
+                "libelle": consommation.libelle,
+                "quantite": consommation.quantite,
+                "prix_unitaire_centimes": consommation.prix_unitaire_centimes,
+                "taux_tva_pour_mille": consommation.taux_tva_pour_mille,
+                "montant_centimes": montant_consommation(consommation),
+                "date": _jour(consommation.date),
+            }
+            for consommation in sorted(reservation.consommations, key=lambda item: (item.date, item.id or 0))
+            if consommation.id is not None
+            and consommation.facture_id is None
+            and not (consommation.quantite == 0 and consommation.quantite_par_jour is not None)
+        )
+        taxes_dispos = tuple(
+            _dict_taxe_a_facturer(sejour, taxe)
+            for sejour in sejours_tries
+            for taxe in _taxes_triees(sejour)
+            if taxe.id is not None
+            and taxe.facture_id is None
+            and not (
+                StatutCollecteTaxe(str(taxe.statut_collecte)) is StatutCollecteTaxe.a_collecter and taxe.quantite <= 0
+            )
+        )
+        libelles = libelles_modes(modes_en_session(session))
+        reglements_dispos = tuple(
+            {
+                "id": reglement.id,
+                "date": _jour(reglement.date),
+                "mode": reglement.mode,
+                "libelle_mode": libelles.get(reglement.mode, reglement.mode),
+                "montant_centimes": reglement.montant_centimes,
+            }
+            for reglement in sorted(reservation.reglements, key=lambda item: (item.date, item.id or 0))
+            if reglement.id is not None and reglement.facture_id is None
+        )
+        destinataire = _destinataire_reservation(reservation)
+    return ElementsAFacturer(
+        sejour_id=sejour_id,
+        sejours=sejours_dispos,
+        consommations=consommations_dispos,
+        taxes_sejour=taxes_dispos,
+        reglements=reglements_dispos,
+        destinataire_texte_defaut=_texte_destinataire_defaut(destinataire),
+        email_defaut=destinataire.email or "",
+        destinataire=destinataire,
     )
 
 
@@ -642,13 +823,14 @@ def preparer_apercu(
     sejour_id: int,
     destinataire: DestinataireFacture,
     *,
+    selection: SelectionFacture | None = None,
     remplace_id: int | None = None,
 ) -> ApercuFacture:
     with get_session() as session:
         reservation = _charger(session, sejour_id)
         if reservation is None:
             raise EmissionImpossible("Réservation introuvable")
-        return _composer(session, reservation, destinataire, remplace_id)
+        return _composer(session, reservation, destinataire, remplace_id, selection=selection)
 
 
 def preparer_devis(sejour_id: int) -> Devis:
@@ -687,6 +869,25 @@ def emettre_facture(apercu: ApercuFacture, cle_idempotence: UUID, *, user_id: in
         facture_id = _inserer(apercu, cle_idempotence, user_id)
     except IntegrityError:
         facture_id = _facture_deja_posee(apercu.sejour_id, cle_idempotence, apercu.remplace_id)
+    return _finaliser_pdf_facture(facture_id)
+
+
+def annuler_facture_par_avoir(
+    facture_id: int,
+    cle_idempotence: UUID,
+    *,
+    user_id: int | None = None,
+) -> Facture:
+    if not isinstance(cle_idempotence, UUID):
+        raise EmissionImpossible("La clé d'idempotence n'est pas un UUID")
+    try:
+        avoir_id = _inserer_avoir(facture_id, cle_idempotence, user_id)
+    except IntegrityError as erreur:
+        avoir_id = _avoir_deja_pose(facture_id, cle_idempotence, erreur)
+    return _finaliser_pdf_facture(avoir_id)
+
+
+def _finaliser_pdf_facture(facture_id: int) -> Facture:
     try:
         from ma_receptionniste.facturation_pdf import generer_pdf
 
@@ -704,7 +905,12 @@ def emettre_facture(apercu: ApercuFacture, cle_idempotence: UUID, *, user_id: in
 def obtenir_facture_courante(sejour_id: int) -> Facture | None:
     with get_session() as session:
         ligne = _courante(session, sejour_id)
-        return None if ligne is None else _vue(ligne)
+        if ligne is None:
+            return None
+        annulee = (
+            session.exec(select(FactureTable.id).where(FactureTable.annule_facture_id == ligne.id)).first() is not None
+        )
+        return _vue(ligne, annulee=annulee)
 
 
 def lister_factures(sejour_id: int) -> list[Facture]:
@@ -715,7 +921,8 @@ def lister_factures(sejour_id: int) -> list[Facture]:
             .options(*_chargement_facture())
             .order_by(FactureTable.numero)
         ).all()
-        return [_vue(ligne) for ligne in lignes]
+        annulees_ids = {ligne.annule_facture_id for ligne in lignes if ligne.annule_facture_id is not None}
+        return [_vue(ligne, annulee=ligne.id in annulees_ids) for ligne in lignes]
 
 
 def lire_facture(facture_id: int) -> Facture | None:
@@ -723,7 +930,12 @@ def lire_facture(facture_id: int) -> Facture | None:
         ligne = session.exec(
             select(FactureTable).where(FactureTable.id == facture_id).options(*_chargement_facture())
         ).first()
-        return None if ligne is None else _vue(ligne)
+        if ligne is None:
+            return None
+        annulee = (
+            session.exec(select(FactureTable.id).where(FactureTable.annule_facture_id == ligne.id)).first() is not None
+        )
+        return _vue(ligne, annulee=annulee)
 
 
 def lire_facture_par_uuid(facture_uuid: str) -> Facture | None:
@@ -775,6 +987,9 @@ def contenu_facture(facture: Facture) -> tuple[str, ...]:
         numero=facture.numero,
         emission=facture.date_emission,
         echeance=facture.date_echeance,
+        type_facture=facture.type_facture,
+        annule_numero=facture.annule_facture_numero,
+        annule_date=facture.annule_facture_date,
     )
 
 
@@ -791,16 +1006,26 @@ def _contenu(
     numero: int | None,
     emission: date | None,
     echeance: date | None,
+    type_facture: TypeFacture = TypeFacture.facture,
+    annule_numero: int | None = None,
+    annule_date: date | None = None,
 ) -> tuple[str, ...]:
     texte: list[str] = []
     if numero is None:
         texte.append("Aperçu — facture non émise")
         texte.append("Numéro : non attribué")
         texte.append("Date d'émission : non attribuée")
+    elif type_facture is TypeFacture.avoir:
+        texte.append(f"Facture d'avoir n° {numero}")
+        texte.append(f"Date d'émission : {emission:%d/%m/%Y}")
     else:
         texte.append(f"Facture n° {numero}")
         texte.append(f"Date d'émission : {emission:%d/%m/%Y}")
-    if remplace_numero is not None and remplace_date is not None:
+    if annule_numero is not None and annule_date is not None:
+        texte.append(f"Annule la facture n° {annule_numero} du {annule_date:%d/%m/%Y}")
+    elif annule_numero is not None:
+        texte.append(f"Annule la facture n° {annule_numero}")
+    elif remplace_numero is not None and remplace_date is not None:
         texte.append(f"Annule et remplace la facture n° {remplace_numero} du {remplace_date:%d/%m/%Y}")
     elif remplace_numero is not None:
         texte.append(f"Annule et remplace la facture n° {remplace_numero}")
@@ -820,13 +1045,17 @@ def _contenu(
             texte.append(f"Bon de commande {destinataire.reference_commande}")
     chambres = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.chambre]
     extras = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.consommation]
+    taxes = [ligne for ligne in lignes if ligne.categorie is CategorieLigne.taxe_sejour]
     if chambres:
         texte.append("1. Chambres")
         texte.extend(_texte_ligne(ligne) for ligne in chambres)
     if extras:
         texte.append("2. Consommations")
         texte.extend(_texte_ligne(ligne) for ligne in extras)
-    texte.append("3. Règlements")
+    if taxes:
+        texte.append("3. Taxe de séjour (hors base TVA)")
+        texte.extend(_texte_ligne_taxe(ligne) for ligne in taxes)
+    texte.append("4. Règlements")
     texte.append("Acomptes déjà facturés : aucun.")
     if reglements:
         texte.extend(
@@ -883,6 +1112,17 @@ def _texte_ligne(ligne: LigneFacture) -> str:
     return texte
 
 
+def _texte_ligne_taxe(ligne: LigneFacture) -> str:
+    texte = (
+        f"{ligne.libelle} : quantité {ligne.quantite}, "
+        f"tarif unitaire {format_euros(ligne.prix_unitaire_ttc_centimes)}, "
+        f"{format_euros(ligne.montant_ttc_centimes)}"
+    )
+    if ligne.periode_debut and ligne.periode_fin:
+        texte += f", du {ligne.periode_debut:%d/%m/%Y} au {ligne.periode_fin:%d/%m/%Y}"
+    return texte
+
+
 def _lignes_hotel(identite: IdentiteFacturation) -> list[str]:
     lignes = [valeur for valeur in (identite.nom, identite.adresse) if valeur]
     if identite.siret:
@@ -915,28 +1155,188 @@ def _verifier_format_identite(identite: IdentiteFacturation) -> None:
         raise EmissionImpossible("Le capital ne peut pas être négatif")
 
 
+def _est_legacy_sans_archive(session: Session, reservation: Reservation) -> bool:
+    if reservation.numero_facture is None:
+        return False
+    return session.exec(select(FactureTable.id).where(FactureTable.reservation_id == reservation.id)).first() is None
+
+
+def _libelle_sejour_sans_forfait(sejour: Sejour) -> str:
+    type_nom = sejour.chambre.type_de_chambre.libelle if sejour.chambre.type_de_chambre else None
+    libelle = f"Chambre {sejour.chambre.nom}"
+    if type_nom and type_nom != sejour.chambre.nom:
+        libelle = f"{libelle} — {type_nom}"
+    return libelle
+
+
+def _libelle_ligne_sejour(sejour: Sejour) -> str:
+    libelle = _libelle_sejour_sans_forfait(sejour)
+    if sejour.montant_total_centimes is not None:
+        libelle += " — forfait séjour"
+    return libelle
+
+
+def _taxes_triees(sejour: Sejour) -> list[SejourTaxeSejour]:
+    return sorted(
+        sejour.taxes_sejour,
+        key=lambda item: (min((selection.date for selection in item.dates), default=date.max), item.id or 0),
+    )
+
+
+def _details_taxe_sejour(sejour: Sejour, taxe: SejourTaxeSejour) -> tuple[str, StatutCollecteTaxe, date, date]:
+    statut = StatutCollecteTaxe(str(taxe.statut_collecte))
+    libelle = f"{taxe.libelle} — Chambre {sejour.chambre.nom}"
+    if statut is StatutCollecteTaxe.collectee_ota:
+        libelle += " (collectée par l'OTA)"
+    elif statut is StatutCollecteTaxe.exoneree:
+        libelle += f" (exonérée — {taxe.motif_exoneration})" if taxe.motif_exoneration else " (exonérée)"
+    dates = sorted(selection.date for selection in taxe.dates)
+    periode_debut = dates[0] if dates else sejour.date_debut
+    periode_fin = (dates[-1] + timedelta(days=1)) if dates else sejour.date_fin
+    return libelle, statut, periode_debut, periode_fin
+
+
+def _dict_taxe_a_facturer(sejour: Sejour, taxe: SejourTaxeSejour) -> dict:
+    libelle, statut, periode_debut, periode_fin = _details_taxe_sejour(sejour, taxe)
+    quantite = taxe.quantite if taxe.quantite > 0 else 1
+    prix_unitaire = taxe.prix_unitaire_centimes if statut is StatutCollecteTaxe.a_collecter else 0
+    return {
+        "id": taxe.id,
+        "sejour_id": sejour.id,
+        "libelle": libelle,
+        "chambre_nom": sejour.chambre.nom,
+        "statut_collecte": statut,
+        "quantite": quantite,
+        "prix_unitaire_centimes": prix_unitaire,
+        "montant_centimes": quantite * prix_unitaire if statut is StatutCollecteTaxe.a_collecter else 0,
+        "periode_debut": periode_debut,
+        "periode_fin": periode_fin,
+    }
+
+
+def _info_sejour_pour_contexte(
+    sejours_selectionnes: Sequence[Sejour],
+    tous_sejours: Sequence[Sejour],
+    prestation: date | None,
+) -> tuple[str, str]:
+    selection_valide = [s for s in sejours_selectionnes if nuits(s.date_debut, s.date_fin) > 0]
+    tous_valides = [s for s in tous_sejours if nuits(s.date_debut, s.date_fin) > 0]
+    cibles = sorted(selection_valide or tous_valides, key=lambda item: (item.date_debut, item.id or 0))
+    if selection_valide:
+        reference = " · ".join(_libelle_ligne_sejour(sejour) for sejour in cibles)
+    else:
+        reference = " · ".join(_libelle_sejour_sans_forfait(sejour) for sejour in cibles)
+    if cibles:
+        debut = min(sejour.date_debut for sejour in cibles)
+        fin = max(sejour.date_fin for sejour in cibles)
+        compte = nuits(debut, fin)
+        mot = "nuit" if compte == 1 else "nuits"
+        periode = f"Du {debut:%d/%m/%Y} au {fin:%d/%m/%Y} · {compte} {mot}"
+    elif prestation is not None:
+        periode = f"{prestation:%d/%m/%Y}"
+    else:
+        periode = ""
+    return reference, periode
+
+
 def _composer(
-    session, reservation: Reservation, destinataire: DestinataireFacture, remplace_id: int | None
+    session,
+    reservation: Reservation,
+    destinataire: DestinataireFacture,
+    remplace_id: int | None,
+    *,
+    selection: SelectionFacture | None = None,
 ) -> ApercuFacture:
     if reservation.statut == StatutReservation.annulee:
         raise EmissionImpossible("Une réservation annulée ne peut pas être facturée")
+    if _est_legacy_sans_archive(session, reservation):
+        raise EmissionImpossible("Une facture est déjà émise pour ce séjour")
     identite = _identite_de_session(session)
     valider_identite_facturation(identite)
     destinataire = normaliser_destinataire(destinataire)
-    courante = _courante(session, reservation.id)
     remplace_numero = None
     remplace_date = None
-    if remplace_id is None:
-        if courante is not None or reservation.numero_facture is not None:
-            raise EmissionImpossible("Une facture est déjà émise pour ce séjour")
-    else:
-        _controler_remplacement(session, reservation, courante, remplace_id)
+    if remplace_id is not None:
+        _controler_remplacement(session, reservation, remplace_id)
         ancienne = session.get(FactureTable, remplace_id)
         remplace_numero = ancienne.numero
         remplace_date = ancienne.date_emission
-    lignes, reglements, totaux_facture, prestation = _prestations_de_sejour(
-        session, reservation, identite.taux_hebergement_pour_mille
+
+    autorises = {None} if remplace_id is None else {None, remplace_id}
+    sejours_tries = sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0))
+    eligibles_sejours = {
+        sejour.id: sejour
+        for sejour in sejours_tries
+        if sejour.id is not None and sejour.facture_id in autorises and nuits(sejour.date_debut, sejour.date_fin) > 0
+    }
+    consos_triees = sorted(reservation.consommations, key=lambda item: (item.date, item.id or 0))
+    eligibles_consos = {
+        conso.id: conso
+        for conso in consos_triees
+        if conso.id is not None
+        and conso.facture_id in autorises
+        and not (conso.quantite == 0 and conso.quantite_par_jour is not None)
+    }
+    eligibles_taxes = {
+        taxe.id: (sejour, taxe)
+        for sejour in sejours_tries
+        for taxe in _taxes_triees(sejour)
+        if taxe.id is not None
+        and taxe.facture_id in autorises
+        and not (StatutCollecteTaxe(str(taxe.statut_collecte)) is StatutCollecteTaxe.a_collecter and taxe.quantite <= 0)
+    }
+    reglements_tries = sorted(reservation.reglements, key=lambda item: (item.date, item.id or 0))
+    eligibles_reglements = {
+        reglement.id: reglement
+        for reglement in reglements_tries
+        if reglement.id is not None and reglement.facture_id in autorises
+    }
+
+    if selection is None:
+        sejours_choisis = list(eligibles_sejours.values())
+        consos_choisies = list(eligibles_consos.values())
+        taxes_choisies = list(eligibles_taxes.values())
+        reglements_choisis = list(eligibles_reglements.values())
+    else:
+        sejours_choisis = _resoudre_selection(selection.sejour_ids, eligibles_sejours)
+        consos_choisies = _resoudre_selection(selection.consommation_ids, eligibles_consos)
+        taxes_choisies = _resoudre_selection(selection.taxe_sejour_ids, eligibles_taxes)
+        reglements_choisis = _resoudre_selection(selection.reglement_ids, eligibles_reglements)
+
+    if not (sejours_choisis or consos_choisies or taxes_choisies):
+        raise EmissionImpossible("Sélectionnez au moins un séjour, une consommation ou une taxe de séjour à facturer.")
+
+    selection_canonique = SelectionFacture(
+        sejour_ids=tuple(sejour.id for sejour in sejours_choisis if sejour.id is not None),
+        taxe_sejour_ids=tuple(taxe.id for _, taxe in taxes_choisies if taxe.id is not None),
+        consommation_ids=tuple(conso.id for conso in consos_choisies if conso.id is not None),
+        reglement_ids=tuple(reglement.id for reglement in reglements_choisis if reglement.id is not None),
     )
+
+    lignes = tuple(
+        _lignes_sejour(
+            reservation,
+            identite.taux_hebergement_pour_mille,
+            sejours=sejours_choisis,
+            consommations=consos_choisies,
+            taxes=taxes_choisies,
+        )
+    )
+    reglements = tuple(_reglements_sejour(session, reservation, reglements=reglements_choisis))
+    totaux_lignes = calculer_totaux(lignes)
+    if totaux_lignes.total_prestations_ttc_centimes < 0:
+        raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
+    totaux_facture = appliquer_taxe_et_reglements(totaux_lignes, totaux_lignes.taxe_sejour_centimes, reglements)
+    if reglements and totaux_facture.solde_centimes < 0:
+        raise EmissionImpossible(MESSAGE_SOLDE_NEGATIF_REGLEMENT)
+
+    prestation = min((sejour.date_debut for sejour in sejours_choisis), default=None)
+    if prestation is None:
+        prestation = min((ligne.periode_debut for ligne in lignes if ligne.periode_debut is not None), default=None)
+    if prestation is None:
+        prestation = min((sejour.date_debut for sejour in reservation.sejours), default=None)
+    sejour_reference, sejour_periode = _info_sejour_pour_contexte(sejours_choisis, reservation.sejours, prestation)
+
     apercu = ApercuFacture(
         sejour_id=reservation.id,
         destinataire=destinataire,
@@ -949,8 +1349,18 @@ def _composer(
         remplace_numero=remplace_numero,
         remplace_date=remplace_date,
         empreinte="",
+        selection=selection_canonique,
+        sejour_reference=sejour_reference,
+        sejour_periode=sejour_periode,
     )
     return replace(apercu, empreinte=_empreinte(apercu))
+
+
+def _resoudre_selection(ids: Sequence[int], eligibles: dict[int, object]) -> list:
+    choisis_ids = set(ids)
+    if len(choisis_ids) != len(ids) or not choisis_ids.issubset(eligibles):
+        raise EmissionImpossible("Un élément sélectionné est déjà facturé ou introuvable.")
+    return [valeur for item_id, valeur in eligibles.items() if item_id in choisis_ids]
 
 
 def _prestations_de_sejour(
@@ -958,14 +1368,38 @@ def _prestations_de_sejour(
 ) -> tuple[tuple[LigneFacture, ...], tuple[ReglementConstate, ...], TotauxFacture, date | None]:
     lignes = tuple(_lignes_sejour(reservation, taux_hebergement))
     reglements = tuple(_reglements_sejour(session, reservation))
-    tarif_taxe = taxe_sejour_hotel(session)
-    taxe = sum(taxe_du_sejour(sejour, tarif_centimes=tarif_taxe) for sejour in reservation.sejours)
     totaux_lignes = calculer_totaux(lignes)
     if totaux_lignes.total_prestations_ttc_centimes < 0:
         raise EmissionImpossible("Un montant de facture ne peut pas être négatif")
-    totaux = appliquer_taxe_et_reglements(totaux_lignes, taxe, reglements)
+    totaux = appliquer_taxe_et_reglements(totaux_lignes, totaux_lignes.taxe_sejour_centimes, reglements)
     prestation = min((sejour.date_debut for sejour in reservation.sejours), default=None)
     return lignes, reglements, totaux, prestation
+
+
+def _liberer_elements_facture(session: Session, facture_id: int) -> None:
+    for modele in (Sejour, SejourTaxeSejour, Consommation, Reglement):
+        session.execute(
+            update(modele)
+            .where(modele.facture_id == facture_id)
+            .values(facture_id=None)
+            .execution_options(synchronize_session="fetch")
+        )
+
+
+def _lier_elements_facture(session: Session, facture_id: int, selection: SelectionFacture) -> None:
+    for modele, ids in (
+        (Sejour, selection.sejour_ids),
+        (SejourTaxeSejour, selection.taxe_sejour_ids),
+        (Consommation, selection.consommation_ids),
+        (Reglement, selection.reglement_ids),
+    ):
+        if ids:
+            session.execute(
+                update(modele)
+                .where(modele.id.in_(ids))
+                .values(facture_id=facture_id)
+                .execution_options(synchronize_session="fetch")
+            )
 
 
 def _inserer(apercu: ApercuFacture, cle: UUID, user_id: int | None) -> int:
@@ -978,23 +1412,31 @@ def _inserer(apercu: ApercuFacture, cle: UUID, user_id: int | None) -> int:
         reservation = _charger(session, apercu.sejour_id)
         if reservation is None:
             raise EmissionImpossible("Réservation introuvable")
-        frais = _composer(session, reservation, apercu.destinataire, apercu.remplace_id)
+        frais = _composer(
+            session,
+            reservation,
+            apercu.destinataire,
+            apercu.remplace_id,
+            selection=apercu.selection,
+        )
         if frais.empreinte != apercu.empreinte:
             raise ApercuPerime()
         emission = aujourd_hui_hotel(session)
         _controler_date(session, emission)
         numero = _numero_suivant(session)
         echeance = emission + timedelta(days=frais.identite.delai_paiement_jours)
-        ancienne = _courante(session, reservation.id) if frais.remplace_id is not None else None
-        if ancienne is not None:
-            ancienne.courante = False
-            session.add(ancienne)
-            session.flush()
+        if frais.remplace_id is not None:
+            ancienne = session.get(FactureTable, frais.remplace_id)
+            if ancienne is not None:
+                ancienne.courante = False
+                session.add(ancienne)
+                _liberer_elements_facture(session, ancienne.id)
+                session.flush()
         ligne = _table_depuis_apercu(frais, numero, cle, emission, echeance)
         session.add(ligne)
         session.flush()
         _ajouter_details(session, ligne.id, frais)
-        reservation.facturation = frais.destinataire.nom
+        _lier_elements_facture(session, ligne.id, frais.selection)
         reservation.numero_facture = numero
         reservation.date_facture = emission
         session.add(reservation)
@@ -1013,26 +1455,172 @@ def _inserer(apercu: ApercuFacture, cle: UUID, user_id: int | None) -> int:
         return ligne.id
 
 
+def _inserer_avoir(facture_id: int, cle: UUID, user_id: int | None) -> int:
+    with get_session() as session:
+        _verrouiller_compteur(session)
+        existante = session.exec(select(FactureTable).where(FactureTable.cle_idempotence == str(cle))).first()
+        if existante is not None:
+            session.commit()
+            return existante.id
+        origine = session.exec(
+            select(FactureTable).where(FactureTable.id == facture_id).options(*_chargement_facture())
+        ).first()
+        if origine is None:
+            raise EmissionImpossible("Facture introuvable")
+        if TypeFacture(str(origine.type_facture)) is not TypeFacture.facture:
+            raise EmissionImpossible("Une facture d'avoir ne peut pas être annulée.")
+        deja_annulee = session.exec(select(FactureTable.id).where(FactureTable.annule_facture_id == origine.id)).first()
+        if deja_annulee is not None:
+            raise EmissionImpossible("Cette facture est déjà annulée par un avoir.")
+        if not origine.courante:
+            raise EmissionImpossible("Cette facture n'est plus active.")
+        emission = aujourd_hui_hotel(session)
+        _controler_date(session, emission)
+        numero = _numero_suivant(session)
+        avoir = FactureTable(
+            reservation_id=origine.reservation_id,
+            numero=numero,
+            cle_idempotence=str(cle),
+            courante=True,
+            type_facture=TypeFacture.avoir,
+            annule_facture_id=origine.id,
+            annule_facture_numero=origine.numero,
+            annule_facture_date=origine.date_emission,
+            date_emission=emission,
+            date_prestation=origine.date_prestation,
+            date_echeance=emission,
+            nom_facture=origine.nom_facture,
+            destinataire_type=origine.destinataire_type,
+            destinataire_nom=origine.destinataire_nom,
+            destinataire_adresse=origine.destinataire_adresse,
+            destinataire_email=origine.destinataire_email,
+            destinataire_adresse_facturation=origine.destinataire_adresse_facturation,
+            destinataire_siren=origine.destinataire_siren,
+            destinataire_tva=origine.destinataire_tva,
+            reference_commande=origine.reference_commande,
+            sejour_reference=origine.sejour_reference,
+            sejour_periode=origine.sejour_periode,
+            hotel_nom_commercial=origine.hotel_nom_commercial,
+            hotel_denomination=origine.hotel_denomination,
+            hotel_forme_juridique=origine.hotel_forme_juridique,
+            hotel_capital_centimes=origine.hotel_capital_centimes,
+            hotel_adresse_siege=origine.hotel_adresse_siege,
+            hotel_adresse_facturation=origine.hotel_adresse_facturation,
+            hotel_siren=origine.hotel_siren,
+            hotel_siret=origine.hotel_siret,
+            hotel_immatriculation=origine.hotel_immatriculation,
+            hotel_numero_tva=origine.hotel_numero_tva,
+            hotel_regime_tva=origine.hotel_regime_tva,
+            hotel_taux_hebergement_pour_mille=origine.hotel_taux_hebergement_pour_mille,
+            hotel_delai_paiement_jours=origine.hotel_delai_paiement_jours,
+            hotel_conditions_paiement=origine.hotel_conditions_paiement,
+            hotel_escompte=origine.hotel_escompte,
+            hotel_penalites=origine.hotel_penalites,
+            hotel_informations_supplementaires=origine.hotel_informations_supplementaires,
+            taxe_sejour_centimes=-origine.taxe_sejour_centimes,
+            total_ht_centimes=-origine.total_ht_centimes,
+            total_tva_centimes=-origine.total_tva_centimes,
+            total_prestations_ttc_centimes=-origine.total_prestations_ttc_centimes,
+            total_a_payer_centimes=-origine.total_a_payer_centimes,
+            montant_regle_centimes=0,
+            solde_centimes=-origine.total_a_payer_centimes,
+        )
+        session.add(avoir)
+        session.flush()
+        for item in sorted(origine.lignes, key=lambda ligne: ligne.ordre):
+            session.add(
+                LigneTable(
+                    facture_id=avoir.id,
+                    sejour_id=item.sejour_id,
+                    sejour_taxe_sejour_id=item.sejour_taxe_sejour_id,
+                    consommation_id=item.consommation_id,
+                    ordre=item.ordre,
+                    categorie=item.categorie,
+                    libelle=item.libelle,
+                    periode_debut=item.periode_debut,
+                    periode_fin=item.periode_fin,
+                    quantite=item.quantite,
+                    prix_unitaire_ht_centimes=-item.prix_unitaire_ht_centimes,
+                    prix_unitaire_ttc_centimes=-item.prix_unitaire_ttc_centimes,
+                    remise_centimes=-item.remise_centimes,
+                    taux_tva_pour_mille=item.taux_tva_pour_mille,
+                    montant_ht_centimes=-item.montant_ht_centimes,
+                    montant_tva_centimes=-item.montant_tva_centimes,
+                    montant_ttc_centimes=-item.montant_ttc_centimes,
+                )
+            )
+        for ventilation in sorted(origine.ventilations, key=lambda item: item.taux_tva_pour_mille):
+            session.add(
+                VentilationTable(
+                    facture_id=avoir.id,
+                    taux_tva_pour_mille=ventilation.taux_tva_pour_mille,
+                    base_ht_centimes=-ventilation.base_ht_centimes,
+                    montant_tva_centimes=-ventilation.montant_tva_centimes,
+                )
+            )
+        origine.courante = False
+        session.add(origine)
+        _liberer_elements_facture(session, origine.id)
+        reservation = session.get(Reservation, origine.reservation_id)
+        if reservation is not None:
+            reservation.numero_facture = numero
+            reservation.date_facture = emission
+            session.add(reservation)
+        session.add(
+            Historique(
+                reservation_id=origine.reservation_id,
+                user_id=user_id,
+                description=f"Avoir n° {numero} émis en annulation de la facture n° {origine.numero}",
+                date=datetime.now(UTC),
+            )
+        )
+        session.commit()
+        return avoir.id
+
+
+def _avoir_deja_pose(facture_id: int, cle: UUID, erreur: IntegrityError) -> int:
+    with get_session() as session:
+        existante = session.exec(select(FactureTable).where(FactureTable.cle_idempotence == str(cle))).first()
+        if existante is not None:
+            return existante.id
+        if (
+            session.exec(select(FactureTable.id).where(FactureTable.annule_facture_id == facture_id)).first()
+            is not None
+        ):
+            raise EmissionImpossible("Cette facture est déjà annulée par un avoir.") from erreur
+    raise EmissionImpossible("Le numéro d'avoir n'a pas pu être attribué") from erreur
+
+
 def _facture_deja_posee(sejour_id: int, cle: UUID, remplace_id: int | None) -> int:
     with get_session() as session:
         existante = session.exec(select(FactureTable).where(FactureTable.cle_idempotence == str(cle))).first()
         if existante is not None:
             return existante.id
-        courante = _courante(session, sejour_id)
-        if courante is not None and remplace_id is not None and courante.remplace_id == remplace_id:
-            return courante.id
-        if courante is not None and remplace_id is None:
-            raise EmissionImpossible("Une facture est déjà émise pour ce séjour")
-    raise EmissionImpossible("Le numéro de facture n'a pas pu être attribué")
+        if remplace_id is not None:
+            remplacement = session.exec(
+                select(FactureTable).where(
+                    FactureTable.reservation_id == sejour_id,
+                    FactureTable.remplace_id == remplace_id,
+                )
+            ).first()
+            if remplacement is not None:
+                return remplacement.id
+    raise EmissionImpossible("Un élément sélectionné est déjà facturé ou le numéro n'a pas pu être attribué")
 
 
-def _controler_remplacement(session, reservation: Reservation, courante: FactureTable | None, remplace_id: int) -> None:
+def _controler_remplacement(session, reservation: Reservation, remplace_id: int) -> None:
     ancienne = session.get(FactureTable, remplace_id)
     if ancienne is None or ancienne.reservation_id != reservation.id:
         raise RemplacementInterdit("La facture à remplacer est introuvable")
-    if courante is None or courante.id != remplace_id:
+    if TypeFacture(str(ancienne.type_facture)) is not TypeFacture.facture:
+        raise RemplacementInterdit("Une facture d'avoir ne peut pas être remplacée")
+    if not ancienne.courante:
         raise RemplacementInterdit("Une facture plus récente existe déjà")
-    live = sum(reglement.montant_centimes for reglement in reservation.reglements)
+    live = sum(
+        reglement.montant_centimes
+        for reglement in reservation.reglements
+        if reglement.facture_id in (None, remplace_id)
+    )
     if live == 0 and ancienne.montant_regle_centimes == 0:
         return
     if live >= ancienne.total_a_payer_centimes or ancienne.montant_regle_centimes >= ancienne.total_a_payer_centimes:
@@ -1049,9 +1637,7 @@ def _controler_date(session, jour: date) -> None:
     derniere_legacy = session.exec(select(func.max(Reservation.date_facture))).one()
     dates = [valeur for valeur in (derniere_facture, derniere_legacy) if valeur is not None]
     if dates and jour < max(dates):
-        raise EmissionImpossible(
-            f"La date d'émission {jour:%d/%m/%Y} serait antérieure à une facture déjà numérotée."
-        )
+        raise EmissionImpossible(f"La date d'émission {jour:%d/%m/%Y} serait antérieure à une facture déjà numérotée.")
 
 
 def _verrouiller_compteur(session) -> None:
@@ -1092,19 +1678,25 @@ def _numero_suivant(session) -> int:
     return int(resultat.scalar_one())
 
 
-def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[LigneFacture]:
+def _lignes_sejour(
+    reservation: Reservation,
+    taux_hebergement: int,
+    *,
+    sejours: Sequence[Sejour] | None = None,
+    consommations: Sequence[Consommation] | None = None,
+    taxes: Sequence[tuple[Sejour, SejourTaxeSejour]] | None = None,
+) -> list[LigneFacture]:
     lignes: list[LigneFacture] = []
-    for sejour in sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0)):
+    sejours_source = (
+        sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0)) if sejours is None else sejours
+    )
+    for sejour in sejours_source:
         quantite = nuits(sejour.date_debut, sejour.date_fin)
         if quantite <= 0:
             continue
-        type_nom = sejour.chambre.type_de_chambre.libelle if sejour.chambre.type_de_chambre else None
-        libelle = f"Chambre {sejour.chambre.nom}"
-        if type_nom and type_nom != sejour.chambre.nom:
-            libelle = f"{libelle} — {type_nom}"
+        libelle = _libelle_ligne_sejour(sejour)
         prix_unitaire = sejour.prix_nuit_centimes
         if sejour.montant_total_centimes is not None:
-            libelle += " — forfait séjour"
             quantite = 1
             prix_unitaire = sejour.montant_total_centimes
         lignes.append(
@@ -1116,9 +1708,15 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
                 taux_hebergement,
                 periode_debut=sejour.date_debut,
                 periode_fin=sejour.date_fin,
+                sejour_id=sejour.id,
             )
         )
-    for consommation in sorted(reservation.consommations, key=lambda item: (item.date, item.id or 0)):
+    consos_source = (
+        sorted(reservation.consommations, key=lambda item: (item.date, item.id or 0))
+        if consommations is None
+        else consommations
+    )
+    for consommation in consos_source:
         if consommation.quantite == 0 and consommation.quantite_par_jour is not None:
             continue
         lignes.append(
@@ -1130,17 +1728,47 @@ def _lignes_sejour(reservation: Reservation, taux_hebergement: int) -> list[Lign
                 consommation.taux_tva_pour_mille,
                 periode_debut=_jour(consommation.date),
                 autoriser_negatif=consommation.prix_unitaire_centimes < 0,
+                consommation_id=consommation.id,
+            )
+        )
+    if taxes is None:
+        taxes_source = [
+            (sejour, taxe)
+            for sejour in sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0))
+            for taxe in _taxes_triees(sejour)
+        ]
+    else:
+        taxes_source = list(taxes)
+    for sejour, taxe in taxes_source:
+        libelle, statut, periode_debut, periode_fin = _details_taxe_sejour(sejour, taxe)
+        if statut is StatutCollecteTaxe.a_collecter and taxe.quantite <= 0:
+            continue
+        lignes.append(
+            ligne_ttc(
+                CategorieLigne.taxe_sejour,
+                libelle,
+                taxe.quantite if taxe.quantite > 0 else 1,
+                taxe.prix_unitaire_centimes if statut is StatutCollecteTaxe.a_collecter else 0,
+                0,
+                periode_debut=periode_debut,
+                periode_fin=periode_fin,
+                sejour_taxe_sejour_id=taxe.id,
             )
         )
     return lignes
 
 
-def _reglements_sejour(session: Session, reservation: Reservation) -> list[ReglementConstate]:
-    if not reservation.reglements:
+def _reglements_sejour(
+    session: Session, reservation: Reservation, *, reglements: Sequence[Reglement] | None = None
+) -> list[ReglementConstate]:
+    source = (
+        sorted(reservation.reglements, key=lambda item: (item.date, item.id or 0)) if reglements is None else reglements
+    )
+    if not source:
         return []
     libelles = libelles_modes(modes_en_session(session))
     constates = []
-    for reglement in sorted(reservation.reglements, key=lambda item: (item.date, item.id or 0)):
+    for reglement in source:
         nature = NatureReglement.remboursement if reglement.montant_centimes < 0 else NatureReglement.paiement
         constates.append(
             ReglementConstate(
@@ -1149,6 +1777,7 @@ def _reglements_sejour(session: Session, reservation: Reservation) -> list[Regle
                 montant_centimes=reglement.montant_centimes,
                 nature=nature,
                 libelle_mode=libelles.get(reglement.mode, reglement.mode),
+                reglement_id=reglement.id,
             )
         )
     return constates
@@ -1163,6 +1792,7 @@ def _table_depuis_apercu(apercu: ApercuFacture, numero: int, cle: UUID, emission
         numero=numero,
         cle_idempotence=str(cle),
         courante=True,
+        type_facture=TypeFacture.facture,
         remplace_id=apercu.remplace_id,
         date_emission=emission,
         date_prestation=apercu.date_prestation,
@@ -1171,10 +1801,13 @@ def _table_depuis_apercu(apercu: ApercuFacture, numero: int, cle: UUID, emission
         destinataire_type=destinataire.type,
         destinataire_nom=destinataire.nom,
         destinataire_adresse=destinataire.adresse,
+        destinataire_email=destinataire.email,
         destinataire_adresse_facturation=destinataire.adresse_facturation,
         destinataire_siren=destinataire.siren,
         destinataire_tva=destinataire.numero_tva,
         reference_commande=destinataire.reference_commande,
+        sejour_reference=apercu.sejour_reference,
+        sejour_periode=apercu.sejour_periode,
         hotel_nom_commercial=identite.nom_commercial,
         hotel_denomination=identite.denomination,
         hotel_forme_juridique=identite.forme_juridique,
@@ -1209,6 +1842,9 @@ def _ajouter_details(session, facture_id: int, apercu: ApercuFacture) -> None:
         session.add(
             LigneTable(
                 facture_id=facture_id,
+                sejour_id=ligne.sejour_id,
+                sejour_taxe_sejour_id=ligne.sejour_taxe_sejour_id,
+                consommation_id=ligne.consommation_id,
                 ordre=ordre,
                 categorie=ligne.categorie,
                 libelle=ligne.libelle,
@@ -1237,6 +1873,7 @@ def _ajouter_details(session, facture_id: int, apercu: ApercuFacture) -> None:
         session.add(
             ReglementTable(
                 facture_id=facture_id,
+                reglement_id=reglement.reglement_id,
                 date_reglement=reglement.date,
                 mode=reglement.mode,
                 libelle_mode=reglement.libelle,
@@ -1246,7 +1883,7 @@ def _ajouter_details(session, facture_id: int, apercu: ApercuFacture) -> None:
         )
 
 
-def _vue(ligne: FactureTable) -> Facture:
+def _vue(ligne: FactureTable, *, annulee: bool = False) -> Facture:
     identite = IdentiteFacturation(
         nom_commercial=ligne.hotel_nom_commercial,
         denomination=ligne.hotel_denomination,
@@ -1276,6 +1913,7 @@ def _vue(ligne: FactureTable) -> Facture:
         siren=ligne.destinataire_siren,
         numero_tva=ligne.destinataire_tva,
         reference_commande=ligne.reference_commande,
+        email=ligne.destinataire_email,
     )
     lignes = tuple(
         LigneFacture(
@@ -1291,6 +1929,9 @@ def _vue(ligne: FactureTable) -> Facture:
             montant_ht_centimes=item.montant_ht_centimes,
             montant_tva_centimes=item.montant_tva_centimes,
             montant_ttc_centimes=item.montant_ttc_centimes,
+            sejour_id=item.sejour_id,
+            sejour_taxe_sejour_id=item.sejour_taxe_sejour_id,
+            consommation_id=item.consommation_id,
         )
         for item in sorted(ligne.lignes, key=lambda item: item.ordre)
     )
@@ -1301,6 +1942,7 @@ def _vue(ligne: FactureTable) -> Facture:
             libelle_mode=item.libelle_mode,
             montant_centimes=item.montant_centimes,
             nature=NatureReglement(str(item.nature)),
+            reglement_id=item.reglement_id,
         )
         for item in sorted(ligne.reglements_figes, key=lambda item: (item.date_reglement, item.id or 0))
     )
@@ -1336,6 +1978,13 @@ def _vue(ligne: FactureTable) -> Facture:
         remplace_date=ligne.remplace_date,
         pdf_empreinte=ligne.pdf_empreinte,
         pdf_chemin=ligne.pdf_chemin,
+        type_facture=TypeFacture(str(ligne.type_facture)),
+        annule_facture_id=ligne.annule_facture_id,
+        annule_facture_numero=ligne.annule_facture_numero,
+        annule_facture_date=ligne.annule_facture_date,
+        est_annulee=annulee,
+        sejour_reference=ligne.sejour_reference,
+        sejour_periode=ligne.sejour_periode,
     )
 
 
@@ -1392,6 +2041,7 @@ def _charger(session, sejour_id: int) -> Reservation | None:
         .options(
             selectinload(Reservation.client),
             selectinload(Reservation.sejours).selectinload(Sejour.chambre).selectinload(Chambre.type_de_chambre),
+            selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates),
             selectinload(Reservation.consommations),
             selectinload(Reservation.reglements),
         )
@@ -1409,8 +2059,13 @@ def _chargement_facture():
 def _courante(session, sejour_id: int) -> FactureTable | None:
     return session.exec(
         select(FactureTable)
-        .where(FactureTable.reservation_id == sejour_id, FactureTable.courante.is_(True))
+        .where(
+            FactureTable.reservation_id == sejour_id,
+            FactureTable.courante.is_(True),
+            FactureTable.type_facture == TypeFacture.facture,
+        )
         .options(*_chargement_facture())
+        .order_by(FactureTable.numero.desc())
     ).first()
 
 
@@ -1428,7 +2083,10 @@ def _primitif(valeur):
         return [_primitif(item) for item in valeur]
     if isinstance(valeur, date):
         return valeur.isoformat()
-    if isinstance(valeur, FormeJuridique | RegimeTVA | TypeDestinataire | CategorieLigne | NatureReglement):
+    if isinstance(
+        valeur,
+        FormeJuridique | RegimeTVA | TypeDestinataire | CategorieLigne | NatureReglement | TypeFacture,
+    ):
         return valeur.value
     return valeur
 

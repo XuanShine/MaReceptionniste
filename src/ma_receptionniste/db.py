@@ -13,10 +13,13 @@ from ma_receptionniste.models import (
     TABLES_MULTI_TENANT_SET,
     CompteurFacture,
     CouleurImportance,
+    Hotel,
     IdentiteFacturation,
+    ModeCalculTaxeSejour,
     ModePaiement,
     ModeReglement,
     ParametresPlanning,
+    TaxeSejour,
 )
 from ma_receptionniste.tenant import HotelContexteManquant, ViolationIsolationHotel, exiger_hotel_id, hotel_id_courant
 
@@ -133,6 +136,21 @@ def initialiser_donnees_hotel(session: Session, hotel_id: int) -> None:
     session.execute(
         insert(IdentiteFacturation.__table__).on_conflict_do_nothing(),
         {"hotel_id": hotel_id},
+    )
+    hotel = session.get(Hotel, hotel_id)
+    tarif_taxe = hotel.taxe_sejour_centimes if hotel is not None else 200
+    session.execute(
+        insert(TaxeSejour.__table__).on_conflict_do_nothing(
+            index_elements=["hotel_id", "nom"],
+        ),
+        {
+            "hotel_id": hotel_id,
+            "nom": "Taxe de séjour",
+            "prix_unitaire_centimes": tarif_taxe,
+            "mode_calcul": ModeCalculTaxeSejour.par_adulte_et_nuit,
+            "par_defaut": True,
+            "actif": True,
+        },
     )
 
 

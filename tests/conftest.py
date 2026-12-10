@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config
+from nicegui import Client
 from nicegui.testing import User
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import IllegalStateChangeError
@@ -142,4 +143,13 @@ def position_planning() -> dict[str, object]:
 def user(user: User, position_planning: dict[str, object]) -> User:
     lecture_position = re.compile(r"window\.__planning\?\.lirePosition\(\)")
     user.javascript_rules[lecture_position] = lambda _: position_planning or None
+    ouvrir_origine = user.open
+
+    async def ouvrir_en_remplacant_onglet(path: str, *, clear_forward_history: bool = True) -> Client:
+        ancien_client = user.client
+        if ancien_client is not None and not ancien_client.is_deleted and ancien_client.id in Client.instances:
+            ancien_client.delete()
+        return await ouvrir_origine(path, clear_forward_history=clear_forward_history)
+
+    user.open = ouvrir_en_remplacant_onglet  # type: ignore[method-assign]
     return user

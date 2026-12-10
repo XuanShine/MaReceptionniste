@@ -3,10 +3,11 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 
 from nicegui import app, background_tasks, ui
 
-from ma_receptionniste.consommation_recurrente import chambres_du_sejour, jours_par_chambre
+from ma_receptionniste.consommation_recurrente import chambres_du_sejour, jours_du_sejour, jours_par_chambre
 from ma_receptionniste.consultations import (
     STATUT_SEJOUR,
     fiche_sejour,
@@ -35,9 +36,25 @@ from ma_receptionniste.facturation import (
     prix_nuit_depuis_montant,
     taxe_sejour,
 )
-from ma_receptionniste.models import Client, ModeReglement, Reservation, StatutReservation
+from ma_receptionniste.models import (
+    LIBELLES_STATUT_TAXE,
+    Client,
+    ModeCalculTaxeSejour,
+    ModeReglement,
+    Reservation,
+    StatutCollecteTaxe,
+    StatutReservation,
+    TaxeSejour,
+    TypeFacture,
+)
 from ma_receptionniste.pages.clients import PAYS_COURANTS
-from ma_receptionniste.pages.composants.facture import bouton_devis, enregistrer_routes_pdf, ouvrir_facturation
+from ma_receptionniste.pages.composants.facture import (
+    afficher_facture,
+    bouton_devis,
+    confirmer_annulation_facture,
+    enregistrer_routes_pdf,
+    ouvrir_facturation,
+)
 from ma_receptionniste.pages.layout import (
     ACTIF_DETAIL,
     CHEMIN_ETIQUETTES,
@@ -59,6 +76,7 @@ from ma_receptionniste.reservations_internet import (
 from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
     CHAMPS_FICHE,
+    CHAMPS_HEURE,
     NOM_PRODUIT_DISCOUNT,
     FicheInvalide,
     ProduitInvalide,
@@ -83,7 +101,17 @@ from ma_receptionniste.saisie import (
     supprimer_reglement,
     supprimer_sejour,
 )
-from ma_receptionniste.sejours import SejourInvalide, verifier_dates_sejour
+from ma_receptionniste.sejours import INCHANGE, SejourInvalide, verifier_dates_sejour
+from ma_receptionniste.taxes_sejour import (
+    TaxeSejourInvalide,
+    ajouter_taxe_sejour_au_sejour,
+    lister_taxes_sejour,
+    modifier_taxe_sejour_du_sejour,
+    quantite_taxe_pour_sejour,
+    resoudre_taxes_par_defaut_pour_nuits,
+    resynchroniser_taxes_sejour,
+    supprimer_taxe_sejour_du_sejour,
+)
 from ma_receptionniste.tenant import run_io
 
 enregistrer_routes_pdf()
@@ -315,10 +343,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     sejour_etiquettes_id: int | None = None
     etiquettes_catalogue: list[dict] = []
     etiquette_en_cours = False
+    sejour_taxes_id: int | None = None
+    taxes_catalogue: list[dict] = await run_io(lister_taxes_sejour, actives_seulement=True) or []
+    taxe_en_cours = False
     vente_en_cours = False
     consommation_a_supprimer: dict | None = None
     reglement_en_cours = False
     reglement_a_supprimer: dict | None = None
+
     def dessiner_sejours() -> None:
         return None
 
@@ -329,6 +361,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     purgeurs_reglements: list[Callable[[bool], Awaitable[None]]] = []
     suivis_ouverts: set[int] = set()
     produits_vente = await run_io(lister_produits, actifs_seulement=True) or []
+
+    def estimer_taxe_locale(debut: date, fin: date, adultes: int, enfants: int = 0) -> int:
+        return _estimer_taxe_depuis_catalogue(_taxes_defaut_modeles(taxes_catalogue), debut, fin, adultes, enfants)
 
     def rafraichir_ctrl_z() -> None:
         if not entete_refs:
@@ -394,6 +429,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if champ is not None and not champ.is_deleted and hasattr(champ, "value"):
                 valeurs[cle] = champ.value
 
+    def _synchroniser_champ_heure(cle: str, valeur_brute: object) -> None:
+        if cle not in CHAMPS_HEURE:
+            return
+        aff = _valeur_affichee(valeur_brute)
+        valeurs[cle] = aff
+        champ = champs.get(cle)
+        if champ is not None and not champ.is_deleted and champ.value != aff:
+            champ.set_value(aff)
+
     async def sauver_champs_modifies(
         cles: Iterable[str] | None = None,
         *,
@@ -407,15 +451,18 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             synchroniser_valeurs_depuis_champs(cibles)
             modifies = champs_modifies(enregistre, {cle: valeurs[cle] for cle in cibles})
             if not modifies:
+                for cle in cibles:
+                    _synchroniser_champ_heure(cle, enregistre[cle])
                 actualiser_entete()
                 return False
             avant = {cle: enregistre[cle] for cle in modifies}
+            envoyes = {cle: valeurs[cle] for cle in modifies}
             try:
                 libelles = await run_io(
                     enregistrer_fiche,
                     reservation_id,
                     user_id,
-                    {cle: valeurs[cle] for cle in modifies},
+                    envoyes,
                 )
             except FicheInvalide as erreur:
                 for cle in modifies:
@@ -436,6 +483,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 return False
             nonlocal donnees, client_nom
             donnees = await run_io(fiche_sejour, reservation_id)
+            if donnees is None or ui.context.client.is_deleted:
+                return False
             nouveaux = _champs(donnees)
             client_nom = donnees["client"]["nom"]
             for cle in modifies:
@@ -451,6 +500,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     transition, detail = _transition_texte(avant[cle], nouveaux[cle])
                     tracer(categorie, libelle_champ, transition, detail=detail)
                 enregistre[cle] = nouveaux[cle]
+                champ = champs.get(cle)
+                if champ is None or champ.is_deleted or champ.value == envoyes[cle]:
+                    _synchroniser_champ_heure(cle, nouveaux[cle])
             identite = champs.get("identite")
             if identite is not None and not identite.is_deleted:
                 identite.set_text(_texte_client(client_nom, client_id))
@@ -701,6 +753,16 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         else:
             await partir()
 
+    def actualiser_pastille_facturation() -> None:
+        onglet = champs.get("onglet_facturation")
+        if onglet is None or onglet.is_deleted:
+            return
+        _pastille(
+            onglet,
+            valeurs.get("facturation"),
+            force=bool(donnees.get("factures")) or bool(donnees["reservation"].get("numero_facture")),
+        )
+
     async def apres_facturation() -> None:
         nonlocal donnees
         avant_facturation = enregistre.get("facturation")
@@ -720,6 +782,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if apres_numero != avant_numero and apres_numero is not None:
             ancien_txt = f"n° {avant_numero}" if avant_numero is not None else "—"
             tracer("Facture", "Numéro", f"{ancien_txt} -> n° {apres_numero}")
+        dessiner_sejours()
+        await consommations.refresh()
+        await reglements.refresh()
+        await totaux.refresh()
+        actualiser_pastille_facturation()
         await infos.refresh()
         await infos_facture.refresh()
         verrouiller_client()
@@ -730,6 +797,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     async def consulter_facture() -> None:
         await purger_tout()
         await ouvrir_facturation(reservation_id, user_id=user_id, apres=apres_facturation)
+
+    async def voir_facture(facture_id: int) -> None:
+        await purger_tout()
+        await afficher_facture(facture_id, apres=apres_facturation)
+
+    async def annuler_facture(facture_id: int, numero: int) -> None:
+        await purger_tout()
+        confirmer_annulation_facture(facture_id, numero=numero, user_id=user_id, apres=apres_facturation)
 
     async def appliquer_changement_statut_global() -> None:
         await recharger_donnees()
@@ -924,11 +999,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             return
         ancien = valeurs.get("statut")
         valeurs["statut"] = statut
-        if (
-            est_brouillon
-            and ancien == StatutReservation.confirmee.value
-            and statut == StatutReservation.en_cours.value
-        ):
+        if est_brouillon and ancien == StatutReservation.confirmee.value and statut == StatutReservation.en_cours.value:
             for ligne in donnees["lignes"]:
                 ligne["arrive"] = True
             dessiner_sejours()
@@ -965,7 +1036,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
     @ui.refreshable
     def infos_facture() -> None:
-        _infos_facture(donnees["reservation"], consulter_facture)
+        _infos_facture(
+            donnees["reservation"],
+            donnees.get("factures", []),
+            voir_facture,
+            annuler_facture,
+            consulter_facture,
+        )
 
     async def enregistrer_consommation(
         ligne: dict,
@@ -997,9 +1074,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     if nouveau_prix < 0 and libelle_ligne != NOM_PRODUIT_DISCOUNT:
                         raise ProduitInvalide("Le prix ne peut pas être négatif")
                     modifie = (
-                        ancienne_qte != quantite_saisie
-                        or ancien_prix != nouveau_prix
-                        or ancien_jour != nouveau_jour
+                        ancienne_qte != quantite_saisie or ancien_prix != nouveau_prix or ancien_jour != nouveau_jour
                     )
                     if modifie:
                         ligne[cle_quantite] = quantite_saisie
@@ -1113,9 +1188,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 if est_brouillon:
                     ligne["chambre_id"] = chambre_id
                 else:
-                    await run_io(
-                        modifier_chambre_consommation, reservation_id, ligne["id"], chambre_id, user_id
-                    )
+                    await run_io(modifier_chambre_consommation, reservation_id, ligne["id"], chambre_id, user_id)
             except ProduitInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
             await rafraichir_apres_consommations(reconstruire_lignes=False)
@@ -1172,8 +1245,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         ligne["dates"] = sorted(jours)
                     else:
                         modifie = await run_io(
-                            modifier_dates_consommation, reservation_id, identifiant, chambre_id, user_id,
-                            jour=jour, coche=coche
+                            modifier_dates_consommation,
+                            reservation_id,
+                            identifiant,
+                            chambre_id,
+                            user_id,
+                            jour=jour,
+                            coche=coche,
                         )
                 except ProduitInvalide as erreur:
                     ui.notify(str(erreur), type="warning")
@@ -1462,7 +1540,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 "adultes": champs_ligne["adultes"],
                 "enfants": champs_ligne["enfants"],
                 "nom_client": (champs_ligne["nom_client"] or "").strip() or None,
-                "taxe": taxe_sejour(champs_ligne["adultes"], nb_nuits),
+                "taxe": estimer_taxe_locale(
+                    champs_ligne["date_debut"],
+                    champs_ligne["date_fin"],
+                    champs_ligne["adultes"],
+                    champs_ligne["enfants"],
+                ),
                 "montant": montant_ligne(
                     champs_ligne["prix_nuit_centimes"], nb_nuits, montant_total_centimes=montant_total
                 ),
@@ -1551,9 +1634,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if est_brouillon:
                 actuelles = ligne.setdefault("etiquettes", [])
                 if all(item["id"] != etiquette["id"] for item in actuelles):
-                    actuelles.append(
-                        {"id": etiquette["id"], "nom": etiquette["nom"], "couleur": etiquette["couleur"]}
-                    )
+                    actuelles.append({"id": etiquette["id"], "nom": etiquette["nom"], "couleur": etiquette["couleur"]})
                     actuelles.sort(key=lambda item: (item["nom"].casefold(), item["id"] or 0))
                 dessiner_sejours()
                 actualiser_entete()
@@ -1593,9 +1674,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         etiquette_en_cours = True
         try:
             if est_brouillon:
-                ligne["etiquettes"] = [
-                    item for item in ligne.get("etiquettes", []) if item["id"] != etiquette["id"]
-                ]
+                ligne["etiquettes"] = [item for item in ligne.get("etiquettes", []) if item["id"] != etiquette["id"]]
                 dessiner_sejours()
                 actualiser_entete()
             else:
@@ -1629,9 +1708,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if ligne is None:
             ui.label("Séjour introuvable.").classes("text-sm text-ardoise")
             return
-        titre_chambre = (
-            "chambre à choisir" if ligne.get("chambre_id") is None else f"chambre {ligne['chambre_nom']}"
-        )
+        titre_chambre = "chambre à choisir" if ligne.get("chambre_id") is None else f"chambre {ligne['chambre_nom']}"
         ui.label(f"Étiquettes · {titre_chambre}").classes("text-base font-semibold")
         ui.label(f"{date_courte(ligne['date_debut'])} → {date_courte(ligne['date_fin'])}").classes(
             "text-xs text-ardoise -mt-2"
@@ -1690,6 +1767,275 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         with ui.row().classes("w-full justify-end pt-2"):
             ui.button("Fermer", on_click=dialogue_etiquettes.close).props("flat color=ardoise")
 
+    async def ouvrir_taxes_sejour(ligne: dict) -> None:
+        nonlocal sejour_taxes_id, taxes_catalogue
+        if not est_brouillon:
+            await purger_tout()
+        taxes_catalogue = await run_io(lister_taxes_sejour, actives_seulement=True) or []
+        sejour_taxes_id = ligne["id"]
+        contenu_dialogue_taxes_sejour.refresh()
+        dialogue_taxes_sejour.open()
+
+    @ui.refreshable
+    def contenu_dialogue_taxes_sejour() -> None:
+        ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_taxes_id), None)
+        if ligne is None:
+            ui.label("Séjour introuvable.").classes("text-sm text-ardoise")
+            return
+        titre_chambre = "chambre à choisir" if ligne.get("chambre_id") is None else f"chambre {ligne['chambre_nom']}"
+
+        async def recalculer_taxes() -> None:
+            nonlocal taxe_en_cours
+            if taxe_en_cours:
+                return
+            taxe_en_cours = True
+            try:
+                await run_io(resynchroniser_taxes_sejour, ligne["id"], user_id)
+                await rafraichir_apres_sejours()
+            except TaxeSejourInvalide as erreur:
+                ui.notify(str(erreur), type="warning")
+            else:
+                tracer("Séjour", f"Ch. {ligne['chambre_nom']}", "Taxe de séjour", "Recalcul par défaut")
+                ui.notify("Taxe de séjour recalculée", type="positive")
+            finally:
+                taxe_en_cours = False
+                contenu_dialogue_taxes_sejour.refresh()
+
+        with ui.row().classes("w-full items-start justify-between gap-2"):
+            with ui.column().classes("gap-0.5"):
+                ui.label(f"Taxes de séjour · {titre_chambre}").classes("text-base font-semibold")
+                ui.label(
+                    f"{date_courte(ligne['date_debut'])} → {date_courte(ligne['date_fin'])} · "
+                    f"{ligne['adultes']} ad., {ligne['enfants']} enf. · Total : {format_euros(ligne['taxe'])}"
+                ).classes("text-xs text-ardoise tabular-nums")
+            (
+                ui.button("Recalculer par défaut", icon="refresh", on_click=recalculer_taxes)
+                .props("flat dense color=primary")
+                .mark("resynchroniser-taxes-sejour")
+            )
+
+        taxes = ligne.get("taxes_sejour", [])
+        jours_sejour = jours_du_sejour(ligne)
+        if not taxes:
+            ui.label("Aucune taxe de séjour sur ce séjour.").classes("text-sm text-ardoise")
+        else:
+            with ui.column().classes("w-full gap-2 max-h-96 overflow-y-auto"):
+                for taxe_ligne in taxes:
+                    tid = taxe_ligne["id"]
+                    est_forfait = taxe_ligne["mode_calcul"] is ModeCalculTaxeSejour.forfait_sejour
+                    dates_selectionnees = set(taxe_ligne["dates"])
+                    with ui.card().props("flat bordered").classes("w-full p-3 gap-2").mark(f"ligne-taxe-fiche-{tid}"):
+                        with ui.row().classes("w-full items-center gap-2"):
+                            ui.label(taxe_ligne["libelle"]).classes("text-sm font-semibold")
+                            badge(
+                                "Personnalisée" if not taxe_ligne["synchronisee"] else "Auto",
+                                "ardoise" if not taxe_ligne["synchronisee"] else "positive",
+                            )
+                            ui.space()
+                            ui.label(format_euros(taxe_ligne["montant"])).classes("text-sm font-semibold tabular-nums")
+
+                            async def supprimer_ligne_taxe(
+                                tid: int = tid, libelle: str = taxe_ligne["libelle"]
+                            ) -> None:
+                                nonlocal taxe_en_cours
+                                if taxe_en_cours:
+                                    return
+                                taxe_en_cours = True
+                                try:
+                                    await run_io(supprimer_taxe_sejour_du_sejour, tid, user_id)
+                                    await rafraichir_apres_sejours()
+                                except TaxeSejourInvalide as erreur:
+                                    ui.notify(str(erreur), type="warning")
+                                else:
+                                    tracer(
+                                        "Séjour",
+                                        f"Ch. {ligne['chambre_nom']}",
+                                        "Taxe de séjour",
+                                        f"Suppression : {libelle}",
+                                    )
+                                    ui.notify("Ligne de taxe supprimée", type="positive")
+                                finally:
+                                    taxe_en_cours = False
+                                    contenu_dialogue_taxes_sejour.refresh()
+
+                            (
+                                ui.button(icon="delete", on_click=supprimer_ligne_taxe)
+                                .props('flat dense round color=negative aria-label="Supprimer cette taxe"')
+                                .mark(f"supprimer-taxe-fiche-{tid}")
+                            )
+
+                        with ui.row().classes("w-full items-end gap-2 flex-wrap"):
+                            statut_sel = (
+                                ui.select(
+                                    {statut.value: LIBELLES_STATUT_TAXE[statut] for statut in StatutCollecteTaxe},
+                                    label="Statut",
+                                    value=taxe_ligne["statut_collecte"].value,
+                                )
+                                .classes("w-44")
+                                .mark(f"statut-taxe-fiche-{tid}")
+                            )
+                            prix_inp = (
+                                _champ_euros("Tarif unitaire", _euros(taxe_ligne["prix_unitaire_centimes"]))
+                                .classes("w-32")
+                                .mark(f"prix-taxe-fiche-{tid}")
+                            )
+                            qte_inp = (
+                                ui.number(
+                                    "Quantité" if est_forfait else "Qté / nuit",
+                                    value=taxe_ligne["quantite"] if est_forfait else taxe_ligne["quantite_par_nuit"],
+                                    min=0,
+                                    precision=0,
+                                    format="%d",
+                                )
+                                .classes("w-28")
+                                .mark(f"{'quantite' if est_forfait else 'quantite-nuit'}-taxe-fiche-{tid}")
+                            )
+                        motif_inp = (
+                            ui.input("Motif d'exonération", value=taxe_ligne["motif_exoneration"] or "")
+                            .classes("w-full")
+                            .mark(f"motif-taxe-fiche-{tid}")
+                        )
+                        motif_inp.bind_visibility_from(statut_sel, "value", value=StatutCollecteTaxe.exoneree.value)
+
+                        cases_nuits: dict[date, ui.checkbox] = {}
+                        if jours_sejour:
+                            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                                ui.label("Nuits :").classes("text-xs text-ardoise")
+                                for jour in jours_sejour:
+                                    cases_nuits[jour] = (
+                                        ui.checkbox(f"{jour:%d/%m}", value=jour in dates_selectionnees)
+                                        .props("dense")
+                                        .mark(f"nuit-taxe-fiche-{tid}-{jour.isoformat()}")
+                                    )
+
+                        async def sauver_ligne_taxe(
+                            tid: int = tid,
+                            est_forfait: bool = est_forfait,
+                            statut_sel: ui.select = statut_sel,
+                            prix_inp: ui.number = prix_inp,
+                            qte_inp: ui.number = qte_inp,
+                            motif_inp: ui.input = motif_inp,
+                            cases_nuits: dict[date, ui.checkbox] = cases_nuits,
+                            libelle: str = taxe_ligne["libelle"],
+                        ) -> None:
+                            nonlocal taxe_en_cours
+                            if taxe_en_cours:
+                                return
+                            prix = _prix_saisi(prix_inp.value)
+                            if prix is None or prix < 0:
+                                ui.notify("Indiquez un tarif unitaire valide", type="warning")
+                                return
+                            if (
+                                qte_inp.value is None
+                                or float(qte_inp.value) < 0
+                                or not float(qte_inp.value).is_integer()
+                            ):
+                                ui.notify("Indiquez une quantité entière positive ou nulle", type="warning")
+                                return
+                            qte_val = int(qte_inp.value)
+                            statut_val = StatutCollecteTaxe(statut_sel.value)
+                            dates_choisies = [jour for jour, case in cases_nuits.items() if case.value]
+                            taxe_en_cours = True
+                            try:
+                                modifie = await run_io(
+                                    modifier_taxe_sejour_du_sejour,
+                                    tid,
+                                    prix_unitaire_centimes=prix,
+                                    quantite=qte_val if est_forfait else INCHANGE,
+                                    quantite_par_nuit=INCHANGE if est_forfait else qte_val,
+                                    dates=dates_choisies if cases_nuits else INCHANGE,
+                                    statut_collecte=statut_val,
+                                    motif_exoneration=motif_inp.value or "",
+                                    user_id=user_id,
+                                )
+                                await rafraichir_apres_sejours()
+                            except TaxeSejourInvalide as erreur:
+                                ui.notify(str(erreur), type="warning")
+                            else:
+                                if modifie:
+                                    tracer(
+                                        "Séjour",
+                                        f"Ch. {ligne['chambre_nom']}",
+                                        "Taxe de séjour",
+                                        f"{libelle} ({LIBELLES_STATUT_TAXE[statut_val]})",
+                                    )
+                                    ui.notify("Taxe de séjour enregistrée", type="positive")
+                            finally:
+                                taxe_en_cours = False
+                                contenu_dialogue_taxes_sejour.refresh()
+
+                        with ui.row().classes("w-full justify-end"):
+                            (
+                                ui.button("Enregistrer", on_click=sauver_ligne_taxe)
+                                .props("dense color=primary")
+                                .mark(f"enregistrer-taxe-fiche-{tid}")
+                            )
+
+        ui.separator()
+        ui.label("Ajouter une taxe au séjour").classes("text-xs font-semibold text-ardoise uppercase tracking-wide")
+        if not taxes_catalogue:
+            ui.label("Aucune taxe active dans le catalogue.").classes("text-sm text-ardoise")
+        else:
+            with ui.row().classes("w-full items-end gap-2 flex-wrap"):
+                taxe_ajout_sel = (
+                    ui.select(
+                        {
+                            item["id"]: f"{item['nom']} ({format_euros(item['prix_unitaire_centimes'])})"
+                            for item in taxes_catalogue
+                        },
+                        label="Taxe du catalogue",
+                        value=taxes_catalogue[0]["id"],
+                    )
+                    .classes("flex-1 min-w-48")
+                    .mark("select-ajout-taxe-sejour")
+                )
+                statut_ajout_sel = (
+                    ui.select(
+                        {statut.value: LIBELLES_STATUT_TAXE[statut] for statut in StatutCollecteTaxe},
+                        label="Statut",
+                        value=StatutCollecteTaxe.a_collecter.value,
+                    )
+                    .classes("w-44")
+                    .mark("statut-ajout-taxe-sejour")
+                )
+            motif_ajout_inp = ui.input("Motif d'exonération").classes("w-full").mark("motif-ajout-taxe-sejour")
+            motif_ajout_inp.bind_visibility_from(statut_ajout_sel, "value", value=StatutCollecteTaxe.exoneree.value)
+
+            async def ajouter_taxe_ligne() -> None:
+                nonlocal taxe_en_cours
+                if taxe_en_cours or taxe_ajout_sel.value is None:
+                    return
+                statut_val = StatutCollecteTaxe(statut_ajout_sel.value)
+                taxe_en_cours = True
+                try:
+                    await run_io(
+                        ajouter_taxe_sejour_au_sejour,
+                        ligne["id"],
+                        int(taxe_ajout_sel.value),
+                        statut_collecte=statut_val,
+                        motif_exoneration=motif_ajout_inp.value or "",
+                        user_id=user_id,
+                    )
+                    await rafraichir_apres_sejours()
+                except TaxeSejourInvalide as erreur:
+                    ui.notify(str(erreur), type="warning")
+                else:
+                    tracer("Séjour", f"Ch. {ligne['chambre_nom']}", "Taxe de séjour", "Ajout manuel")
+                    ui.notify("Taxe de séjour ajoutée", type="positive")
+                finally:
+                    taxe_en_cours = False
+                    contenu_dialogue_taxes_sejour.refresh()
+
+            with ui.row().classes("w-full justify-end"):
+                (
+                    ui.button("Ajouter", icon="add", on_click=ajouter_taxe_ligne)
+                    .props("color=primary")
+                    .mark("ajouter-taxe-fiche")
+                )
+
+        with ui.row().classes("w-full justify-end pt-2"):
+            ui.button("Fermer", on_click=dialogue_taxes_sejour.close).props("flat color=ardoise")
+
     async def remplacer_consommation(identifiant: int, remplacer: bool) -> None:
         if remplacer:
             consommations_a_remplacer.add(identifiant)
@@ -1706,6 +2052,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             apres_dialogue_ligne,
             sur_enregistrer=modifier_ligne_brouillon if est_brouillon else modifier_ligne_existante,
             sur_supprimer=supprimer_ligne_brouillon if est_brouillon else supprimer_ligne_existante,
+            estimer_taxe=estimer_taxe_locale,
         )
         confirmation_annulation = _confirmation(
             "Annuler la réservation ?",
@@ -1752,6 +2099,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         with ui.dialog().mark("dialogue-etiquettes-sejour") as dialogue_etiquettes:
             with ui.card().classes("w-[30rem] max-w-full gap-3 p-5"):
                 contenu_dialogue_etiquettes()
+        with ui.dialog().mark("dialogue-taxes-sejour") as dialogue_taxes_sejour:
+            with ui.card().classes("w-[42rem] max-w-full gap-3 p-5"):
+                contenu_dialogue_taxes_sejour()
         ouvrir_clients.append(_dialogue_clients(appliquer_client))
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
             vue_entete = _entete(
@@ -1780,6 +2130,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             sauver_champ,
                             lambda _: sauver_champs_modifies(),
                             notes_internes=donnees["reservation"]["notes_internes"],
+                            a_factures=lambda: (
+                                bool(donnees.get("factures")) or bool(donnees["reservation"].get("numero_facture"))
+                            ),
                         )
                     )
             verrouiller_client()
@@ -1810,6 +2163,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 brouillon is None,
                                 basculer_arrivee,
                                 ouvrir_etiquettes_sejour,
+                                None if est_brouillon else ouvrir_taxes_sejour,
                             )
 
                         dessiner_sejours = dessiner_persiste
@@ -1863,6 +2217,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     donnees["fin"] or debut + timedelta(days=1),
                                     enregistrer=enregistrer_brouillon,
                                     annuler=annuler_brouillon,
+                                    estimer_taxe=estimer_taxe_locale,
                                 )
                                 dessiner_persiste()
                                 dessiner_pied()
@@ -1884,9 +2239,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     chambre_info = next((c for c in catalogue if c["id"] == chambre_id), None)
                                     prochain_id = min((ligne["id"] for ligne in donnees["lignes"]), default=0) - 1
                                     nb_nuits = nuits(champs_ligne["date_debut"], champs_ligne["date_fin"])
-                                    nom_chambre = (
-                                        chambre_info["nom"] if chambre_info is not None else str(chambre_id)
-                                    )
+                                    nom_chambre = chambre_info["nom"] if chambre_info is not None else str(chambre_id)
                                     donnees["lignes"].append(
                                         {
                                             **champs_ligne,
@@ -1896,7 +2249,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                             "chambre_manquante": False,
                                             "etiquettes": [],
                                             "nuits": nb_nuits,
-                                            "taxe": taxe_sejour(champs_ligne["adultes"], nb_nuits),
+                                            "taxe": estimer_taxe_locale(
+                                                champs_ligne["date_debut"],
+                                                champs_ligne["date_fin"],
+                                                champs_ligne["adultes"],
+                                                champs_ligne["enfants"],
+                                            ),
                                             "montant": montant_ligne(champs_ligne["prix_nuit_centimes"], nb_nuits),
                                         }
                                     )
@@ -1970,11 +2328,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         totaux()
                         reglements()
                         with _barre_saisie():
-                            mode = (
-                                ui.select({}, label="Mode")
-                                .classes("w-56")
-                                .mark("mode-reglement")
-                            )
+                            mode = ui.select({}, label="Mode").classes("w-56").mark("mode-reglement")
                             montant_reglement = (
                                 _champ_euros(
                                     "Montant",
@@ -2032,7 +2386,7 @@ def _texte_compact(valeur: object, limite: int = 36) -> tuple[str, bool]:
     lignes = [" ".join(segment.split()) for segment in brut.splitlines()]
     compact = " ↵ ".join(segment for segment in lignes if segment) or "—"
     if len(compact) > limite:
-        return f"{compact[:limite - 1]}…", True
+        return f"{compact[: limite - 1]}…", True
     return compact, multiligne
 
 
@@ -2256,11 +2610,7 @@ def _entete(
                 .classes("font-medium")
                 .mark("bouton-ctrl-z") as bouton_ctrl_z
             ):
-                badge_ctrl_z = (
-                    ui.badge("0")
-                    .props("color=primary text-color=white floating")
-                    .mark("compteur-ctrl-z")
-                )
+                badge_ctrl_z = ui.badge("0").props("color=primary text-color=white floating").mark("compteur-ctrl-z")
                 badge_ctrl_z.visible = False
                 with (
                     ui.menu()
@@ -2372,12 +2722,18 @@ def _infos(
                     on_statut_change(evenement.value)
 
             select_statut.on_value_change(_quand_statut_change)
+        _libelle(CHAMPS_FICHE["heure_check_in"][1])
+        heure_check_in = _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
+        _libelle(CHAMPS_FICHE["heure_check_out"][1])
+        heure_check_out = _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
     resultat.update(
         {
             "nom_occupant": occupant,
             "rechercher_client": loupe,
             "partenaire": partenaire,
             "numero_reservation_partenaire": numero_partenaire,
+            "heure_check_in": heure_check_in,
+            "heure_check_out": heure_check_out,
             "identite": identite,
             "delier_client": bouton_delier,
         }
@@ -2385,19 +2741,100 @@ def _infos(
     return resultat
 
 
-def _infos_facture(reservation: dict, consulter_facture: Callable[[], Awaitable[None]]) -> None:
-    with ui.grid().classes("w-full gap-x-4 gap-y-2 items-center mb-3").style(
-        "grid-template-columns: 7rem 1fr 7rem 1fr"
-    ):
-        _libelle("Date facture")
-        _lecture(date_courte(reservation["date_facture"]) or "—").mark("date-facture")
-        _libelle("N° facture")
-        if reservation["numero_facture"]:
-            ui.button(str(reservation["numero_facture"]), on_click=consulter_facture).props(
-                "flat dense no-caps color=primary"
-            ).mark("numero-facture")
-        else:
-            _lecture("—")
+def _champ_heure(
+    valeurs: dict,
+    cle: str,
+    marque: str,
+    sauver_champ: Callable[[str], Awaitable[None]],
+) -> ui.time_input:
+    champ = (
+        ui.time_input(placeholder="HH:MM")
+        .bind_value(valeurs, cle)
+        .on("blur", lambda: sauver_champ(cle))
+        .on("keydown.enter", lambda: sauver_champ(cle))
+        .classes("w-48")
+        .mark(marque)
+    )
+    champ.picker.props("format24h")
+    champ.button.props("dense")
+    champ.menu.mark(f"menu-{marque}").on("hide", lambda: sauver_champ(cle))
+    return champ
+
+
+def _infos_facture(
+    reservation: dict,
+    factures: list[dict],
+    voir_facture: Callable[[int], Awaitable[None]],
+    annuler_facture: Callable[[int, int], Awaitable[None]],
+    consulter_facture: Callable[[], Awaitable[None]],
+) -> None:
+    if not factures and not reservation.get("numero_facture"):
+        ui.label("Aucune facture émise pour cette réservation.").classes("text-sm text-ardoise mb-3").mark(
+            "liste-factures-reservation"
+        )
+        return
+
+    with ui.element("table").classes("w-full text-sm border-collapse mb-3").mark("liste-factures-reservation"):
+        with ui.element("thead"), ui.element("tr"):
+            _th("Date", A_GAUCHE)
+            _th("Numéro de facture", A_GAUCHE)
+            _th("Prix total", A_DROITE)
+            _th("Actions", A_DROITE)
+        with ui.element("tbody"):
+            if factures:
+                for facture in factures:
+                    facture_id = facture["id"]
+                    est_avoir = facture["type_facture"] == TypeFacture.avoir
+                    est_annulee = bool(facture.get("est_annulee"))
+                    courante = bool(facture.get("courante", True))
+                    grisee = est_annulee or est_avoir or not courante
+                    classe_ligne = "border-b border-slate-200 bg-slate-100 text-slate-400" if grisee else ""
+                    with ui.element("tr").classes(classe_ligne).mark(f"ligne-facture-{facture_id}"):
+                        _td(date_courte(facture["date_emission"]) or "—", A_GAUCHE)
+                        with ui.element("td").classes(f"{TD} {A_GAUCHE}"):
+                            with ui.row().classes("items-center gap-2 no-wrap"):
+                                ui.label(f"n° {facture['numero']}")
+                                if est_avoir:
+                                    ui.badge("Avoir", color="ardoise-soft", text_color="ardoise")
+                                elif est_annulee:
+                                    ui.badge("Annulée", color="negative")
+                                elif not courante:
+                                    ui.badge("Remplacée", color="ardoise-soft", text_color="ardoise")
+                        _td(format_euros(facture["total_a_payer_centimes"]), f"{A_DROITE} font-semibold")
+                        with ui.element("td").classes(f"{TD} {A_DROITE}"):
+                            with ui.row().classes("items-center justify-end gap-1 no-wrap"):
+                                (
+                                    ui.button(
+                                        "Voir",
+                                        icon="visibility",
+                                        on_click=partial(voir_facture, facture_id),
+                                    )
+                                    .props("flat dense no-caps color=primary")
+                                    .mark(f"voir-facture-{facture_id}")
+                                )
+                                bouton_annuler = (
+                                    ui.button(
+                                        "Annuler",
+                                        icon="cancel",
+                                        on_click=partial(annuler_facture, facture_id, facture["numero"]),
+                                    )
+                                    .props(f"flat dense no-caps color={'grey-5' if grisee else 'negative'}")
+                                    .mark(f"annuler-facture-{facture_id}")
+                                )
+                                if grisee:
+                                    bouton_annuler.disable()
+            else:
+                with ui.element("tr"):
+                    _td(date_courte(reservation["date_facture"]) or "—", A_GAUCHE)
+                    with ui.element("td").classes(f"{TD} {A_GAUCHE}"):
+                        with ui.row().classes("items-center gap-2 no-wrap"):
+                            ui.label(f"n° {reservation['numero_facture']}")
+                            ui.badge("Sans archive", color="ardoise-soft", text_color="ardoise")
+                    _td("—", A_DROITE)
+                    with ui.element("td").classes(f"{TD} {A_DROITE}"):
+                        ui.button("Voir", icon="visibility", on_click=consulter_facture).props(
+                            "flat dense no-caps color=primary"
+                        ).mark("numero-facture")
 
 
 def _onglets_contacts(
@@ -2407,6 +2844,7 @@ def _onglets_contacts(
     sur_changement_onglet: Callable[[object], Awaitable[bool]],
     *,
     notes_internes: str | None,
+    a_factures: Callable[[], bool] = lambda: False,
 ) -> dict[str, ui.element]:
     ouvert = "notes" if valeurs["notes"] else "contacts"
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
@@ -2491,14 +2929,24 @@ def _onglets_contacts(
                     if cle == "facturation":
                         infos_facture()
                     zones[cle] = (
-                        ui.textarea()
+                        ui.textarea(label="Notes de facturation" if cle == "facturation" else None)
                         .bind_value(valeurs, cle)
                         .on("blur", lambda cle=cle: sauver_champ(cle))
-                        .props("rows=10" if cle == "facturation" else "rows=12")
+                        .props("rows=4" if cle == "facturation" else "rows=12")
                         .classes("w-full")
-                        .on_value_change(lambda evenement, onglet=pastilles[cle]: _pastille(onglet, evenement.value))
+                        .on_value_change(
+                            lambda evenement, onglet=pastilles[cle], est_facturation=(cle == "facturation"): _pastille(
+                                onglet,
+                                evenement.value,
+                                force=a_factures() if est_facturation else False,
+                            )
+                        )
                     )
-                _pastille(pastilles[cle], valeurs[cle])
+                _pastille(
+                    pastilles[cle],
+                    valeurs[cle],
+                    force=a_factures() if cle == "facturation" else False,
+                )
             with ui.tab_panel("notes_internes").classes("p-3"):
                 zones["notes_internes"] = (
                     ui.textarea(value=notes_internes or "")
@@ -2520,12 +2968,13 @@ def _onglets_contacts(
         "email": email,
         "email_occupant": email_occupant,
         "adresse": adresse,
+        "onglet_facturation": pastilles["facturation"],
         **zones,
     }
 
 
-def _pastille(onglet: ui.tab, texte: str | None) -> None:
-    onglet.props.set_optional("alert", "accent" if (texte or "").strip() else None)
+def _pastille(onglet: ui.tab, texte: str | None, *, force: bool = False) -> None:
+    onglet.props.set_optional("alert", "accent" if (force or bool((texte or "").strip())) else None)
 
 
 def _libelle(texte: str) -> None:
@@ -2602,6 +3051,58 @@ def _case_arrivee(ligne: dict, basculer: Callable[[dict, bool], Awaitable[None]]
         )
 
 
+def _taxes_defaut_modeles(catalogue: list[dict]) -> list[TaxeSejour]:
+    return [
+        TaxeSejour(
+            id=item["id"],
+            nom=item["nom"],
+            prix_unitaire_centimes=item["prix_unitaire_centimes"],
+            mode_calcul=item["mode_calcul"],
+            date_debut_validite=item["date_debut_validite"],
+            date_fin_validite=item["date_fin_validite"],
+            par_defaut=item["par_defaut"],
+            actif=item["actif"],
+        )
+        for item in catalogue
+        if item["actif"] and item["par_defaut"]
+    ]
+
+
+def _estimer_taxe_depuis_catalogue(
+    taxes_defaut: list[TaxeSejour], debut: date, fin: date, adultes: int, enfants: int = 0
+) -> int:
+    if fin <= debut:
+        return 0
+    jours = [debut + timedelta(days=ecart) for ecart in range((fin - debut).days)]
+    total = 0
+    for taxe, segment_jours in resoudre_taxes_par_defaut_pour_nuits(taxes_defaut, jours):
+        _, quantite = quantite_taxe_pour_sejour(taxe.mode_calcul, adultes, enfants, len(segment_jours))
+        total += quantite * taxe.prix_unitaire_centimes
+    return total
+
+
+def _cellule_taxe_sejour(ligne: dict) -> None:
+    taxes = ligne.get("taxes_sejour", [])
+    with ui.element("td").classes(f"{TD} {A_DROITE} align-middle") as cellule:
+        with ui.row().classes("items-center justify-end gap-1 no-wrap"):
+            ui.label(format_euros(ligne["taxe"]))
+            if any(item["statut_collecte"] is StatutCollecteTaxe.collectee_ota for item in taxes):
+                badge("OTA", "primary")
+            elif any(item["statut_collecte"] is StatutCollecteTaxe.exoneree for item in taxes):
+                badge("Exonérée", "warning")
+            elif any(not item["synchronisee"] for item in taxes):
+                badge("Perso", "ardoise")
+    if taxes:
+        details = []
+        for item in taxes:
+            statut = LIBELLES_STATUT_TAXE[item["statut_collecte"]]
+            morceau = f"{item['libelle']} : {format_euros(item['montant'])} ({statut})"
+            if item["motif_exoneration"]:
+                morceau += f" — {item['motif_exoneration']}"
+            details.append(morceau)
+        cellule.tooltip("\n".join(details))
+
+
 def _remplir_persiste(
     corps: ui.element,
     lignes: list[dict],
@@ -2610,13 +3111,12 @@ def _remplir_persiste(
     montrer_vide: bool,
     basculer_arrivee: Callable[[dict, bool], Awaitable[None]],
     gerer_etiquettes: Callable[[dict], Awaitable[None]],
+    gerer_taxes: Callable[[dict], Awaitable[None]] | None = None,
 ) -> None:
     corps.clear()
     with corps:
         for ligne in lignes:
-            style_manquante = (
-                " bg-warning-soft text-warning font-medium" if ligne.get("chambre_id") is None else ""
-            )
+            style_manquante = " bg-warning-soft text-warning font-medium" if ligne.get("chambre_id") is None else ""
             with (
                 ui.element("tr")
                 .classes(f"cursor-pointer hover:bg-primary-pale{style_manquante}")
@@ -2626,9 +3126,27 @@ def _remplir_persiste(
                 for libelle, rendu, classes in COLONNES_LIGNES[:-1]:
                     if libelle == "Arrivé":
                         _case_arrivee(ligne, basculer_arrivee)
+                    elif libelle == "Taxe de séjour":
+                        _cellule_taxe_sejour(ligne)
                     else:
                         _td(rendu(ligne), classes)
                 with ui.element("td").classes(f"{TD} {A_DROITE} align-middle").on("click.stop", js_handler="() => {}"):
+                    if gerer_taxes is not None:
+                        taxes = ligne.get("taxes_sejour", [])
+                        particulier = any(
+                            item["statut_collecte"] is not StatutCollecteTaxe.a_collecter or not item["synchronisee"]
+                            for item in taxes
+                        )
+                        couleur_taxe = "primary" if particulier else "ardoise"
+                        with (
+                            ui.button(icon="account_balance", on_click=lambda ligne=ligne: gerer_taxes(ligne))
+                            .props(f'flat dense round color={couleur_taxe} aria-label="Gérer les taxes de séjour"')
+                            .classes("mr-1")
+                            .tooltip("Gérer les taxes de séjour")
+                            .mark(f"taxes-sejour-{ligne['id']}")
+                        ):
+                            if len(taxes) > 1:
+                                ui.badge(str(len(taxes))).props("floating rounded color=primary").classes("text-[10px]")
                     etiquettes = ligne.get("etiquettes", [])
                     noms_etiquettes = ", ".join(item["nom"] for item in etiquettes)
                     info_etiquettes = f"Étiquettes : {noms_etiquettes}" if noms_etiquettes else "Gérer les étiquettes"
@@ -3221,7 +3739,10 @@ def _lier_prix_sejour(
     return _LienPrixSejour(synchroniser_montant=synchroniser_montant, suspendre=suspendre)
 
 
-def _mettre_a_jour_brouillon(ligne: BrouillonLigne) -> None:
+def _mettre_a_jour_brouillon(
+    ligne: BrouillonLigne,
+    estimer_taxe: Callable[[date, date, int, int], int] | None = None,
+) -> None:
     debut, fin = _lire_date(ligne.arrivee.value), _lire_date(ligne.depart.value)
     if debut is None or fin is None or fin <= debut:
         ligne.libelle_nuits.set_text("—")
@@ -3229,7 +3750,10 @@ def _mettre_a_jour_brouillon(ligne: BrouillonLigne) -> None:
         return
     nombre = nuits(debut, fin)
     ligne.libelle_nuits.set_text(str(nombre))
-    ligne.libelle_taxe.set_text(format_euros(taxe_sejour(int(ligne.adultes.value or 0), nombre)))
+    adultes_val = int(ligne.adultes.value or 0)
+    enfants_val = int(ligne.enfants.value or 0)
+    taxe = estimer_taxe(debut, fin, adultes_val, enfants_val) if estimer_taxe else taxe_sejour(adultes_val, nombre)
+    ligne.libelle_taxe.set_text(format_euros(taxe))
 
 
 def _cellule_saisie() -> ui.element:
@@ -3251,6 +3775,7 @@ def _monter_brouillon(
     *,
     enregistrer: Callable[[], Awaitable[None]],
     annuler: Callable[[], None],
+    estimer_taxe: Callable[[date, date, int, int], int] | None = None,
 ) -> BrouillonLigne:
     corps.clear()
     with corps, ui.element("tr").classes("ligne-ouverte") as rangee:
@@ -3357,7 +3882,7 @@ def _monter_brouillon(
     )
 
     def sur_champs() -> None:
-        _mettre_a_jour_brouillon(ligne)
+        _mettre_a_jour_brouillon(ligne, estimer_taxe)
 
     premiere_chambre_choisie = False
 
@@ -3381,6 +3906,7 @@ def _monter_brouillon(
     lien.synchroniser_montant()
     chambre.on_value_change(proposer_type)
     adultes.on_value_change(sur_champs)
+    enfants.on_value_change(sur_champs)
     return ligne
 
 
@@ -3490,6 +4016,7 @@ def _dialogue_ligne(
     *,
     sur_enregistrer: Callable[[int, dict], Awaitable[None]] | None = None,
     sur_supprimer: Callable[[int], Awaitable[None]] | None = None,
+    estimer_taxe: Callable[[date, date, int, int], int] | None = None,
 ) -> Callable[[dict], Awaitable[None]]:
     sejour_id: int | None = None
     suppression_armee = False
@@ -3503,7 +4030,9 @@ def _dialogue_ligne(
         nombre = nuits(debut, fin)
         prix_centimes = _prix_saisi(prix.value)
         montant_total = _prix_saisi(montant.value) if au_total else montant_ligne(prix_centimes or 0, nombre)
-        taxe = taxe_sejour(int(adultes.value or 0), nombre)
+        adultes_val = int(adultes.value or 0)
+        enfants_val = int(enfants.value or 0)
+        taxe = estimer_taxe(debut, fin, adultes_val, enfants_val) if estimer_taxe else taxe_sejour(adultes_val, nombre)
         apercu.set_text(
             f"{nombre} nuit{'s' if nombre > 1 else ''} · montant "
             f"{'—' if montant_total is None else format_euros(montant_total)}"
@@ -3541,8 +4070,8 @@ def _dialogue_ligne(
             ui.notify(str(erreur), type="warning")
             return
         dialogue.close()
-        ui.notify("Ligne modifiée", type="positive")
         await apres()
+        ui.notify("Ligne modifiée", type="positive")
 
     async def supprimer() -> None:
         nonlocal suppression_armee
@@ -3550,13 +4079,19 @@ def _dialogue_ligne(
             suppression_armee = True
             bouton_supprimer.set_text("Confirmer la suppression")
             return
-        if sur_supprimer is not None:
-            await sur_supprimer(sejour_id)
-        else:
-            await run_io(supprimer_sejour, sejour_id, user_id)
+        try:
+            if sur_supprimer is not None:
+                await sur_supprimer(sejour_id)
+            else:
+                await run_io(supprimer_sejour, sejour_id, user_id)
+        except SejourInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            suppression_armee = False
+            bouton_supprimer.set_text("Supprimer la ligne")
+            return
         dialogue.close()
-        ui.notify("Ligne supprimée", type="positive")
         await apres()
+        ui.notify("Ligne supprimée", type="positive")
 
     with ui.dialog() as dialogue, ui.card().classes("w-[34rem] gap-4 p-5"):
         titre = ui.label().classes("text-base font-semibold")
@@ -3570,7 +4105,7 @@ def _dialogue_ligne(
             arrivee = _champ_date("Arrivée").mark("arrivee-ligne")
             depart = _champ_date("Départ").mark("depart-ligne")
             adultes = ui.number("Adultes", min=0, precision=0, format="%d").on_value_change(apercu_a_jour)
-            enfants = ui.number("Enfants", min=0, precision=0, format="%d")
+            enfants = ui.number("Enfants", min=0, precision=0, format="%d").on_value_change(apercu_a_jour)
             prix = _champ_euros("Prix TTC/nuit").mark("prix-nuit-ligne")
             montant = _champ_euros("Prix total TTC").mark("prix-total-ligne")
         nom = ui.input("Nom sur le séjour, si différent du client").classes("w-full")

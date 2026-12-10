@@ -55,6 +55,9 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "etiquette",
     "sejour_etiquette",
     "sejour",
+    "taxe_sejour",
+    "sejour_taxe_sejour",
+    "sejour_taxe_sejour_date",
     "produit",
     "consommation",
     "consommationdate",
@@ -132,11 +135,44 @@ class TypeDestinataire(StrEnum):
 class TypeDocument(StrEnum):
     devis = "Devis"
     facture = "Facture"
+    avoir = "Avoir"
+
+
+class TypeFacture(StrEnum):
+    facture = "facture"
+    avoir = "avoir"
 
 
 class CategorieLigne(StrEnum):
     chambre = "chambre"
     consommation = "consommation"
+    taxe_sejour = "taxe_sejour"
+
+
+class ModeCalculTaxeSejour(StrEnum):
+    par_adulte_et_nuit = "par_adulte_et_nuit"
+    par_personne_et_nuit = "par_personne_et_nuit"
+    forfait_sejour = "forfait_sejour"
+
+
+LIBELLES_MODE_CALCUL_TAXE: dict[ModeCalculTaxeSejour, str] = {
+    ModeCalculTaxeSejour.par_adulte_et_nuit: "par adulte et par nuit",
+    ModeCalculTaxeSejour.par_personne_et_nuit: "par personne et par nuit",
+    ModeCalculTaxeSejour.forfait_sejour: "forfait par séjour",
+}
+
+
+class StatutCollecteTaxe(StrEnum):
+    a_collecter = "a_collecter"
+    collectee_ota = "collectee_ota"
+    exoneree = "exoneree"
+
+
+LIBELLES_STATUT_TAXE: dict[StatutCollecteTaxe, str] = {
+    StatutCollecteTaxe.a_collecter: "À collecter",
+    StatutCollecteTaxe.collectee_ota: "Collectée par l'OTA",
+    StatutCollecteTaxe.exoneree: "Exonérée",
+}
 
 
 class NatureReglement(StrEnum):
@@ -411,6 +447,8 @@ class Reservation(SQLModel, table=True):
     nom_occupant: str | None = None
     telephone_occupant: str | None = None
     email_occupant: str | None = None
+    heure_check_in: str | None = None
+    heure_check_out: str | None = None
     date_facture: date | None = None
     numero_facture: int | None = None
     notes: str | None = None
@@ -442,6 +480,102 @@ class AnnulationInternetTraitee(SQLModel, table=True):
 
     hotel_id: int | None = champ_hotel_id(primary_key=True)
     rcode: int = Field(primary_key=True)
+
+
+class Facture(SQLModel, table=True):
+    __tablename__ = "facture"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "numero", name="uq_facture_hotel_numero"),
+        UniqueConstraint("hotel_id", "cle_idempotence", name="uq_facture_hotel_cle_idempotence"),
+        Index(
+            "uq_facture_hotel_remplace",
+            "hotel_id",
+            "remplace_id",
+            unique=True,
+            postgresql_where=text("remplace_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_facture_hotel_annule_facture",
+            "hotel_id",
+            "annule_facture_id",
+            unique=True,
+            postgresql_where=text("annule_facture_id IS NOT NULL"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
+    numero: int
+    cle_idempotence: str
+    courante: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    type_facture: TypeFacture = Field(
+        default=TypeFacture.facture,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'facture'")},
+    )
+    remplace_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT")
+    annule_facture_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT")
+    annule_facture_numero: int | None = None
+    annule_facture_date: date | None = None
+    date_emission: date
+    date_prestation: date | None = None
+    date_echeance: date
+    nom_facture: str
+    destinataire_type: TypeDestinataire = Field(sa_type=AutoString)
+    destinataire_nom: str
+    destinataire_adresse: str
+    destinataire_email: str | None = None
+    destinataire_adresse_facturation: str | None = None
+    destinataire_siren: str | None = None
+    destinataire_tva: str | None = None
+    reference_commande: str | None = None
+    sejour_reference: str | None = None
+    sejour_periode: str | None = None
+    hotel_nom_commercial: str | None = None
+    hotel_denomination: str | None = None
+    hotel_forme_juridique: FormeJuridique | None = Field(default=None, sa_type=AutoString)
+    hotel_capital_centimes: int | None = None
+    hotel_adresse_siege: str | None = None
+    hotel_adresse_facturation: str | None = None
+    hotel_siren: str | None = None
+    hotel_siret: str | None = None
+    hotel_immatriculation: str | None = None
+    hotel_numero_tva: str | None = None
+    hotel_regime_tva: RegimeTVA | None = Field(default=None, sa_type=AutoString)
+    hotel_taux_hebergement_pour_mille: int
+    hotel_delai_paiement_jours: int
+    hotel_conditions_paiement: str | None = None
+    hotel_escompte: str | None = None
+    hotel_penalites: str | None = None
+    hotel_informations_supplementaires: str | None = None
+    taxe_sejour_centimes: int
+    total_ht_centimes: int
+    total_tva_centimes: int
+    total_prestations_ttc_centimes: int
+    total_a_payer_centimes: int
+    montant_regle_centimes: int
+    solde_centimes: int
+    remplace_numero: int | None = None
+    remplace_date: date | None = None
+    pdf_chemin: str | None = None
+    pdf_empreinte: str | None = None
+
+    reservation: Reservation = Relationship(back_populates="factures")
+    lignes: list["LigneFacture"] = Relationship(back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE)
+    ventilations: list["VentilationTVA"] = Relationship(
+        back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+    reglements_figes: list["ReglementFacture"] = Relationship(
+        back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+    sejours: list["Sejour"] = Relationship(back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE)
+    taxes_sejour: list["SejourTaxeSejour"] = Relationship(
+        back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+    consommations: list["Consommation"] = Relationship(back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE)
+    reglements: list["Reglement"] = Relationship(back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE)
 
 
 class SejourEtiquette(SQLModel, table=True):
@@ -487,14 +621,91 @@ class Sejour(SQLModel, table=True):
     prix_nuit_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     montant_total_centimes: int | None = None
     arrive: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    facture_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT", index=True)
 
     reservation: Reservation = Relationship(back_populates="sejours")
     chambre: Chambre = Relationship(back_populates="sejours")
     type_de_chambre: TypeChambre | None = Relationship()
+    facture: Facture | None = Relationship(back_populates="sejours")
     etiquettes: list["Etiquette"] = Relationship(
         back_populates="sejours",
         link_model=SejourEtiquette,
         sa_relationship_kwargs={"passive_deletes": True},
+    )
+    taxes_sejour: list["SejourTaxeSejour"] = Relationship(
+        back_populates="sejour", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+
+
+class TaxeSejour(SQLModel, table=True):
+    """Catalogue des tarifs de taxe de séjour."""
+
+    __tablename__ = "taxe_sejour"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "nom", name="uq_taxe_sejour_hotel_nom"),
+        Index("uq_taxe_sejour_hotel_wubook_addon_id", "hotel_id", "wubook_addon_id", unique=True),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    nom: str
+    prix_unitaire_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    mode_calcul: ModeCalculTaxeSejour = Field(
+        default=ModeCalculTaxeSejour.par_adulte_et_nuit,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'par_adulte_et_nuit'")},
+    )
+    date_debut_validite: date | None = None
+    date_fin_validite: date | None = None
+    par_defaut: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    wubook_addon_id: int | None = None
+
+    lignes_sejour: list["SejourTaxeSejour"] = Relationship(
+        back_populates="taxe_sejour", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+
+
+class SejourTaxeSejourDate(SQLModel, table=True):
+    __tablename__ = "sejour_taxe_sejour_date"
+
+    hotel_id: int | None = champ_hotel_id()
+    sejour_taxe_sejour_id: int = Field(foreign_key="sejour_taxe_sejour.id", ondelete="CASCADE", primary_key=True)
+    date: Jour = Field(primary_key=True)
+
+
+class SejourTaxeSejour(SQLModel, table=True):
+    """Ligne de taxe de séjour rattachée à un séjour."""
+
+    __tablename__ = "sejour_taxe_sejour"
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    sejour_id: int = Field(foreign_key="sejour.id", ondelete="CASCADE", index=True)
+    taxe_sejour_id: int | None = Field(default=None, foreign_key="taxe_sejour.id", ondelete="SET NULL", index=True)
+    libelle: str
+    prix_unitaire_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    mode_calcul: ModeCalculTaxeSejour = Field(
+        default=ModeCalculTaxeSejour.par_adulte_et_nuit,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'par_adulte_et_nuit'")},
+    )
+    quantite_par_nuit: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    quantite: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    statut_collecte: StatutCollecteTaxe = Field(
+        default=StatutCollecteTaxe.a_collecter,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'a_collecter'")},
+    )
+    motif_exoneration: str | None = None
+    synchronisee: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    facture_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT", index=True)
+
+    sejour: Sejour = Relationship(back_populates="taxes_sejour")
+    taxe_sejour: TaxeSejour | None = Relationship(back_populates="lignes_sejour")
+    facture: Facture | None = Relationship(back_populates="taxes_sejour")
+    dates: list[SejourTaxeSejourDate] = Relationship(
+        cascade_delete=True, sa_relationship_kwargs={"order_by": "SejourTaxeSejourDate.date"}
     )
 
 
@@ -542,8 +753,10 @@ class Consommation(SQLModel, table=True):
         sa_type=DateTime(timezone=True),
         sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
     )
+    facture_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT", index=True)
 
     reservation: Reservation = Relationship(back_populates="consommations")
+    facture: Facture | None = Relationship(back_populates="consommations")
     dates: list[ConsommationDate] = Relationship(
         cascade_delete=True, sa_relationship_kwargs={"order_by": "ConsommationDate.date"}
     )
@@ -572,8 +785,10 @@ class Reglement(SQLModel, table=True):
         sa_type=DateTime(timezone=True),
         sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
     )
+    facture_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT", index=True)
 
     reservation: Reservation = Relationship(back_populates="reglements")
+    facture: Facture | None = Relationship(back_populates="reglements")
 
 
 class Historique(SQLModel, table=True):
@@ -653,6 +868,21 @@ class ReglagesPlanning(SQLModel):
     afficher_partenaire: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
     afficher_reglement: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
     surligner_week_ends: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulles_actives: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_delai_ms: int = Field(default=400, ge=0, le=2000, sa_column_kwargs={"server_default": sa.text("400")})
+    infobulle_chambre_en_tete: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_occupation: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_chambre_groupe: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_horaires: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_partenaire: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_reglement: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_etiquettes: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_consommations: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_notes: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_notes_internes: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_evenements: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    infobulle_coordonnees: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    infobulle_notes_client_facturation: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
 
 class ParametresPlanning(ReglagesPlanning, table=True):
@@ -680,87 +910,6 @@ class Devis(SQLModel, table=True):
         return f"devis-{self.numero}.pdf"
 
 
-class Facture(SQLModel, table=True):
-    __tablename__ = "facture"
-    __table_args__ = (
-        UniqueConstraint("hotel_id", "numero", name="uq_facture_hotel_numero"),
-        UniqueConstraint("hotel_id", "cle_idempotence", name="uq_facture_hotel_cle_idempotence"),
-        Index(
-            "uq_facture_hotel_courante",
-            "hotel_id",
-            "reservation_id",
-            unique=True,
-            postgresql_where=text("courante IS TRUE"),
-        ),
-        Index(
-            "uq_facture_hotel_remplace",
-            "hotel_id",
-            "remplace_id",
-            unique=True,
-            postgresql_where=text("remplace_id IS NOT NULL"),
-        ),
-    )
-
-    id: int | None = Field(default=None, primary_key=True)
-    hotel_id: int | None = champ_hotel_id()
-    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
-    reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
-    numero: int
-    cle_idempotence: str
-    courante: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
-    remplace_id: int | None = Field(default=None, foreign_key="facture.id", ondelete="RESTRICT")
-    date_emission: date
-    date_prestation: date | None = None
-    date_echeance: date
-    nom_facture: str
-    destinataire_type: TypeDestinataire = Field(sa_type=AutoString)
-    destinataire_nom: str
-    destinataire_adresse: str
-    destinataire_adresse_facturation: str | None = None
-    destinataire_siren: str | None = None
-    destinataire_tva: str | None = None
-    reference_commande: str | None = None
-    hotel_nom_commercial: str | None = None
-    hotel_denomination: str | None = None
-    hotel_forme_juridique: FormeJuridique | None = Field(default=None, sa_type=AutoString)
-    hotel_capital_centimes: int | None = None
-    hotel_adresse_siege: str | None = None
-    hotel_adresse_facturation: str | None = None
-    hotel_siren: str | None = None
-    hotel_siret: str | None = None
-    hotel_immatriculation: str | None = None
-    hotel_numero_tva: str | None = None
-    hotel_regime_tva: RegimeTVA | None = Field(default=None, sa_type=AutoString)
-    hotel_taux_hebergement_pour_mille: int
-    hotel_delai_paiement_jours: int
-    hotel_conditions_paiement: str | None = None
-    hotel_escompte: str | None = None
-    hotel_penalites: str | None = None
-    hotel_informations_supplementaires: str | None = None
-    taxe_sejour_centimes: int
-    total_ht_centimes: int
-    total_tva_centimes: int
-    total_prestations_ttc_centimes: int
-    total_a_payer_centimes: int
-    montant_regle_centimes: int
-    solde_centimes: int
-    remplace_numero: int | None = None
-    remplace_date: date | None = None
-    pdf_chemin: str | None = None
-    pdf_empreinte: str | None = None
-
-    reservation: Reservation = Relationship(back_populates="factures")
-    lignes: list["LigneFacture"] = Relationship(
-        back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
-    )
-    ventilations: list["VentilationTVA"] = Relationship(
-        back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
-    )
-    reglements_figes: list["ReglementFacture"] = Relationship(
-        back_populates="facture", sa_relationship_kwargs=_LA_BASE_DECIDE
-    )
-
-
 class LigneFacture(SQLModel, table=True):
     __tablename__ = "ligne_facture"
     __table_args__ = (UniqueConstraint("facture_id", "ordre", name="uq_ligne_facture_facture_ordre"),)
@@ -768,6 +917,11 @@ class LigneFacture(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     hotel_id: int | None = champ_hotel_id()
     facture_id: int = Field(foreign_key="facture.id", ondelete="RESTRICT", index=True)
+    sejour_id: int | None = Field(default=None, foreign_key="sejour.id", ondelete="SET NULL", index=True)
+    sejour_taxe_sejour_id: int | None = Field(
+        default=None, foreign_key="sejour_taxe_sejour.id", ondelete="SET NULL", index=True
+    )
+    consommation_id: int | None = Field(default=None, foreign_key="consommation.id", ondelete="SET NULL", index=True)
     ordre: int
     categorie: CategorieLigne = Field(sa_type=AutoString)
     libelle: str
@@ -805,6 +959,7 @@ class ReglementFacture(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     hotel_id: int | None = champ_hotel_id()
     facture_id: int = Field(foreign_key="facture.id", ondelete="RESTRICT", index=True)
+    reglement_id: int | None = Field(default=None, foreign_key="reglement.id", ondelete="SET NULL", index=True)
     date_reglement: date
     mode: str
     libelle_mode: str | None = None

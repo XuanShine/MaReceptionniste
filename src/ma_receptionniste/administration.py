@@ -48,13 +48,17 @@ from ma_receptionniste.models import (
     Reservation,
     Sejour,
     SejourEtiquette,
+    SejourTaxeSejour,
+    SejourTaxeSejourDate,
     StatutReservation,
+    TaxeSejour,
     TypeChambre,
     TypeDocument,
     User,
     UtilisateurHotel,
 )
 from ma_receptionniste.stockage import ErreurStockage, obtenir_stockage
+from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
 from ma_receptionniste.tenant import contexte_hotel
 
 _MOTIF_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -315,6 +319,7 @@ def _lire_instantane_template(template_hotel_id: int, *, copier_storage: bool) -
         chambres = session.exec(select(Chambre).order_by(Chambre.position, Chambre.id)).all()
         liens_virtuels = session.exec(select(ChambreChambreVirtuelle)).all()
         produits = session.exec(select(Produit)).all()
+        taxes_sejour = session.exec(select(TaxeSejour)).all()
         etiquettes = session.exec(select(Etiquette)).all()
         evenements = session.exec(select(Evenement)).all()
         liens_evenements = session.exec(select(EvenementChambre)).all()
@@ -322,6 +327,8 @@ def _lire_instantane_template(template_hotel_id: int, *, copier_storage: bool) -
         reservations = session.exec(select(Reservation)).all()
         sejours = session.exec(select(Sejour)).all()
         liens_etiquettes = session.exec(select(SejourEtiquette)).all()
+        sejour_taxes_sejour = session.exec(select(SejourTaxeSejour)).all()
+        sejour_taxe_sejour_dates = session.exec(select(SejourTaxeSejourDate)).all()
         consommations = session.exec(select(Consommation)).all()
         conso_dates = session.exec(select(ConsommationDate)).all()
         reglements = session.exec(select(Reglement)).all()
@@ -342,6 +349,7 @@ def _lire_instantane_template(template_hotel_id: int, *, copier_storage: bool) -
             "chambres": [_copier_champs(c) for c in chambres],
             "liens_virtuels": [_copier_champs(lv) for lv in liens_virtuels],
             "produits": [_copier_champs(p) for p in produits],
+            "taxes_sejour": [_copier_champs(t) for t in taxes_sejour],
             "etiquettes": [_copier_champs(e) for e in etiquettes],
             "evenements": [_copier_champs(ev) for ev in evenements],
             "liens_evenements": [_copier_champs(le) for le in liens_evenements],
@@ -349,6 +357,8 @@ def _lire_instantane_template(template_hotel_id: int, *, copier_storage: bool) -
             "reservations": [_copier_champs(r) for r in reservations],
             "sejours": [_copier_champs(s) for s in sejours],
             "liens_etiquettes": [_copier_champs(let) for let in liens_etiquettes],
+            "sejour_taxes_sejour": [_copier_champs(st) for st in sejour_taxes_sejour],
+            "sejour_taxe_sejour_dates": [_copier_champs(std) for std in sejour_taxe_sejour_dates],
             "consommations": [_copier_champs(co) for co in consommations],
             "conso_dates": [_copier_champs(cd) for cd in conso_dates],
             "reglements": [_copier_champs(reg) for reg in reglements],
@@ -423,12 +433,13 @@ def _cloner_donnees_template(
         d["hotel_id"] = hotel.id
         session.add(ModeleEmailFacturation(**d))
 
-    if not snapshot["modes"] or not snapshot["couleurs"]:
+    if not copier_catalogue:
         session.flush()
         initialiser_donnees_hotel(session, hotel.id)
-
-    if not copier_catalogue:
         return
+    if not snapshot["modes"] or not snapshot["couleurs"] or not snapshot["taxes_sejour"]:
+        session.flush()
+        initialiser_donnees_hotel(session, hotel.id)
 
     occ_map: dict[int, int] = {}
     for item in snapshot["occupations"]:
@@ -511,6 +522,30 @@ def _cloner_donnees_template(
             )
         )
 
+    taxe_map: dict[int, int] = {}
+    if snapshot["taxes_sejour"]:
+        for item in snapshot["taxes_sejour"]:
+            existant_taxe = session.exec(
+                select(TaxeSejour).where(TaxeSejour.hotel_id == hotel.id, TaxeSejour.nom == item["nom"])
+            ).first()
+            if existant_taxe is not None:
+                taxe_map[item["id"]] = existant_taxe.id
+                continue
+            obj = TaxeSejour(
+                hotel_id=hotel.id,
+                nom=item["nom"],
+                prix_unitaire_centimes=item["prix_unitaire_centimes"],
+                mode_calcul=item["mode_calcul"],
+                date_debut_validite=item["date_debut_validite"] + delta if item["date_debut_validite"] else None,
+                date_fin_validite=item["date_fin_validite"] + delta if item["date_fin_validite"] else None,
+                par_defaut=item["par_defaut"],
+                actif=item["actif"],
+                wubook_addon_id=None,
+            )
+            session.add(obj)
+            session.flush()
+            taxe_map[item["id"]] = obj.id
+
     etiq_map: dict[int, int] = {}
     for item in snapshot["etiquettes"]:
         obj = Etiquette(hotel_id=hotel.id, nom=item["nom"], couleur=item["couleur"])
@@ -573,6 +608,8 @@ def _cloner_donnees_template(
             nom_occupant=item["nom_occupant"],
             telephone_occupant=item["telephone_occupant"],
             email_occupant=item["email_occupant"],
+            heure_check_in=item.get("heure_check_in"),
+            heure_check_out=item.get("heure_check_out"),
             date_facture=None,
             numero_facture=None,
             notes=item["notes"],
@@ -611,6 +648,35 @@ def _cloner_donnees_template(
                 hotel_id=hotel.id,
                 sejour_id=sejour_map[item["sejour_id"]],
                 etiquette_id=etiq_map[item["etiquette_id"]],
+            )
+        )
+
+    staxe_map: dict[int, int] = {}
+    for item in snapshot["sejour_taxes_sejour"]:
+        obj = SejourTaxeSejour(
+            hotel_id=hotel.id,
+            sejour_id=sejour_map[item["sejour_id"]],
+            taxe_sejour_id=taxe_map.get(item["taxe_sejour_id"]) if item["taxe_sejour_id"] else None,
+            libelle=item["libelle"],
+            prix_unitaire_centimes=item["prix_unitaire_centimes"],
+            mode_calcul=item["mode_calcul"],
+            quantite_par_nuit=item["quantite_par_nuit"],
+            quantite=item["quantite"],
+            statut_collecte=item["statut_collecte"],
+            motif_exoneration=item["motif_exoneration"],
+            synchronisee=item["synchronisee"],
+            facture_id=None,
+        )
+        session.add(obj)
+        session.flush()
+        staxe_map[item["id"]] = obj.id
+
+    for item in snapshot["sejour_taxe_sejour_dates"]:
+        session.add(
+            SejourTaxeSejourDate(
+                hotel_id=hotel.id,
+                sejour_taxe_sejour_id=staxe_map[item["sejour_taxe_sejour_id"]],
+                date=item["date"] + delta,
             )
         )
 
@@ -1183,6 +1249,7 @@ def initialiser_hotel_template(
                 )
                 session.add(sej)
                 session.flush()
+                synchroniser_taxes_sejour_en_session(session, sej, nouveau=True)
                 if premier_sejour_info is None:
                     premier_sejour_info = (ch.id, debut, nb_nuits)
                 for tag_nom in tags:

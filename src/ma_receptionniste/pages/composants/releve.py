@@ -96,7 +96,7 @@ class Releve:
             self.dialogue.open()
 
     def synchroniser(self) -> SessionReception | None:
-        if self.depart:
+        if self.depart or self.client.is_deleted:
             return None
         etat = lire_session()
         if etat is None:

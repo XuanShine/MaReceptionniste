@@ -15,6 +15,7 @@ from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
+    MESSAGE_SOLDE_NEGATIF_REGLEMENT,
     IdentiteFacturation,
     destinataire_de_sejour,
     emettre_facture,
@@ -496,6 +497,43 @@ async def test_facturation_selective_multi_factures_et_avoir_ui(user: User) -> N
     par_numero = {ligne["numero"]: ligne for ligne in tableau.rows}
     assert par_numero[str(f1.numero)]["annulee"] is True
     assert par_numero[str(f2.numero)]["annulee"] is False
+
+
+async def test_selection_solde_negatif_avec_reglement_bloque_apercu(user: User) -> None:
+    _identite()
+    email = "solde-negatif-ui@hotel-panorama.fr"
+    reservation_id = _sejour("SOLDE NEGATIF", email)
+    ajouter_consommation(reservation_id, "Dîner", 1, 2000)
+    ajouter_reglement(reservation_id, ModeReglement.carte, 16164)
+
+    initiale = fiche_sejour(reservation_id)
+    conso_id = initiale["consommations"][0]["id"]
+    reglement_id = initiale["reglements"][0]["id"]
+
+    await _ouvrir(user, email, reservation_id)
+    user.find("Facturer").click()
+    await user.should_see(marker="dialogue-selection-facturation", retries=20)
+
+    await user.should_not_see(marker="alerte-solde-negatif-facture")
+    assert _champ(user, "apercu-facture").enabled
+
+    _champ(user, f"sel-conso-{conso_id}").set_value(False)
+    await user.should_see(marker="alerte-solde-negatif-facture")
+    await user.should_see(MESSAGE_SOLDE_NEGATIF_REGLEMENT)
+    assert not _champ(user, "apercu-facture").enabled
+
+    _champ(user, f"sel-reglement-{reglement_id}").set_value(False)
+    await user.should_not_see(marker="alerte-solde-negatif-facture")
+    assert _champ(user, "apercu-facture").enabled
+
+    user.find(marker="apercu-facture").click()
+    await _attendre_apercu(user)
+    user.find(marker="enregistrer-facture").click()
+    await user.should_see(marker="envoyer-facture", retries=120)
+
+    [facture] = lister_factures(reservation_id)
+    assert facture.totaux.montant_regle_centimes == 0
+    assert facture.totaux.solde_centimes == facture.totaux.total_a_payer_centimes
 
 
 async def test_apercu_bloque_sans_mentions(user: User) -> None:

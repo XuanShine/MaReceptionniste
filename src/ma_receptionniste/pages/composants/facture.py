@@ -11,6 +11,7 @@ from nicegui import app, context, run, ui
 
 from ma_receptionniste.facturation import (
     LIBELLES_REGIME_TVA,
+    MESSAGE_SOLDE_NEGATIF_REGLEMENT,
     ApercuPerime,
     DestinataireFacture,
     ElementsAFacturer,
@@ -435,7 +436,7 @@ def _dialogue_selection_facturation(
     def _somme_selection(items: tuple[dict, ...], coches: dict[int, bool]) -> int:
         return sum(item["montant_centimes"] for item in items if coches.get(item["id"], False))
 
-    def _texte_resume() -> str:
+    def _calculer_selection() -> tuple[int, int, int, bool]:
         prestations = (
             _somme_selection(elements.sejours, coches_sejours)
             + _somme_selection(elements.consommations, coches_consos)
@@ -443,6 +444,10 @@ def _dialogue_selection_facturation(
         )
         reglements = _somme_selection(elements.reglements, coches_reglements)
         solde = prestations - reglements
+        solde_negatif_avec_reglement = any(coches_reglements.values()) and solde < 0
+        return prestations, reglements, solde, solde_negatif_avec_reglement
+
+    def _texte_resume(prestations: int, reglements: int, solde: int) -> str:
         return (
             f"Prestations : {format_euros(prestations)} · "
             f"Règlements : {format_euros(reglements)} · "
@@ -450,7 +455,10 @@ def _dialogue_selection_facturation(
         )
 
     def actualiser_resume() -> None:
-        resume.set_text(_texte_resume())
+        prestations, reglements, solde, solde_negatif_avec_reglement = _calculer_selection()
+        resume.set_text(_texte_resume(prestations, reglements, solde))
+        alerte_solde_negatif.set_visibility(solde_negatif_avec_reglement)
+        bouton_apercu.set_enabled(not etat["en_cours"] and not solde_negatif_avec_reglement)
 
     with (
         page.layout,
@@ -507,12 +515,23 @@ def _dialogue_selection_facturation(
                 coches_reglements,
                 actualiser_resume,
             )
-        resume = ui.label(_texte_resume()).classes("text-sm font-medium text-ardoise").mark("resume-selection-facture")
+        resume = ui.label("").classes("text-sm font-medium text-ardoise").mark("resume-selection-facture")
+        with (
+            ui.row()
+            .classes(
+                "w-full items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 "
+                "px-3 py-2 text-amber-900 text-sm"
+            )
+            .mark("alerte-solde-negatif-facture") as alerte_solde_negatif
+        ):
+            ui.icon("info", size="1.1rem").classes("mt-0.5 shrink-0")
+            ui.label(MESSAGE_SOLDE_NEGATIF_REGLEMENT).classes("flex-1")
         with ui.row().classes("w-full justify-end"):
             ui.button("Retour", on_click=lambda: _fermer_saisie(dialogue_nom, dialogue_apercu)).props("flat").mark(
                 "retour-nom"
             )
             bouton_apercu = ui.button("Aperçu", on_click=lambda: vers_apercu()).mark("apercu-facture")
+        actualiser_resume()
 
     with (
         page.layout,
@@ -547,6 +566,9 @@ def _dialogue_selection_facturation(
         """Produit le PDF d'aperçu et l'affiche. Aucune facture n'est enregistrée."""
         if etat["en_cours"]:
             return
+        if _calculer_selection()[3]:
+            ui.notify(MESSAGE_SOLDE_NEGATIF_REGLEMENT, type="warning")
+            return
         etat["en_cours"] = True
         bouton_apercu.disable()
         try:
@@ -565,7 +587,7 @@ def _dialogue_selection_facturation(
             return
         finally:
             etat["en_cours"] = False
-            bouton_apercu.enable()
+            actualiser_resume()
         etat["apercu"] = apercu
         etat["cle"] = uuid4()
         _afficher_pdf(colonne, "data:application/pdf;base64," + base64.b64encode(pdf).decode())

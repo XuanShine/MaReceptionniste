@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 from ma_receptionniste.consultations import fiche_sejour, lister_documents_facturation
 from ma_receptionniste.db import _preparer_facturation, migrer_liens_factures
 from ma_receptionniste.facturation import (
+    MESSAGE_SOLDE_NEGATIF_REGLEMENT,
     TAUX_TVA_DEFAUT,
     ApercuPerime,
     DestinataireFacture,
@@ -954,3 +955,30 @@ def test_migrer_liens_factures_est_idempotente(reception: int, base) -> None:
         assert session.exec(
             select(SejourTaxeSejour.facture_id).where(SejourTaxeSejour.sejour_id.in_(sejour_ids))
         ).all() == [facture.id]
+
+
+def test_refuse_facture_avec_reglement_et_solde_negatif(reception: int) -> None:
+    reservation_id = sejour_facture(reception)
+    apercu_complet = preparer_apercu(reservation_id, destinataire())
+    ajouter_reglement(reservation_id, ModeReglement.carte, apercu_complet.totaux.total_a_payer_centimes, reception)
+    elements = elements_a_facturer(reservation_id)
+
+    with pytest.raises(EmissionImpossible) as erreur:
+        preparer_apercu(
+            reservation_id,
+            elements.destinataire,
+            selection=SelectionFacture(
+                sejour_ids=(elements.sejours[0]["id"],),
+                reglement_ids=(elements.reglements[0]["id"],),
+            ),
+        )
+    assert str(erreur.value) == MESSAGE_SOLDE_NEGATIF_REGLEMENT
+
+    apercu_sans_reglement = preparer_apercu(
+        reservation_id,
+        elements.destinataire,
+        selection=SelectionFacture(sejour_ids=(elements.sejours[0]["id"],)),
+    )
+    facture = emettre_facture(apercu_sans_reglement, uuid4(), user_id=reception)
+    assert facture.totaux.montant_regle_centimes == 0
+    assert facture.totaux.solde_centimes == facture.totaux.total_a_payer_centimes

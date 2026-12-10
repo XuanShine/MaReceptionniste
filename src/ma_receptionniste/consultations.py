@@ -233,7 +233,14 @@ def _sejours_visibles(
             selectinload(Sejour.chambre).selectinload(Chambre.type_de_chambre),
             selectinload(Sejour.type_de_chambre),
             selectinload(Reservation.sejours).selectinload(Sejour.chambre),
-            selectinload(Reservation.factures),
+            selectinload(Reservation.factures).load_only(
+                Facture.id,
+                Facture.reservation_id,
+                Facture.numero,
+                Facture.courante,
+                Facture.type_facture,
+                Facture.annule_facture_id,
+            ),
         )
     totaux_reservations: dict[int, Totaux] = {}
     quantites_reservations: dict[int, dict[int, dict[str, dict[date, int]]]] = {}
@@ -345,16 +352,26 @@ def _sejours_visibles(
     return sejours
 
 
-def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None = None) -> dict:
+def planning(
+    session: Session,
+    debut: date,
+    fin: date,
+    aujourd_hui: date | None = None,
+    *,
+    avec_resume: bool = True,
+) -> dict:
     aujourd_hui = aujourd_hui or date.today()
     chambres = _lire_chambres(session)
-    # La fenêtre [veille, lendemain) attrape aussi les départs du jour, dont date_fin vaut aujourd'hui.
-    du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
     couleurs = couleurs_importance_en_session(session)
     produits_recurrents = sorted(
         session.exec(select(Produit.nom).where(Produit.recurrent.is_(True), Produit.actif.is_(True))).all(),
         key=str.casefold,
     )
+    # La fenêtre [veille, lendemain) attrape aussi les départs du jour, dont date_fin vaut aujourd'hui.
+    resume = None
+    if avec_resume:
+        du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
+        resume = resume_du_jour(du_jour, chambres, aujourd_hui)
     return {
         "chambres": chambres,
         "sejours": _sejours_visibles(
@@ -363,13 +380,13 @@ def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None 
         "evenements": evenements_visibles_en_session(session, debut, fin, couleurs=couleurs),
         "couleurs_importance": {imp.value: couleur for imp, couleur in couleurs.items()},
         "produits_recurrents": produits_recurrents,
-        "resume": resume_du_jour(du_jour, chambres, aujourd_hui),
+        "resume": resume,
     }
 
 
 def charger_planning(debut: date, fin: date) -> dict:
     with get_session() as session:
-        return planning(session, debut, fin)
+        return planning(session, debut, fin, avec_resume=False)
 
 
 def charger_resume() -> ResumeJour:

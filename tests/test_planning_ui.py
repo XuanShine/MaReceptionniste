@@ -649,7 +649,7 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
     position_planning.update(jour=jour.isoformat(), fraction=0.25, haut=217)
 
     await user.open("/")
-    await user.should_see("Séjour à retrouver")
+    await user.should_see("Séjour à retrouver", retries=20)
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     debut = date.fromisoformat(conteneur.props["data-debut"])
     assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == jour
@@ -697,6 +697,11 @@ async def test_le_zoom_du_planning_est_limite_a_la_vue_en_cours(user: User, base
     await user.open("/")
     await user.should_see(marker="conteneur-planning")
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    for _ in range(30):
+        if conteneur.props.get("data-ancre-offset") == "22":
+            break
+        await asyncio.sleep(0.05)
+        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
     assert conteneur.props["data-col-px"] == "88"
     assert conteneur.props["data-ancre-offset"] == "22"

@@ -192,6 +192,10 @@ def ajouter_colonnes_manquantes(engine: Engine) -> list[str]:
             connexion.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS ix_sejour_type_chambre_id ON sejour (type_chambre_id)"
             )
+        if _a_colonne(connexion, "sejour", "date_debut"):
+            connexion.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_sejour_date_debut ON sejour (date_debut)")
+        if _a_colonne(connexion, "sejour", "date_fin"):
+            connexion.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_sejour_date_fin ON sejour (date_fin)")
         _indexer_rcode(connexion)
         if _a_colonne(connexion, "produit", "wubook_addon_id"):
             connexion.exec_driver_sql(

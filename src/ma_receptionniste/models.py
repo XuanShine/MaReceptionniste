@@ -439,8 +439,8 @@ class Sejour(SQLModel, table=True):
     reservation_id: int = Field(foreign_key="reservation.id", index=True)
     chambre_id: int = Field(foreign_key="chambre.id", index=True)
     type_chambre_id: int | None = Field(default=None, foreign_key="type_chambre.id", ondelete="RESTRICT", index=True)
-    date_debut: date
-    date_fin: date
+    date_debut: date = Field(index=True)
+    date_fin: date = Field(index=True)
     nom_client: str | None = None
     adultes: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
     enfants: int = Field(default=0, sa_column_kwargs={"server_default": "0"})

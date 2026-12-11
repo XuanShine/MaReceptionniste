@@ -196,9 +196,32 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
     await user.should_see("Dernier téléchargement :", retries=20)
 
     tableau = next(iter(user.find(ui.table).elements))
+    assert tableau.props.get("wrap-cells") is True
+    assert "max-w-full" in tableau._classes
+    assert "tableau-reservations-internet" in tableau._classes
+    assert [col["name"] for col in tableau.columns] == [
+        "statut",
+        "rcode",
+        "client",
+        "canal",
+        "chambres",
+        "sejour",
+        "total",
+        "action",
+    ]
+    assert {
+        "body-cell-statut",
+        "body-cell-rcode",
+        "body-cell-client",
+        "body-cell-chambres",
+        "body-cell-sejour",
+        "body-cell-action",
+    }.issubset(tableau.slots)
     par_rcode = {ligne["rcode"]: ligne for ligne in tableau.rows}
     assert set(par_rcode) == {9001, 9002, 9003, 9004}
     assert par_rcode[9001]["client"] == "Alice Nouvelle"
+    assert par_rcode[9001]["arrivee"] in par_rcode[9001]["sejour"]
+    assert par_rcode[9001]["depart"] in par_rcode[9001]["sejour"]
     assert par_rcode[9002]["client"] == "Bob Accepte"
     assert par_rcode[9003]["client"] == "Claire Modifiee"
     assert par_rcode[9004]["client"] == "David Annule"
@@ -208,6 +231,7 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
     assert (par_rcode[9002]["action_label"], par_rcode[9002]["action_couleur"]) == ("Ajouter", "positive")
     assert (par_rcode[9003]["statut"], par_rcode[9003]["couleur"]) == ("Modification", "warning")
     assert (par_rcode[9003]["action_label"], par_rcode[9003]["action_couleur"]) == ("Modifier", "warning")
+    assert par_rcode[9003]["remplace_rcode"] == 9000
     assert par_rcode[9003]["rcode_affiche"] == "9003 (remplace 9000)"
     assert (par_rcode[9004]["statut"], par_rcode[9004]["couleur"]) == ("Annulation", "negative")
     assert (par_rcode[9004]["action_label"], par_rcode[9004]["action_couleur"]) == ("Annuler", "negative")

@@ -18,16 +18,70 @@ from ma_receptionniste.tenant import run_io
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 COLONNES = [
-    {"name": "statut", "label": "Statut", "field": "statut", "align": "left", "sortable": True},
-    {"name": "rcode", "label": "Rcode", "field": "rcode_affiche", "align": "left", "sortable": True},
-    {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
-    {"name": "canal", "label": "Canal", "field": "canal", "align": "left", "sortable": True},
-    {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left"},
-    {"name": "arrivee", "label": "Arrivée", "field": "arrivee", "align": "left"},
-    {"name": "depart", "label": "Départ", "field": "depart", "align": "left"},
-    {"name": "nuits", "label": "Nuits", "field": "nuits", "align": "right"},
-    {"name": "total", "label": "Montant TTC", "field": "total", "align": "right"},
-    {"name": "action", "label": "Action", "field": "action_label", "align": "right"},
+    {
+        "name": "statut",
+        "label": "Statut",
+        "field": "statut",
+        "align": "left",
+        "sortable": True,
+        "classes": "w-px",
+        "headerClasses": "whitespace-nowrap",
+    },
+    {
+        "name": "rcode",
+        "label": "Rcode",
+        "field": "rcode_affiche",
+        "align": "left",
+        "sortable": True,
+        "classes": "w-px",
+        "headerClasses": "whitespace-nowrap",
+    },
+    {
+        "name": "client",
+        "label": "Client",
+        "field": "client",
+        "align": "left",
+        "sortable": True,
+        "headerClasses": "whitespace-nowrap",
+    },
+    {
+        "name": "canal",
+        "label": "Canal",
+        "field": "canal",
+        "align": "left",
+        "sortable": True,
+        "classes": "w-px whitespace-nowrap",
+        "headerClasses": "whitespace-nowrap",
+    },
+    {
+        "name": "chambres",
+        "label": "Chambres",
+        "field": "chambres",
+        "align": "left",
+        "headerClasses": "whitespace-nowrap",
+    },
+    {
+        "name": "sejour",
+        "label": "Séjour",
+        "field": "sejour",
+        "align": "left",
+        "headerClasses": "whitespace-nowrap",
+    },
+    {
+        "name": "total",
+        "label": "Montant TTC",
+        "field": "total",
+        "align": "right",
+        "classes": "w-px whitespace-nowrap",
+        "headerClasses": "whitespace-nowrap",
+    },
+    {
+        "name": "action",
+        "label": "Action",
+        "field": "action_label",
+        "align": "right",
+        "headerClasses": "whitespace-nowrap",
+    },
 ]
 
 ACTIONS_STATUT = {
@@ -38,20 +92,55 @@ ACTIONS_STATUT = {
 
 BADGE_STATUT = """
 <q-td :props="props">
-  <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.value"
-           class="px-2 py-1 font-medium" />
-  <q-badge v-if="props.row.ignoree" color="ardoise-soft" text-color="ardoise" label="Ignorée"
-           class="ml-2 px-2 py-1 font-medium" />
+  <div class="flex flex-col items-start gap-1">
+    <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.value"
+             class="px-2 py-1 font-medium whitespace-nowrap" />
+    <q-badge v-if="props.row.ignoree" color="ardoise-soft" text-color="ardoise" label="Ignorée"
+             class="px-2 py-1 font-medium whitespace-nowrap" />
+  </div>
+</q-td>
+"""
+
+CELLULE_RCODE = """
+<q-td :props="props">
+  <div class="leading-tight whitespace-nowrap">{{ props.row.rcode }}</div>
+  <div v-if="props.row.remplace_rcode" class="text-xs text-ardoise leading-tight whitespace-nowrap">
+    remplace {{ props.row.remplace_rcode }}
+  </div>
+</q-td>
+"""
+
+CELLULE_CLIENT = """
+<q-td :props="props">
+  <div class="min-w-[7.5rem] max-w-[16rem] leading-snug" style="overflow-wrap: anywhere">{{ props.value }}</div>
+</q-td>
+"""
+
+CELLULE_CHAMBRES = """
+<q-td :props="props">
+  <div class="min-w-[9.5rem] max-w-[22rem] leading-snug" style="overflow-wrap: anywhere">{{ props.value }}</div>
+</q-td>
+"""
+
+CELLULE_SEJOUR = """
+<q-td :props="props">
+  <div class="flex flex-wrap items-baseline gap-x-1 leading-tight">
+    <span class="whitespace-nowrap">{{ props.row.arrivee }}</span>
+    <span v-if="props.row.depart" class="whitespace-nowrap text-ardoise">→ {{ props.row.depart }}</span>
+  </div>
+  <div v-if="props.row.nuits" class="text-xs text-ardoise leading-tight whitespace-nowrap">
+    {{ props.row.nuits }} nuit{{ props.row.nuits > 1 ? 's' : '' }}
+  </div>
 </q-td>
 """
 
 BOUTONS_ACTION = """
 <q-td :props="props">
-  <div class="flex flex-wrap justify-end gap-2">
+  <div class="flex flex-wrap justify-end gap-1.5">
     <q-btn v-if="!props.row.ignoree" dense unelevated no-caps :color="props.row.action_couleur" :label="props.value"
-           class="px-3 font-medium" @click="$parent.$emit('action-reservation', props.row)" />
+           class="px-2.5 font-medium" @click="$parent.$emit('action-reservation', props.row)" />
     <q-btn dense flat no-caps color="ardoise" :label="props.row.ignoree ? 'Réactiver' : 'Ignorer'"
-           class="px-3 font-medium" @click="$parent.$emit('changer-ignoree', props.row)" />
+           class="px-2.5 font-medium" @click="$parent.$emit('changer-ignoree', props.row)" />
   </div>
 </q-td>
 """
@@ -61,8 +150,11 @@ def _ligne_tableau(reservation: dict) -> dict:
     remplace = reservation["remplace_rcode"]
     rcode_affiche = f"{reservation['rcode']} (remplace {remplace})" if remplace else str(reservation["rcode"])
     action_label, action_couleur = ACTIONS_STATUT[reservation["statut"]]
+    arrivee = date_courte(reservation["date_debut"])
+    depart = date_courte(reservation["date_fin"])
     return {
         "rcode": reservation["rcode"],
+        "remplace_rcode": remplace,
         "rcode_affiche": rcode_affiche,
         "statut_cle": reservation["statut"].value,
         "statut": reservation["statut_label"],
@@ -71,8 +163,9 @@ def _ligne_tableau(reservation: dict) -> dict:
         "client": reservation["client"],
         "canal": reservation["canal"],
         "chambres": reservation["chambres"],
-        "arrivee": date_courte(reservation["date_debut"]),
-        "depart": date_courte(reservation["date_fin"]),
+        "arrivee": arrivee,
+        "depart": depart,
+        "sejour": f"{arrivee} → {depart}" if arrivee and depart else arrivee or depart,
         "nuits": reservation["nuits"] or "",
         "total": format_euros(reservation["montant_centimes"]),
         "action_label": action_label,
@@ -172,20 +265,20 @@ async def reservations_internet() -> None:
                 ui.navigate.to(f"/reservations/{reservation_uuid or reservation_id}")
 
     with page(CHEMIN_RESERVATIONS_INTERNET, "Réservations Internet"):
-        with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):
-            with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                ui.icon("cloud_download", size="1.25rem").classes("text-primary")
-                libelle_telechargement = ui.label(_texte_telechargement(telecharge_le)).classes(
-                    "text-sm text-ardoise whitespace-nowrap"
-                )
-                ui.space()
+        with ui.card().props("flat bordered").classes("w-full min-w-0 max-w-full rounded-lg px-4 py-3"):
+            with ui.row().classes("w-full items-center justify-between gap-3"):
+                with ui.row().classes("items-center gap-3 min-w-0"):
+                    ui.icon("cloud_download", size="1.25rem").classes("text-primary shrink-0")
+                    libelle_telechargement = ui.label(_texte_telechargement(telecharge_le)).classes(
+                        "text-sm text-ardoise"
+                    )
                 bouton_telecharger = ui.button(
                     "Télécharger les réservations",
                     icon="download",
                     on_click=telecharger,
                 ).mark("telecharger-reservations")
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
+        with ui.card().props("flat bordered").classes("w-full min-w-0 max-w-full rounded-lg p-0 gap-0 overflow-hidden"):
             with ui.row().classes("w-full items-center justify-between gap-3 px-4 py-3 border-b border-slate-200"):
                 compteur = ui.label(_texte_en_attente(lignes)).classes("text-sm text-ardoise")
                 afficher_ignorees = ui.switch(
@@ -194,7 +287,7 @@ async def reservations_internet() -> None:
                 recherche = (
                     ui.input(placeholder="Rechercher un client, un rcode, un canal…")
                     .props("clearable")
-                    .classes("w-full sm:w-96")
+                    .classes("w-full sm:w-80 md:w-96 max-w-full")
                 )
                 with recherche.add_slot("prepend"):
                     ui.icon("search", size="1.1rem")
@@ -218,10 +311,14 @@ async def reservations_internet() -> None:
                         row_key="rcode",
                         pagination=50,
                     )
-                    .props("dense flat no-results-label='Aucune réservation ne correspond'")
-                    .classes("w-full")
+                    .props("dense flat wrap-cells no-results-label='Aucune réservation ne correspond'")
+                    .classes("w-full max-w-full tableau-reservations-internet")
                 )
                 tableau.add_slot("body-cell-statut", BADGE_STATUT)
+                tableau.add_slot("body-cell-rcode", CELLULE_RCODE)
+                tableau.add_slot("body-cell-client", CELLULE_CLIENT)
+                tableau.add_slot("body-cell-chambres", CELLULE_CHAMBRES)
+                tableau.add_slot("body-cell-sejour", CELLULE_SEJOUR)
                 tableau.add_slot("body-cell-action", BOUTONS_ACTION)
                 tableau.on("action-reservation", gerer_action)
                 tableau.on("changer-ignoree", changer_ignoree)

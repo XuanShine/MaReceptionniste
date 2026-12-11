@@ -49,6 +49,12 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   font-weight: 600;
 }
 .q-drawer.menu-reduit .q-drawer__content { overflow-x: hidden; }
+.tableau-reservations-internet.q-table--dense .q-table th,
+.tableau-reservations-internet.q-table--dense .q-table td { padding: 6px 8px; }
+[dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table th:first-child,
+[dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table td:first-child { padding-left: 12px; }
+[dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table th:last-child,
+[dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table td:last-child { padding-right: 12px; }
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

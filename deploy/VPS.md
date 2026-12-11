@@ -196,3 +196,30 @@ Lorsqu’une adresse existe déjà sur la plateforme, ses identifiants sont cons
 au nouvel hôtel reste inactif jusqu’à vérification, sauf pour le super-administrateur désigné.
 Les codes PIN sont à redéfinir avec le secret de la nouvelle installation. La connexion WuBook
 et la synchronisation automatique sont à configurer après la bascule.
+
+---
+
+## Environnement de pré-production (`staging` via Tailscale Serve)
+
+Pour déployer une instance de test isolée sur un serveur disposant déjà de Docker et Tailscale (sans exposer de ports publics ni entrer en conflit avec un reverse-proxy existant sur `80`/`443`) :
+
+1. Dans `.env`, activez le mode `staging` et l'override `docker-compose.staging.yml` :
+   ```dotenv
+   COMPOSE_PROJECT_NAME=mr_test
+   COMPOSE_FILE=docker-compose.yml:docker-compose.staging.yml
+   APP_DOMAIN=mon-serveur.mon-tailnet.ts.net
+   APP_ENV=staging
+   APP_BIND_HOST=127.0.0.1
+   APP_HOST_PORT=8085
+   WUBOOK_SYNC_AUTO=0
+   ```
+   `APP_ENV=staging` conserve **toutes** les exigences de sécurité serveur (`https_only=True`, validation des secrets, PostgreSQL, Redis, Garage S3, en-tête `X-Robots-Tag: noindex, nofollow`), affiche un bandeau **`ENVIRONNEMENT DE TEST`** et bloque toute écriture vers WuBook.
+2. Démarrez la pile et initialisez Garage (`./deploy/init-garage.sh` puis `docker compose up -d --build`).
+3. Publiez l'application en HTTPS privé sur le tailnet :
+   ```bash
+   sudo tailscale serve --bg --yes --https=443 http://127.0.0.1:8085
+   ```
+4. Pour mettre à jour l'instance de test :
+   ```bash
+   git pull && docker compose up -d --build
+   ```

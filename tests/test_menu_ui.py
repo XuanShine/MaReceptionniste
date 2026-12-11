@@ -1,3 +1,4 @@
+import pytest
 from nicegui import ui
 from nicegui.testing import User
 from sqlmodel import Session
@@ -91,3 +92,24 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     await user.should_see("Données")
     await user.should_see("Hôtel Panorama")
     assert _labels_visibles(user, "Clients")
+
+
+async def test_bandeau_staging_visible_en_preproduction(user: User, base, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "staging")
+    with Session(base) as session:
+        register_user(session, EMAIL, "Réception", MOT_DE_PASSE)
+    await user.open("/login")
+    await user.should_see(marker="bandeau-staging")
+    await user.should_see("ENVIRONNEMENT DE TEST — WuBook désactivé")
+
+    user.find("Email").type(EMAIL)
+    user.find("Mot de passe").type(MOT_DE_PASSE)
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.should_see(marker="bandeau-staging-menu")
+    assert _labels_visibles(user, "ENVIRONNEMENT DE TEST")
+
+    user.find(marker="reduire-menu").click()
+    await user.should_see(marker="bandeau-staging-menu")
+    assert not _labels_visibles(user, "ENVIRONNEMENT DE TEST")

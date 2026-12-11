@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
+export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 S3_BUCKET="${S3_BUCKET:-ma-receptionniste}"
 KEY_NAME="${GARAGE_KEY_NAME:-ma-receptionniste-app}"
 GARAGE_ZONE="${GARAGE_ZONE:-dc1}"
 GARAGE_CAPACITY="${GARAGE_CAPACITY:-20G}"
 
 garage_cmd() {
-    docker compose -f "$COMPOSE_FILE" exec -T garage /garage -c /etc/garage.toml "$@"
+    docker compose exec -T garage /garage -c /etc/garage.toml "$@"
 }
 
 echo "[1/4] Vérification du nœud Garage..."

@@ -28,6 +28,7 @@ from ma_receptionniste.comptes import (
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.models import Hotel, User
 from ma_receptionniste.pages.composants.releve import Releve
+from ma_receptionniste.pages.layout import bandeau_staging, prefixe_titre_staging
 from ma_receptionniste.tenant import contexte_hotel, run_io
 
 
@@ -54,9 +55,10 @@ def _client_ip() -> str:
 
 @contextmanager
 def _carte(titre: str, page: str) -> Iterator[None]:
-    ui.page_title(f"{page} · Ma Réceptionniste")
+    ui.page_title(f"{prefixe_titre_staging()}{page} · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
     with ui.column().classes("absolute-center items-center gap-6 w-[26rem] max-w-[92vw]"):
+        bandeau_staging()
         with ui.column().classes("items-center gap-0"):
             ui.label("Ma Réceptionniste").classes("text-2xl font-semibold text-primary")
             ui.label("Gestion hôtelière").classes("text-sm text-ardoise tracking-wide")

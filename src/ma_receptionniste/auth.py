@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ma_receptionniste.cache_redis import rafraichir_ttl_session_nicegui
+from ma_receptionniste.chiffrement import est_production
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.models import Hotel, User, UtilisateurHotel
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
@@ -314,6 +315,12 @@ def _verifier_hotel_actif(user_id: int, hotel_id: int) -> Hotel | None:
 
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        reponse = await self._dispatch_interne(request, call_next)
+        if not est_production():
+            reponse.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+        return reponse
+
+    async def _dispatch_interne(self, request: Request, call_next):
         path = request.url.path
         client_upload = None
         if path.startswith("/_nicegui/client/"):

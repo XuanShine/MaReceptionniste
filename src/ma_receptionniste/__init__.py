@@ -6,7 +6,7 @@ from nicegui import app, ui
 
 from ma_receptionniste.auth import AuthMiddleware
 from ma_receptionniste.cache_redis import arreter_ecoute_redis, demarrer_ecoute_redis, sante_redis
-from ma_receptionniste.chiffrement import est_production, valider_cle_chiffrement
+from ma_receptionniste.chiffrement import est_deploiement_serveur, valider_cle_chiffrement
 from ma_receptionniste.db import sante_db
 from ma_receptionniste.disponibilites_wubook import (
     arreter_sync_auto_disponibilites,
@@ -28,7 +28,7 @@ _SECRETS_DEFAUT = frozenset(
 
 def valider_configuration_production() -> None:
     """Refuse de démarrer en production si un secret ou service critique manque."""
-    if not est_production():
+    if not est_deploiement_serveur():
         return
 
     erreurs: list[str] = []
@@ -36,6 +36,10 @@ def valider_configuration_production() -> None:
         valeur = (os.environ.get(nom) or "").strip()
         if valeur in _SECRETS_DEFAUT or len(valeur) < 32:
             erreurs.append(f"{nom} doit être défini (au moins 32 caractères, hors valeur par défaut)")
+    storage_secret = (os.environ.get("STORAGE_SECRET") or "").strip()
+    pin_secret = (os.environ.get("PIN_SECRET") or "").strip()
+    if storage_secret and storage_secret == pin_secret:
+        erreurs.append("STORAGE_SECRET et PIN_SECRET doivent être différents")
 
     try:
         valider_cle_chiffrement()
@@ -120,7 +124,7 @@ def main(reload: bool = False) -> None:
     app.add_middleware(AuthMiddleware)
     enregistrer_controle_evenements()
 
-    prod = est_production()
+    serveur = est_deploiement_serveur()
     ui.run(
         title="Ma Réceptionniste",
         language="fr",
@@ -128,7 +132,7 @@ def main(reload: bool = False) -> None:
         port=int(os.environ.get("PORT", "8080")),
         storage_secret=os.environ.get("STORAGE_SECRET", "dev-secret-a-changer-en-production"),
         session_middleware_kwargs={
-            "https_only": prod,
+            "https_only": serveur,
             "same_site": "lax",
             "max_age": 14 * 86400,
         },

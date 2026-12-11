@@ -31,7 +31,7 @@ from ma_receptionniste.facturation import PdfIndisponible
 from ma_receptionniste.facturation_odt import convertir_pdf, sante_gotenberg
 from ma_receptionniste.facturation_pdf import modele_odt_origine
 from ma_receptionniste.models import TypeDocument
-from ma_receptionniste.stockage import StockageS3
+from ma_receptionniste.stockage import ErreurStockage, StockageS3, obtenir_stockage
 
 _S3_ENDPOINT = "http://127.0.0.1:3900"
 _S3_BUCKET = "ma-receptionniste"
@@ -213,23 +213,26 @@ async def test_sondes_healthz_et_readyz(user: NiceguiUser, monkeypatch: pytest.M
 
 
 def test_valider_configuration_production(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Hors prod, aucune exception.
+    # Hors prod/staging, aucune exception.
     monkeypatch.setenv("APP_ENV", "test")
     ma_receptionniste.valider_configuration_production()
 
-    # En prod avec secrets par défaut / variables manquantes -> RuntimeError.
-    monkeypatch.setenv("APP_ENV", "prod")
-    monkeypatch.setenv("STORAGE_SECRET", "dev-secret-a-changer-en-production")
-    monkeypatch.setenv("PIN_SECRET", "court")
-    monkeypatch.delenv("DATA_ENCRYPTION_KEY", raising=False)
-    monkeypatch.delenv("REDIS_URL", raising=False)
-    monkeypatch.delenv("S3_ENDPOINT_URL", raising=False)
-    with pytest.raises(RuntimeError, match="Configuration de production invalide"):
-        ma_receptionniste.valider_configuration_production()
+    # En prod et staging avec secrets par défaut / variables manquantes -> RuntimeError.
+    for env in ("prod", "staging"):
+        monkeypatch.setenv("APP_ENV", env)
+        monkeypatch.setenv("STORAGE_SECRET", "dev-secret-a-changer-en-production")
+        monkeypatch.setenv("PIN_SECRET", "court")
+        monkeypatch.delenv("DATA_ENCRYPTION_KEY", raising=False)
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        monkeypatch.delenv("S3_ENDPOINT_URL", raising=False)
+        with pytest.raises(RuntimeError, match="Configuration de production invalide"):
+            ma_receptionniste.valider_configuration_production()
 
-    # En prod avec toutes les variables conformes -> OK.
-    monkeypatch.setenv("STORAGE_SECRET", "a" * 48)
-    monkeypatch.setenv("PIN_SECRET", "b" * 48)
+    # En staging, STORAGE_SECRET et PIN_SECRET identiques -> refusé.
+    monkeypatch.setenv("APP_ENV", "staging")
+    secret_commun = "c" * 48
+    monkeypatch.setenv("STORAGE_SECRET", secret_commun)
+    monkeypatch.setenv("PIN_SECRET", secret_commun)
     monkeypatch.setenv("DATA_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://app_runtime:secret@postgres:5432/ma_receptionniste")
     monkeypatch.setenv("REDIS_URL", _REDIS_URL_TEST)
@@ -237,4 +240,31 @@ def test_valider_configuration_production(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("S3_BUCKET", _S3_BUCKET)
     monkeypatch.setenv("S3_ACCESS_KEY_ID", _S3_KEY)
     monkeypatch.setenv("S3_SECRET_ACCESS_KEY", _S3_SECRET)
-    ma_receptionniste.valider_configuration_production()
+    with pytest.raises(RuntimeError, match="STORAGE_SECRET et PIN_SECRET doivent être différents"):
+        ma_receptionniste.valider_configuration_production()
+
+    # En prod et staging avec toutes les variables conformes -> OK.
+    monkeypatch.setenv("STORAGE_SECRET", "a" * 48)
+    monkeypatch.setenv("PIN_SECRET", "b" * 48)
+    for env in ("prod", "staging"):
+        monkeypatch.setenv("APP_ENV", env)
+        ma_receptionniste.valider_configuration_production()
+
+    # En staging, S3 est obligatoire (pas de repli sur disque local).
+    monkeypatch.setenv("APP_ENV", "staging")
+    monkeypatch.delenv("S3_ENDPOINT_URL", raising=False)
+    with pytest.raises(ErreurStockage, match="S3_ENDPOINT_URL est obligatoire"):
+        obtenir_stockage()
+
+
+async def test_entete_robots_noindex_hors_production(user: NiceguiUser, monkeypatch: pytest.MonkeyPatch) -> None:
+    for env in ("test", "staging"):
+        monkeypatch.setenv("APP_ENV", env)
+        rep = await user.http_client.get("/login")
+        assert rep.status_code == 200
+        assert rep.headers.get("X-Robots-Tag") == "noindex, nofollow"
+
+    monkeypatch.setenv("APP_ENV", "prod")
+    rep_prod = await user.http_client.get("/login")
+    assert rep_prod.status_code == 200
+    assert "x-robots-tag" not in rep_prod.headers

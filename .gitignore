@@ -19,6 +19,14 @@ wheels/
 data/
 /resa_fake2.json
 .env
+.env.*
+!.env.example
+docker-compose.override.yml
+*.dump
+*.sql
+*.sql.gz
+*.bak
+*.bundle
 .nicegui/
 .pytest_cache/
 .ruff_cache/

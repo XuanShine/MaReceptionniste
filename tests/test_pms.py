@@ -443,4 +443,6 @@ def test_index_des_liens(session: Session) -> None:
     assert "client_id" in colonnes_indexees(session, "reservation")
     assert "reservation_id" in colonnes_indexees(session, "sejour")
     assert "chambre_id" in colonnes_indexees(session, "sejour")
+    assert "date_debut" in colonnes_indexees(session, "sejour")
+    assert "date_fin" in colonnes_indexees(session, "sejour")
     assert "reservation_id" in colonnes_indexees(session, "historique")

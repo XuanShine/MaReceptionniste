@@ -1,8 +1,9 @@
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.consultations import lister_clients
 from ma_receptionniste.pages.layout import etat_vide, page
 from ma_receptionniste.saisie import creer_client
+from ma_receptionniste.tenant import run_io
 
 PAYS_COURANTS = [
     "France",
@@ -27,13 +28,13 @@ COLONNES = [
 
 @ui.page("/clients")
 async def clients() -> None:
-    lignes = await run.io_bound(lister_clients)
+    lignes = await run_io(lister_clients)
 
     async def ajouter() -> None:
         if not (nom.value or "").strip():
             ui.notify("Le nom est obligatoire", type="warning")
             return
-        await run.io_bound(
+        await run_io(
             creer_client,
             nom.value,
             email.value,
@@ -44,7 +45,7 @@ async def clients() -> None:
         )
         for champ in (nom, pays, email, telephone, adresse, notes):
             champ.value = ""
-        a_jour = await run.io_bound(lister_clients)
+        a_jour = await run_io(lister_clients)
         tableau.update_rows(a_jour)
         _afficher(a_jour)
         ui.notify("Client ajouté", type="positive")

@@ -3,13 +3,12 @@
 from datetime import date
 
 import pytest
-import yaml
-from sqlalchemy import event
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, select
 
+from ma_receptionniste.consommation_recurrente import definir_dates
 from ma_receptionniste.consultations import nom_planning, nuits_entre, planning
+from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
-from ma_receptionniste.migration_consommations import SUIVI, migrer_consommations
 from ma_receptionniste.models import (
     Chambre,
     ChambreVirtuelle,
@@ -37,17 +36,8 @@ DEPART_12 = date(2026, 10, 12)
 
 
 @pytest.fixture
-def session():
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def _activer_cles_etrangeres(dbapi_connection, _):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
+def session(base):
+    with get_session() as session:
         yield session
 
 
@@ -108,14 +98,15 @@ def test_le_planning_affiche_l_occupant_plutot_que_le_compte(session: Session) -
 
 @pytest.mark.parametrize("solde", [7600 + 3 * TAXE_SEJOUR_CENTIMES, 1, 0, -1])
 def test_le_planning_tient_compte_du_solde_de_toute_la_reservation(session: Session, solde: int) -> None:
-    session.add(
-        TaxeSejour(
-            nom=NOM_TAXE_DEFAUT,
-            prix_unitaire_centimes=TAXE_SEJOUR_CENTIMES,
-            par_defaut=True,
-            actif=True,
+    if session.exec(select(TaxeSejour).where(TaxeSejour.nom == NOM_TAXE_DEFAUT)).first() is None:
+        session.add(
+            TaxeSejour(
+                nom=NOM_TAXE_DEFAUT,
+                prix_unitaire_centimes=TAXE_SEJOUR_CENTIMES,
+                par_defaut=True,
+                actif=True,
+            )
         )
-    )
     chambre = Chambre(nom="101", position=1)
     reservation = Reservation(client=Client(nom="Dupont"))
     session.add_all([chambre, reservation])
@@ -187,17 +178,14 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
     session.flush()
 
     res_multi = Reservation(client_id=client.id)
-    res_ancienne = Reservation(
-        client_id=client.id,
-        notes_internes=yaml.safe_dump({"Consommation": {"Chambre_102": {"Parking": {NUIT_11: 1, nuit_12: 2}}}}),
-    )
-    session.add_all([res_multi, res_ancienne])
+    res_autre = Reservation(client_id=client.id)
+    session.add_all([res_multi, res_autre])
     session.flush()
 
     s101 = Sejour(reservation_id=res_multi.id, chambre_id=c101.id, date_debut=NUIT_10, date_fin=depart_13)
     s102_multi = Sejour(reservation_id=res_multi.id, chambre_id=c102.id, date_debut=NUIT_10, date_fin=NUIT_11)
-    s102_ancienne = Sejour(reservation_id=res_ancienne.id, chambre_id=c102.id, date_debut=NUIT_11, date_fin=depart_13)
-    session.add_all([s101, s102_multi, s102_ancienne])
+    s102_autre = Sejour(reservation_id=res_autre.id, chambre_id=c102.id, date_debut=NUIT_11, date_fin=depart_13)
+    session.add_all([s101, s102_multi, s102_autre])
     session.flush()
 
     pdj_1 = Consommation(
@@ -224,20 +212,31 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
         quantite_par_jour=1,
         prix_unitaire_centimes=1000,
     )
-    session.add_all([pdj_1, pdj_2, pdj_102])
+    pkg_1 = Consommation(
+        reservation_id=res_autre.id,
+        chambre_id=c102.id,
+        libelle="Parking",
+        quantite=1,
+        quantite_par_jour=1,
+        prix_unitaire_centimes=1000,
+    )
+    pkg_2 = Consommation(
+        reservation_id=res_autre.id,
+        chambre_id=c102.id,
+        libelle="Parking",
+        quantite=2,
+        quantite_par_jour=2,
+        prix_unitaire_centimes=1000,
+    )
+    session.add_all([pdj_1, pdj_2, pdj_102, pkg_1, pkg_2])
     session.flush()
 
-    res_multi.notes_internes = yaml.safe_dump(
-        {
-            SUIVI: {
-                pdj_1.id: {"Chambre_101": [NUIT_10, nuit_12]},
-                pdj_2.id: {"Chambre_101": [nuit_12]},
-                pdj_102.id: {"Chambre_102": [NUIT_10]},
-            }
-        }
-    )
+    definir_dates(pdj_1, {NUIT_10, nuit_12})
+    definir_dates(pdj_2, {nuit_12})
+    definir_dates(pdj_102, {NUIT_10})
+    definir_dates(pkg_1, {NUIT_11})
+    definir_dates(pkg_2, {nuit_12})
     session.commit()
-    migrer_consommations(session.get_bind())
 
     data = planning(session, NUIT_10, depart_13, aujourd_hui=NUIT_10)
 
@@ -245,13 +244,13 @@ def test_planning_expose_les_produits_recurrents_actifs_et_quantites_par_jour(se
     par_id = {sejour["id"]: sejour["produits_recurrents"] for sejour in data["sejours"]}
     assert par_id[s101.id] == {"Petit-Déjeuner": {NUIT_10: 2, nuit_12: 3}}
     assert par_id[s102_multi.id] == {"Petit-Déjeuner": {NUIT_10: 1}}
-    assert par_id[s102_ancienne.id] == {"Parking": {NUIT_11: 1, nuit_12: 2}}
+    assert par_id[s102_autre.id] == {"Parking": {NUIT_11: 1, nuit_12: 2}}
 
     # Une fenêtre plus étroite ne conserve que les nuits visibles.
     data_partielle = planning(session, NUIT_10, DEPART_12, aujourd_hui=NUIT_10)
     par_id_partiel = {sejour["id"]: sejour["produits_recurrents"] for sejour in data_partielle["sejours"]}
     assert par_id_partiel[s101.id] == {"Petit-Déjeuner": {NUIT_10: 2}}
-    assert par_id_partiel[s102_ancienne.id] == {"Parking": {NUIT_11: 1}}
+    assert par_id_partiel[s102_autre.id] == {"Parking": {NUIT_11: 1}}
 
 
 def test_planning_expose_details_chambres_et_sejours_pour_infobulles(session: Session) -> None:

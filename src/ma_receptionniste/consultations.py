@@ -12,7 +12,15 @@ from ma_receptionniste.consommation_recurrente import jours_du_sejour, quantites
 from ma_receptionniste.db import get_session
 from ma_receptionniste.etiquettes import etiquettes_triees
 from ma_receptionniste.evenements import couleurs_importance_en_session, evenements_visibles_en_session
-from ma_receptionniste.facturation import Totaux, montant_consommation, montant_sejour, nuits, taxe_du_sejour, totaux
+from ma_receptionniste.facturation import (
+    Totaux,
+    aujourd_hui_hotel,
+    montant_consommation,
+    montant_sejour,
+    nuits,
+    taxe_du_sejour,
+    totaux,
+)
 from ma_receptionniste.models import (
     Chambre,
     ChambreChambreVirtuelle,
@@ -233,7 +241,14 @@ def _sejours_visibles(
             selectinload(Sejour.chambre).selectinload(Chambre.type_de_chambre),
             selectinload(Sejour.type_de_chambre),
             selectinload(Reservation.sejours).selectinload(Sejour.chambre),
-            selectinload(Reservation.factures),
+            selectinload(Reservation.factures).load_only(
+                Facture.id,
+                Facture.reservation_id,
+                Facture.numero,
+                Facture.courante,
+                Facture.type_facture,
+                Facture.annule_facture_id,
+            ),
         )
     totaux_reservations: dict[int, Totaux] = {}
     quantites_reservations: dict[int, dict[int, dict[str, dict[date, int]]]] = {}
@@ -247,6 +262,7 @@ def _sejours_visibles(
             "chambre_id": sejour.chambre_id,
             "type_chambre_id": sejour.type_chambre_id,
             "reservation_id": sejour.reservation_id,
+            "reservation_uuid": reservation.uuid,
             "date_debut": sejour.date_debut,
             "date_fin": sejour.date_fin,
             "nom": reservation.nom_occupant or sejour.nom_client or (client.nom if client else ""),
@@ -345,16 +361,26 @@ def _sejours_visibles(
     return sejours
 
 
-def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None = None) -> dict:
-    aujourd_hui = aujourd_hui or date.today()
+def planning(
+    session: Session,
+    debut: date,
+    fin: date,
+    aujourd_hui: date | None = None,
+    *,
+    avec_resume: bool = True,
+) -> dict:
     chambres = _lire_chambres(session)
-    # La fenêtre [veille, lendemain) attrape aussi les départs du jour, dont date_fin vaut aujourd'hui.
-    du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
     couleurs = couleurs_importance_en_session(session)
     produits_recurrents = sorted(
         session.exec(select(Produit.nom).where(Produit.recurrent.is_(True), Produit.actif.is_(True))).all(),
         key=str.casefold,
     )
+    # La fenêtre [veille, lendemain) attrape aussi les départs du jour, dont date_fin vaut aujourd'hui.
+    resume = None
+    if avec_resume:
+        aujourd_hui = aujourd_hui or aujourd_hui_hotel(session)
+        du_jour = _sejours_visibles(session, aujourd_hui - timedelta(days=1), aujourd_hui + timedelta(days=1))
+        resume = resume_du_jour(du_jour, chambres, aujourd_hui)
     return {
         "chambres": chambres,
         "sejours": _sejours_visibles(
@@ -363,18 +389,18 @@ def planning(session: Session, debut: date, fin: date, aujourd_hui: date | None 
         "evenements": evenements_visibles_en_session(session, debut, fin, couleurs=couleurs),
         "couleurs_importance": {imp.value: couleur for imp, couleur in couleurs.items()},
         "produits_recurrents": produits_recurrents,
-        "resume": resume_du_jour(du_jour, chambres, aujourd_hui),
+        "resume": resume,
     }
 
 
 def charger_planning(debut: date, fin: date) -> dict:
     with get_session() as session:
-        return planning(session, debut, fin)
+        return planning(session, debut, fin, avec_resume=False)
 
 
 def charger_resume() -> ResumeJour:
-    aujourd_hui = date.today()
     with get_session() as session:
+        aujourd_hui = aujourd_hui_hotel(session)
         return planning(session, aujourd_hui, aujourd_hui)["resume"]
 
 
@@ -685,6 +711,7 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
         noms = list(dict.fromkeys(noms))
     ligne = {
         "id": reservation.id,
+        "uuid": reservation.uuid,
         "client": reservation.nom_occupant or (reservation.client.nom if reservation.client else ""),
         "partenaire": reservation.partenaire,
         "chambres": ", ".join(noms),
@@ -707,8 +734,8 @@ def lister_reservations() -> list[dict]:
 
 def lister_reservations_du_jour(jour: date | None = None) -> list[dict]:
     """Réservations non annulées dont un séjour touche ce jour : arrivée, nuitée ou départ."""
-    jour = jour or date.today()
     with get_session() as session:
+        jour = jour or aujourd_hui_hotel(session)
         identifiants = session.exec(
             select(Reservation.id)
             .join(Sejour, Sejour.reservation_id == Reservation.id)
@@ -736,6 +763,8 @@ class DocumentFacturation:
     total_centimes: int | None
     remplacee: bool = False
     annulee: bool = False
+    uuid: str | None = None
+    reservation_uuid: str | None = None
 
 
 def lister_documents_facturation() -> list[DocumentFacturation]:
@@ -743,18 +772,35 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
         devis = session.exec(
             select(
                 Devis.id,
+                Devis.uuid,
                 Devis.reservation_id,
+                Reservation.uuid,
                 Devis.numero,
                 Devis.date_emission,
                 Devis.destinataire_nom,
                 Devis.total_a_payer_centimes,
-            )
+            ).join(Reservation, Reservation.id == Devis.reservation_id)
         )
-        documents = [DocumentFacturation(TypeDocument.devis, *ligne) for ligne in devis]
+        documents = [
+            DocumentFacturation(
+                TypeDocument.devis,
+                identifiant,
+                reservation_id,
+                numero,
+                emission,
+                destinataire,
+                total,
+                uuid=doc_uuid,
+                reservation_uuid=resa_uuid,
+            )
+            for identifiant, doc_uuid, reservation_id, resa_uuid, numero, emission, destinataire, total in devis
+        ]
         lignes_factures = session.exec(
             select(
                 Facture.id,
+                Facture.uuid,
                 Facture.reservation_id,
+                Reservation.uuid,
                 Facture.numero,
                 Facture.date_emission,
                 Facture.destinataire_nom,
@@ -762,12 +808,14 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
                 Facture.courante,
                 Facture.type_facture,
                 Facture.annule_facture_id,
-            )
+            ).join(Reservation, Reservation.id == Facture.reservation_id)
         ).all()
         annulees_ids = {annule_id for *_, annule_id in lignes_factures if annule_id is not None}
         for (
             identifiant,
+            doc_uuid,
             reservation,
+            resa_uuid,
             numero,
             emission,
             nom,
@@ -791,11 +839,14 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
                     total,
                     remplacee=(not courante) and (not est_annulee) and (type_doc is TypeDocument.facture),
                     annulee=est_annulee,
+                    uuid=doc_uuid,
+                    reservation_uuid=resa_uuid,
                 )
             )
         anciens = session.exec(
             select(
                 Reservation.id,
+                Reservation.uuid,
                 Reservation.numero_facture,
                 Reservation.date_facture,
                 Reservation.facturation,
@@ -817,10 +868,26 @@ def lister_documents_facturation() -> list[DocumentFacturation]:
                 emission,
                 facturation or occupant or client or "",
                 None,
+                reservation_uuid=resa_uuid,
             )
-            for reservation, numero, emission, facturation, occupant, client in anciens
+            for reservation, resa_uuid, numero, emission, facturation, occupant, client in anciens
         )
     return sorted(documents, key=lambda doc: (doc.date_emission or date.min, doc.id or 0), reverse=True)
+
+
+def id_reservation_par_uuid(reservation_uuid: str) -> int | None:
+    with get_session() as session:
+        return session.exec(select(Reservation.id).where(Reservation.uuid == reservation_uuid)).first()
+
+
+def uuid_reservation(reservation_id: int) -> str | None:
+    with get_session() as session:
+        return session.exec(select(Reservation.uuid).where(Reservation.id == reservation_id)).first()
+
+
+def fiche_sejour_par_uuid(reservation_uuid: str) -> dict | None:
+    identifiant = id_reservation_par_uuid(reservation_uuid)
+    return None if identifiant is None else fiche_sejour(identifiant)
 
 
 def fiche_sejour(reservation_id: int) -> dict | None:
@@ -850,6 +917,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
         debut, fin = _bornes(sejours)
         return {
             "id": reservation.id,
+            "uuid": reservation.uuid,
             "client": {
                 "id": client.id if client else None,
                 "nom": client.nom if client else "",
@@ -861,6 +929,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 "notes_client": client.notes if client else None,
             },
             "reservation": {
+                "uuid": reservation.uuid,
                 "rcode": reservation.rcode,
                 "statut": StatutReservation(str(reservation.statut)),
                 "partenaire": reservation.partenaire,
@@ -934,6 +1003,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
             "factures": [
                 {
                     "id": facture.id,
+                    "uuid": facture.uuid,
                     "numero": facture.numero,
                     "type_facture": TypeFacture(str(facture.type_facture)),
                     "date_emission": facture.date_emission,

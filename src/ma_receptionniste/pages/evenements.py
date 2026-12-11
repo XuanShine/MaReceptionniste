@@ -1,6 +1,6 @@
 from datetime import date
 
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.consultations import lister_chambres, options_chambres
 from ma_receptionniste.evenements import (
@@ -15,6 +15,7 @@ from ma_receptionniste.evenements import (
 from ma_receptionniste.models import LIBELLES_IMPORTANCE, ImportanceEvenement
 from ma_receptionniste.pages.layout import CHEMIN_EVENEMENTS, CHEMIN_GESTION_CHAMBRES, badge, etat_vide, page
 from ma_receptionniste.pages.theme import couleur_texte_lisible, date_courte
+from ma_receptionniste.tenant import run_io
 
 _COLONNES_EVENEMENTS = "grid-template-columns: 14rem minmax(10rem, 1.2fr) 9rem 8rem minmax(12rem, 1.6fr) 12rem;"
 _ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise"
@@ -57,10 +58,10 @@ def _ids_chambres_choisies(valeur: object) -> list[int]:
 @ui.page(CHEMIN_EVENEMENTS)
 async def evenements_page() -> None:
     aujourd_hui = date.today()
-    chambres_catalogue = await run.io_bound(lister_chambres) or []
+    chambres_catalogue = await run_io(lister_chambres) or []
     choix_chambres = options_chambres(chambres_catalogue)
-    liste_evenements = await run.io_bound(lister_evenements) or []
-    couleurs_importance = await run.io_bound(lister_couleurs_importance) or []
+    liste_evenements = await run_io(lister_evenements) or []
+    couleurs_importance = await run_io(lister_couleurs_importance) or []
     recherche_texte = ""
     ecriture = False
     evenement_edite: int | None = None
@@ -222,8 +223,8 @@ async def evenements_page() -> None:
 
     async def recharger_tout() -> None:
         nonlocal liste_evenements, couleurs_importance
-        lus_ev = await run.io_bound(lister_evenements)
-        lus_coul = await run.io_bound(lister_couleurs_importance)
+        lus_ev = await run_io(lister_evenements)
+        lus_coul = await run_io(lister_couleurs_importance)
         if lus_ev is not None:
             liste_evenements = lus_ev
         if lus_coul is not None:
@@ -240,7 +241,7 @@ async def evenements_page() -> None:
             return
         ecriture = True
         try:
-            modifie = await run.io_bound(modifier_importance, code, couleur, libelle=libelle)
+            modifie = await run_io(modifier_importance, code, couleur, libelle=libelle)
         except EvenementInvalide as erreur:
             ui.notify(str(erreur), type="warning")
         else:
@@ -289,7 +290,7 @@ async def evenements_page() -> None:
         ecriture = True
         bouton_creer.disable()
         try:
-            await run.io_bound(
+            await run_io(
                 creer_evenement,
                 date_debut=debut,
                 date_fin=fin,
@@ -324,7 +325,7 @@ async def evenements_page() -> None:
         ecriture = True
         bouton_enregistrer.disable()
         try:
-            modifie = await run.io_bound(
+            modifie = await run_io(
                 modifier_evenement,
                 evenement_edite,
                 date_debut=debut,
@@ -352,7 +353,7 @@ async def evenements_page() -> None:
             return
         ecriture = True
         try:
-            await run.io_bound(supprimer_evenement, evenement_id)
+            await run_io(supprimer_evenement, evenement_id)
         except EvenementInvalide as erreur:
             await recharger_tout()
             ui.notify(str(erreur), type="warning")

@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from fastapi.responses import PlainTextResponse
 from nicegui import ui
@@ -13,22 +13,25 @@ from ma_receptionniste.comptes import (
     modifier_pin,
 )
 from ma_receptionniste.pages.layout import CHEMIN_UTILISATEURS, badge, page
+from ma_receptionniste.tenant import run_io
 
 _CARTE_DIALOGUE = "w-[28rem] max-w-full p-5 gap-4"
 
 
 @ui.page(CHEMIN_UTILISATEURS)
-def utilisateurs() -> PlainTextResponse | None:
+async def utilisateurs() -> PlainTextResponse | None:
     try:
-        comptes = lister_comptes()
+        comptes = await run_io(lister_comptes) or []
     except AccesUtilisateursRefuse as erreur:
         return PlainTextResponse(str(erreur), status_code=403)
 
-    def actualiser() -> None:
+    async def actualiser() -> None:
         try:
-            liste.refresh(lister_comptes())
+            nouveaux = await run_io(lister_comptes) or []
         except AccesUtilisateursRefuse:
             ui.navigate.to("/login")
+            return
+        liste.refresh(nouveaux)
 
     @ui.refreshable
     def liste(comptes: list[CompteUtilisateur]) -> None:
@@ -60,23 +63,24 @@ def _confirmer(
     dialogue: ui.dialog,
     libelle: str,
     operation: Callable[[str], None],
-    actualiser: Callable[[], None],
+    actualiser: Callable[[], Awaitable[None]],
     succes: str,
 ) -> None:
     mot_de_passe = ui.input("Votre mot de passe complet", password=True).props("autocomplete=current-password")
     mot_de_passe.classes("w-full")
 
-    def valider() -> None:
+    async def valider() -> None:
+        client = dialogue.client
         try:
-            operation(mot_de_passe.value)
+            await run_io(operation, mot_de_passe.value or "")
         except ErreurCompte as erreur:
             mot_de_passe.value = ""
             ui.notify(str(erreur), type="negative")
             return
-        with dialogue.client:
+        with client:
             dialogue.delete()
             ui.notify(succes, type="positive")
-            actualiser()
+            await actualiser()
 
     mot_de_passe.on("keydown.enter", valider)
     with ui.row().classes("w-full justify-end gap-2"):
@@ -84,7 +88,7 @@ def _confirmer(
         ui.button(libelle, on_click=valider).mark("confirmer-operation-compte")
 
 
-def _creer(actualiser: Callable[[], None]) -> None:
+def _creer(actualiser: Callable[[], Awaitable[None]]) -> None:
     with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):
         ui.label("Créer un compte").classes("text-base font-semibold")
         nom = ui.input("Nom").props("autofocus").classes("w-full")
@@ -104,7 +108,7 @@ def _creer(actualiser: Callable[[], None]) -> None:
     dialogue.open()
 
 
-def _modifier_pin(compte: CompteUtilisateur, actualiser: Callable[[], None]) -> None:
+def _modifier_pin(compte: CompteUtilisateur, actualiser: Callable[[], Awaitable[None]]) -> None:
     with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):
         ui.label(f"Code PIN de {compte.nom}").classes("text-base font-semibold")
         libelle = "Nouveau code PIN (vide pour le retirer)" if compte.pin_configure else "Code PIN à quatre chiffres"
@@ -118,7 +122,7 @@ def _modifier_pin(compte: CompteUtilisateur, actualiser: Callable[[], None]) -> 
     dialogue.open()
 
 
-def _changer_etat(compte: CompteUtilisateur, actualiser: Callable[[], None]) -> None:
+def _changer_etat(compte: CompteUtilisateur, actualiser: Callable[[], Awaitable[None]]) -> None:
     action = "Désactiver" if compte.actif else "Réactiver"
     succes = "Compte désactivé." if compte.actif else "Compte réactivé."
     with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):

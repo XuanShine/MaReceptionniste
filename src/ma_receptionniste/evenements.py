@@ -16,6 +16,7 @@ from ma_receptionniste.models import (
     Evenement,
     ImportanceEvenement,
 )
+from ma_receptionniste.tenant import exiger_hotel_id
 
 _MOTIF_COULEUR_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -122,15 +123,16 @@ def modifier_importance(code: ImportanceEvenement | str, couleur: str, *, libell
         libelle = libelle.strip()
         if not libelle:
             raise EvenementInvalide("Renseignez un nom pour ce niveau d’importance")
-    with get_session() as session:
-        ligne = session.get(CouleurImportance, importance.value)
+    hotel_id = exiger_hotel_id()
+    with get_session(hotel_id) as session:
+        ligne = session.get(CouleurImportance, (hotel_id, importance.value))
         couleur_actuelle = (ligne.couleur if ligne else None) or ""
         if not _MOTIF_COULEUR_HEX.match(couleur_actuelle):
             couleur_actuelle = COULEURS_IMPORTANCE_PAR_DEFAUT[importance.value]
         libelle_actuel = (ligne.libelle if ligne else None) or LIBELLES_IMPORTANCE[importance]
         modifie = couleur_actuelle.lower() != couleur or (libelle is not None and libelle != libelle_actuel)
         if ligne is None:
-            session.add(CouleurImportance(code=importance, couleur=couleur, libelle=libelle))
+            session.add(CouleurImportance(hotel_id=hotel_id, code=importance, couleur=couleur, libelle=libelle))
         elif modifie:
             ligne.couleur = couleur
             if libelle is not None:

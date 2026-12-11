@@ -12,6 +12,8 @@ from ma_receptionniste.disponibilites_wubook import etat_sync_disponibilites
 from ma_receptionniste.etiquettes import etiquettes_triees
 from ma_receptionniste.evenements import evenements_visibles_en_session
 from ma_receptionniste.facturation import (
+    aujourd_hui_hotel,
+    fuseau_hotel,
     montant_consommation,
     montant_sejour,
     nuits,
@@ -69,9 +71,10 @@ _CATEGORIES_MENAGE: dict[str, tuple[str, int]] = {
 }
 
 
-def _en_local(moment: datetime) -> datetime:
-    """SQLite rend les horodatages sans fuseau ; l'application les écrit en UTC."""
-    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone()
+def _en_local(moment: datetime, tz=None) -> datetime:
+    """Normalise un horodatage UTC/aware vers le fuseau de l'hôtel."""
+    cible = tz or fuseau_hotel()
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone(cible)
 
 
 def _bornes_utc_pour_jours(debut: date, fin: date) -> tuple[datetime, datetime]:
@@ -186,6 +189,7 @@ def _ligne_mouvement(
     enfants = sum(s.enfants for s in source_pax)
     return {
         "id": reservation.id,
+        "uuid": reservation.uuid,
         "client": _nom_client_reservation(reservation),
         "canal": reservation.partenaire or "—",
         "partenaire": reservation.partenaire,
@@ -307,6 +311,7 @@ def _construire_mouvements_et_alertes(
                 arrivees_chambre_non_prete.append(
                     {
                         "reservation_id": res.id,
+                        "reservation_uuid": res.uuid,
                         "client": ligne_arr["client"],
                         "chambres_non_pretes": ", ".join(chambres_np),
                         "heure_check_in": res.heure_check_in,
@@ -331,6 +336,7 @@ def _construire_mouvements_et_alertes(
                 departs_impayes.append(
                     {
                         "reservation_id": res.id,
+                        "reservation_uuid": res.uuid,
                         "client": ligne_dep["client"],
                         "chambres": ligne_dep["chambres"],
                         "solde_centimes": totaux_resa.solde,
@@ -341,6 +347,7 @@ def _construire_mouvements_et_alertes(
                 departs_sans_facture.append(
                     {
                         "reservation_id": res.id,
+                        "reservation_uuid": res.uuid,
                         "client": ligne_dep["client"],
                         "chambres": ligne_dep["chambres"],
                         "total_centimes": totaux_resa.total,
@@ -452,6 +459,7 @@ def _construire_mouvements_et_alertes(
                     departs_passes_non_clotures.append(
                         {
                             "reservation_id": res.id,
+                            "reservation_uuid": res.uuid,
                             "client": client_nom,
                             "chambres": _noms_chambres_tries(res.sejours),
                             "date_fin": fin_max,
@@ -466,6 +474,7 @@ def _construire_mouvements_et_alertes(
                     arrivees_passees_non_cochees.append(
                         {
                             "reservation_id": res.id,
+                            "reservation_uuid": res.uuid,
                             "client": client_nom,
                             "chambres": _noms_chambres_tries(non_cochees),
                             "date_debut": min(s.date_debut for s in non_cochees),
@@ -477,6 +486,7 @@ def _construire_mouvements_et_alertes(
                     options_a_confirmer.append(
                         {
                             "reservation_id": res.id,
+                            "reservation_uuid": res.uuid,
                             "client": client_nom,
                             "chambres": _noms_chambres_tries(res.sejours),
                             "date_debut": debut_min,
@@ -656,6 +666,7 @@ def _construire_prestations(session: Session, jour: date) -> dict[str, list[dict
             Consommation.quantite_par_jour,
             Chambre.nom,
             Reservation.id,
+            Reservation.uuid,
             Reservation.nom_occupant,
             Reservation.client_id,
         )
@@ -674,22 +685,28 @@ def _construire_prestations(session: Session, jour: date) -> dict[str, list[dict
 
         clients_noms = dict(session.exec(select(Client.id, Client.nom).where(Client.id.in_(client_ids))).all())
 
-    agregats: dict[date, dict[str, dict[tuple[int, str, str], int]]] = {
+    agregats: dict[date, dict[str, dict[tuple[int, str, str, str], int]]] = {
         jour: defaultdict(lambda: defaultdict(int)),
         lendemain: defaultdict(lambda: defaultdict(int)),
     }
-    for d_conso, libelle, qte_jour, chambre_nom, res_id, occupant, client_id in lignes:
+    for d_conso, libelle, qte_jour, chambre_nom, res_id, res_uuid, occupant, client_id in lignes:
         if (qte_jour or 0) <= 0:
             continue
         nom_client = occupant or (clients_noms.get(client_id, "") if client_id is not None else "") or "Sans nom"
-        agregats[d_conso][libelle][(res_id, chambre_nom or "—", nom_client)] += int(qte_jour)
+        agregats[d_conso][libelle][(res_id, res_uuid, chambre_nom or "—", nom_client)] += int(qte_jour)
 
     def _formater(cible: date) -> list[dict]:
         resultat = []
         for libelle in sorted(agregats[cible], key=str.casefold):
             details = [
-                {"reservation_id": res_id, "chambre": ch_nom, "client": nom, "quantite": qte}
-                for (res_id, ch_nom, nom), qte in agregats[cible][libelle].items()
+                {
+                    "reservation_id": res_id,
+                    "reservation_uuid": res_uuid,
+                    "chambre": ch_nom,
+                    "client": nom,
+                    "quantite": qte,
+                }
+                for (res_id, res_uuid, ch_nom, nom), qte in agregats[cible][libelle].items()
             ]
             details.sort(key=lambda item: (item["chambre"].casefold(), item["client"].casefold()))
             resultat.append(
@@ -705,6 +722,7 @@ def _construire_caisse_et_activite(
     jour: date,
     mouvements_departs: list[dict],
 ) -> tuple[dict, list[dict]]:
+    tz = fuseau_hotel(session)
     borne_debut, borne_fin = _bornes_utc_pour_jours(jour, jour + timedelta(days=1))
     libelles = libelles_modes(modes_en_session(session))
     reglements = session.exec(
@@ -716,7 +734,7 @@ def _construire_caisse_et_activite(
     total_encaisse = 0
     nb_reglements = 0
     for reglement in reglements:
-        if _en_local(reglement.date).date() != jour:
+        if _en_local(reglement.date, tz).date() != jour:
             continue
         totaux_modes[reglement.mode] += reglement.montant_centimes
         nb_modes[reglement.mode] += 1
@@ -764,6 +782,7 @@ def _construire_caisse_et_activite(
             "auteur": entree.user.nom if entree.user else "Système",
             "description": entree.description,
             "reservation_id": entree.reservation_id,
+            "reservation_uuid": entree.reservation.uuid if entree.reservation is not None else None,
             "client": _nom_client_reservation(entree.reservation) if entree.reservation is not None else None,
         }
         for entree in entrees
@@ -772,11 +791,11 @@ def _construire_caisse_et_activite(
 
 
 def charger_dashboard_exploitation(jour: date | None = None, *, aujourd_hui: date | None = None) -> dict:
-    aujourd_hui = aujourd_hui or date.today()
-    jour = jour or aujourd_hui
-    fin_7j = jour + timedelta(days=7)
-
     with get_session() as session:
+        aujourd_hui = aujourd_hui or aujourd_hui_hotel(session)
+        jour = jour or aujourd_hui
+        fin_7j = jour + timedelta(days=7)
+
         chambres = list(
             session.exec(
                 select(Chambre)
@@ -1157,7 +1176,7 @@ def _calculer_metriques_periode(
         .where(Consommation.date < borne_fin)
     ).all()
     for conso in ponctuelles:
-        if debut <= _en_local(conso.date).date() < fin:
+        if debut <= _en_local(conso.date, fuseau_hotel(session)).date() < fin:
             ca_consommations += montant_consommation(conso)
 
     nuits_occupees = len(paires_occupees)
@@ -1303,10 +1322,10 @@ def charger_dashboard_pilotage(
     *,
     aujourd_hui: date | None = None,
 ) -> dict:
-    aujourd_hui = aujourd_hui or date.today()
-    cle_periode, debut, fin, debut_prec, fin_prec = _resoudre_periode(periode, aujourd_hui)
-
     with get_session() as session:
+        aujourd_hui = aujourd_hui or aujourd_hui_hotel(session)
+        cle_periode, debut, fin, debut_prec, fin_prec = _resoudre_periode(periode, aujourd_hui)
+        tz = fuseau_hotel(session)
         chambres = list(session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom, Chambre.id)).all())
         types_map = {
             t.id: t.libelle.strip()
@@ -1336,7 +1355,7 @@ def charger_dashboard_pilotage(
         total_encaisse = 0
         nb_reglements = 0
         for reglement in reglements:
-            if not (debut <= _en_local(reglement.date).date() < fin):
+            if not (debut <= _en_local(reglement.date, tz).date() < fin):
                 continue
             totaux_modes[reglement.mode] += reglement.montant_centimes
             nb_modes[reglement.mode] += 1
@@ -1378,7 +1397,7 @@ def charger_dashboard_pilotage(
         pickup_24h = {"reservations": 0, "nuits": 0, "ca_hebergement_centimes": 0}
         pickup_7j = {"reservations": 0, "nuits": 0, "ca_hebergement_centimes": 0, "annulations": 0}
         for res in creees_7j:
-            jour_cree = _en_local(res.date_creation).date()
+            jour_cree = _en_local(res.date_creation, tz).date()
             if not (debut_7j <= jour_cree <= aujourd_hui):
                 continue
             nuits_res = sum(nuits(s.date_debut, s.date_fin) for s in res.sejours)
@@ -1398,7 +1417,7 @@ def charger_dashboard_pilotage(
             .where(Historique.date < b_pickup_fin)
         ).all()
         pickup_7j["annulations"] = sum(
-            1 for moment in annulations if debut_7j <= _en_local(moment).date() <= aujourd_hui
+            1 for moment in annulations if debut_7j <= _en_local(moment, tz).date() <= aujourd_hui
         )
 
     deltas = {

@@ -4,10 +4,16 @@ from functools import partial
 
 import pytest
 from nicegui.testing import User as UtilisateurNiceGUI
-from sqlmodel import Session, create_engine, select
+from sqlmodel import Session, select
 
-from ma_receptionniste import comptes, db
-from ma_receptionniste.auth import authenticate, hash_password, register_user, verify_password
+from ma_receptionniste import comptes
+from ma_receptionniste.auth import (
+    adhesion_utilisateur,
+    authenticate,
+    hotels_actifs_utilisateur,
+    register_user,
+    verify_password,
+)
 from ma_receptionniste.comptes import (
     AccesUtilisateursRefuse,
     ErreurCompte,
@@ -20,6 +26,7 @@ from ma_receptionniste.comptes import (
     verifier_releve,
 )
 from ma_receptionniste.models import Historique, User
+from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
 
 _MOT_DE_PASSE = "mot-de-passe-de-test"
 _CHEMIN = "/parametres/utilisateurs"
@@ -27,12 +34,7 @@ _CHEMIN = "/parametres/utilisateurs"
 
 def _ajouter(base, nom: str, *, administrateur: bool = False) -> User:
     with Session(base) as session:
-        compte = register_user(session, f"{nom.lower()}@example.test", nom, _MOT_DE_PASSE)
-        if administrateur:
-            compte.est_admin = True
-            session.commit()
-            session.refresh(compte)
-        return compte
+        return register_user(session, f"{nom.lower()}@example.test", nom, _MOT_DE_PASSE, est_admin=administrateur)
 
 
 @pytest.fixture
@@ -42,33 +44,22 @@ def administrateur(base, monkeypatch: pytest.MonkeyPatch) -> User:
     return admin
 
 
-def test_un_ancien_compte_garde_son_mot_de_passe(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    moteur = create_engine(f"sqlite:///{tmp_path / 'ancien.db'}")
-    with moteur.begin() as connexion:
-        connexion.exec_driver_sql(
-            "CREATE TABLE user (id INTEGER PRIMARY KEY, email VARCHAR NOT NULL, "
-            "nom VARCHAR NOT NULL, password_hash VARCHAR NOT NULL, cree_le DATETIME NOT NULL)"
-        )
-        connexion.exec_driver_sql(
-            "INSERT INTO user VALUES (1, ?, 'Réception', ?, '2026-01-01 10:00:00')",
-            ("reception@example.test", hash_password(_MOT_DE_PASSE)),
-        )
-    db.create_db_and_tables(moteur)
-    db.create_db_and_tables(moteur)
-    monkeypatch.setattr(db, "engine", moteur)
-    monkeypatch.delenv("STORAGE_SECRET", raising=False)
+def test_un_ancien_compte_garde_son_mot_de_passe(base, monkeypatch: pytest.MonkeyPatch) -> None:
+    user = _ajouter(base, "Réception", administrateur=False)
+    monkeypatch.delenv("PIN_SECRET", raising=False)
 
-    compte = verifier_releve("navigateur", 1, _MOT_DE_PASSE)
+    compte = verifier_releve("navigateur", user.id, _MOT_DE_PASSE)
+    adhesion = adhesion_utilisateur(compte.id, hotel_id_courant())
 
-    assert (compte.nom, compte.actif, compte.est_admin, compte.code_pin_hash) == ("Réception", True, False, None)
-    with Session(moteur) as session:
-        assert authenticate(session, "reception@example.test", _MOT_DE_PASSE).id == 1
+    assert (compte.nom, compte.actif, adhesion.est_admin, adhesion.code_pin_hash) == ("Réception", True, False, None)
+    with Session(base) as session:
+        assert authenticate(session, user.email, _MOT_DE_PASSE).id == user.id
 
 
 def test_le_pin_est_distinct_du_mot_de_passe_et_peut_etre_retire(
     base, administrateur: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("STORAGE_SECRET", "cle-de-test")
+    monkeypatch.setenv("PIN_SECRET", "cle-de-test")
     creer_compte("  ACCUEIL@example.test ", " Accueil ", _MOT_DE_PASSE, "0042", mot_de_passe_admin=_MOT_DE_PASSE)
     compte = next(compte for compte in lister_comptes() if compte.nom == "Accueil")
     assert (compte.email, compte.actif, compte.est_admin, compte.pin_configure) == (
@@ -83,13 +74,14 @@ def test_le_pin_est_distinct_du_mot_de_passe_et_peut_etre_retire(
     with Session(base) as session:
         connecte = authenticate(session, compte.email, _MOT_DE_PASSE)
         assert connecte.id == compte.id
-        assert not verify_password("0042", connecte.code_pin_hash)
+        adhesion = adhesion_utilisateur(connecte.id, hotel_id_courant())
+        assert not verify_password("0042", adhesion.code_pin_hash)
 
     modifier_pin(compte.id, "0012", mot_de_passe_admin=_MOT_DE_PASSE)
     with pytest.raises(IdentifiantsInvalides):
         verifier_releve("navigateur", compte.id, "0042")
     assert verifier_releve("navigateur", compte.id, "0012").id == compte.id
-    monkeypatch.setenv("STORAGE_SECRET", "autre-cle-de-test")
+    monkeypatch.setenv("PIN_SECRET", "autre-cle-de-test")
     with pytest.raises(IdentifiantsInvalides):
         verifier_releve("navigateur", compte.id, "0012")
     modifier_pin(compte.id, None, mot_de_passe_admin=_MOT_DE_PASSE)
@@ -99,19 +91,19 @@ def test_le_pin_est_distinct_du_mot_de_passe_et_peut_etre_retire(
 def test_un_pin_invalide_ou_sans_secret_ne_cree_pas_de_compte(
     base, administrateur: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("STORAGE_SECRET", "cle-de-test")
+    monkeypatch.setenv("PIN_SECRET", "cle-de-test")
     for code in ("123", "12345", "１２３４", "٠١٢٣", "1234 "):
         with pytest.raises(ErreurCompte):
             creer_compte("accueil@example.test", "Accueil", _MOT_DE_PASSE, code, mot_de_passe_admin=_MOT_DE_PASSE)
         assert [compte.id for compte in lister_comptes()] == [administrateur.id]
 
-    monkeypatch.delenv("STORAGE_SECRET")
-    with pytest.raises(ErreurCompte, match="STORAGE_SECRET"):
+    monkeypatch.delenv("PIN_SECRET")
+    with pytest.raises(ErreurCompte, match="PIN_SECRET"):
         creer_compte("accueil@example.test", "Accueil", _MOT_DE_PASSE, "0042", mot_de_passe_admin=_MOT_DE_PASSE)
     creer_compte("accueil@example.test", "Accueil", _MOT_DE_PASSE, "", mot_de_passe_admin=_MOT_DE_PASSE)
     compte = next(compte for compte in lister_comptes() if compte.nom == "Accueil")
     assert verifier_releve("navigateur", compte.id, _MOT_DE_PASSE).id == compte.id
-    with pytest.raises(ErreurCompte, match="STORAGE_SECRET"):
+    with pytest.raises(ErreurCompte, match="PIN_SECRET"):
         modifier_pin(compte.id, "0042", mot_de_passe_admin=_MOT_DE_PASSE)
     assert verifier_releve("navigateur", compte.id, _MOT_DE_PASSE).id == compte.id
 
@@ -155,25 +147,20 @@ def test_le_blocage_du_navigateur_survit_au_changement_de_compte(base) -> None:
     assert verifier_releve("autre-navigateur", caisse.id, _MOT_DE_PASSE).id == caisse.id
 
 
-def test_les_echecs_simultanes_sont_comptes_et_persistent(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    url = f"sqlite:///{tmp_path / 'concurrence.db'}"
-    moteur = create_engine(url)
-    db.create_db_and_tables(moteur)
-    monkeypatch.setattr(db, "engine", moteur)
-    compte = _ajouter(moteur, "Accueil")
+def test_les_echecs_simultanes_sont_comptes_et_persistent(base, hotel_defaut_id: int) -> None:
+    compte = _ajouter(base, "Accueil")
 
     def tenter(numero: int) -> type[Exception]:
-        with pytest.raises((IdentifiantsInvalides, TentativesBloquees)) as erreur:
-            verifier_releve(f"navigateur-{numero}", compte.id, "incorrect")
-        return erreur.type
+        with contexte_hotel(hotel_defaut_id):
+            with pytest.raises((IdentifiantsInvalides, TentativesBloquees)) as erreur:
+                verifier_releve(f"navigateur-{numero}", compte.id, "incorrect")
+            return erreur.type
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         resultats = list(pool.map(tenter, range(8)))
 
     assert resultats.count(IdentifiantsInvalides) == 5
     assert resultats.count(TentativesBloquees) == 3
-    moteur.dispose()
-    monkeypatch.setattr(db, "engine", create_engine(url))
     with pytest.raises(TentativesBloquees):
         verifier_releve("apres-redemarrage", compte.id, _MOT_DE_PASSE)
 
@@ -181,7 +168,7 @@ def test_les_echecs_simultanes_sont_comptes_et_persistent(tmp_path, monkeypatch:
 def test_les_mutations_exigent_le_role_actif_et_le_mot_de_passe_complet(
     base, administrateur: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("STORAGE_SECRET", "cle-de-test")
+    monkeypatch.setenv("PIN_SECRET", "cle-de-test")
     compte = _ajouter(base, "Accueil")
     modifier_pin(administrateur.id, "0042", mot_de_passe_admin=_MOT_DE_PASSE)
     operations = (
@@ -224,7 +211,9 @@ def test_desactiver_preserve_l_auteur_et_le_dernier_admin(base, administrateur: 
     with pytest.raises(IdentifiantsInvalides):
         verifier_releve("navigateur", compte.id, _MOT_DE_PASSE)
     with Session(base) as session:
-        assert authenticate(session, compte.email, _MOT_DE_PASSE) is None
+        assert authenticate(session, compte.email, _MOT_DE_PASSE) is not None
+        assert adhesion_utilisateur(compte.id, hotel_id_courant()) is None
+        assert hotels_actifs_utilisateur(compte.id) == []
         assert session.exec(select(Historique)).one().user.nom == "Accueil"
     with pytest.raises(ErreurCompte, match="rester actif"):
         definir_compte_actif(administrateur.id, False, mot_de_passe_admin=_MOT_DE_PASSE)
@@ -236,7 +225,7 @@ async def test_page_admin_cree_et_desactive_un_compte(
     user: UtilisateurNiceGUI, base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     admin = _ajouter(base, "Admin", administrateur=True)
-    monkeypatch.setenv("STORAGE_SECRET", "cle-de-test")
+    monkeypatch.setenv("PIN_SECRET", "cle-de-test")
     await user.open(f"/login?redirect_to={_CHEMIN}")
     user.find("Email").type(admin.email)
     user.find("Mot de passe").type(_MOT_DE_PASSE)

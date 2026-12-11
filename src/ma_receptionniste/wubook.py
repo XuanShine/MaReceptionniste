@@ -1,6 +1,6 @@
 import math
-import os
 from collections import Counter
+from dataclasses import dataclass
 from uuid import uuid4
 from xmlrpc.client import Error as XmlRpcError
 
@@ -10,24 +10,114 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import delete, select, update
 from wubook import Wubook
 
-from ma_receptionniste.db import get_session
+from ma_receptionniste.chiffrement import ErreurChiffrement, chiffrer_secret, dechiffrer_secret
+from ma_receptionniste.db import get_session, get_session_globale
 from ma_receptionniste.disponibilites_wubook import signaler_modification_catalogue_disponibilites
-from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, Sejour, TypeChambre
+from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, Hotel, Sejour, TypeChambre
+from ma_receptionniste.tenant import exiger_hotel_id
 
 
 class ImportWubookImpossible(ValueError):
     """L'import a échoué ; le catalogue local reste inchangé."""
 
 
+@dataclass(frozen=True)
+class ConfigWubookHotel:
+    lcode: str | None
+    token_configure: bool
+    sync_auto: bool
+    sync_delai_secondes: int
+    sync_delai_max_secondes: int
+    sync_horizon_jours: int
+
+
+def identifiants_wubook_hotel(hotel_id: int | None = None) -> tuple[str, str] | None:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hid)
+        if hotel is None:
+            return None
+        lcode = (hotel.wubook_lcode or "").strip()
+        token_chiffre = (hotel.wubook_token_chiffre or "").strip()
+    if not lcode or not token_chiffre:
+        return None
+    try:
+        token = dechiffrer_secret(token_chiffre).strip()
+    except ErreurChiffrement as erreur:
+        raise ImportWubookImpossible("Le token WuBook enregistré est illisible. Saisissez-le à nouveau.") from erreur
+    if not token:
+        return None
+    return token, lcode
+
+
+def lire_config_wubook_hotel(hotel_id: int | None = None) -> ConfigWubookHotel:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hid)
+        if hotel is None:
+            raise ImportWubookImpossible("Hôtel introuvable.")
+        return ConfigWubookHotel(
+            lcode=(hotel.wubook_lcode or "").strip() or None,
+            token_configure=bool((hotel.wubook_token_chiffre or "").strip()),
+            sync_auto=bool(hotel.wubook_sync_auto),
+            sync_delai_secondes=int(hotel.wubook_sync_delai_secondes),
+            sync_delai_max_secondes=int(hotel.wubook_sync_delai_max_secondes),
+            sync_horizon_jours=int(hotel.wubook_sync_horizon_jours),
+        )
+
+
+def enregistrer_config_wubook_hotel(
+    *,
+    lcode: str | None,
+    token: str | None = None,
+    effacer_token: bool = False,
+    sync_auto: bool = False,
+    sync_delai_secondes: int = 600,
+    sync_delai_max_secondes: int = 600,
+    sync_horizon_jours: int = 365,
+    hotel_id: int | None = None,
+) -> None:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    lcode_propre = (lcode or "").strip() or None
+    if lcode_propre is not None:
+        if not (lcode_propre.isascii() and lcode_propre.isdigit() and 1 <= int(lcode_propre) <= 2**31 - 1):
+            raise ImportWubookImpossible("Le code établissement WuBook (lcode) doit être un entier positif.")
+    if sync_delai_secondes < 1:
+        raise ImportWubookImpossible("Le délai de synchronisation doit être d'au moins 1 seconde.")
+    if sync_delai_max_secondes < sync_delai_secondes:
+        raise ImportWubookImpossible("Le délai maximal doit être supérieur ou égal au délai initial.")
+    if not 1 <= sync_horizon_jours <= 730:
+        raise ImportWubookImpossible("L'horizon de synchronisation doit être compris entre 1 et 730 jours.")
+
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hid)
+        if hotel is None:
+            raise ImportWubookImpossible("Hôtel introuvable.")
+        hotel.wubook_lcode = lcode_propre
+        if effacer_token:
+            hotel.wubook_token_chiffre = None
+        elif token is not None and token.strip():
+            hotel.wubook_token_chiffre = chiffrer_secret(token.strip())
+        hotel.wubook_sync_auto = bool(sync_auto)
+        hotel.wubook_sync_delai_secondes = int(sync_delai_secondes)
+        hotel.wubook_sync_delai_max_secondes = int(sync_delai_max_secondes)
+        hotel.wubook_sync_horizon_jours = int(sync_horizon_jours)
+        session.add(hotel)
+        session.commit()
+
+
 def lister_supplements_wubook() -> list[tuple[int, str]]:
     """Lit les identifiants et noms des suppléments dans le catalogue distant."""
-    token = os.environ.get("WUBOOK_TOKEN", "").strip()
+    identifiants = identifiants_wubook_hotel()
+    if identifiants is None:
+        raise ImportWubookImpossible("Configurez les identifiants WuBook de l'hôtel pour lister les suppléments.")
+    token, lcode_str = identifiants
     try:
-        lcode = int(os.environ.get("WUBOOK_LCODE", ""))
+        lcode = int(lcode_str)
     except ValueError:
         lcode = 0
-    if not token or not 1 <= lcode <= 2**31 - 1:
-        raise ImportWubookImpossible("Configurez WUBOOK_TOKEN et WUBOOK_LCODE pour lister les suppléments WuBook.")
+    if not 1 <= lcode <= 2**31 - 1:
+        raise ImportWubookImpossible("Le code établissement WuBook (lcode) de l'hôtel est invalide.")
 
     try:
         with Wubook().server as serveur:
@@ -57,11 +147,13 @@ def lister_supplements_wubook() -> list[tuple[int, str]]:
 
 def mettre_a_jour_types_wubook() -> tuple[int, int]:
     """Remplace le catalogue local, sans écrire sur le serveur Wubook."""
+    identifiants = identifiants_wubook_hotel()
+    if identifiants is None:
+        raise ImportWubookImpossible("Configurez les identifiants WuBook de l'hôtel avant la mise à jour.")
+    token, lcode = identifiants
     client = HandlingRooms()
-    client.token = os.environ.get("WUBOOK_TOKEN")
-    client.lcode = os.environ.get("WUBOOK_LCODE")
-    if not client.token or not client.lcode:
-        raise ImportWubookImpossible("Configurez WUBOOK_TOKEN et WUBOOK_LCODE avant la mise à jour")
+    client.token = token
+    client.lcode = lcode
     try:
         rooms = client.fetch_rooms()
     except (OSError, XmlRpcError, ValidationError) as erreur:

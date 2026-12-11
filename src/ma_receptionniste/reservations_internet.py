@@ -1,12 +1,11 @@
 import logging
 import math
-import os
 import re
-import threading
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from enum import StrEnum
+from enum import Enum, StrEnum
+from typing import Any
 from xmlrpc.client import Error as XmlRpcError
 
 from fetching_reservations import (
@@ -20,9 +19,11 @@ from fetching_reservations import (
     Reservation as WubookReservation,
 )
 from pydantic import ValidationError
+from sqlalchemy import text
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
+from ma_receptionniste.cache_redis import ecrire_json, lire_json, supprimer_cle
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
 from ma_receptionniste.consultations import STATUT_SEJOUR, fiche_sejour
 from ma_receptionniste.db import get_session
@@ -31,8 +32,10 @@ from ma_receptionniste.etiquettes import appliquer_etiquettes_sejour_en_session,
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     Totaux,
+    aujourd_hui_hotel,
     centimes,
     format_euros,
+    heure_hotel,
     montant_consommation,
     montant_ligne,
     nuits,
@@ -73,14 +76,14 @@ from ma_receptionniste.taxes_sejour import (
     estimer_taxe_sejour_en_session,
     synchroniser_taxes_sejour_en_session,
 )
-from ma_receptionniste.wubook import ImportWubookImpossible
+from ma_receptionniste.tenant import exiger_hotel_id
+from ma_receptionniste.wubook import ImportWubookImpossible, identifiants_wubook_hotel
 
 _FENETRE_JOURS = 60
 HORIZON_JOURS_DEFAUT = 365
 _LOGGER = logging.getLogger(__name__)
 
 _CANAL_BOOKING = 2
-_ADDON_PETIT_DEJEUNER = 25344
 _CHAMPS_MODIFICATION_WUBOOK = (
     "statut",
     "partenaire",
@@ -98,15 +101,6 @@ CANAUX_WUBOOK = {
     1: "Expedia",
     _CANAL_BOOKING: "Booking.com",
     43: "Airbnb",
-}
-
-ADDONS_WUBOOK_PRODUITS: dict[int, tuple[str, int]] = {
-    _ADDON_PETIT_DEJEUNER: ("Petit-Déjeuner", 100),
-    31344: ("Parking", 200),
-    25635: ("Animal", 100),
-    31373: ("Plateau d'accueil", 100),
-    31371: ("Mini-Frigo", 200),
-    31370: ("Lit Bébé", 100),
 }
 
 
@@ -131,6 +125,7 @@ class ErreurImportInternet(ValueError):
 class ResultatImportInternet:
     reservation_id: int
     avertissement: str | None = None
+    reservation_uuid: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,21 +148,75 @@ STATUT_RESERVATION_INTERNET: dict[StatutReservationInternet, tuple[str, str]] = 
     StatutReservationInternet.annulation: ("Annulation", "negative"),
 }
 
-_VERROU_CACHE = threading.Lock()
-_cache_reservations: dict[int, WubookReservation] = {}
-_telecharge_le: datetime | None = None
+_TTL_CACHE_RESAS_SECONDES = 24 * 3600
 
 
-def vider_cache_reservations_internet() -> None:
-    global _telecharge_le
-    with _VERROU_CACHE:
-        _cache_reservations.clear()
-        _telecharge_le = None
+def _cle_cache_resas(hotel_id: int | None = None) -> str:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    return f"wubook:resas:{hid}"
+
+
+def _encoder_cache(valeur: Any) -> Any:
+    if isinstance(valeur, datetime):
+        return {"__dt__": valeur.isoformat()}
+    if isinstance(valeur, date):
+        return {"__d__": valeur.isoformat()}
+    if isinstance(valeur, Enum):
+        return valeur.value
+    if isinstance(valeur, dict):
+        return {str(cle): _encoder_cache(item) for cle, item in valeur.items()}
+    if isinstance(valeur, list | tuple):
+        return [_encoder_cache(item) for item in valeur]
+    return valeur
+
+
+def _decoder_cache(valeur: Any) -> Any:
+    if isinstance(valeur, dict):
+        if set(valeur.keys()) == {"__dt__"} and isinstance(valeur["__dt__"], str):
+            return datetime.fromisoformat(valeur["__dt__"])
+        if set(valeur.keys()) == {"__d__"} and isinstance(valeur["__d__"], str):
+            return date.fromisoformat(valeur["__d__"])
+        return {cle: _decoder_cache(item) for cle, item in valeur.items()}
+    if isinstance(valeur, list):
+        return [_decoder_cache(item) for item in valeur]
+    return valeur
+
+
+def _lire_cache_reservations(hotel_id: int | None = None) -> tuple[dict[int, WubookReservation], datetime | None]:
+    payload = lire_json(_cle_cache_resas(hotel_id))
+    if not isinstance(payload, dict):
+        return {}, None
+    brut_ts = payload.get("telecharge_le")
+    telecharge_le = datetime.fromisoformat(brut_ts) if isinstance(brut_ts, str) else None
+    resas: dict[int, WubookReservation] = {}
+    for cle, item in (payload.get("reservations") or {}).items():
+        resas[int(cle)] = WubookReservation.model_validate(_decoder_cache(item))
+    return resas, telecharge_le
+
+
+def ecrire_cache_reservations_internet(
+    reservations: dict[int, WubookReservation],
+    *,
+    telecharge_le: datetime | None = None,
+    hotel_id: int | None = None,
+) -> None:
+    horodatage = datetime.now(UTC) if telecharge_le is None else telecharge_le
+    payload = {
+        "telecharge_le": horodatage.isoformat(),
+        "reservations": {
+            str(rcode): _encoder_cache(resa.model_dump(mode="python")) for rcode, resa in reservations.items()
+        },
+    }
+    ecrire_json(_cle_cache_resas(hotel_id), payload, ttl_secondes=_TTL_CACHE_RESAS_SECONDES)
+
+
+def vider_cache_reservations_internet(hotel_id: int | None = None) -> None:
+    supprimer_cle(_cle_cache_resas(hotel_id))
 
 
 def obtenir_reservation_internet(rcode: int) -> WubookReservation | None:
-    with _VERROU_CACHE:
-        return _cache_reservations.get(rcode)
+    resas, _ = _lire_cache_reservations()
+    return resas.get(rcode)
 
 
 def classer_reservation_wubook(reservation: WubookReservation) -> StatutReservationInternet | None:
@@ -309,13 +358,13 @@ def telecharger_reservations_wubook(
     aujourd_hui: date | None = None,
     horizon_jours: int = HORIZON_JOURS_DEFAUT,
 ) -> int:
-    global _telecharge_le
-    token = os.environ.get("WUBOOK_TOKEN")
-    lcode = os.environ.get("WUBOOK_LCODE")
-    if not token or not lcode:
-        raise ImportWubookImpossible("Configurez WUBOOK_TOKEN et WUBOOK_LCODE avant le téléchargement")
+    hid = exiger_hotel_id()
+    identifiants = identifiants_wubook_hotel(hid)
+    if identifiants is None:
+        raise ImportWubookImpossible("Configurez les identifiants WuBook (LCODE et token) avant le téléchargement")
+    token, lcode = identifiants
 
-    reference = aujourd_hui or date.today()
+    reference = aujourd_hui or aujourd_hui_hotel()
     debut = reference - timedelta(days=1)
     fin = reference + timedelta(days=horizon_jours)
 
@@ -336,10 +385,7 @@ def telecharger_reservations_wubook(
         except Exception:
             pass
 
-    with _VERROU_CACHE:
-        _cache_reservations.clear()
-        _cache_reservations.update(nouvelles)
-        _telecharge_le = datetime.now(UTC)
+    ecrire_cache_reservations_internet(nouvelles, telecharge_le=datetime.now(UTC), hotel_id=hid)
     return len(nouvelles)
 
 
@@ -375,11 +421,13 @@ def _est_en_attente(statut: StatutReservationInternet, statut_local: StatutReser
     return statut_local is None
 
 
-def _obtenir_evenement_disponible(rcode: int, statut: StatutReservationInternet) -> WubookReservation:
+def _obtenir_evenement_disponible(
+    rcode: int, statut: StatutReservationInternet, session: Session | None = None
+) -> WubookReservation:
     reservation = obtenir_reservation_internet(rcode)
     if (
         reservation is None
-        or reservation.arrival < date.today() - timedelta(days=1)
+        or reservation.arrival < aujourd_hui_hotel(session) - timedelta(days=1)
         or classer_reservation_wubook(reservation) != statut
     ):
         raise ErreurImportInternet("Cette réservation WuBook n'est plus disponible dans la liste")
@@ -387,17 +435,22 @@ def _obtenir_evenement_disponible(rcode: int, statut: StatutReservationInternet)
 
 
 def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationInternet, *, ignoree: bool) -> None:
-    with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        _obtenir_evenement_disponible(rcode, statut)
+    hid = exiger_hotel_id()
+    with get_session(hid) as session:
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:cle, 0))"),
+            {"cle": f"wubook:{hid}:{rcode}"},
+        )
+        _obtenir_evenement_disponible(rcode, statut, session=session)
         statut_local = session.exec(select(Reservation.statut).where(Reservation.rcode == rcode)).first()
         if not _est_en_attente(statut, statut_local) or (
-            statut == StatutReservationInternet.annulation and session.get(AnnulationInternetTraitee, rcode) is not None
+            statut == StatutReservationInternet.annulation
+            and session.get(AnnulationInternetTraitee, (hid, rcode)) is not None
         ):
             raise ErreurImportInternet("Cet événement WuBook a déjà été traité dans le planning")
-        marque = session.get(ReservationInternetIgnoree, (rcode, statut.value))
+        marque = session.get(ReservationInternetIgnoree, (hid, rcode, statut.value))
         if ignoree and marque is None:
-            session.add(ReservationInternetIgnoree(rcode=rcode, statut=statut.value))
+            session.add(ReservationInternetIgnoree(hotel_id=hid, rcode=rcode, statut=statut.value))
         elif not ignoree and marque is not None:
             session.delete(marque)
         session.commit()
@@ -405,23 +458,27 @@ def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationIn
 
 def traiter_annulation_internet(rcode: int) -> int | None:
     """Consigne l'annulation sur la fiche locale et renvoie son identifiant si elle existe."""
+    hid = exiger_hotel_id()
     statut = StatutReservationInternet.annulation
-    with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        source = _obtenir_evenement_disponible(rcode, statut)
+    with get_session(hid) as session:
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:cle, 0))"),
+            {"cle": f"wubook:{hid}:{rcode}"},
+        )
+        source = _obtenir_evenement_disponible(rcode, statut, session=session)
         reservation = session.exec(select(Reservation).where(Reservation.rcode == rcode)).one_or_none()
         if reservation is None:
             return None
-        if session.get(AnnulationInternetTraitee, rcode) is not None:
+        if session.get(AnnulationInternetTraitee, (hid, rcode)) is not None:
             return reservation.id
-        if session.get(ReservationInternetIgnoree, (rcode, statut.value)) is not None:
+        if session.get(ReservationInternetIgnoree, (hid, rcode, statut.value)) is not None:
             raise ErreurImportInternet("Réactivez cette annulation avant de la traiter.")
 
-        moment = source.deletion.at if source.deletion is not None else datetime.now()
+        moment = source.deletion.at if source.deletion is not None else datetime.now(UTC)
         note = f"{moment:%d/%m/%Y %H:%M}: annulé"
         reservation.notes_informatiques = _joindre_notes(reservation.notes_informatiques, note)
         session.add(reservation)
-        session.add(AnnulationInternetTraitee(rcode=rcode))
+        session.add(AnnulationInternetTraitee(hotel_id=hid, rcode=rcode))
         reservation_id = reservation.id
         session.commit()
         return reservation_id
@@ -430,12 +487,11 @@ def traiter_annulation_internet(rcode: int) -> int | None:
 def lister_reservations_internet(
     *, aujourd_hui: date | None = None, afficher_ignorees: bool = False
 ) -> tuple[list[dict], datetime | None]:
-    with _VERROU_CACHE:
-        en_cache = list(_cache_reservations.values())
-        telecharge_le = _telecharge_le
+    en_cache_dict, telecharge_le = _lire_cache_reservations()
+    en_cache = list(en_cache_dict.values())
 
-    veille = (aujourd_hui or date.today()) - timedelta(days=1)
     with get_session() as session:
+        veille = (aujourd_hui or aujourd_hui_hotel(session)) - timedelta(days=1)
         en_base = {
             rcode: StatutReservation(str(statut))
             for rcode, statut in session.exec(
@@ -507,12 +563,12 @@ def _codes_remplaces(source: WubookReservation, codes_locaux: set[int]) -> tuple
             ancienne = obtenir_reservation_internet(precedent)
             if ancienne is None:
                 if client is None:
-                    token = os.environ.get("WUBOOK_TOKEN")
-                    lcode = os.environ.get("WUBOOK_LCODE")
-                    if not token or not lcode:
+                    identifiants = identifiants_wubook_hotel()
+                    if identifiants is None:
                         raise ErreurImportInternet(
                             "Configurez les identifiants WuBook pour vérifier la réservation d’origine."
                         )
+                    token, lcode = identifiants
                     client = _ClientWubook()
                     client.token = token
                     client.lcode = lcode
@@ -555,13 +611,14 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
     if reservation is None:
         return None
     statut = StatutReservationInternet.modification if modification else StatutReservationInternet.nouvelle
-    with get_session() as session:
+    hid = exiger_hotel_id()
+    with get_session(hid) as session:
         existante = session.exec(select(Reservation).where(Reservation.rcode == rcode)).first()
         if existante is not None:
-            return {"deja_importee_id": existante.id}
+            return {"deja_importee_id": existante.id, "deja_importee_uuid": existante.uuid}
         if classer_reservation_wubook(reservation) != statut:
             return None
-        if session.get(ReservationInternetIgnoree, (rcode, statut.value)) is not None:
+        if session.get(ReservationInternetIgnoree, (hid, rcode, statut.value)) is not None:
             return None
         codes_locaux = set()
         if modification:
@@ -596,7 +653,11 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
         produits_par_addon = {
             produit.wubook_addon_id: produit for produit in produits if produit.wubook_addon_id is not None
         }
-        libelle, taux_tva, _, _ = _resoudre_addon({"id": _ADDON_PETIT_DEJEUNER}, produits_par_nom, produits_par_addon)
+        produit_pdj = produits_par_nom.get("petit-déjeuner") or produits_par_nom.get("petit-dejeuner")
+        if produit_pdj is not None:
+            libelle, taux_tva = produit_pdj.nom, produit_pdj.taux_tva_pour_mille
+        else:
+            libelle, taux_tva = "Petit-Déjeuner", TAUX_TVA_DEFAUT
         lignes, alerte_repartition = _construire_lignes_sejours(
             session, reservation, (libelle, taux_tva), ancienne=ancienne
         )
@@ -849,7 +910,7 @@ def _note_modification_wubook(
     anciens_supplements: list[Consommation],
     nouveaux_supplements: list[dict],
 ) -> str:
-    maintenant = datetime.now().astimezone()
+    maintenant = heure_hotel(session)
     lignes = [f"Modification WuBook du {maintenant:%d/%m/%Y à %H:%M} · {reservation.rcode} → {champs['rcode']}"]
     libelles_occupant = {
         "nom_occupant": "Nom du client WuBook (occupant)",
@@ -978,15 +1039,19 @@ def enregistrer_reservation_internet(
 
     statut_internet = StatutReservationInternet.modification if modification else StatutReservationInternet.nouvelle
     anciennes_periodes: set[tuple[date, date]] = set()
-    with get_session() as session:
-        # Sérialise la confirmation et l'action Ignorer, même depuis deux sessions de réception.
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    hid = exiger_hotel_id()
+    with get_session(hid) as session:
+        # Sérialise la confirmation et l'action Ignorer, même depuis deux instances applicatives.
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:cle, 0))"),
+            {"cle": f"wubook:{hid}:{rcode}"},
+        )
         existante = session.exec(select(Reservation).where(Reservation.rcode == rcode)).first()
         if existante is not None:
             if modification and (modification.dossier is None or existante.id == modification.dossier[0]):
-                return ResultatImportInternet(existante.id)
+                return ResultatImportInternet(existante.id, reservation_uuid=existante.uuid)
             raise ErreurImportInternet("Cette réservation WuBook est déjà dans le planning")
-        if session.get(ReservationInternetIgnoree, (rcode, statut_internet.value)) is not None:
+        if session.get(ReservationInternetIgnoree, (hid, rcode, statut_internet.value)) is not None:
             raise ErreurImportInternet("Cette réservation WuBook est ignorée. Réactivez-la avant de la traiter.")
 
         dossier = None
@@ -1125,11 +1190,12 @@ def enregistrer_reservation_internet(
             avertissement = _enregistrer_reglement_ota(session, reservation.id, user_id, montant_ota, origine_ota)
         session.commit()
         reservation_id = reservation.id
+        reservation_uuid = reservation.uuid
     if statut != StatutReservation.annulee:
         anciennes_periodes.update((ligne["date_debut"], ligne["date_fin"]) for ligne in sejours)
     for debut, fin in sorted(anciennes_periodes):
         signaler_modification_disponibilites(debut, fin)
-    return ResultatImportInternet(reservation_id, avertissement)
+    return ResultatImportInternet(reservation_id, avertissement, reservation_uuid=reservation_uuid)
 
 
 def _paiement_booking_wubook(reservation: WubookReservation, valeurs: dict) -> _PaiementBookingWubook | None:
@@ -1574,7 +1640,6 @@ def _resoudre_addon(
         produit = produits_par_addon.get(addon_id)
         if produit is not None:
             return produit.nom, produit.taux_tva_pour_mille, produit.recurrent, produit.wubook_quantite_par_jour
-        nom_defaut, taux_defaut = ADDONS_WUBOOK_PRODUITS.get(addon_id, (nom_defaut, taux_defaut))
     produit = produits_par_nom.get(nom_defaut.lower())
     par_jour = bool(addon.get("perday"))
     if produit is not None:

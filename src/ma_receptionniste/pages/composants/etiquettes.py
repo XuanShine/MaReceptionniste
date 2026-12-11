@@ -1,6 +1,6 @@
 import re
 
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.etiquettes import (
     COULEUR_ETIQUETTE_PAR_DEFAUT,
@@ -12,6 +12,7 @@ from ma_receptionniste.etiquettes import (
 )
 from ma_receptionniste.pages.layout import etat_vide
 from ma_receptionniste.pages.theme import couleur_texte_lisible
+from ma_receptionniste.tenant import run_io
 
 _MOTIF_COULEUR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -41,14 +42,14 @@ def _maj_pastille(etiquette: ui.label, nom: str | None, couleur: str | None, *, 
 
 
 async def carte_etiquettes() -> None:
-    etiquettes = await run.io_bound(lister_etiquettes) or []
+    etiquettes = await run_io(lister_etiquettes) or []
     etiquette_editee: int | None = None
     etiquette_a_supprimer: dict | None = None
     ecriture = False
 
     async def recharger() -> None:
         nonlocal etiquettes
-        etiquettes = await run.io_bound(lister_etiquettes) or []
+        etiquettes = await run_io(lister_etiquettes) or []
         liste.refresh()
 
     async def creer() -> None:
@@ -58,7 +59,7 @@ async def carte_etiquettes() -> None:
         ecriture = True
         bouton_creer.disable()
         try:
-            await run.io_bound(creer_etiquette, nom_nouvelle.value or "", couleur_nouvelle.value or "")
+            await run_io(creer_etiquette, nom_nouvelle.value or "", couleur_nouvelle.value or "")
         except EtiquetteInvalide as erreur:
             ui.notify(str(erreur), type="warning")
         else:
@@ -88,7 +89,7 @@ async def carte_etiquettes() -> None:
         bouton_enregistrer_edition.disable()
         bouton_annuler_edition.disable()
         try:
-            modifie = await run.io_bound(
+            modifie = await run_io(
                 modifier_etiquette,
                 etiquette_editee,
                 nom_edition.value or "",
@@ -130,7 +131,7 @@ async def carte_etiquettes() -> None:
         bouton_confirmer_suppression.disable()
         bouton_annuler_suppression.disable()
         try:
-            await run.io_bound(supprimer_etiquette, cible_id)
+            await run_io(supprimer_etiquette, cible_id)
         except EtiquetteInvalide as erreur:
             dialogue_suppression.close()
             etiquette_a_supprimer = None

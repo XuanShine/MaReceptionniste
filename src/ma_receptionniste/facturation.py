@@ -28,6 +28,7 @@ from ma_receptionniste.models import (
     Consommation,
     FormeJuridique,
     Historique,
+    Hotel,
     NatureReglement,
     RegimeTVA,
     Reglement,
@@ -56,6 +57,7 @@ from ma_receptionniste.models import (
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 from ma_receptionniste.taxes_sejour import montant_taxes_sejour
+from ma_receptionniste.tenant import exiger_hotel_id, hotel_id_courant
 
 # Taux français, en millièmes. 100 = 10 %.
 TAUX_TVA_POUR_MILLE = (0, 21, 55, 100, 200)
@@ -91,6 +93,66 @@ MENTION_40 = "indemnité forfaitaire de recouvrement de 40 €"
 
 TAXE_SEJOUR_CENTIMES = int(os.environ.get("TAXE_SEJOUR_CENTIMES") or "200")
 
+
+def _hotel_id_session(session: Session | None) -> int | None:
+    if session is not None and session.info.get("hotel_id") is not None:
+        return int(session.info["hotel_id"])
+    return hotel_id_courant()
+
+
+def fuseau_hotel(session: Session | None = None) -> ZoneInfo:
+    hid = _hotel_id_session(session)
+    tz_nom = None
+    if hid is not None:
+        if session is not None:
+            tz_nom = session.exec(select(Hotel.timezone).where(Hotel.id == hid)).first()
+        else:
+            with get_session(hid) as s:
+                tz_nom = s.exec(select(Hotel.timezone).where(Hotel.id == hid)).first()
+    try:
+        return ZoneInfo(tz_nom or "Europe/Paris")
+    except Exception:
+        return ZoneInfo("Europe/Paris")
+
+
+def heure_hotel(session: Session | None = None) -> datetime:
+    return datetime.now(fuseau_hotel(session))
+
+
+def aujourd_hui_hotel(session: Session | None = None) -> date:
+    return heure_hotel(session).date()
+
+
+def taxe_sejour_hotel(session: Session | None = None) -> int:
+    hid = _hotel_id_session(session)
+    if hid is None:
+        return TAXE_SEJOUR_CENTIMES
+    if session is not None:
+        valeur = session.exec(select(Hotel.taxe_sejour_centimes).where(Hotel.id == hid)).first()
+    else:
+        with get_session(hid) as s:
+            valeur = s.exec(select(Hotel.taxe_sejour_centimes).where(Hotel.id == hid)).first()
+    return TAXE_SEJOUR_CENTIMES if valeur is None else int(valeur)
+
+
+def lire_taxe_sejour_hotel() -> int:
+    hid = exiger_hotel_id()
+    with get_session(hid) as session:
+        return taxe_sejour_hotel(session)
+
+
+def enregistrer_taxe_sejour_hotel(centimes_valeur: int) -> None:
+    if isinstance(centimes_valeur, bool) or not isinstance(centimes_valeur, int) or centimes_valeur < 0:
+        raise EmissionImpossible("La taxe de séjour doit être un entier positif ou nul.")
+    hid = exiger_hotel_id()
+    with get_session(hid) as session:
+        hotel = session.get(Hotel, hid)
+        if hotel is None:
+            raise EmissionImpossible("Hôtel introuvable.")
+        hotel.taxe_sejour_centimes = centimes_valeur
+        session.add(hotel)
+        session.commit()
+
 _ESPACE_FINE = "\u202f"
 _ESPACE_INSECABLE = "\u00a0"
 
@@ -121,9 +183,13 @@ def prix_nuit_depuis_montant(montant_centimes: int, nuits: int) -> int:
     return int((Decimal(montant_centimes) / Decimal(nuits)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
-def taxe_sejour(adultes: int, nuits: int) -> int:
+def taxe_sejour(adultes: int, nuits: int, tarif_centimes: int | None = None) -> int:
     """Les mineurs sont exonérés : seuls les adultes paient, par nuit."""
-    return adultes * nuits * TAXE_SEJOUR_CENTIMES
+    if tarif_centimes is None:
+        tarif = taxe_sejour_hotel() if hotel_id_courant() is not None else TAXE_SEJOUR_CENTIMES
+    else:
+        tarif = tarif_centimes
+    return adultes * nuits * tarif
 
 
 def montant_sejour(sejour: Sejour) -> int:
@@ -134,9 +200,9 @@ def montant_sejour(sejour: Sejour) -> int:
     )
 
 
-def taxe_du_sejour(sejour: Sejour) -> int:
+def taxe_du_sejour(sejour: Sejour, tarif_centimes: int | None = None) -> int:
     if sejour.id is None and not sejour.taxes_sejour:
-        return taxe_sejour(sejour.adultes, nuits(sejour.date_debut, sejour.date_fin))
+        return taxe_sejour(sejour.adultes, nuits(sejour.date_debut, sejour.date_fin), tarif_centimes=tarif_centimes)
     return montant_taxes_sejour(sejour.taxes_sejour)
 
 
@@ -144,10 +210,16 @@ def montant_consommation(consommation: Consommation) -> int:
     return consommation.quantite * consommation.prix_unitaire_centimes
 
 
-def totaux(lignes: Iterable[Sejour], consommations: Iterable[Consommation], reglements: Iterable[Reglement]) -> Totaux:
+def totaux(
+    lignes: Iterable[Sejour],
+    consommations: Iterable[Consommation],
+    reglements: Iterable[Reglement],
+    *,
+    tarif_taxe_centimes: int | None = None,
+) -> Totaux:
     lignes = list(lignes)
     hebergement = sum(montant_sejour(ligne) for ligne in lignes)
-    taxe = sum(taxe_du_sejour(ligne) for ligne in lignes)
+    taxe = sum(taxe_du_sejour(ligne, tarif_centimes=tarif_taxe_centimes) for ligne in lignes)
     extras = sum(montant_consommation(consommation) for consommation in consommations)
     total = hebergement + taxe + extras
     regle = sum(reglement.montant_centimes for reglement in reglements)
@@ -380,6 +452,7 @@ class Devis:
 @dataclass(frozen=True)
 class Facture:
     id: int
+    uuid: str
     sejour_id: int
     numero: int
     date_emission: date
@@ -395,6 +468,7 @@ class Facture:
     remplace_numero: int | None
     remplace_date: date | None
     pdf_empreinte: str | None
+    pdf_chemin: str | None = None
     type_facture: TypeFacture = TypeFacture.facture
     annule_facture_id: int | None = None
     annule_facture_numero: int | None = None
@@ -583,10 +657,11 @@ def lire_identite() -> IdentiteFacturation:
 def enregistrer_identite(identite: IdentiteFacturation) -> None:
     propre = normaliser_identite(identite)
     _verifier_format_identite(propre)
-    with get_session() as session:
-        ligne = session.get(IdentiteTable, 1)
+    hotel_id = exiger_hotel_id()
+    with get_session(hotel_id) as session:
+        ligne = session.get(IdentiteTable, hotel_id)
         if ligne is None:
-            ligne = IdentiteTable(id=1)
+            ligne = IdentiteTable(hotel_id=hotel_id)
         _copier_identite(ligne, propre)
         session.add(ligne)
         session.commit()
@@ -773,7 +848,7 @@ def preparer_devis(sejour_id: int) -> Devis:
         lignes, reglements, totaux, prestation = _prestations_de_sejour(
             session, reservation, identite.taux_hebergement_pour_mille
         )
-    emission = datetime.now(ZoneInfo("Europe/Paris"))
+        emission = heure_hotel(session)
     return Devis(
         numero=f"{emission:%d%m%y%H%M}",
         date_emission=emission.date(),
@@ -861,6 +936,14 @@ def lire_facture(facture_id: int) -> Facture | None:
             session.exec(select(FactureTable.id).where(FactureTable.annule_facture_id == ligne.id)).first() is not None
         )
         return _vue(ligne, annulee=annulee)
+
+
+def lire_facture_par_uuid(facture_uuid: str) -> Facture | None:
+    with get_session() as session:
+        ligne = session.exec(
+            select(FactureTable).where(FactureTable.uuid == facture_uuid).options(*_chargement_facture())
+        ).first()
+        return None if ligne is None else _vue(ligne)
 
 
 def numero_sans_archive(sejour_id: int) -> NumeroSansArchive | None:
@@ -1338,9 +1421,9 @@ def _inserer(apercu: ApercuFacture, cle: UUID, user_id: int | None) -> int:
         )
         if frais.empreinte != apercu.empreinte:
             raise ApercuPerime()
-        _controler_date(session, date.today())
+        emission = aujourd_hui_hotel(session)
+        _controler_date(session, emission)
         numero = _numero_suivant(session)
-        emission = date.today()
         echeance = emission + timedelta(days=frais.identite.delai_paiement_jours)
         if frais.remplace_id is not None:
             ancienne = session.get(FactureTable, frais.remplace_id)
@@ -1391,9 +1474,9 @@ def _inserer_avoir(facture_id: int, cle: UUID, user_id: int | None) -> int:
             raise EmissionImpossible("Cette facture est déjà annulée par un avoir.")
         if not origine.courante:
             raise EmissionImpossible("Cette facture n'est plus active.")
-        _controler_date(session, date.today())
+        emission = aujourd_hui_hotel(session)
+        _controler_date(session, emission)
         numero = _numero_suivant(session)
-        emission = date.today()
         avoir = FactureTable(
             reservation_id=origine.reservation_id,
             numero=numero,
@@ -1558,32 +1641,39 @@ def _controler_date(session, jour: date) -> None:
 
 
 def _verrouiller_compteur(session) -> None:
+    hotel_id = session.info.get("hotel_id") or exiger_hotel_id()
     connexion = session.connection()
     connexion.execute(
         text(
-            "INSERT INTO compteur_facture (id, dernier_numero) "
-            "SELECT 1, 0 WHERE NOT EXISTS (SELECT 1 FROM compteur_facture WHERE id = 1)"
-        )
+            "INSERT INTO compteur_facture (hotel_id, dernier_numero) "
+            "VALUES (:hid, 0) ON CONFLICT (hotel_id) DO NOTHING"
+        ),
+        {"hid": hotel_id},
     )
-    connexion.execute(text("UPDATE compteur_facture SET dernier_numero = dernier_numero WHERE id = 1"))
+    connexion.execute(
+        text("SELECT dernier_numero FROM compteur_facture WHERE hotel_id = :hid FOR UPDATE"),
+        {"hid": hotel_id},
+    )
 
 
 def _numero_suivant(session) -> int:
+    hotel_id = session.info.get("hotel_id") or exiger_hotel_id()
     resultat = session.connection().execute(
         text(
             """
             UPDATE compteur_facture
             SET dernier_numero = (
-                MAX(
+                GREATEST(
                     dernier_numero,
-                    COALESCE((SELECT MAX(numero) FROM facture), 0),
-                    COALESCE((SELECT MAX(numero_facture) FROM reservation), 0)
+                    COALESCE((SELECT MAX(numero) FROM facture WHERE hotel_id = :hid), 0),
+                    COALESCE((SELECT MAX(numero_facture) FROM reservation WHERE hotel_id = :hid), 0)
                 ) + 1
             )
-            WHERE id = 1
+            WHERE hotel_id = :hid
             RETURNING dernier_numero
             """
-        )
+        ),
+        {"hid": hotel_id},
     )
     return int(resultat.scalar_one())
 
@@ -1862,6 +1952,7 @@ def _vue(ligne: FactureTable, *, annulee: bool = False) -> Facture:
     )
     return Facture(
         id=ligne.id,
+        uuid=ligne.uuid,
         sejour_id=ligne.reservation_id,
         numero=ligne.numero,
         date_emission=ligne.date_emission,
@@ -1886,6 +1977,7 @@ def _vue(ligne: FactureTable, *, annulee: bool = False) -> Facture:
         remplace_numero=ligne.remplace_numero,
         remplace_date=ligne.remplace_date,
         pdf_empreinte=ligne.pdf_empreinte,
+        pdf_chemin=ligne.pdf_chemin,
         type_facture=TypeFacture(str(ligne.type_facture)),
         annule_facture_id=ligne.annule_facture_id,
         annule_facture_numero=ligne.annule_facture_numero,
@@ -1897,7 +1989,8 @@ def _vue(ligne: FactureTable, *, annulee: bool = False) -> Facture:
 
 
 def _identite_de_session(session) -> IdentiteFacturation:
-    ligne = session.get(IdentiteTable, 1)
+    hotel_id = session.info.get("hotel_id") or exiger_hotel_id()
+    ligne = session.get(IdentiteTable, hotel_id)
     if ligne is None:
         return identite_vide()
     return IdentiteFacturation(
@@ -2001,7 +2094,7 @@ def _primitif(valeur):
 def _jour(moment: datetime) -> date:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
-    return moment.astimezone().date()
+    return moment.astimezone(fuseau_hotel()).date()
 
 
 def _vide(valeur: str | None) -> str | None:

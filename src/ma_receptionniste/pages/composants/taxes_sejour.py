@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.facturation import centimes, format_euros
 from ma_receptionniste.models import LIBELLES_MODE_CALCUL_TAXE, ModeCalculTaxeSejour
@@ -16,6 +16,7 @@ from ma_receptionniste.taxes_sejour import (
     modifier_taxe_sejour,
     supprimer_taxe_sejour,
 )
+from ma_receptionniste.tenant import run_io
 
 
 def _euros(montant: int) -> float:
@@ -82,14 +83,14 @@ def _options_mode_calcul() -> dict[str, str]:
 
 
 async def carte_taxes_sejour() -> None:
-    taxes = await run.io_bound(lister_taxes_sejour) or []
+    taxes = await run_io(lister_taxes_sejour) or []
     taxe_editee: int | None = None
     taxe_a_supprimer: dict | None = None
     ecriture = False
 
     async def recharger() -> None:
         nonlocal taxes
-        taxes = await run.io_bound(lister_taxes_sejour) or []
+        taxes = await run_io(lister_taxes_sejour) or []
         liste.refresh()
 
     async def creer() -> None:
@@ -112,7 +113,7 @@ async def carte_taxes_sejour() -> None:
         ecriture = True
         bouton_creer.disable()
         try:
-            await run.io_bound(
+            await run_io(
                 creer_taxe_sejour,
                 nom_nouvelle.value or "",
                 prix,
@@ -173,7 +174,7 @@ async def carte_taxes_sejour() -> None:
         bouton_enregistrer_edition.disable()
         bouton_annuler_edition.disable()
         try:
-            modifie = await run.io_bound(
+            modifie = await run_io(
                 modifier_taxe_sejour,
                 taxe_editee,
                 nom_edition.value or "",
@@ -203,7 +204,7 @@ async def carte_taxes_sejour() -> None:
         ecriture = True
         cible = not bool(item["actif"])
         try:
-            modifie = await run.io_bound(definir_taxe_sejour_active, item["id"], cible)
+            modifie = await run_io(definir_taxe_sejour_active, item["id"], cible)
         except TaxeSejourInvalide as erreur:
             await recharger()
             ui.notify(str(erreur), type="warning")
@@ -238,7 +239,7 @@ async def carte_taxes_sejour() -> None:
         bouton_confirmer_suppression.disable()
         bouton_annuler_suppression.disable()
         try:
-            await run.io_bound(supprimer_taxe_sejour, cible_id)
+            await run_io(supprimer_taxe_sejour, cible_id)
         except TaxeSejourInvalide as erreur:
             dialogue_suppression.close()
             taxe_a_supprimer = None

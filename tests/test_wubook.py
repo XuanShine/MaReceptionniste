@@ -7,10 +7,13 @@ from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from ma_receptionniste.db import create_db_and_tables
 from ma_receptionniste.models import Chambre, ChambreChambreVirtuelle, ChambreVirtuelle, Sejour, TypeChambre
 from ma_receptionniste.saisie import ajouter_sejour, creer_reservation
-from ma_receptionniste.wubook import ImportWubookImpossible, mettre_a_jour_types_wubook
+from ma_receptionniste.wubook import (
+    ImportWubookImpossible,
+    enregistrer_config_wubook_hotel,
+    mettre_a_jour_types_wubook,
+)
 
 
 def chambre_wubook(**changements) -> Room:
@@ -40,8 +43,7 @@ def chambre_wubook(**changements) -> Room:
 
 @pytest.fixture
 def serveur(monkeypatch):
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     rooms = [
         # Le parent tarifaire est indépendant du parent de disponibilité.
         chambre_wubook(id=456, shortname="SGL", subroom=123, anchorate=789, price=75, min_price=45),
@@ -274,18 +276,25 @@ def test_un_echec_distant_ne_touche_pas_aux_donnees(catalogue, serveur, monkeypa
     assert instantane(catalogue) == avant
 
 
-@pytest.mark.parametrize("variable", ["WUBOOK_TOKEN", "WUBOOK_LCODE"])
-def test_configuration_manquante_sans_appel_distant(catalogue, serveur, monkeypatch, variable):
-    monkeypatch.delenv(variable)
+@pytest.mark.parametrize("champ", ["token", "lcode"])
+def test_configuration_manquante_sans_appel_distant(catalogue, serveur, champ):
+    if champ == "token":
+        enregistrer_config_wubook_hotel(lcode="123456", effacer_token=True)
+    else:
+        enregistrer_config_wubook_hotel(lcode=None, token="token-test")
 
     def interdit(self):
         pytest.fail("Aucun appel distant sans configuration")
 
-    monkeypatch.setattr(HandlingRooms, "fetch_rooms", interdit)
-    avant = instantane(catalogue)
-    with pytest.raises(ImportWubookImpossible, match="Configurez"):
-        mettre_a_jour_types_wubook()
-    assert instantane(catalogue) == avant
+    monkeypatch_fetch = HandlingRooms.fetch_rooms
+    HandlingRooms.fetch_rooms = interdit
+    try:
+        avant = instantane(catalogue)
+        with pytest.raises(ImportWubookImpossible, match="Configurez"):
+            mettre_a_jour_types_wubook()
+        assert instantane(catalogue) == avant
+    finally:
+        HandlingRooms.fetch_rooms = monkeypatch_fetch
 
 
 @pytest.mark.parametrize(
@@ -324,43 +333,3 @@ def test_echec_d_insertion_annule_aussi_les_suppressions(catalogue_avec_liens, s
     finally:
         event.remove(ChambreVirtuelle, "before_insert", echouer)
     assert instantane(catalogue_avec_liens) == avant
-
-
-def test_import_apres_migration_d_une_cellule_virtuelle_historique(catalogue, serveur):
-    with catalogue.begin() as connexion:
-        assert connexion.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
-        connexion.exec_driver_sql(
-            "CREATE TABLE option_virtuelle ("
-            "id INTEGER PRIMARY KEY, nom VARCHAR NOT NULL UNIQUE, formule_prix VARCHAR NOT NULL)"
-        )
-        connexion.exec_driver_sql(
-            "CREATE TABLE cellule_virtuelle ("
-            "id INTEGER PRIMARY KEY, type_chambre_id INTEGER NOT NULL REFERENCES type_chambre(id), "
-            "option_id INTEGER NOT NULL REFERENCES option_virtuelle(id), shortname VARCHAR NOT NULL UNIQUE)"
-        )
-        connexion.exec_driver_sql(
-            "INSERT INTO option_virtuelle (id, nom, formule_prix) VALUES (1, 'Petit Déjeuner', 'x+10*p')"
-        )
-        connexion.exec_driver_sql(
-            "INSERT INTO cellule_virtuelle (id, type_chambre_id, option_id, shortname) "
-            "SELECT 1, id, 1, '2BBB' FROM type_chambre WHERE wubook_id=123"
-        )
-
-    # Reproduit exactement le blocage avant la migration.
-    with pytest.raises(ImportWubookImpossible, match="contraintes locales"):
-        mettre_a_jour_types_wubook()
-
-    create_db_and_tables(catalogue)
-    create_db_and_tables(catalogue)
-
-    assert mettre_a_jour_types_wubook() == (2, 1)
-    with Session(catalogue) as session:
-        double = session.exec(select(TypeChambre).where(TypeChambre.wubook_id == 123)).one()
-        assert session.exec(select(Chambre).where(Chambre.nom == "101")).one().type_chambre_id == double.id
-        assert session.exec(select(ChambreVirtuelle)).one().wubook_id == 456
-    with catalogue.connect() as connexion:
-        assert connexion.exec_driver_sql(
-            "SELECT shortname, type_chambre_wubook_id FROM archive_cellule_virtuelle"
-        ).one() == ("2BBB", 123)
-        assert connexion.exec_driver_sql("SELECT formule_prix FROM archive_option_virtuelle").scalar_one() == "x+10*p"
-        assert connexion.exec_driver_sql("PRAGMA foreign_key_check").all() == []

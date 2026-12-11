@@ -12,6 +12,7 @@ from ma_receptionniste.disponibilites_wubook import (
     signaler_modification_disponibilites,
 )
 from ma_receptionniste.models import Chambre, Client, Reservation, Sejour, TypeChambre
+from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
 
 @pytest.fixture
@@ -133,8 +134,7 @@ async def test_upload_wubook_apercu_annulation_puis_confirmation(
     user: User, base, catalogue_disponibilites, monkeypatch
 ) -> None:
     monkeypatch.setenv("APP_ENV", "prod")
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
-    monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    enregistrer_config_wubook_hotel(lcode="999999", token="token-ui")
     appels_fetch: list[tuple[date, date]] = []
     appels_sparse: list[SparseUpdate] = []
 
@@ -176,8 +176,13 @@ async def test_upload_wubook_deja_a_jour_et_sync_auto_maintenant(
     user: User, base, catalogue_disponibilites, monkeypatch
 ) -> None:
     monkeypatch.setenv("APP_ENV", "prod")
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
-    monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    enregistrer_config_wubook_hotel(
+        lcode="999999",
+        token="token-ui",
+        sync_auto=True,
+        sync_delai_secondes=300,
+        sync_delai_max_secondes=300,
+    )
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
     demain = date.today() + timedelta(days=1)
     signaler_modification_disponibilites(demain, demain + timedelta(days=1))
@@ -205,8 +210,7 @@ async def test_upload_wubook_desactive_sur_instance_test(
     user: User, base, catalogue_disponibilites, monkeypatch
 ) -> None:
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-ui")
-    monkeypatch.setenv("WUBOOK_LCODE", "999999")
+    enregistrer_config_wubook_hotel(lcode="999999", token="token-ui")
     monkeypatch.setattr(
         UpdatingAvailability,
         "fetch_rooms_values",

@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.models import ModePaiement
 from ma_receptionniste.modes_paiement import (
@@ -10,6 +10,7 @@ from ma_receptionniste.modes_paiement import (
     lister_modes_paiement,
 )
 from ma_receptionniste.pages.layout import badge
+from ma_receptionniste.tenant import run_io
 
 
 async def carte_modes_paiement() -> None:
@@ -32,7 +33,7 @@ async def carte_modes_paiement() -> None:
         bouton_enregistrer.disable()
         bouton_annuler.disable()
         try:
-            await run.io_bound(action)
+            await run_io(action)
             if fermer_dialogue:
                 dialogue.close()
             await tableau.refresh()
@@ -56,7 +57,7 @@ async def carte_modes_paiement() -> None:
 
     @ui.refreshable
     async def tableau() -> None:
-        modes = await run.io_bound(lister_modes_paiement)
+        modes = await run_io(lister_modes_paiement)
         with ui.column().classes("w-full gap-0 divide-y divide-slate-100 border-t border-slate-100"):
             for mode in modes:
                 ligne(mode)

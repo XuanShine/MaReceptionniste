@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 from xml.etree import ElementTree
 from zipfile import ZipFile
+
+import httpx
 
 if TYPE_CHECKING:
     from ma_receptionniste.facturation import ApercuFacture, Devis, Facture
@@ -203,14 +206,47 @@ def _signature_jinja(xml: str) -> tuple[list[str], Counter[str]]:
     return controles, variables
 
 
+def sante_gotenberg() -> bool:
+    url = (os.environ.get("GOTENBERG_URL") or "").strip().rstrip("/")
+    if not url:
+        return False
+    try:
+        reponse = httpx.get(f"{url}/health", timeout=5.0)
+        return reponse.status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
 def convertir_pdf(odt: Path, dossier_sortie: Path) -> Path:
-    """Convertit un ODT en PDF avec un profil LibreOffice isolé. Aucun shell."""
+    """Convertit un ODT en PDF via Gotenberg (si configuré) ou LibreOffice local."""
     from ma_receptionniste.facturation import PdfIndisponible
+
+    dossier_sortie.mkdir(parents=True, exist_ok=True)
+    produit = dossier_sortie / f"{odt.stem}.pdf"
+    gotenberg_url = (os.environ.get("GOTENBERG_URL") or "").strip().rstrip("/")
+    if gotenberg_url:
+        try:
+            contenu_odt = odt.read_bytes()
+        except OSError as erreur:
+            raise PdfIndisponible("Impossible de lire le document ODT avant conversion.") from erreur
+        try:
+            reponse = httpx.post(
+                f"{gotenberg_url}/forms/libreoffice/convert",
+                files={"files": (odt.name, contenu_odt, "application/vnd.oasis.opendocument.text")},
+                timeout=45.0,
+            )
+        except httpx.TimeoutException as erreur:
+            raise PdfIndisponible("La conversion PDF a dépassé le délai.") from erreur
+        except httpx.HTTPError as erreur:
+            raise PdfIndisponible("La conversion PDF a échoué.") from erreur
+        if reponse.status_code != 200 or not reponse.content.startswith(b"%PDF"):
+            raise PdfIndisponible("La conversion PDF a échoué.")
+        produit.write_bytes(reponse.content)
+        return produit
 
     binaire = shutil.which("libreoffice") or shutil.which("soffice")
     if binaire is None:
         raise PdfIndisponible("LibreOffice est introuvable. Il est nécessaire pour produire le PDF.")
-    dossier_sortie.mkdir(parents=True, exist_ok=True)
     profil = Path(tempfile.mkdtemp(prefix="lo-facture-"))
     try:
         try:
@@ -234,7 +270,6 @@ def convertir_pdf(odt: Path, dossier_sortie: Path) -> Path:
             raise PdfIndisponible("La conversion PDF a dépassé le délai.") from erreur
     finally:
         shutil.rmtree(profil, ignore_errors=True)
-    produit = dossier_sortie / f"{odt.stem}.pdf"
     if resultat.returncode != 0 or not produit.is_file() or not produit.read_bytes().startswith(b"%PDF"):
         raise PdfIndisponible("La conversion PDF a échoué.")
     return produit

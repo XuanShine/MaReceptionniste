@@ -58,7 +58,7 @@ from ma_receptionniste.reservations_internet import (
     vider_cache_reservations_internet,
 )
 from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
-from ma_receptionniste.wubook import ImportWubookImpossible
+from ma_receptionniste.wubook import ImportWubookImpossible, enregistrer_config_wubook_hotel
 
 
 @pytest.fixture(autouse=True)
@@ -307,8 +307,7 @@ def test_telecharger_et_lister_filtre_dates_planning_et_resout_chambres(base, mo
         appels.append((dfrom, dto, axis))
         return DatedBatch(reservations=tuple(reservations_api))
 
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
 
     total = telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=30)
@@ -368,8 +367,7 @@ def test_modifier_remonte_une_version_hors_cache_et_revalide_la_chambre(base, mo
 
     courante = _resa_wubook(code=9303, arrival=debut + timedelta(days=1), modified_reservations=[9302])
     intermediaire = _resa_wubook(code=9302, status=5, was_modified=1, modified_reservations=[9301])
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations, "fetch_bookings", lambda *args, **kwargs: DatedBatch(reservations=(courante,))
     )
@@ -433,8 +431,7 @@ def test_modifier_remonte_une_version_hors_cache_et_revalide_la_chambre(base, mo
 
 def test_une_recherche_wubook_en_echec_ne_propose_pas_de_creer_un_dossier(base, monkeypatch) -> None:
     nouvelle = _resa_wubook(code=9352, modified_reservations=[9351])
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations, "fetch_bookings", lambda *args, **kwargs: DatedBatch(reservations=(nouvelle,))
     )
@@ -460,8 +457,7 @@ def test_ignorer_survit_au_rechargement_du_cache_et_laisse_apparaitre_une_annula
         session.commit()
 
     reservation_api = _resa_wubook(code=rcode)
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
@@ -506,8 +502,7 @@ def test_telecharger_subdivise_la_plage_en_cas_d_overflow(monkeypatch) -> None:
             return DatedBatch(reservations=(_resa_wubook(code=6001, arrival=aujourd_hui),))
         return DatedBatch(reservations=(_resa_wubook(code=6002, arrival=dfrom),))
 
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_overflow)
 
     total = telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=3)
@@ -518,13 +513,11 @@ def test_telecharger_subdivise_la_plage_en_cas_d_overflow(monkeypatch) -> None:
 
 
 def test_erreurs_wubook_conservent_le_cache_precedent(base, monkeypatch) -> None:
-    monkeypatch.delenv("WUBOOK_TOKEN", raising=False)
-    monkeypatch.delenv("WUBOOK_LCODE", raising=False)
-    with pytest.raises(ImportWubookImpossible, match="WUBOOK_TOKEN"):
+    enregistrer_config_wubook_hotel(lcode=None, effacer_token=True)
+    with pytest.raises(ImportWubookImpossible, match="identifiants WuBook"):
         telecharger_reservations_wubook()
 
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
@@ -594,7 +587,7 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
                 }
             ],
             "addons_list": [
-                {"id": 25344, "name": "Petit-Déjeuner Continental (total)", "number": 2, "perday": 1, "price": 20.0},
+                {"id": 25344, "name": "Petit-Déjeuner", "number": 2, "perday": 1, "price": 20.0},
                 {"id": 31344, "name": "Parking", "number": 1, "perday": 0, "price": 10.0},
             ],
         },
@@ -665,8 +658,7 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
         },
     )
 
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "_call",
@@ -764,8 +756,8 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     ]
     [petit_dejeuner] = brouillon_booking["consommations"]
     assert petit_dejeuner["chambre_id"] == brouillon_booking["lignes"][0]["chambre_id"]
-    assert petit_dejeuner["libelle"] == "Petit-déjeuner buffet"
-    assert petit_dejeuner["taux_tva_pour_mille"] == 55
+    assert petit_dejeuner["libelle"] == "Petit-Déjeuner"
+    assert petit_dejeuner["taux_tva_pour_mille"] == 100
     assert petit_dejeuner["quantite_par_jour"] == 2
     assert petit_dejeuner["quantite"] == 4
     assert petit_dejeuner["dates"] == [aujourd_hui + timedelta(days=5), aujourd_hui + timedelta(days=6)]
@@ -798,21 +790,15 @@ def test_import_regroupe_les_nuits_par_chambre_et_facture_les_totaux_exacts(base
     tarifs = [[60, 60, 70, 60], [50, 55, 60, 65]]
     with Session(base) as session:
         double = TypeChambre(libelle="Double", wubook_id=329039)
-        session.add_all(
-            [
-                double,
-                IdentiteFacturation(
-                    id=1,
-                    nom_commercial="Hôtel Panorama",
-                    denomination="Hôtel Panorama SAS",
-                    adresse_siege="1 rue de la Gare, 06130 Grasse",
-                    siren="123456789",
-                    siret="12345678900012",
-                    regime_tva=RegimeTVA.assujetti,
-                    taux_hebergement_pour_mille=100,
-                ),
-            ]
-        )
+        session.add(double)
+        identite = session.exec(select(IdentiteFacturation)).one()
+        identite.nom_commercial = "Hôtel Panorama"
+        identite.denomination = "Hôtel Panorama SAS"
+        identite.adresse_siege = "1 rue de la Gare, 06130 Grasse"
+        identite.siren = "123456789"
+        identite.siret = "12345678900012"
+        identite.regime_tva = RegimeTVA.assujetti
+        identite.taux_hebergement_pour_mille = 100
         session.flush()
         chambres = [Chambre(nom=nom, position=i, type_chambre_id=double.id) for i, nom in enumerate(("101", "102"), 1)]
         session.add_all(chambres)
@@ -953,18 +939,14 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
         session.flush()
         chambre_1 = Chambre(nom="101", position=1, type_chambre_id=double.id)
         session.add(chambre_1)
-        session.add(
-            IdentiteFacturation(
-                id=1,
-                nom_commercial="Hôtel Panorama",
-                denomination="Hôtel Panorama SAS",
-                adresse_siege="1 rue de la Gare, 06130 Grasse",
-                siren="123456789",
-                siret="12345678900012",
-                regime_tva=RegimeTVA.assujetti,
-                taux_hebergement_pour_mille=100,
-            )
-        )
+        identite = session.exec(select(IdentiteFacturation)).one()
+        identite.nom_commercial = "Hôtel Panorama"
+        identite.denomination = "Hôtel Panorama SAS"
+        identite.adresse_siege = "1 rue de la Gare, 06130 Grasse"
+        identite.siren = "123456789"
+        identite.siret = "12345678900012"
+        identite.regime_tva = RegimeTVA.assujetti
+        identite.taux_hebergement_pour_mille = 100
         session.commit()
         chambre_id = chambre_1.id
 
@@ -987,8 +969,7 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
             ]
         },
     )
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
@@ -1078,7 +1059,7 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
     ],
 )
 def test_import_booking_enregistre_le_montant_fourni_par_wubook(
-    base, monkeypatch, modele, mode_ota, montant, annulee, paye_centimes, avertissement
+    base, hotel_defaut_id: int, monkeypatch, modele, mode_ota, montant, annulee, paye_centimes, avertissement
 ) -> None:
     aujourd_hui = date.today()
     with Session(base) as session:
@@ -1086,7 +1067,7 @@ def test_import_booking_enregistre_le_montant_fourni_par_wubook(
         session.add(double)
         session.flush()
         session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
-        session.get(ModePaiement, ModeReglement.ota).ota = mode_ota
+        session.get(ModePaiement, (hotel_defaut_id, ModeReglement.ota.value)).ota = mode_ota
         session.commit()
 
     paiement = {"Type": "payment on Booking.com", "Payout": "BankTransfer"}
@@ -1145,14 +1126,14 @@ def test_import_booking_enregistre_le_montant_fourni_par_wubook(
     ],
 )
 def test_import_wubook_enregistre_l_acompte_en_ota(
-    base, monkeypatch, canal, devise, acompte, ota_actif, montant_attendu, avertissement
+    base, hotel_defaut_id: int, monkeypatch, canal, devise, acompte, ota_actif, montant_attendu, avertissement
 ) -> None:
     with Session(base) as session:
         double = TypeChambre(libelle="Double", wubook_id=329039)
         session.add(double)
         session.flush()
         session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
-        session.get(ModePaiement, ModeReglement.ota).actif = ota_actif
+        session.get(ModePaiement, (hotel_defaut_id, ModeReglement.ota.value)).actif = ota_actif
         session.commit()
 
     payload = _payload_wubook(code=8211, id_channel=canal, extra={"currency": devise, "payment_gateway_fee": acompte})
@@ -1195,8 +1176,7 @@ def test_chambre_virtuelle_resout_chambres_liees(base, monkeypatch) -> None:
         session.commit()
 
     payload = _payload_wubook(code=8301, status=1, arrival=aujourd_hui, room_id=405127)
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",
@@ -1307,8 +1287,7 @@ def test_modification_wubook_preserve_ou_met_a_jour_heure_check_in(base, monkeyp
         "obtenir_reservation_internet",
         lambda code: {8502: modif_sans_heure, 8503: modif_avec_heure}.get(code),
     )
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(FetchingReservations, "fetch_booking", lambda _self, code: anciennes.get(code))
 
     brouillon_1 = preparer_brouillon_internet(8502, modification=True)
@@ -1351,21 +1330,15 @@ def test_modification_wubook_refuse_sejour_ou_consommation_deja_factures(base, m
     fin = debut + timedelta(days=2)
     with Session(base) as session:
         double = TypeChambre(libelle="Double", wubook_id=329039)
-        session.add_all(
-            [
-                double,
-                IdentiteFacturation(
-                    id=1,
-                    nom_commercial="Hôtel Panorama",
-                    denomination="Hôtel Panorama SAS",
-                    adresse_siege="1 rue de la Gare, 06130 Grasse",
-                    siren="123456789",
-                    siret="12345678900012",
-                    regime_tva=RegimeTVA.assujetti,
-                    taux_hebergement_pour_mille=100,
-                ),
-            ]
-        )
+        identite = session.exec(select(IdentiteFacturation)).one()
+        identite.nom_commercial = "Hôtel Panorama"
+        identite.denomination = "Hôtel Panorama SAS"
+        identite.adresse_siege = "1 rue de la Gare, 06130 Grasse"
+        identite.siren = "123456789"
+        identite.siret = "12345678900012"
+        identite.regime_tva = RegimeTVA.assujetti
+        identite.taux_hebergement_pour_mille = 100
+        session.add(double)
         session.flush()
         chambre = Chambre(nom="101", position=1, type_chambre_id=double.id)
         session.add(chambre)
@@ -1443,8 +1416,7 @@ def test_modification_wubook_refuse_sejour_ou_consommation_deja_factures(base, m
     )
     sources = {8602: modif_sejour, 8702: modif_conso}
     monkeypatch.setattr(reservations_internet, "obtenir_reservation_internet", lambda code: sources.get(code))
-    monkeypatch.setenv("WUBOOK_TOKEN", "token-test")
-    monkeypatch.setenv("WUBOOK_LCODE", "123456")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(FetchingReservations, "fetch_booking", lambda _self, _code: None)
 
     brouillon_sejour = preparer_brouillon_internet(8602, modification=True)

@@ -9,7 +9,6 @@ from sqlmodel import Session
 
 import ma_receptionniste.saisie as saisie
 from ma_receptionniste.consultations import fiche_sejour, lister_produits
-from ma_receptionniste.db import ajouter_colonnes_manquantes, create_db_and_tables
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import Consommation, Produit, User
 from ma_receptionniste.saisie import (
@@ -34,9 +33,6 @@ def reception(base) -> int:
 
 
 def test_une_base_existante_recoit_un_nom_de_produit_unique(base) -> None:
-    Produit.__table__.drop(base)
-    create_db_and_tables(base)
-
     assert "produit" in inspect(base).get_table_names()
     with Session(base) as session:
         session.add(Produit(nom="Café", prix_unitaire_centimes=100))
@@ -123,21 +119,10 @@ def test_le_taux_de_tva_est_enregistre_et_un_taux_inconnu_est_refuse(base) -> No
 
 
 def test_une_base_existante_recoit_le_taux_de_tva(base) -> None:
-    with base.begin() as connexion:
-        connexion.exec_driver_sql("DROP TABLE produit")
-        connexion.exec_driver_sql(
-            "CREATE TABLE produit ("
-            "id INTEGER NOT NULL, nom VARCHAR NOT NULL, "
-            "prix_unitaire_centimes INTEGER NOT NULL DEFAULT 0, "
-            "actif BOOLEAN NOT NULL DEFAULT 1, PRIMARY KEY (id), UNIQUE (nom))"
-        )
-        connexion.exec_driver_sql(
-            "INSERT INTO produit (nom, prix_unitaire_centimes, actif) VALUES ('Café ancien', 250, 1)"
-        )
-    inspect(base).clear_cache()
+    with Session(base) as session:
+        session.add(Produit(nom="Café ancien", prix_unitaire_centimes=250, actif=True))
+        session.commit()
 
-    assert "produit.taux_tva_pour_mille" in ajouter_colonnes_manquantes(base)
-    assert ajouter_colonnes_manquantes(base) == []
     produit = lister_produits()[0]
     assert (produit.nom, produit.prix_unitaire_centimes, produit.taux_tva_pour_mille, produit.actif) == (
         "Café ancien",

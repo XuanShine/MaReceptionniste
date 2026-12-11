@@ -1,4 +1,4 @@
-from nicegui import run, ui
+from nicegui import ui
 from nicegui.events import GenericEventArguments
 
 from ma_receptionniste.consultations import DocumentFacturation, lister_documents_facturation
@@ -7,6 +7,7 @@ from ma_receptionniste.models import TypeDocument
 from ma_receptionniste.pages.composants.facture import afficher_devis, afficher_facture
 from ma_receptionniste.pages.layout import CHEMIN_DEVIS_FACTURES, CHEMIN_FACTURATION, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte
+from ma_receptionniste.tenant import run_io
 
 COLONNES = [
     {"name": "type", "label": "Type", "field": "type", "align": "left"},
@@ -32,13 +33,14 @@ def _ligne(document: DocumentFacturation) -> dict:
         "destinataire": document.destinataire or "—",
         "total": format_euros(document.total_centimes) if document.total_centimes is not None else "—",
         "reservation": document.reservation_id,
-        "pdf": f"/{dossier}/{document.id}.pdf" if document.id is not None else None,
+        "reservation_uuid": document.reservation_uuid,
+        "pdf": f"/{dossier}/{document.uuid}.pdf" if document.uuid is not None else None,
     }
 
 
 @ui.page(CHEMIN_DEVIS_FACTURES)
 async def devis_factures() -> None:
-    documents = await run.io_bound(lister_documents_facturation)
+    documents = await run_io(lister_documents_facturation)
     with page(CHEMIN_DEVIS_FACTURES, "Devis/Facture"):
         ui.link("Modèles de document", CHEMIN_FACTURATION).classes("self-end text-sm text-primary hover:underline")
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
@@ -103,7 +105,10 @@ async def devis_factures() -> None:
             tableau.add_slot(
                 "body-cell-reservation",
                 """<q-td :props="props" :class="props.row.grisee ? 'text-slate-400 bg-slate-50' : ''">
-                    <a :href="'/reservations/' + props.value" class="text-primary hover:underline">
+                    <a
+                        :href="'/reservations/' + (props.row.reservation_uuid || props.value)"
+                        class="text-primary hover:underline"
+                    >
                         n° {{ props.value }}
                     </a>
                 </q-td>""",

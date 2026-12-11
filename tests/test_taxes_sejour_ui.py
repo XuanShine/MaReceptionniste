@@ -11,6 +11,7 @@ from ma_receptionniste.db import get_session
 from ma_receptionniste.models import ModeCalculTaxeSejour, StatutCollecteTaxe
 from ma_receptionniste.saisie import ajouter_sejour, creer_chambre, creer_client, creer_reservation
 from ma_receptionniste.taxes_sejour import creer_taxe_sejour, lister_taxes_sejour
+from tests.conftest import url_reservation
 
 EMAIL = "taxes-ui@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-taxes"
@@ -74,7 +75,7 @@ async def test_ui_fiche_dialogue_taxes_sejour(base, user: User) -> None:
     )
 
     await _connecter(user)
-    await user.open(f"/reservations/{res_id}")
+    await user.open(url_reservation(res_id))
     await user.should_see("204,00")
 
     user.find(marker=f"taxes-sejour-{sejour_id}").click()

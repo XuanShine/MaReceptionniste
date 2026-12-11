@@ -1,4 +1,4 @@
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.facturation import centimes, format_euros
@@ -12,6 +12,7 @@ from ma_receptionniste.saisie import (
     definir_produit_actif,
     modifier_produit,
 )
+from ma_receptionniste.tenant import run_io
 from ma_receptionniste.wubook import ImportWubookImpossible, lister_supplements_wubook
 
 _COLONNES = "grid-template-columns: minmax(12rem, 1fr) 8rem 6rem 6rem 8rem 9rem 7rem 14rem;"
@@ -61,7 +62,7 @@ def _taux_saisi(valeur: int | None) -> int | None:
 
 @ui.page("/produits")
 async def produits() -> None:
-    catalogue = await run.io_bound(lister_produits)
+    catalogue = await run_io(lister_produits)
     texte = ""
     ecriture = False
     produit_edite: int | None = None
@@ -142,7 +143,7 @@ async def produits() -> None:
 
     async def recharger_catalogue() -> None:
         nonlocal catalogue
-        produits_lus = await run.io_bound(lister_produits)
+        produits_lus = await run_io(lister_produits)
         if produits_lus is None:
             return
         catalogue = produits_lus
@@ -182,7 +183,7 @@ async def produits() -> None:
         ecriture = True
         bouton_creer.disable()
         try:
-            await run.io_bound(
+            await run_io(
                 creer_produit,
                 nom.value,
                 montant,
@@ -224,7 +225,7 @@ async def produits() -> None:
         ecriture = True
         bouton_enregistrer.disable()
         try:
-            modifie = await run.io_bound(
+            modifie = await run_io(
                 modifier_produit,
                 produit_edite,
                 nom_edition.value,
@@ -251,7 +252,7 @@ async def produits() -> None:
             return
         ecriture = True
         try:
-            modifie = await run.io_bound(definir_produit_actif, produit_id, actif)
+            modifie = await run_io(definir_produit_actif, produit_id, actif)
         except ProduitInvalide as erreur:
             await recharger_catalogue()
             ui.notify(str(erreur), type="warning")
@@ -265,7 +266,7 @@ async def produits() -> None:
     async def lister_ids_wubook() -> None:
         bouton_lister_wubook.props("loading")
         try:
-            supplements = await run.io_bound(lister_supplements_wubook)
+            supplements = await run_io(lister_supplements_wubook)
         except ImportWubookImpossible as erreur:
             ui.notify(str(erreur), type="warning")
         else:

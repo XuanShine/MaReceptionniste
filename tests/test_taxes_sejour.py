@@ -1,19 +1,18 @@
-"""Tests métier, migration, dashboard et facturation des taxes de séjour."""
+"""Tests métier, initialisation et facturation des taxes de séjour."""
 
 from datetime import date, timedelta
 from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
-from sqlalchemy import event
-from sqlalchemy.engine import Engine
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import select
 
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.dashboard import charger_dashboard_pilotage
-from ma_receptionniste.db import create_db_and_tables
+from ma_receptionniste.db import get_session, get_session_globale, initialiser_donnees_hotel
 from ma_receptionniste.facturation import (
     CategorieLigne,
     DestinataireFacture,
@@ -30,6 +29,7 @@ from ma_receptionniste.models import (
     Chambre,
     Client,
     FormeJuridique,
+    Hotel,
     ModeCalculTaxeSejour,
     RegimeTVA,
     Reservation,
@@ -63,6 +63,7 @@ from ma_receptionniste.taxes_sejour import (
     supprimer_taxe_sejour,
     supprimer_taxe_sejour_du_sejour,
 )
+from ma_receptionniste.tenant import contexte_hotel
 
 
 def _identite_test() -> None:
@@ -100,23 +101,10 @@ def _destinataire_test() -> DestinataireFacture:
     )
 
 
-@pytest.fixture
-def base_brute() -> Engine:
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def activer_cles(connexion, _) -> None:
-        connexion.execute("PRAGMA foreign_keys=ON")
-
-    SQLModel.metadata.create_all(engine)
-    yield engine
-    engine.dispose()
-
-
 @pytest.mark.parametrize("cote", ["sejour", "taxe"])
 @pytest.mark.parametrize("mode", ["sql", "orm"])
-def test_cascades_et_contraintes_taxes_sejour(base_brute: Engine, cote: str, mode: str) -> None:
-    with Session(base_brute) as session:
+def test_cascades_et_contraintes_taxes_sejour(base, cote: str, mode: str) -> None:
+    with get_session() as session:
         c = Client(nom="Dupont")
         ch = Chambre(nom="101", position=1)
         session.add_all([c, ch])
@@ -166,18 +154,19 @@ def test_cascades_et_contraintes_taxes_sejour(base_brute: Engine, cote: str, mod
         sejour_id, taxe_id = sejour.id, t1.id
 
     if mode == "sql":
-        with base_brute.begin() as connexion:
+        with get_session() as session:
             if cote == "sejour":
-                connexion.exec_driver_sql("DELETE FROM sejour WHERE id = ?", (sejour_id,))
+                session.execute(text("DELETE FROM sejour WHERE id = :id"), {"id": sejour_id})
             else:
-                connexion.exec_driver_sql("DELETE FROM taxe_sejour WHERE id = ?", (taxe_id,))
+                session.execute(text("DELETE FROM taxe_sejour WHERE id = :id"), {"id": taxe_id})
+            session.commit()
     else:
-        with Session(base_brute) as session:
+        with get_session() as session:
             cible = session.get(Sejour, sejour_id) if cote == "sejour" else session.get(TaxeSejour, taxe_id)
             session.delete(cible)
             session.commit()
 
-    with Session(base_brute) as session:
+    with get_session() as session:
         lignes = session.exec(select(SejourTaxeSejour)).all()
         dates = session.exec(select(SejourTaxeSejourDate)).all()
         if cote == "sejour":
@@ -392,12 +381,12 @@ def test_synchro_copie_tarif_delogement_et_personnalisation(base) -> None:
     assert fiche_sejour(res_id)["totaux"].taxe_sejour == 3 * 2 * 350
 
     supprimer_sejour(sejour_id)
-    with Session(base) as session:
+    with get_session() as session:
         assert session.exec(select(SejourTaxeSejour)).all() == []
 
 
 def test_ota_exoneration_facture_odt_et_pdf(base, tmp_path) -> None:
-    with Session(base) as session:
+    with get_session() as session:
         user = register_user(session, "facture-taxe@hotel.fr", "Réception", "panorama-1234")
         user_id = user.id
 
@@ -461,62 +450,39 @@ def test_ota_exoneration_facture_odt_et_pdf(base, tmp_path) -> None:
     facture = emettre_facture(apercu, uuid4(), user_id=user_id)
     assert len([ligne for ligne in facture.lignes if ligne.categorie is CategorieLigne.taxe_sejour]) == 3
     assert contexte_facture(facture)["taxes_sejour"] == ctx_apercu["taxes_sejour"]
-    assert generer_pdf(facture.id).is_file()
+    assert generer_pdf(facture.id).contenu.startswith(b"%PDF")
 
     devis = preparer_devis(res_id)
     assert len(contexte_devis(devis)["taxes_sejour"]) == 3
     assert archiver_devis(res_id).total_a_payer_centimes == 36950
 
 
-def test_migration_taxes_sejour_idempotente(monkeypatch) -> None:
-    monkeypatch.setenv("TAXE_SEJOUR_CENTIMES", "250")
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def activer_cles(connexion, _) -> None:
-        connexion.execute("PRAGMA foreign_keys=ON")
-
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        c = Client(nom="Ancien")
-        ch = Chambre(nom="201", position=1)
-        session.add_all([c, ch])
-        session.flush()
-        res = Reservation(client_id=c.id)
-        session.add(res)
-        session.flush()
-        session.add_all(
-            [
-                Sejour(
-                    reservation_id=res.id,
-                    chambre_id=ch.id,
-                    date_debut=date(2026, 6, 1),
-                    date_fin=date(2026, 6, 3),
-                    adultes=2,
-                    enfants=1,
-                ),
-                Sejour(
-                    reservation_id=res.id,
-                    chambre_id=ch.id,
-                    date_debut=date(2026, 6, 5),
-                    date_fin=date(2026, 6, 6),
-                    adultes=1,
-                    enfants=0,
-                ),
-            ]
-        )
+def test_initialisation_taxe_sejour_defaut_hotel_idempotente(base) -> None:
+    with get_session_globale() as session:
+        hotel = Hotel(slug="hotel-taxe-defaut", nom="Hôtel Taxe", taxe_sejour_centimes=250, actif=True)
+        session.add(hotel)
         session.commit()
+        hotel_id = hotel.id
 
-    create_db_and_tables(engine)
-    create_db_and_tables(engine)
+    with contexte_hotel(hotel_id):
+        with get_session(hotel_id) as session:
+            initialiser_donnees_hotel(session, hotel_id)
+            initialiser_donnees_hotel(session, hotel_id)
+            session.commit()
 
-    with Session(engine) as session:
-        taxes = session.exec(select(TaxeSejour)).all()
-        assert len(taxes) == 1
-        assert (taxes[0].nom, taxes[0].prix_unitaire_centimes, taxes[0].par_defaut) == (NOM_TAXE_DEFAUT, 250, True)
-        lignes = session.exec(select(SejourTaxeSejour).order_by(SejourTaxeSejour.sejour_id)).all()
-        assert [(ligne.prix_unitaire_centimes, ligne.quantite, len(ligne.dates)) for ligne in lignes] == [
-            (250, 4, 2),
-            (250, 1, 1),
+        with get_session(hotel_id) as session:
+            taxes = session.exec(select(TaxeSejour)).all()
+            assert len(taxes) == 1
+            assert (taxes[0].nom, taxes[0].prix_unitaire_centimes, taxes[0].par_defaut) == (
+                NOM_TAXE_DEFAUT,
+                250,
+                True,
+            )
+
+        ch_id = creer_chambre("201", 1)
+        res_id = creer_reservation(creer_client("Ancien"))
+        ajouter_sejour(res_id, ch_id, date(2026, 6, 1), date(2026, 6, 3), adultes=2, enfants=1, prix_nuit_centimes=9000)
+        lignes = fiche_sejour(res_id)["lignes"][0]["taxes_sejour"]
+        assert [(ligne["prix_unitaire_centimes"], ligne["quantite"], len(ligne["dates"])) for ligne in lignes] == [
+            (250, 4, 2)
         ]
-    engine.dispose()

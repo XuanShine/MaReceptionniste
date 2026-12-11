@@ -1,4 +1,5 @@
 from ma_receptionniste.pages import (
+    admin_hotels,
     auth_pages,
     clients,
     dashboard,
@@ -15,6 +16,7 @@ from ma_receptionniste.pages import (
 )
 
 __all__ = [
+    "admin_hotels",
     "auth_pages",
     "clients",
     "dashboard",

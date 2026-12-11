@@ -4,11 +4,13 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
 from ma_receptionniste.consommation_recurrente import jours_du_sejour
 from ma_receptionniste.db import get_session
+from ma_receptionniste.erreurs_pg import est_violation_unicite, nom_contrainte
 from ma_receptionniste.models import (
     LIBELLES_STATUT_TAXE,
     Chambre,
@@ -20,6 +22,7 @@ from ma_receptionniste.models import (
     StatutCollecteTaxe,
     TaxeSejour,
 )
+from ma_receptionniste.tenant import exiger_hotel_id
 
 NOM_TAXE_DEFAUT = "Taxe de séjour"
 INCHANGE = object()
@@ -112,8 +115,12 @@ def _normaliser_motif(statut: StatutCollecteTaxe, motif: str | None) -> str | No
     return _vide(motif)
 
 
-def _nom_sqlite(erreur: IntegrityError) -> str:
-    return getattr(erreur.orig, "sqlite_errorname", "")
+def _verrouiller_taxes_sejour(session: Session, cle: str) -> None:
+    hotel_id = session.info.get("hotel_id") or exiger_hotel_id()
+    session.connection().execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:cle, 0))"),
+        {"cle": f"taxes_sejour:{hotel_id}:{cle}"},
+    )
 
 
 def _nom_existe(session: Session, nom: str, exclure_id: int | None = None) -> bool:
@@ -129,8 +136,8 @@ def _commit_taxe(session: Session) -> None:
         session.commit()
     except IntegrityError as erreur:
         session.rollback()
-        if _nom_sqlite(erreur) == "SQLITE_CONSTRAINT_UNIQUE":
-            if "taxe_sejour.wubook_addon_id" in str(erreur.orig):
+        if est_violation_unicite(erreur):
+            if nom_contrainte(erreur) == "uq_taxe_sejour_hotel_wubook_addon_id":
                 raise TaxeSejourInvalide("Cet identifiant de supplément WuBook est déjà lié à une taxe") from erreur
             raise TaxeSejourInvalide("Cette taxe de séjour existe déjà") from erreur
         raise
@@ -597,7 +604,7 @@ def ajouter_taxe_sejour_au_sejour(
     statut = _exiger_statut(statut_collecte)
     motif = _normaliser_motif(statut, motif_exoneration)
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _verrouiller_taxes_sejour(session, f"sejour:{sejour_id}")
         sejour = session.get(Sejour, sejour_id)
         if sejour is None:
             raise TaxeSejourInvalide("Ce séjour est introuvable")
@@ -663,7 +670,7 @@ def modifier_taxe_sejour_du_sejour(
     user_id: int | None = None,
 ) -> bool:
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _verrouiller_taxes_sejour(session, f"ligne:{ligne_id}")
         ligne = session.get(SejourTaxeSejour, ligne_id)
         if ligne is None:
             raise TaxeSejourInvalide("Cette ligne de taxe de séjour est introuvable")
@@ -733,7 +740,7 @@ def modifier_taxe_sejour_du_sejour(
 
 def supprimer_taxe_sejour_du_sejour(ligne_id: int, user_id: int | None = None) -> None:
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _verrouiller_taxes_sejour(session, f"ligne:{ligne_id}")
         ligne = session.get(SejourTaxeSejour, ligne_id)
         if ligne is None:
             raise TaxeSejourInvalide("Cette ligne de taxe de séjour est introuvable")
@@ -755,7 +762,7 @@ def supprimer_taxe_sejour_du_sejour(ligne_id: int, user_id: int | None = None) -
 
 def resynchroniser_taxes_sejour(sejour_id: int, user_id: int | None = None) -> None:
     with get_session() as session:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _verrouiller_taxes_sejour(session, f"sejour:{sejour_id}")
         sejour = session.get(Sejour, sejour_id)
         if sejour is None:
             raise TaxeSejourInvalide("Ce séjour est introuvable")

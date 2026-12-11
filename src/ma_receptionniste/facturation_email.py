@@ -7,12 +7,13 @@ from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.message import EmailMessage
 
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.dialects.postgresql import insert
 
 from ma_receptionniste.db import get_session
-from ma_receptionniste.facturation import PdfIndisponible, format_euros, lire_facture, lire_identite
-from ma_receptionniste.facturation_pdf import generer_pdf, lire_devis
+from ma_receptionniste.facturation import format_euros, lire_facture, lire_identite
+from ma_receptionniste.facturation_pdf import generer_pdf, lire_devis, lire_pdf_devis
 from ma_receptionniste.models import ModeleEmailFacturation, TypeDocument
+from ma_receptionniste.tenant import exiger_hotel_id
 
 VARIABLES_EMAIL = {
     "nom_client": "Nom du destinataire indiqué sur le document",
@@ -61,8 +62,9 @@ _MODELES_PAR_DEFAUT = {
 
 
 def lire_modele_email(type_document: TypeDocument) -> ModeleEmail:
-    with get_session() as session:
-        modele = session.get(ModeleEmailFacturation, type_document)
+    hotel_id = exiger_hotel_id()
+    with get_session(hotel_id) as session:
+        modele = session.get(ModeleEmailFacturation, (hotel_id, type_document))
         if modele is None:
             return _MODELES_PAR_DEFAUT[type_document]
         return ModeleEmail(modele.sujet, modele.message)
@@ -83,13 +85,14 @@ def enregistrer_modele_email(type_document: TypeDocument, sujet: str, message: s
         if "{{" in texte or "}}" in texte:
             raise ModeleEmailInvalide("Entourez chaque variable avec {{ et }}.")
 
+    hotel_id = exiger_hotel_id()
     valeurs = {"sujet": sujet, "message": message}
     table = ModeleEmailFacturation.__table__
-    with get_session() as session:
+    with get_session(hotel_id) as session:
         session.execute(
             insert(table)
-            .values(type_document=type_document, **valeurs)
-            .on_conflict_do_update(index_elements=[table.c.type_document], set_=valeurs)
+            .values(hotel_id=hotel_id, type_document=type_document, **valeurs)
+            .on_conflict_do_update(index_elements=[table.c.hotel_id, table.c.type_document], set_=valeurs)
         )
         session.commit()
 
@@ -106,12 +109,8 @@ def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str
         facture = lire_facture(document_id)
         if facture is None:
             raise BrouillonIndisponible("Facture introuvable.")
-        try:
-            chemin = generer_pdf(document_id)
-            pdf = chemin.read_bytes()
-        except OSError as erreur:
-            raise PdfIndisponible("Impossible de lire le PDF de la facture.") from erreur
-        nom_pdf = chemin.name
+        archive = generer_pdf(document_id)
+        nom_pdf, pdf = archive.nom, archive.contenu
         nom_client = facture.destinataire.nom
         numero = str(facture.numero)
         date_emission = facture.date_emission
@@ -120,7 +119,7 @@ def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str
         devis = lire_devis(document_id)
         if devis is None:
             raise BrouillonIndisponible("Devis introuvable.")
-        nom_pdf, pdf = devis.nom_pdf, devis.pdf
+        nom_pdf, pdf = devis.nom_pdf, lire_pdf_devis(devis)
         nom_client = devis.destinataire_nom
         numero = devis.numero
         date_emission = devis.date_emission

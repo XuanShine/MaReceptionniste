@@ -1,5 +1,5 @@
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
 from ma_receptionniste.auth import (
     EmailDejaUtilise,
@@ -9,13 +9,12 @@ from ma_receptionniste.auth import (
     safe_redirect,
     verify_password,
 )
+from ma_receptionniste.db import get_session
 
 
 @pytest.fixture
-def session():
-    engine = create_engine("sqlite://")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
+def session(base):
+    with get_session() as session:
         yield session
 
 

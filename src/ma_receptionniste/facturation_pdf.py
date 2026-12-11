@@ -1,11 +1,9 @@
 """Production des aperçus et archivage des PDF de devis et de facture."""
 
-import fcntl
 import hashlib
 import json
-import os
 import tempfile
-from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -16,7 +14,10 @@ from zipfile import BadZipFile, ZipFile
 
 from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring
+from sqlmodel import select
 
+from ma_receptionniste.auth import hotel_courant_info
+from ma_receptionniste.cache_redis import verrou_distribue
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import ApercuFacture, PdfIndisponible, lire_facture, preparer_devis
 from ma_receptionniste.facturation_odt import (
@@ -33,6 +34,8 @@ from ma_receptionniste.models import (
 )
 from ma_receptionniste.models import Facture as FactureTable
 from ma_receptionniste.models import TypeDocument, TypeFacture
+from ma_receptionniste.stockage import ErreurStockage, obtenir_stockage
+from ma_receptionniste.tenant import exiger_hotel_id
 
 TYPE_MIME_ODT = "application/vnd.oasis.opendocument.text"
 TAILLE_MAX_MODELE_ODT = 5 * 1024 * 1024
@@ -43,23 +46,46 @@ _SCRIPT_ODT = "{urn:oasis:names:tc:opendocument:xmlns:script:1.0}"
 _ENTETES_IMAGES: Final = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff"}
 
 
-def dossier_factures() -> Path:
-    chemin = Path(os.environ.get("FACTURES_DIR", "data/factures"))
-    chemin.mkdir(parents=True, exist_ok=True)
-    return chemin
+@dataclass(frozen=True)
+class PdfArchive:
+    nom: str
+    contenu: bytes
+    cle: str
+    empreinte: str
+
+
+def _prefixe_hotel() -> str:
+    hotel = hotel_courant_info()
+    if hotel is None:
+        raise PdfIndisponible("Aucun hôtel actif.")
+    return f"hotels/{hotel.uuid}"
 
 
 def modele_odt_origine(document: TypeDocument) -> Path:
     return chemin_modele(f"{document.name}_hotel.odt")
 
 
-def _modele_odt_personnalise(document: TypeDocument) -> Path:
-    return dossier_factures() / "modeles" / modele_odt_origine(document).name
+def _cle_modele_personnalise(document: TypeDocument) -> str:
+    return f"{_prefixe_hotel()}/modeles/{modele_odt_origine(document).name}"
 
 
-def modele_odt_actif(document: TypeDocument) -> Path:
-    personnalise = _modele_odt_personnalise(document)
-    return personnalise if personnalise.is_file() else modele_odt_origine(document)
+def modele_odt_personnalise_existe(document: TypeDocument) -> bool:
+    try:
+        return obtenir_stockage().existe(_cle_modele_personnalise(document))
+    except ErreurStockage:
+        return False
+
+
+def lire_modele_odt(document: TypeDocument, *, origine: bool = False) -> tuple[str, bytes]:
+    source = modele_odt_origine(document)
+    if not origine:
+        try:
+            personnalise = obtenir_stockage().lire(_cle_modele_personnalise(document))
+            if personnalise is not None:
+                return source.name, personnalise
+        except ErreurStockage as erreur:
+            raise PdfIndisponible("Impossible de lire le modèle ODT personnalisé.") from erreur
+    return source.name, source.read_bytes()
 
 
 def enregistrer_modele_odt(document: TypeDocument, contenu: bytes) -> None:
@@ -74,17 +100,17 @@ def enregistrer_modele_odt(document: TypeDocument, contenu: bytes) -> None:
     contexte["conditions"]["penalites"] = "Exemple de pénalités"
     contexte["conditions"]["mention_tva"] = "Exemple de mention de TVA"
 
-    cible = _modele_odt_personnalise(document)
-    cible.parent.mkdir(parents=True, exist_ok=True)
-    # Le fichier est testé à part, puis publié par renommage sur le même volume.
-    with tempfile.TemporaryDirectory(dir=cible.parent) as dossier:
-        candidat = Path(dossier) / cible.name
+    with tempfile.TemporaryDirectory(prefix="modele-odt-") as dossier:
+        candidat = Path(dossier) / origine.name
         candidat.write_bytes(contenu)
         _rendre_pdf(contexte, "test-modele", candidat, reference=origine)
-        if contenu == origine.read_bytes():
-            cible.unlink(missing_ok=True)
-        else:
-            candidat.replace(cible)
+
+    cle = _cle_modele_personnalise(document)
+    stockage = obtenir_stockage()
+    if contenu == origine.read_bytes():
+        stockage.supprimer(cle)
+    else:
+        stockage.ecrire(cle, contenu, content_type=TYPE_MIME_ODT)
 
 
 def _verifier_archive_odt(contenu: bytes, origine: Path) -> None:
@@ -144,37 +170,78 @@ def generer_pdf_apercu(apercu: ApercuFacture) -> bytes:
 
 
 def archiver_devis(sejour_id: int) -> DevisTable:
+    prefixe = _prefixe_hotel()
     devis = preparer_devis(sejour_id)
+    devis_uuid = str(uuid4())
     nom = f"devis-{devis.numero}"
+    data = _rendre_pdf_document(TypeDocument.devis, contexte_devis(devis), nom)
+    cle = f"{prefixe}/devis/devis-{devis_uuid}.pdf"
+    empreinte = hashlib.sha256(data).hexdigest()
+    try:
+        obtenir_stockage().ecrire(cle, data, content_type="application/pdf")
+    except ErreurStockage as erreur:
+        raise PdfIndisponible("Impossible d'archiver le PDF du devis.") from erreur
+
     archive = DevisTable(
+        uuid=devis_uuid,
         reservation_id=sejour_id,
         numero=devis.numero,
         date_emission=devis.date_emission,
         destinataire_nom=devis.destinataire.nom,
         total_a_payer_centimes=devis.totaux.total_a_payer_centimes,
-        pdf=_rendre_pdf_document(TypeDocument.devis, contexte_devis(devis), nom),
+        pdf_chemin=cle,
+        pdf_empreinte=empreinte,
     )
     with get_session() as session:
         session.add(archive)
         session.commit()
         session.refresh(archive)
+        session.expunge(archive)
     return archive
 
 
 def lire_devis(devis_id: int) -> DevisTable | None:
     with get_session() as session:
-        return session.get(DevisTable, devis_id)
+        devis = session.get(DevisTable, devis_id)
+        if devis is not None:
+            session.expunge(devis)
+        return devis
+
+
+def lire_devis_par_uuid(devis_uuid: str) -> DevisTable | None:
+    with get_session() as session:
+        devis = session.exec(select(DevisTable).where(DevisTable.uuid == devis_uuid)).first()
+        if devis is not None:
+            session.expunge(devis)
+        return devis
+
+
+def lire_pdf_devis(devis_ou_id: DevisTable | int) -> bytes:
+    devis = lire_devis(devis_ou_id) if isinstance(devis_ou_id, int) else devis_ou_id
+    if devis is None:
+        raise PdfIndisponible("Devis introuvable")
+    try:
+        contenu = obtenir_stockage().lire(devis.pdf_chemin)
+    except ErreurStockage as erreur:
+        raise PdfIndisponible("Impossible de lire le PDF du devis.") from erreur
+    if contenu is None:
+        raise PdfIndisponible("Le PDF du devis est introuvable.")
+    if hashlib.sha256(contenu).hexdigest() != devis.pdf_empreinte:
+        raise PdfIndisponible("Le PDF du devis archivé a été modifié.")
+    return contenu
 
 
 def _rendre_pdf_document(document: TypeDocument, contexte: ContexteFactureODT, nom: str) -> bytes:
     origine = modele_odt_origine(document)
     try:
-        contenu = _modele_odt_personnalise(document).read_bytes()
-    except FileNotFoundError:
+        personnalise = obtenir_stockage().lire(_cle_modele_personnalise(document))
+    except ErreurStockage as erreur:
+        raise PdfIndisponible("Impossible de lire le modèle ODT.") from erreur
+    if personnalise is None:
         return _rendre_pdf(contexte, nom, origine)
     with tempfile.TemporaryDirectory() as dossier:
         modele = Path(dossier) / origine.name
-        modele.write_bytes(contenu)
+        modele.write_bytes(personnalise)
         return _rendre_pdf(contexte, nom, modele, reference=origine)
 
 
@@ -185,57 +252,71 @@ def _rendre_pdf(contexte: ContexteFactureODT, nom: str, modele: Path, *, referen
         return convertir_pdf(odt, racine).read_bytes()
 
 
-def generer_pdf(facture_id: int) -> Path:
+def generer_pdf(facture_id: int) -> PdfArchive:
     """Sert l'archive. La première écriture est verrouillée. Une archive connue manquante n'est pas réécrite."""
-    with _verrou_facture(facture_id):
+    hotel_id = exiger_hotel_id()
+    prefixe = _prefixe_hotel()
+    with verrou_distribue(f"pdf:facture:{hotel_id}:{facture_id}"):
         facture = lire_facture(facture_id)
         if facture is None:
             raise PdfIndisponible("Facture introuvable")
         type_document = TypeDocument.avoir if facture.type_facture is TypeFacture.avoir else TypeDocument.facture
-        prefixe = "avoir" if type_document is TypeDocument.avoir else "facture"
-        chemin = dossier_factures() / f"{prefixe}-{facture.numero}.pdf"
-        if chemin.is_file():
-            return _verifier_archive(facture_id, facture.pdf_empreinte, chemin)
+        prefixe_doc = "avoir" if type_document is TypeDocument.avoir else "facture"
+        nom_fichier = f"{prefixe_doc}-{facture.numero}.pdf"
+        cle = facture.pdf_chemin or f"{prefixe}/factures/{nom_fichier}"
+        try:
+            stockage = obtenir_stockage()
+            contenu = stockage.lire(cle)
+        except ErreurStockage as erreur:
+            raise PdfIndisponible("Impossible d'accéder au stockage des factures.") from erreur
+        if contenu is not None:
+            return _verifier_archive(facture_id, facture.pdf_empreinte, nom_fichier, cle, contenu)
         if facture.pdf_empreinte:
-            raise PdfIndisponible(f"L'archive {chemin.name} est absente. Restaurez ce fichier avant de le régénérer.")
-        return _produire(facture_id, facture, chemin, type_document)
+            raise PdfIndisponible(
+                f"L'archive {nom_fichier} est absente. Restaurez ce fichier avant de le régénérer."
+            )
+        return _produire(facture_id, facture, nom_fichier, cle, type_document)
 
 
-def _produire(facture_id: int, facture, chemin: Path, type_document: TypeDocument = TypeDocument.facture) -> Path:
-    data = _rendre_pdf_document(type_document, contexte_facture(facture), chemin.stem)
-    temporaire = chemin.with_name(f".{chemin.stem}.{uuid4().hex}.pdf")
-    temporaire.write_bytes(data)
-    os.replace(temporaire, chemin)
-    _noter_pdf(facture_id, chemin, hashlib.sha256(data).hexdigest())
-    return chemin
+def _produire(
+    facture_id: int,
+    facture,
+    nom_fichier: str,
+    cle: str,
+    type_document: TypeDocument = TypeDocument.facture,
+) -> PdfArchive:
+    prefixe_doc = "avoir" if type_document is TypeDocument.avoir else "facture"
+    data = _rendre_pdf_document(type_document, contexte_facture(facture), f"{prefixe_doc}-{facture.numero}")
+    empreinte = hashlib.sha256(data).hexdigest()
+    try:
+        obtenir_stockage().ecrire(cle, data, content_type="application/pdf")
+    except ErreurStockage as erreur:
+        raise PdfIndisponible("Impossible d'enregistrer le PDF de la facture.") from erreur
+    _noter_pdf(facture_id, cle, empreinte)
+    return PdfArchive(nom=nom_fichier, contenu=data, cle=cle, empreinte=empreinte)
 
 
-def _verifier_archive(facture_id: int, empreinte_connue: str | None, chemin: Path) -> Path:
-    empreinte = hashlib.sha256(chemin.read_bytes()).hexdigest()
+def _verifier_archive(
+    facture_id: int,
+    empreinte_connue: str | None,
+    nom_fichier: str,
+    cle: str,
+    contenu: bytes,
+) -> PdfArchive:
+    empreinte = hashlib.sha256(contenu).hexdigest()
     if empreinte_connue and empreinte != empreinte_connue:
         raise PdfIndisponible("Le PDF archivé a été modifié")
     if not empreinte_connue:
-        _noter_pdf(facture_id, chemin, empreinte)
-    return chemin
+        _noter_pdf(facture_id, cle, empreinte)
+    return PdfArchive(nom=nom_fichier, contenu=contenu, cle=cle, empreinte=empreinte)
 
 
-@contextmanager
-def _verrou_facture(facture_id: int):
-    verrou = dossier_factures() / f"facture-{facture_id}.lock"
-    with verrou.open("a") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-def _noter_pdf(facture_id: int, chemin: Path, empreinte: str) -> None:
+def _noter_pdf(facture_id: int, cle: str, empreinte: str) -> None:
     with get_session() as session:
         facture = session.get(FactureTable, facture_id)
         if facture is None:
             raise PdfIndisponible("Facture introuvable")
-        facture.pdf_chemin = chemin.name
+        facture.pdf_chemin = cle
         facture.pdf_empreinte = empreinte
         session.add(facture)
         session.commit()

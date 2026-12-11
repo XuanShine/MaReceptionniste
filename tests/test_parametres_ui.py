@@ -21,6 +21,7 @@ from ma_receptionniste.saisie import (
     reordonner_chambres,
 )
 from ma_receptionniste.wubook import ImportWubookImpossible
+from tests.conftest import url_reservation
 
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
@@ -169,12 +170,12 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
     await user.should_see("Réglages du planning enregistrés.")
 
     await user.open("/")
-    await user.should_see("Martin")
+    await user.should_see("Martin", retries=30)
     [conteneur] = user.find(marker="conteneur-planning").elements
     assert conteneur.props["data-debut"] == aujourd_hui.isoformat()
     assert conteneur.props["data-nb-jours"] == "1"
     user.find(marker="planning-suivant").click()
-    for _ in range(30):
+    for _ in range(60):
         try:
             [conteneur] = user.find(marker="conteneur-planning").elements
             if int(conteneur.props["data-nb-jours"]) > 1:
@@ -184,7 +185,7 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
         await asyncio.sleep(0.05)
     assert int(conteneur.props["data-nb-jours"]) > 1
     user.find("Aujourd'hui").click()
-    for _ in range(30):
+    for _ in range(60):
         try:
             [conteneur] = user.find(marker="conteneur-planning").elements
             if conteneur.props["data-nb-jours"] == "1":
@@ -209,7 +210,7 @@ async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, bas
     code = next(mode.code for mode in lister_modes_paiement() if mode.libelle == "Chèques vacances")
 
     reservation_id = creer_reservation()
-    chemin = f"/reservations/{reservation_id}"
+    chemin = url_reservation(reservation_id)
     await user.open(chemin)
     mode = next(iter(user.find(marker="mode-reglement").elements))
     assert mode.options[code] == "Chèques vacances"
@@ -567,12 +568,7 @@ async def test_timer_actualise_les_labels_sans_effacer_la_saisie(
     assert next(iter(user.find(marker=f"description-type-{type_id}").elements)) is champ
     assert champ.value == "Saisie en cours"
 
-    class Demain(date):
-        @classmethod
-        def today(cls):
-            return aujourd_hui + timedelta(days=1)
-
-    monkeypatch.setattr("ma_receptionniste.pages.parametres.date", Demain)
+    monkeypatch.setattr("ma_receptionniste.pages.parametres.aujourd_hui_hotel", lambda: aujourd_hui + timedelta(days=1))
     await timer.callback()
     assert label.text == "1"
     assert champ.value == "Saisie en cours"

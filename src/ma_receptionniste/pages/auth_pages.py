@@ -1,49 +1,92 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from nicegui import run, ui
+from nicegui import ui
 
 from ma_receptionniste.auth import (
+    CHEMIN_ADMIN_HOTELS,
+    CHEMIN_CHOIX_HOTEL,
     CHEMIN_VERROUILLAGE,
     adresse_auth,
     authenticate,
     current_user,
+    est_super_admin_courant,
     generation_navigateur,
+    hotels_actifs_utilisateur,
     lire_session,
     login_user,
     logout_user,
     safe_redirect,
+    selectionner_hotel,
 )
-from ma_receptionniste.db import get_session
-from ma_receptionniste.models import User
+from ma_receptionniste.comptes import (
+    TentativesBloquees,
+    enregistrer_echec_login,
+    reinitialiser_echecs_login,
+    verifier_blocage_login,
+)
+from ma_receptionniste.db import get_session_globale
+from ma_receptionniste.models import Hotel, User
 from ma_receptionniste.pages.composants.releve import Releve
+from ma_receptionniste.tenant import contexte_hotel, run_io
 
 
 def _connecter(email: str, password: str) -> User | None:
-    with get_session() as session:
-        return authenticate(session, email, password)
+    with get_session_globale() as session:
+        user = authenticate(session, email, password)
+        if user is not None:
+            session.expunge(user)
+        return user
+
+
+def _client_ip() -> str:
+    try:
+        requete = ui.context.client.request
+    except RuntimeError:
+        return "inconnu"
+    if requete.client and requete.client.host:
+        return requete.client.host
+    transmis = requete.headers.get("x-forwarded-for", "")
+    if transmis:
+        return transmis.split(",")[-1].strip() or "inconnu"
+    return "inconnu"
 
 
 @contextmanager
 def _carte(titre: str, page: str) -> Iterator[None]:
     ui.page_title(f"{page} · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
-    with ui.column().classes("absolute-center items-center gap-6 w-[24rem]"):
+    with ui.column().classes("absolute-center items-center gap-6 w-[26rem] max-w-[92vw]"):
         with ui.column().classes("items-center gap-0"):
-            ui.label("Hôtel Panorama").classes("text-2xl font-semibold text-primary")
-            ui.label("Ma Réceptionniste").classes("text-sm text-ardoise tracking-wide")
+            ui.label("Ma Réceptionniste").classes("text-2xl font-semibold text-primary")
+            ui.label("Gestion hôtelière").classes("text-sm text-ardoise tracking-wide")
         with ui.card().props("flat bordered").classes("w-full p-6 gap-4 rounded-xl"):
             ui.label(titre).classes("text-base font-semibold")
             yield
+
+
+def _destination_apres_login(user: User, hotels: list[Hotel], redirect_to: str) -> str:
+    cible = safe_redirect(redirect_to)
+    if cible.split("?", 1)[0] in {"/login", CHEMIN_VERROUILLAGE, CHEMIN_CHOIX_HOTEL}:
+        cible = "/"
+    if user.est_super_admin and (cible.startswith("/admin") or not hotels):
+        return cible if cible.startswith("/admin") else CHEMIN_ADMIN_HOTELS
+    if len(hotels) > 1:
+        return adresse_auth(CHEMIN_CHOIX_HOTEL, cible)
+    return cible
 
 
 @ui.page("/login")
 async def login(redirect_to: str = "/") -> None:
     redirect_to = safe_redirect(redirect_to)
     etat = lire_session()
-    if etat is not None and current_user(ignorer_echeance=True) is not None:
-        cible = adresse_auth(CHEMIN_VERROUILLAGE, redirect_to) if etat.verrouillee else redirect_to
-        ui.navigate.to(cible)
+    user_courant = current_user(ignorer_echeance=True) if etat is not None else None
+    if etat is not None and user_courant is not None:
+        if etat.verrouillee:
+            ui.navigate.to(adresse_auth(CHEMIN_VERROUILLAGE, redirect_to))
+        else:
+            hotels = hotels_actifs_utilisateur(user_courant.id) if user_courant.id is not None else []
+            ui.navigate.to(_destination_apres_login(user_courant, hotels, redirect_to))
         return
     if etat is not None:
         logout_user()
@@ -55,16 +98,33 @@ async def login(redirect_to: str = "/") -> None:
         if en_cours or lire_session() is not None:
             return
         generation = generation_navigateur()
+        adresse_email = email.value or ""
+        mot_de_passe = password.value or ""
+        client_ip = _client_ip()
         en_cours = True
         try:
-            compte = await run.io_bound(_connecter, email.value or "", password.value or "")
+            try:
+                await run_io(verifier_blocage_login, client_ip, adresse_email)
+            except TentativesBloquees as erreur:
+                ui.notify(str(erreur), type="negative")
+                return
+
+            compte = await run_io(_connecter, adresse_email, mot_de_passe)
             if generation_navigateur() != generation:
                 return
             if compte is None:
+                await run_io(enregistrer_echec_login, client_ip, adresse_email)
                 ui.notify("Email ou mot de passe incorrect", type="negative")
                 return
+
+            await run_io(reinitialiser_echecs_login, client_ip, adresse_email)
+            hotels = await run_io(hotels_actifs_utilisateur, compte.id) if compte.id is not None else []
+            if not hotels and not compte.est_super_admin:
+                ui.notify("Aucun hôtel actif associé à ce compte.", type="warning")
+                return
+
             login_user(compte)
-            ui.navigate.to(redirect_to)
+            ui.navigate.to(_destination_apres_login(compte, hotels or [], redirect_to))
         finally:
             en_cours = False
 
@@ -78,17 +138,67 @@ async def login(redirect_to: str = "/") -> None:
         ui.button("Se connecter", on_click=connexion).classes("w-full")
 
 
+@ui.page(CHEMIN_CHOIX_HOTEL)
+async def choisir_hotel(redirect_to: str = "/") -> None:
+    cible = safe_redirect(redirect_to)
+    if cible.split("?", 1)[0] in {"/login", CHEMIN_VERROUILLAGE, CHEMIN_CHOIX_HOTEL}:
+        cible = "/"
+    etat = lire_session()
+    user = current_user() if etat is not None else None
+    if etat is None or user is None or user.id is None:
+        logout_user()
+        ui.navigate.to(adresse_auth("/login", cible))
+        return
+
+    hotels = await run_io(hotels_actifs_utilisateur, user.id) or []
+    if not hotels:
+        if user.est_super_admin:
+            ui.navigate.to(CHEMIN_ADMIN_HOTELS)
+            return
+        logout_user()
+        ui.navigate.to("/login")
+        return
+
+    def ouvrir(hotel: Hotel) -> None:
+        selectionner_hotel(hotel)
+        ui.navigate.to(cible)
+
+    def deconnexion() -> None:
+        logout_user()
+        ui.navigate.to("/login")
+
+    with _carte("Choisir un établissement", "Établissement"):
+        ui.label(f"Connecté en tant que {user.nom}").classes("text-sm text-ardoise")
+        with ui.column().classes("w-full gap-2 max-h-[45dvh] overflow-y-auto"):
+            for hotel in hotels:
+                libelle = f"{hotel.nom} (modèle)" if hotel.est_template else hotel.nom
+                ui.button(libelle, icon="apartment", on_click=lambda h=hotel: ouvrir(h)).props(
+                    "outline no-caps align=left"
+                ).classes("w-full").mark(f"choisir-hotel-{hotel.slug}")
+        with ui.row().classes("w-full items-center justify-between pt-2"):
+            if est_super_admin_courant():
+                ui.button(
+                    "Console admin",
+                    icon="admin_panel_settings",
+                    on_click=lambda: ui.navigate.to(CHEMIN_ADMIN_HOTELS),
+                ).props("flat no-caps")
+            else:
+                ui.space()
+            ui.button("Se déconnecter", icon="logout", on_click=deconnexion).props("flat no-caps")
+
+
 @ui.page(CHEMIN_VERROUILLAGE)
 def page_verrouillee(redirect_to: str = "/") -> None:
     cible = safe_redirect(redirect_to)
     if cible.split("?", 1)[0] in {"/login", CHEMIN_VERROUILLAGE}:
         cible = "/"
     etat = lire_session()
-    if etat is None or current_user(ignorer_echeance=True) is None:
+    if etat is None or current_user(ignorer_echeance=True) is None or etat.hotel_id is None:
         logout_user()
         ui.navigate.to(adresse_auth("/login", cible))
     elif etat.verrouillee:
-        ui.page_title("Session verrouillée · Ma Réceptionniste")
-        Releve(etat, destination=cible).ouvrir()
+        with contexte_hotel(etat.hotel_id):
+            ui.page_title("Session verrouillée · Ma Réceptionniste")
+            Releve(etat, destination=cible).ouvrir()
     else:
         ui.navigate.to(cible)

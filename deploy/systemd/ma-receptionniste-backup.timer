@@ -1,0 +1,10 @@
+[Unit]
+Description=Sauvegarde quotidienne de Ma Réceptionniste à 03h30
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

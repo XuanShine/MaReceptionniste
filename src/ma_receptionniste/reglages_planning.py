@@ -1,9 +1,9 @@
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.dialects.postgresql import insert
 
 from ma_receptionniste.db import get_session
 from ma_receptionniste.models import ParametresPlanning, ReglagesPlanning, ZoomPlanning
+from ma_receptionniste.tenant import exiger_hotel_id
 
-_ID_ETABLISSEMENT = 1
 ZOOMS: dict[str, tuple[int, int]] = {
     ZoomPlanning.large: (7, 144),
     ZoomPlanning.normal: (14, 88),
@@ -18,18 +18,20 @@ DELAIS_INFOBULLE: dict[int, str] = {
 
 
 def lire_reglages_planning() -> ReglagesPlanning:
-    with get_session() as session:
-        ligne = session.get(ParametresPlanning, _ID_ETABLISSEMENT)
+    hotel_id = exiger_hotel_id()
+    with get_session(hotel_id) as session:
+        ligne = session.get(ParametresPlanning, hotel_id)
         return ReglagesPlanning.model_validate(ligne) if ligne is not None else ReglagesPlanning()
 
 
 def enregistrer_reglages_planning(reglages: ReglagesPlanning) -> None:
+    hotel_id = exiger_hotel_id()
     valeurs = reglages.model_dump(mode="json")
     table = ParametresPlanning.__table__
-    with get_session() as session:
+    with get_session(hotel_id) as session:
         session.execute(
             insert(table)
-            .values(id=_ID_ETABLISSEMENT, **valeurs)
-            .on_conflict_do_update(index_elements=[table.c.id], set_=valeurs)
+            .values(hotel_id=hotel_id, **valeurs)
+            .on_conflict_do_update(index_elements=[table.c.hotel_id], set_=valeurs)
         )
         session.commit()

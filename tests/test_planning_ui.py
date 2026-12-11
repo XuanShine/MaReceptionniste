@@ -39,6 +39,7 @@ from ma_receptionniste.saisie import (
     enregistrer_type_chambre,
     modifier_dates_consommation,
 )
+from tests.conftest import url_reservation
 
 EMAIL = "planning-symbole@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-planning"
@@ -103,7 +104,7 @@ def _sejour_en_base(sejour_id: int) -> Sejour:
 
 
 def _a_lien_detail(user: User, reservation_id: int) -> bool:
-    return any(lien.props.get("href") == f"/reservations/{reservation_id}" for lien in user.find(ui.link).elements)
+    return any(lien.props.get("href") == url_reservation(reservation_id) for lien in user.find(ui.link).elements)
 
 
 async def test_le_planning_place_le_symbole_devant_le_nom(user: User) -> None:
@@ -165,7 +166,7 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     with user.scope(marker="infobulle-sejour"):
         await user.should_see("Reste à régler")
 
-    await user.open(f"/reservations/{reservation}")
+    await user.open(url_reservation(reservation))
     user.find(marker="ajouter-reglement").click()
     await user.should_see("Règlement enregistré")
     assert fiche_sejour(reservation)["totaux"].solde == 0
@@ -211,7 +212,7 @@ async def test_delogement_est_off_par_defaut_et_ferme_le_detail_a_l_activation(u
     await user.should_see("Délogement : OFF")
     await user.should_not_see("Annuler")
 
-    await user.open(f"/reservations/{res_id}")
+    await user.open(url_reservation(res_id))
     await user.should_see("Dupont")
     await user.open("/")
     await user.should_see("Délogement : OFF")
@@ -446,19 +447,25 @@ async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base
 
     zoom = next(iter(user.find(marker="zoom-planning").elements))
     zoom.set_value("compact")
-    for _ in range(20):
-        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-        if conteneur.props["data-col-px"] == "48":
-            break
+    for _ in range(60):
+        try:
+            conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+            if conteneur.props["data-col-px"] == "48":
+                break
+        except (AssertionError, StopIteration):
+            pass
         await asyncio.sleep(0.05)
     assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48"
 
     zoom = next(iter(user.find(marker="zoom-planning").elements))
     zoom.set_value("large")
-    for _ in range(20):
-        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-        if conteneur.props["data-col-px"] == "144":
-            break
+    for _ in range(60):
+        try:
+            conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+            if conteneur.props["data-col-px"] == "144":
+                break
+        except (AssertionError, StopIteration):
+            pass
         await asyncio.sleep(0.05)
     assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "144"
 
@@ -649,7 +656,7 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
     position_planning.update(jour=jour.isoformat(), fraction=0.25, haut=217)
 
     await user.open("/")
-    await user.should_see("Séjour à retrouver")
+    await user.should_see("Séjour à retrouver", retries=20)
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     debut = date.fromisoformat(conteneur.props["data-debut"])
     assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == jour
@@ -697,6 +704,11 @@ async def test_le_zoom_du_planning_est_limite_a_la_vue_en_cours(user: User, base
     await user.open("/")
     await user.should_see(marker="conteneur-planning")
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    for _ in range(30):
+        if conteneur.props.get("data-ancre-offset") == "22":
+            break
+        await asyncio.sleep(0.05)
+        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
     assert conteneur.props["data-col-px"] == "88"
     assert conteneur.props["data-ancre-offset"] == "22"

@@ -5,12 +5,13 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 
-from nicegui import app, background_tasks, run, ui
+from nicegui import app, background_tasks, ui
 
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, jours_du_sejour, jours_par_chambre
 from ma_receptionniste.consultations import (
     STATUT_SEJOUR,
     fiche_sejour,
+    fiche_sejour_par_uuid,
     libelle_client,
     lire_client,
     lister_chambres,
@@ -27,6 +28,7 @@ from ma_receptionniste.etiquettes import (
 )
 from ma_receptionniste.facturation import (
     Totaux,
+    aujourd_hui_hotel,
     centimes,
     format_euros,
     montant_ligne,
@@ -110,6 +112,7 @@ from ma_receptionniste.taxes_sejour import (
     resynchroniser_taxes_sejour,
     supprimer_taxe_sejour_du_sejour,
 )
+from ma_receptionniste.tenant import run_io
 
 enregistrer_routes_pdf()
 
@@ -260,22 +263,22 @@ class _LienPrixSejour:
     suspendre: Callable[[Callable[[], None]], None]
 
 
-@ui.page("/reservations/{reservation_id}")
-async def fiche(reservation_id: int) -> None:
-    donnees = await run.io_bound(fiche_sejour, reservation_id)
+@ui.page("/reservations/{reservation_uuid}")
+async def fiche(reservation_uuid: str) -> None:
+    donnees = await run_io(fiche_sejour_par_uuid, reservation_uuid)
     if donnees is None:
         fermer_reservation()
         with page("/reservations", "Fiche séjour"):
             etat_vide(
                 "search_off",
-                f"La réservation n° {reservation_id} n'existe pas.",
+                "Cette réservation n'existe pas.",
                 "Voir les réservations",
                 "/reservations",
             )
         return
-    ouvrir_reservation(reservation_id)
+    ouvrir_reservation(donnees["uuid"])
     await _monter_fiche(donnees)
-    avertissement = app.storage.user.pop(f"{_CLE_AVERTISSEMENT_IMPORT}:{reservation_id}", None)
+    avertissement = app.storage.user.pop(f"{_CLE_AVERTISSEMENT_IMPORT}:{reservation_uuid}", None)
     if avertissement:
         ui.notify(avertissement, type="warning")
 
@@ -295,7 +298,7 @@ async def _ouvrir_import_internet(rcode: int, *, modification: bool) -> None:
     traitement = "à la modification" if modification else "à l'ajout"
     message = f"La réservation WuBook n° {rcode} n'est pas disponible {traitement}."
     try:
-        donnees = await run.io_bound(preparer_brouillon_internet, rcode, modification=modification)
+        donnees = await run_io(preparer_brouillon_internet, rcode, modification=modification)
     except ErreurImportInternet as erreur:
         donnees = None
         message = str(erreur)
@@ -308,8 +311,8 @@ async def _ouvrir_import_internet(rcode: int, *, modification: bool) -> None:
                 CHEMIN_RESERVATIONS_INTERNET,
             )
         return
-    if "deja_importee_id" in donnees:
-        ui.navigate.to(f"/reservations/{donnees['deja_importee_id']}")
+    if "deja_importee_uuid" in donnees:
+        ui.navigate.to(f"/reservations/{donnees['deja_importee_uuid']}")
         return
     await _monter_fiche(donnees, rcode_brouillon=rcode)
 
@@ -341,7 +344,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     etiquettes_catalogue: list[dict] = []
     etiquette_en_cours = False
     sejour_taxes_id: int | None = None
-    taxes_catalogue: list[dict] = await run.io_bound(lister_taxes_sejour, actives_seulement=True) or []
+    taxes_catalogue: list[dict] = await run_io(lister_taxes_sejour, actives_seulement=True) or []
     taxe_en_cours = False
     vente_en_cours = False
     consommation_a_supprimer: dict | None = None
@@ -357,7 +360,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     purgeurs_consommations: list[Callable[[bool], Awaitable[None]]] = []
     purgeurs_reglements: list[Callable[[bool], Awaitable[None]]] = []
     suivis_ouverts: set[int] = set()
-    produits_vente = await run.io_bound(lister_produits, actifs_seulement=True) or []
+    produits_vente = await run_io(lister_produits, actifs_seulement=True) or []
 
     def estimer_taxe_locale(debut: date, fin: date, adultes: int, enfants: int = 0) -> int:
         return _estimer_taxe_depuis_catalogue(_taxes_defaut_modeles(taxes_catalogue), debut, fin, adultes, enfants)
@@ -453,12 +456,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 actualiser_entete()
                 return False
             avant = {cle: enregistre[cle] for cle in modifies}
+            envoyes = {cle: valeurs[cle] for cle in modifies}
             try:
-                libelles = await run.io_bound(
+                libelles = await run_io(
                     enregistrer_fiche,
                     reservation_id,
                     user_id,
-                    {cle: valeurs[cle] for cle in modifies},
+                    envoyes,
                 )
             except FicheInvalide as erreur:
                 for cle in modifies:
@@ -478,7 +482,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if not libelles:
                 return False
             nonlocal donnees, client_nom
-            donnees = await run.io_bound(fiche_sejour, reservation_id)
+            donnees = await run_io(fiche_sejour, reservation_id)
+            if donnees is None or ui.context.client.is_deleted:
+                return False
             nouveaux = _champs(donnees)
             client_nom = donnees["client"]["nom"]
             for cle in modifies:
@@ -494,7 +500,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     transition, detail = _transition_texte(avant[cle], nouveaux[cle])
                     tracer(categorie, libelle_champ, transition, detail=detail)
                 enregistre[cle] = nouveaux[cle]
-                _synchroniser_champ_heure(cle, nouveaux[cle])
+                champ = champs.get(cle)
+                if champ is None or champ.is_deleted or champ.value == envoyes[cle]:
+                    _synchroniser_champ_heure(cle, nouveaux[cle])
             identite = champs.get("identite")
             if identite is not None and not identite.is_deleted:
                 identite.set_text(_texte_client(client_nom, client_id))
@@ -549,11 +557,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 actualiser_entete()
                 return
             try:
-                await run.io_bound(enregistrer_fiche, reservation_id, user_id, {}, client_id)
+                await run_io(enregistrer_fiche, reservation_id, user_id, {}, client_id)
             except FicheInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
                 return
-            donnees = await run.io_bound(fiche_sejour, reservation_id)
+            donnees = await run_io(fiche_sejour, reservation_id)
             enregistre = _champs(donnees)
             enregistre_client_id = client_id
             if ancien_nom == client_nom:
@@ -590,8 +598,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if est_brouillon:
                 actualiser_entete()
                 return
-            await run.io_bound(delier_client, reservation_id, user_id)
-            donnees = await run.io_bound(fiche_sejour, reservation_id)
+            await run_io(delier_client, reservation_id, user_id)
+            donnees = await run_io(fiche_sejour, reservation_id)
             enregistre = _champs(donnees)
             enregistre_client_id = None
             tracer("Client", "Fiche", f"{ancien_nom} -> Aucun client")
@@ -653,7 +661,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if est_brouillon:
             _recalculer_brouillon()
         else:
-            donnees = await run.io_bound(fiche_sejour, reservation_id)
+            donnees = await run_io(fiche_sejour, reservation_id)
 
     async def rafraichir_apres_sejours() -> None:
         await recharger_donnees()
@@ -701,7 +709,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             lignes = list(donnees["lignes"])
             if brouillon is not None:
                 lignes.append(_lire_brouillon(brouillon))
-            return await run.io_bound(
+            return await run_io(
                 enregistrer_reservation_internet,
                 rcode_brouillon,
                 user_id,
@@ -726,8 +734,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if resultat is not None:
                 ui.notify("Réservation modifiée" if modifie_dossier else "Réservation enregistrée", type="positive")
                 if resultat.avertissement:
-                    app.storage.user[f"{_CLE_AVERTISSEMENT_IMPORT}:{resultat.reservation_id}"] = resultat.avertissement
-                ui.navigate.to(f"/reservations/{resultat.reservation_id}")
+                    app.storage.user[f"{_CLE_AVERTISSEMENT_IMPORT}:{resultat.reservation_uuid}"] = (
+                        resultat.avertissement
+                    )
+                ui.navigate.to(f"/reservations/{resultat.reservation_uuid}")
         finally:
             enregistrement_en_cours = False
 
@@ -757,7 +767,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         nonlocal donnees
         avant_facturation = enregistre.get("facturation")
         avant_numero = donnees["reservation"].get("numero_facture")
-        donnees = await run.io_bound(fiche_sejour, reservation_id)
+        donnees = await run_io(fiche_sejour, reservation_id)
         nouveaux = _champs(donnees)
         if champs_modifies({"facturation": avant_facturation}, {"facturation": nouveaux["facturation"]}):
             transition, detail = _transition_texte(avant_facturation, nouveaux["facturation"])
@@ -812,7 +822,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     async def annuler() -> None:
         await purger_tout()
         avant_statut = donnees["reservation"]["statut"]
-        await run.io_bound(annuler_reservation, reservation_id, user_id)
+        await run_io(annuler_reservation, reservation_id, user_id)
         await appliquer_changement_statut_global()
         if avant_statut != StatutReservation.annulee:
             tracer(
@@ -825,7 +835,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     async def reprendre() -> None:
         await purger_tout()
         avant_statut = donnees["reservation"]["statut"]
-        await run.io_bound(reprendre_reservation, reservation_id, user_id)
+        await run_io(reprendre_reservation, reservation_id, user_id)
         await appliquer_changement_statut_global()
         if avant_statut == StatutReservation.annulee:
             tracer(
@@ -841,7 +851,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
     async def actualiser_produits() -> None:
         nonlocal produits_vente
-        produits = await run.io_bound(lister_produits, actifs_seulement=True)
+        produits = await run_io(lister_produits, actifs_seulement=True)
         if produits is None:
             return
         produits_vente = produits
@@ -886,7 +896,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     }
                 )
             else:
-                nouveau_conso_id = await run.io_bound(
+                nouveau_conso_id = await run_io(
                     ajouter_consommation_produit,
                     reservation_id,
                     produit_id,
@@ -946,7 +956,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         libelle_avant = donnees.get("modes_reglement", {}).get(mode_choisi, mode_choisi)
         try:
             try:
-                nouveau_regl_id = await run.io_bound(
+                nouveau_regl_id = await run_io(
                     ajouter_reglement,
                     reservation_id,
                     mode_choisi,
@@ -975,7 +985,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if not texte_note:
             ui.notify("La note est vide", type="warning")
             return
-        await run.io_bound(ajouter_note, reservation_id, user_id, note.value)
+        await run_io(ajouter_note, reservation_id, user_id, note.value)
         note.value = ""
         court, tronque = _texte_compact(texte_note)
         tracer("Journal", "Note", "Ajout", court, detail=texte_note if tronque else None)
@@ -1073,7 +1083,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         if nouveau_jour != ancien_jour:
                             ligne["date"] = datetime.combine(nouveau_jour, datetime.min.time(), tzinfo=UTC)
                 else:
-                    modifie = await run.io_bound(
+                    modifie = await run_io(
                         modifier_consommation,
                         ligne["id"],
                         ligne["quantite"] if par_jour else quantite_saisie,
@@ -1154,7 +1164,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if est_brouillon:
                 donnees["consommations"] = [item for item in donnees["consommations"] if item is not ligne]
             else:
-                await run.io_bound(supprimer_consommation, reservation_id, ligne["id"], ligne["date"], user_id)
+                await run_io(supprimer_consommation, reservation_id, ligne["id"], ligne["date"], user_id)
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
             await rafraichir_apres_consommations(reconstruire_lignes=True)
@@ -1178,7 +1188,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 if est_brouillon:
                     ligne["chambre_id"] = chambre_id
                 else:
-                    await run.io_bound(modifier_chambre_consommation, reservation_id, ligne["id"], chambre_id, user_id)
+                    await run_io(modifier_chambre_consommation, reservation_id, ligne["id"], chambre_id, user_id)
             except ProduitInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
             await rafraichir_apres_consommations(reconstruire_lignes=False)
@@ -1234,7 +1244,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             jours.discard(jour)
                         ligne["dates"] = sorted(jours)
                     else:
-                        modifie = await run.io_bound(
+                        modifie = await run_io(
                             modifier_dates_consommation,
                             reservation_id,
                             identifiant,
@@ -1279,7 +1289,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             async def changer_date(evenement, jour: date) -> None:
                 await enregistrer_dates(chambre_id, nom, jour, bool(evenement.value))
 
-            aujourd_hui = date.today()
+            aujourd_hui = aujourd_hui_hotel()
             with ui.element("table").classes("border-collapse"):
                 with ui.element("thead"), ui.element("tr"):
                     for jour in jours:
@@ -1341,7 +1351,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ancien_jour = heure_locale(ligne["date"]).date()
             anciens_ids = [item["id"] for item in donnees["reglements"]]
             try:
-                modifie = await run.io_bound(
+                modifie = await run_io(
                     modifier_reglement, ligne["id"], mode_choisi, montant_accepte, jour, user_id
                 )
             except ReglementInvalide as erreur:
@@ -1419,7 +1429,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         libelle_mode = ligne["libelle_mode"]
         montant_supprime = ligne["montant_centimes"]
         try:
-            await run.io_bound(supprimer_reglement, reservation_id, ligne["id"], ligne["date"], user_id)
+            await run_io(supprimer_reglement, reservation_id, ligne["id"], ligne["date"], user_id)
         except ReglementInvalide as erreur:
             ui.notify(str(erreur), type="warning")
             await rafraichir_apres_reglements(reconstruire_lignes=True)
@@ -1510,9 +1520,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if ligne is None:
             raise SejourInvalide("Séjour introuvable")
         verifier_dates_sejour(champs_ligne["date_debut"], champs_ligne["date_fin"])
-        catalogue = await run.io_bound(lister_chambres)
+        catalogue = await run_io(lister_chambres)
         chambre_info = next((c for c in catalogue if c["id"] == champs_ligne["chambre_id"]), None)
-        types = await run.io_bound(options_types_chambre)
+        types = await run_io(options_types_chambre)
         nb_nuits = nuits(champs_ligne["date_debut"], champs_ligne["date_fin"])
         montant_total = champs_ligne["montant_total_centimes"]
         ligne.update(
@@ -1547,7 +1557,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
     async def modifier_ligne_existante(sejour_id: int, champs_ligne: dict) -> None:
         avant = next((dict(item) for item in donnees["lignes"] if item["id"] == sejour_id), None)
-        await run.io_bound(modifier_sejour, sejour_id, **champs_ligne)
+        await run_io(modifier_sejour, sejour_id, **champs_ligne)
         await recharger_donnees()
         apres_ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_id), None)
         if avant is not None and apres_ligne is not None:
@@ -1555,7 +1565,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
     async def supprimer_ligne_existante(sejour_id: int) -> None:
         avant = next((dict(item) for item in donnees["lignes"] if item["id"] == sejour_id), None)
-        await run.io_bound(supprimer_sejour, sejour_id, user_id)
+        await run_io(supprimer_sejour, sejour_id, user_id)
         if avant is not None:
             tracer(
                 "Séjour",
@@ -1605,7 +1615,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         nonlocal sejour_etiquettes_id, etiquettes_catalogue
         if not est_brouillon:
             await purger_tout()
-        catalogue = await run.io_bound(lister_etiquettes)
+        catalogue = await run_io(lister_etiquettes)
         etiquettes_catalogue = catalogue or []
         sejour_etiquettes_id = ligne["id"]
         contenu_dialogue_etiquettes.refresh()
@@ -1629,7 +1639,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 dessiner_sejours()
                 actualiser_entete()
             else:
-                modifie = await run.io_bound(
+                modifie = await run_io(
                     ajouter_etiquette_sejour,
                     sejour_etiquettes_id,
                     etiquette["id"],
@@ -1644,7 +1654,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     tracer("Séjour", f"Ch. {ligne['chambre_nom']}", "Étiquette", f"Ajout : {etiquette['nom']}")
         except EtiquetteInvalide as erreur:
             ui.notify(str(erreur), type="warning")
-            etiquettes_catalogue = await run.io_bound(lister_etiquettes) or []
+            etiquettes_catalogue = await run_io(lister_etiquettes) or []
             if not est_brouillon:
                 await recharger_donnees()
                 dessiner_sejours()
@@ -1668,7 +1678,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 dessiner_sejours()
                 actualiser_entete()
             else:
-                modifie = await run.io_bound(
+                modifie = await run_io(
                     retirer_etiquette_sejour,
                     sejour_etiquettes_id,
                     etiquette["id"],
@@ -1683,7 +1693,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     tracer("Séjour", f"Ch. {ligne['chambre_nom']}", "Étiquette", f"Retrait : {etiquette['nom']}")
         except EtiquetteInvalide as erreur:
             ui.notify(str(erreur), type="warning")
-            etiquettes_catalogue = await run.io_bound(lister_etiquettes) or []
+            etiquettes_catalogue = await run_io(lister_etiquettes) or []
             if not est_brouillon:
                 await recharger_donnees()
                 dessiner_sejours()
@@ -1761,7 +1771,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         nonlocal sejour_taxes_id, taxes_catalogue
         if not est_brouillon:
             await purger_tout()
-        taxes_catalogue = await run.io_bound(lister_taxes_sejour, actives_seulement=True) or []
+        taxes_catalogue = await run_io(lister_taxes_sejour, actives_seulement=True) or []
         sejour_taxes_id = ligne["id"]
         contenu_dialogue_taxes_sejour.refresh()
         dialogue_taxes_sejour.open()
@@ -1780,7 +1790,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 return
             taxe_en_cours = True
             try:
-                await run.io_bound(resynchroniser_taxes_sejour, ligne["id"], user_id)
+                await run_io(resynchroniser_taxes_sejour, ligne["id"], user_id)
                 await rafraichir_apres_sejours()
             except TaxeSejourInvalide as erreur:
                 ui.notify(str(erreur), type="warning")
@@ -1832,7 +1842,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     return
                                 taxe_en_cours = True
                                 try:
-                                    await run.io_bound(supprimer_taxe_sejour_du_sejour, tid, user_id)
+                                    await run_io(supprimer_taxe_sejour_du_sejour, tid, user_id)
                                     await rafraichir_apres_sejours()
                                 except TaxeSejourInvalide as erreur:
                                     ui.notify(str(erreur), type="warning")
@@ -1927,7 +1937,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             dates_choisies = [jour for jour, case in cases_nuits.items() if case.value]
                             taxe_en_cours = True
                             try:
-                                modifie = await run.io_bound(
+                                modifie = await run_io(
                                     modifier_taxe_sejour_du_sejour,
                                     tid,
                                     prix_unitaire_centimes=prix,
@@ -1998,7 +2008,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 statut_val = StatutCollecteTaxe(statut_ajout_sel.value)
                 taxe_en_cours = True
                 try:
-                    await run.io_bound(
+                    await run_io(
                         ajouter_taxe_sejour_au_sejour,
                         ligne["id"],
                         int(taxe_ajout_sel.value),
@@ -2164,7 +2174,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             if est_brouillon:
                                 ligne["arrive"] = arrive
                                 return
-                            await run.io_bound(definir_arrivee_sejour, int(ligne["id"]), arrive)
+                            await run_io(definir_arrivee_sejour, int(ligne["id"]), arrive)
                             ligne["arrive"] = arrive
 
                         def dessiner_pied() -> None:
@@ -2191,13 +2201,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 return
                             ajout_en_cours = True
                             try:
-                                options, types_par_chambre, types = await run.io_bound(_catalogue_chambres)
+                                options, types_par_chambre, types = await run_io(_catalogue_chambres)
                                 if enregistrement_en_cours:
                                     return
                                 if not options:
                                     ui.notify("Ajoutez d'abord une chambre", type="warning")
                                     return
-                                debut = donnees["debut"] or date.today()
+                                debut = donnees["debut"] or aujourd_hui_hotel()
                                 brouillon = _monter_brouillon(
                                     corps_brouillon,
                                     options,
@@ -2225,7 +2235,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 if est_brouillon:
                                     chambre_id = champs_ligne["chambre_id"]
                                     type_chambre_id = champs_ligne["type_chambre_id"]
-                                    catalogue = await run.io_bound(lister_chambres)
+                                    catalogue = await run_io(lister_chambres)
                                     chambre_info = next((c for c in catalogue if c["id"] == chambre_id), None)
                                     prochain_id = min((ligne["id"] for ligne in donnees["lignes"]), default=0) - 1
                                     nb_nuits = nuits(champs_ligne["date_debut"], champs_ligne["date_fin"])
@@ -2249,7 +2259,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                         }
                                     )
                                 else:
-                                    nouveau_sejour_id = await run.io_bound(
+                                    nouveau_sejour_id = await run_io(
                                         ajouter_sejour,
                                         reservation_id,
                                         user_id=user_id,
@@ -3948,7 +3958,7 @@ def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[
         texte = recherche.value or ""
         initial, telephone, email = contexte_ouverture
         utiliser_contexte = texte == initial or not texte.strip()
-        trouves = await run.io_bound(
+        trouves = await run_io(
             rechercher_clients,
             texte,
             telephone=telephone if utiliser_contexte else None,
@@ -3967,8 +3977,8 @@ def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[
         creation_en_cours = True
         bouton_plus.set_enabled(False)
         try:
-            nouveau_id = await run.io_bound(creer_client, nom)
-            client = await run.io_bound(lire_client, nouveau_id)
+            nouveau_id = await run_io(creer_client, nom)
+            client = await run_io(lire_client, nouveau_id)
         except Exception:
             logger.exception("Création du client impossible")
             creation_en_cours = False
@@ -4055,13 +4065,13 @@ def _dialogue_ligne(
             if sur_enregistrer is not None:
                 await sur_enregistrer(sejour_id, champs)
             else:
-                await run.io_bound(modifier_sejour, sejour_id, **champs)
+                await run_io(modifier_sejour, sejour_id, **champs)
         except SejourInvalide as erreur:
             ui.notify(str(erreur), type="warning")
             return
         dialogue.close()
-        ui.notify("Ligne modifiée", type="positive")
         await apres()
+        ui.notify("Ligne modifiée", type="positive")
 
     async def supprimer() -> None:
         nonlocal suppression_armee
@@ -4073,15 +4083,15 @@ def _dialogue_ligne(
             if sur_supprimer is not None:
                 await sur_supprimer(sejour_id)
             else:
-                await run.io_bound(supprimer_sejour, sejour_id, user_id)
+                await run_io(supprimer_sejour, sejour_id, user_id)
         except SejourInvalide as erreur:
             ui.notify(str(erreur), type="warning")
             suppression_armee = False
             bouton_supprimer.set_text("Supprimer la ligne")
             return
         dialogue.close()
-        ui.notify("Ligne supprimée", type="positive")
         await apres()
+        ui.notify("Ligne supprimée", type="positive")
 
     with ui.dialog() as dialogue, ui.card().classes("w-[34rem] gap-4 p-5"):
         titre = ui.label().classes("text-base font-semibold")
@@ -4112,7 +4122,7 @@ def _dialogue_ligne(
 
     async def ouvrir(ligne: dict) -> None:
         nonlocal sejour_id, suppression_armee, au_total
-        catalogue = await run.io_bound(_catalogue_chambres)
+        catalogue = await run_io(_catalogue_chambres)
         if catalogue is None:
             return
         options, _, types = catalogue

@@ -3,19 +3,20 @@ import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 
-from nicegui import app, run, ui
+from nicegui import app, ui
 
 from ma_receptionniste.dashboard import (
     PERIODES_PILOTAGE,
     charger_dashboard_exploitation,
     charger_dashboard_pilotage,
 )
-from ma_receptionniste.facturation import format_euros
+from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros
 from ma_receptionniste.models import StatutReservation
 from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import CHEMIN_EVENEMENTS, CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
 from ma_receptionniste.pages.theme import JOURS, couleur_texte_lisible, date_courte, date_heure, date_longue
 from ma_receptionniste.saisie import basculer_etat, enregistrer_fiche
+from ma_receptionniste.tenant import run_io
 
 _COLONNES_PAR_ONGLET: dict[str, list[dict]] = {
     "arrivees": [
@@ -194,6 +195,7 @@ def _ligne_tableau(reservation: dict, onglet: str) -> dict:
 
     return {
         "id": reservation["id"],
+        "uuid": reservation["uuid"],
         "client": reservation["client"],
         "canal": reservation["canal"],
         "chambres": reservation["chambres"] or "—",
@@ -302,7 +304,9 @@ def _carte_kpi(
 
 @ui.page("/dashboard")
 async def dashboard() -> None:
-    aujourd_hui = date.today()
+    aujourd_hui = await run_io(aujourd_hui_hotel)
+    if aujourd_hui is None or ui.context.client.is_deleted:
+        return
     etat: dict = {
         "onglet": "exploitation",
         "jour": aujourd_hui,
@@ -329,7 +333,7 @@ async def dashboard() -> None:
                 bouton_fiche_checkout = ui.button(
                     "Ouvrir la fiche",
                     on_click=lambda: (
-                        ui.navigate.to(f"/reservations/{checkout_cible['ligne']['id']}")
+                        ui.navigate.to(f"/reservations/{checkout_cible['ligne']['uuid']}")
                         if checkout_cible["ligne"]
                         else None
                     ),
@@ -447,7 +451,7 @@ async def dashboard() -> None:
         async def _executer_checkout(reservation_id: int) -> None:
             async with verrou_action:
                 user_id = app.storage.user.get("user_id")
-                await run.io_bound(
+                await run_io(
                     enregistrer_fiche,
                     reservation_id,
                     user_id,
@@ -473,14 +477,16 @@ async def dashboard() -> None:
 
         async def _basculer_menage(chambre_id: int) -> None:
             async with verrou_action:
-                nouvel_etat = await run.io_bound(basculer_etat, chambre_id)
+                nouvel_etat = await run_io(basculer_etat, chambre_id)
                 if nouvel_etat is not None:
                     libelle = "Prête" if nouvel_etat.value == "pret" else "Non prête"
                     ui.notify(f"Chambre passée en « {libelle} »", type="positive")
                 maj = maj_exploitation_menage["fn"]
                 if maj is not None and etat["onglet"] == "exploitation":
                     jour_cible = etat["jour"]
-                    nouvelles_donnees = await run.io_bound(charger_dashboard_exploitation, jour_cible)
+                    nouvelles_donnees = await run_io(charger_dashboard_exploitation, jour_cible)
+                    if nouvelles_donnees is None or ui.context.client.is_deleted:
+                        return
                     if (
                         maj_exploitation_menage["fn"] is maj
                         and etat["onglet"] == "exploitation"
@@ -495,7 +501,9 @@ async def dashboard() -> None:
             if etat["onglet"] != "exploitation":
                 maj_exploitation_menage["fn"] = None
                 return
-            donnees = await run.io_bound(charger_dashboard_exploitation, etat["jour"])
+            donnees = await run_io(charger_dashboard_exploitation, etat["jour"])
+            if donnees is None or ui.context.client.is_deleted:
+                return
             _maj_controles_jour()
             ind = donnees["indicateurs"]
 
@@ -593,7 +601,9 @@ async def dashboard() -> None:
         async def vue_pilotage() -> None:
             if etat["onglet"] != "pilotage":
                 return
-            donnees = await run.io_bound(charger_dashboard_pilotage, etat["periode"])
+            donnees = await run_io(charger_dashboard_pilotage, etat["periode"])
+            if donnees is None or ui.context.client.is_deleted:
+                return
             libelle_plage_pilotage.set_text(
                 f"Du {date_courte(donnees['debut'])} au {date_courte(donnees['fin_incluse'])}"
             )
@@ -765,7 +775,7 @@ def _section_reservations(
                 tableau.add_slot("body-cell-arrivee", '<q-td :props="props">{{ props.row.arrivee_affichee }}</q-td>')
             if onglet in ("en_maison", "tous"):
                 tableau.add_slot("body-cell-depart", '<q-td :props="props">{{ props.row.depart_affiche }}</q-td>')
-            tableau.on("rowClick", lambda evenement: ui.navigate.to(f"/reservations/{evenement.args[1]['id']}"))
+            tableau.on("rowClick", lambda evenement: ui.navigate.to(f"/reservations/{evenement.args[1]['uuid']}"))
 
         _maj_styles_onglets()
         zone_tableau()
@@ -989,7 +999,8 @@ def _section_activite(activite: list[dict]) -> None:
                             ui.label(entree["auteur"]).classes("text-xs font-semibold text-slate-700")
                             if entree["reservation_id"] is not None:
                                 libelle = entree["client"] or f"Réservation #{entree['reservation_id']}"
-                                ui.link(libelle, f"/reservations/{entree['reservation_id']}").classes(
+                                cible = entree.get("reservation_uuid") or entree["reservation_id"]
+                                ui.link(libelle, f"/reservations/{cible}").classes(
                                     "text-xs font-medium text-primary no-underline hover:underline"
                                 )
                         ui.label(entree["description"]).classes("text-sm text-slate-700")
@@ -1009,7 +1020,7 @@ def _bloc_alerte(titre: str, couleur: str, items: list[dict], formater) -> None:
             for item in items:
                 libelle, detail = formater(item)
                 with ui.row().classes("w-full items-center justify-between gap-2 text-xs"):
-                    ui.link(libelle, f"/reservations/{item['reservation_id']}").classes(
+                    ui.link(libelle, f"/reservations/{item['reservation_uuid']}").classes(
                         "font-medium text-slate-800 no-underline hover:text-primary hover:underline truncate"
                     )
                     ui.label(detail).classes("text-ardoise whitespace-nowrap")
@@ -1195,7 +1206,7 @@ def _section_prestations(prestations: dict[str, list[dict]], jour: date, etat: d
                                 with ui.row().classes("w-full items-center justify-between text-xs gap-2"):
                                     ui.link(
                                         f"Ch. {detail['chambre']} · {detail['client']}",
-                                        f"/reservations/{detail['reservation_id']}",
+                                        f"/reservations/{detail['reservation_uuid']}",
                                     ).classes("text-slate-700 no-underline hover:text-primary hover:underline truncate")
                                     ui.label(f"×{detail['quantite']}").classes(
                                         "font-semibold text-slate-800 tabular-nums"

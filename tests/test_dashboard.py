@@ -38,6 +38,7 @@ from ma_receptionniste.reservations_internet import (
     vider_cache_reservations_internet,
 )
 from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
+from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
 
 def _utc_depuis_local(jour: date, heure: int, minute: int = 0) -> datetime:
@@ -534,8 +535,7 @@ def test_dashboard_exploitation_menage_prestations_dispos_caisse_activite_wubook
             }
         ],
     }
-    monkeypatch.setenv("WUBOOK_TOKEN", "tok")
-    monkeypatch.setenv("WUBOOK_LCODE", "123")
+    enregistrer_config_wubook_hotel(lcode="123", token="tok", sync_auto=True)
     monkeypatch.setattr(
         FetchingReservations,
         "fetch_bookings",

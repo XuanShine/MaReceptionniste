@@ -142,3 +142,57 @@ curl -fsS https://hotelbonjour.hotelgrasse.fr/readyz
 2. Stoppez `app` et `caddy` (`docker compose stop app caddy`).
 3. Restaurez PostgreSQL : `docker compose exec -T postgres pg_restore -U postgres -d ma_receptionniste --clean --if-exists < /tmp/restore/.../postgres.dump`.
 4. Restaurez les volumes Garage depuis `garage.tar.gz` et redémarrez `docker compose up -d`.
+
+## Reprendre un hôtel depuis la sauvegarde SQLite
+
+Le script ponctuel `scripts/importer_hotel_sqlite.py` accepte le format mono-hôtel comprenant
+`ma_receptionniste.db` et son dossier `factures/`. Il crée un hôtel avec un identifiant (slug)
+libre dans le schéma PostgreSQL `0002`. Le compte désigné par `--admin` doit être un
+super-administrateur actif sur la plateforme.
+
+Depuis un terminal Bash sur l’ordinateur qui contient la sauvegarde, placez-vous à la racine
+du dépôt contenant le script. Adaptez le chemin de la sauvegarde, la destination SSH,
+le chemin de Compose sur le serveur et les trois paramètres de l’hôtel ci-dessous.
+L’archive transite par SSH et est extraite dans un conteneur temporaire sous le compte de l’application.
+
+```bash
+set -o pipefail
+sauvegarde="$HOME/Projects/MaReceptionniste/data/pms/data"
+vps="utilisateur@serveur"
+
+reprendre_hotel() {
+  case "${1:-}" in ""|--appliquer) ;; *) return 2 ;; esac
+  tar -cf - scripts/importer_hotel_sqlite.py -C "$sauvegarde" ma_receptionniste.db factures |
+    ssh "$vps" "cd /opt/ma-receptionniste && docker compose run --rm -T --no-deps app sh -ec '
+      umask 077
+      cd \$(mktemp -d)
+      tar -xf -
+      python scripts/importer_hotel_sqlite.py . --slug panorama-reprise --nom \"Hôtel Panorama\" \
+        --admin admin@exemple.fr ${1:-}
+    '"
+}
+
+reprendre_hotel
+```
+
+La simulation relit les données converties dans PostgreSQL, contrôle les PDF locaux,
+affiche les effectifs et le prochain numéro de facture, puis annule la transaction.
+Pour la bascule, utilisez une sauvegarde cohérente et définitive. Si la réception travaille
+encore dans l’ancien système, suspendez les saisies et la synchronisation WuBook le temps
+de prendre cette copie et de changer de système. Sauvegardez la destination avant la bascule.
+Dans le même terminal, exécutez ensuite :
+
+```bash
+reprendre_hotel --appliquer
+```
+
+L’import valide la transaction après relecture de chaque PDF dans Garage. En cas de coupure,
+relancez avec la même copie et le même slug pour réutiliser les objets déjà transférés.
+Un slug déjà créé arrête l’opération. Connectez-vous avec votre compte existant,
+choisissez le nouvel hôtel puis vérifiez le planning et les archives de facturation.
+
+Les nouveaux comptes employés reprennent leur mot de passe et leurs droits sur cet hôtel.
+Lorsqu’une adresse existe déjà sur la plateforme, ses identifiants sont conservés et son accès
+au nouvel hôtel reste inactif jusqu’à vérification, sauf pour le super-administrateur désigné.
+Les codes PIN sont à redéfinir avec le secret de la nouvelle installation. La connexion WuBook
+et la synchronisation automatique sont à configurer après la bascule.

@@ -210,14 +210,37 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
         "total",
         "action",
     ]
-    assert {
-        "body-cell-statut",
-        "body-cell-rcode",
-        "body-cell-client",
-        "body-cell-chambres",
-        "body-cell-sejour",
-        "body-cell-action",
-    }.issubset(tableau.slots)
+    assert {"header", "body"}.issubset(tableau.slots)
+    entete = tableau.slots["header"].template or ""
+    for extrait in (
+        "res-internet-desktop",
+        "res-internet-mobile",
+        'rowspan="3"',
+        "Statut",
+        "Rcode",
+        "Client",
+        "Canal",
+        "Chambres",
+        "Séjour",
+        "Montant TTC",
+        "Action",
+        "props.sort('statut')",
+        "props.sort('rcode')",
+        "props.sort('client')",
+        "props.sort('canal')",
+    ):
+        assert extrait in entete
+    corps = tableau.slots["body"].template or ""
+    for extrait in (
+        "res-internet-desktop",
+        "res-internet-mobile",
+        "res-internet-td-infos",
+        "res-internet-td-action",
+        "flex-col",
+        "action-reservation",
+        "changer-ignoree",
+    ):
+        assert extrait in corps
     par_rcode = {ligne["rcode"]: ligne for ligne in tableau.rows}
     assert set(par_rcode) == {9001, 9002, 9003, 9004}
     assert par_rcode[9001]["client"] == "Alice Nouvelle"

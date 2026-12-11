@@ -55,6 +55,67 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table td:first-child { padding-left: 12px; }
 [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table th:last-child,
 [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table td:last-child { padding-right: 12px; }
+.tableau-reservations-internet .res-internet-mobile { display: none; }
+.tableau-reservations-internet .q-table tbody tr.res-internet-desktop:nth-last-child(2) > td {
+  border-bottom-width: 0;
+}
+.res-internet-tri {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.res-internet-tri:hover .q-table__sort-icon { opacity: 0.64; }
+.res-internet-tri.sorted .q-table__sort-icon { opacity: 0.86; }
+.res-internet-tri.sort-desc .q-table__sort-icon { transform: rotate(180deg); }
+@media (max-width: 639px) {
+  .page-reservations-internet { padding: 0.5rem; }
+  .page-reservations-internet > .nicegui-column { padding: 0.5rem 0.25rem; gap: 0.75rem; }
+  .page-reservations-internet > .nicegui-column > .nicegui-row:first-child,
+  .page-reservations-internet > .nicegui-column > .nicegui-row:first-child > .nicegui-row {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+  }
+  .tableau-reservations-internet .res-internet-desktop { display: none; }
+  .tableau-reservations-internet .res-internet-mobile { display: table-row; }
+  .tableau-reservations-internet.q-table--dense .q-table tr.res-internet-mobile-entete { height: auto; }
+  [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table th.res-internet-th-sous,
+  [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table th.res-internet-th-fin {
+    height: auto;
+    padding: 4px 10px;
+    background: #f8fafc;
+  }
+  .tableau-reservations-internet.q-table--dense .q-table th.res-internet-th-sous {
+    border-bottom: 1px dashed #e2e8f0;
+  }
+  .tableau-reservations-internet.q-table--dense .q-table th.res-internet-th-fin,
+  .tableau-reservations-internet.q-table--dense .q-table th.res-internet-th-action {
+    border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+  }
+  [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table th.res-internet-th-action {
+    height: auto;
+    padding: 4px 10px 4px 8px;
+    background: #f8fafc;
+    border-left: 1px solid #e2e8f0;
+  }
+  [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table td.res-internet-td-infos {
+    padding: 8px 10px;
+  }
+  [dir="ltr"] .tableau-reservations-internet.q-table--dense .q-table td.res-internet-td-action {
+    padding: 8px 10px 8px 8px;
+    border-left: 1px solid #e2e8f0;
+  }
+  .tableau-reservations-internet .q-table__bottom {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+    padding: 6px 10px;
+  }
+}
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

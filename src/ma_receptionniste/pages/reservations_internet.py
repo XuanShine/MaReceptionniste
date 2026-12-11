@@ -90,59 +90,153 @@ ACTIONS_STATUT = {
     StatutReservationInternet.annulation: ("Annuler", "negative"),
 }
 
-BADGE_STATUT = """
-<q-td :props="props">
-  <div class="flex flex-col items-start gap-1">
-    <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.value"
-             class="px-2 py-1 font-medium whitespace-nowrap" />
-    <q-badge v-if="props.row.ignoree" color="ardoise-soft" text-color="ardoise" label="Ignorée"
-             class="px-2 py-1 font-medium whitespace-nowrap" />
-  </div>
-</q-td>
+ENTETE_TABLEAU = """
+<q-tr :props="props" class="res-internet-desktop">
+  <q-th v-for="col in props.cols" :key="col.name" :props="props">{{ col.label }}</q-th>
+</q-tr>
+<tr class="res-internet-mobile res-internet-mobile-entete">
+  <th class="text-left res-internet-th-sous">
+    <div class="flex items-center justify-between gap-2">
+      <button type="button" class="res-internet-tri" :class="props.colsMap.statut.__thClass"
+              @click="props.sort('statut')">
+        Statut
+        <q-icon name="arrow_upward" :class="props.colsMap.statut.__iconClass" />
+      </button>
+      <button type="button" class="res-internet-tri" :class="props.colsMap.rcode.__thClass"
+              @click="props.sort('rcode')">
+        Rcode
+        <q-icon name="arrow_upward" :class="props.colsMap.rcode.__iconClass" />
+      </button>
+    </div>
+  </th>
+  <th rowspan="3" class="text-right align-middle w-px whitespace-nowrap res-internet-th-action">Action</th>
+</tr>
+<tr class="res-internet-mobile res-internet-mobile-entete">
+  <th class="text-left res-internet-th-sous">
+    <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      <button type="button" class="res-internet-tri" :class="props.colsMap.client.__thClass"
+              @click="props.sort('client')">
+        Client
+        <q-icon name="arrow_upward" :class="props.colsMap.client.__iconClass" />
+      </button>
+      <span class="text-slate-300">·</span>
+      <button type="button" class="res-internet-tri" :class="props.colsMap.canal.__thClass"
+              @click="props.sort('canal')">
+        Canal
+        <q-icon name="arrow_upward" :class="props.colsMap.canal.__iconClass" />
+      </button>
+      <span class="text-slate-300">·</span>
+      <span>Chambres</span>
+    </div>
+  </th>
+</tr>
+<tr class="res-internet-mobile res-internet-mobile-entete">
+  <th class="text-left res-internet-th-fin">
+    <div class="flex items-center justify-between gap-2">
+      <span>Séjour</span>
+      <span>Montant TTC</span>
+    </div>
+  </th>
+</tr>
 """
 
-CELLULE_RCODE = """
-<q-td :props="props">
-  <div class="leading-tight whitespace-nowrap">{{ props.row.rcode }}</div>
-  <div v-if="props.row.remplace_rcode" class="text-xs text-ardoise leading-tight whitespace-nowrap">
-    remplace {{ props.row.remplace_rcode }}
-  </div>
-</q-td>
-"""
-
-CELLULE_CLIENT = """
-<q-td :props="props">
-  <div class="min-w-[7.5rem] max-w-[16rem] leading-snug" style="overflow-wrap: anywhere">{{ props.value }}</div>
-</q-td>
-"""
-
-CELLULE_CHAMBRES = """
-<q-td :props="props">
-  <div class="min-w-[9.5rem] max-w-[22rem] leading-snug" style="overflow-wrap: anywhere">{{ props.value }}</div>
-</q-td>
-"""
-
-CELLULE_SEJOUR = """
-<q-td :props="props">
-  <div class="flex flex-wrap items-baseline gap-x-1 leading-tight">
-    <span class="whitespace-nowrap">{{ props.row.arrivee }}</span>
-    <span v-if="props.row.depart" class="whitespace-nowrap text-ardoise">→ {{ props.row.depart }}</span>
-  </div>
-  <div v-if="props.row.nuits" class="text-xs text-ardoise leading-tight whitespace-nowrap">
-    {{ props.row.nuits }} nuit{{ props.row.nuits > 1 ? 's' : '' }}
-  </div>
-</q-td>
-"""
-
-BOUTONS_ACTION = """
-<q-td :props="props">
-  <div class="flex flex-wrap justify-end gap-1.5">
-    <q-btn v-if="!props.row.ignoree" dense unelevated no-caps :color="props.row.action_couleur" :label="props.value"
-           class="px-2.5 font-medium" @click="$parent.$emit('action-reservation', props.row)" />
-    <q-btn dense flat no-caps color="ardoise" :label="props.row.ignoree ? 'Réactiver' : 'Ignorer'"
-           class="px-2.5 font-medium" @click="$parent.$emit('changer-ignoree', props.row)" />
-  </div>
-</q-td>
+CORPS_TABLEAU = """
+<q-tr :props="props" class="res-internet-desktop">
+  <q-td key="statut" :props="props">
+    <div class="flex flex-col items-start gap-1">
+      <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur"
+               :label="props.row.statut" class="px-2 py-1 font-medium whitespace-nowrap" />
+      <q-badge v-if="props.row.ignoree" color="ardoise-soft" text-color="ardoise"
+               label="Ignorée" class="px-2 py-1 font-medium whitespace-nowrap" />
+    </div>
+  </q-td>
+  <q-td key="rcode" :props="props">
+    <div class="leading-tight whitespace-nowrap">{{ props.row.rcode }}</div>
+    <div v-if="props.row.remplace_rcode" class="text-xs text-ardoise leading-tight whitespace-nowrap">
+      remplace {{ props.row.remplace_rcode }}
+    </div>
+  </q-td>
+  <q-td key="client" :props="props">
+    <div class="min-w-[7.5rem] max-w-[16rem] leading-snug" style="overflow-wrap: anywhere">
+      {{ props.row.client }}
+    </div>
+  </q-td>
+  <q-td key="canal" :props="props">{{ props.row.canal }}</q-td>
+  <q-td key="chambres" :props="props">
+    <div class="min-w-[9.5rem] max-w-[22rem] leading-snug" style="overflow-wrap: anywhere">
+      {{ props.row.chambres }}
+    </div>
+  </q-td>
+  <q-td key="sejour" :props="props">
+    <div class="flex flex-wrap items-baseline gap-x-1 leading-tight">
+      <span class="whitespace-nowrap">{{ props.row.arrivee }}</span>
+      <span v-if="props.row.depart" class="whitespace-nowrap text-ardoise">→ {{ props.row.depart }}</span>
+    </div>
+    <div v-if="props.row.nuits" class="text-xs text-ardoise leading-tight whitespace-nowrap">
+      {{ props.row.nuits }} nuit{{ props.row.nuits > 1 ? 's' : '' }}
+    </div>
+  </q-td>
+  <q-td key="total" :props="props">{{ props.row.total }}</q-td>
+  <q-td key="action" :props="props">
+    <div class="flex flex-wrap justify-end gap-1.5">
+      <q-btn v-if="!props.row.ignoree" dense unelevated no-caps :color="props.row.action_couleur"
+             :label="props.row.action_label" class="px-2.5 font-medium"
+             @click="$parent.$emit('action-reservation', props.row)" />
+      <q-btn dense flat no-caps color="ardoise"
+             :label="props.row.ignoree ? 'Réactiver' : 'Ignorer'" class="px-2.5 font-medium"
+             @click="$parent.$emit('changer-ignoree', props.row)" />
+    </div>
+  </q-td>
+</q-tr>
+<q-tr :props="props" class="res-internet-mobile">
+  <td class="text-left align-top res-internet-td-infos">
+    <div class="flex flex-col gap-1.5 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div class="flex flex-wrap items-center gap-1">
+          <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur"
+                   :label="props.row.statut" class="px-2 py-0.5 font-medium whitespace-nowrap" />
+          <q-badge v-if="props.row.ignoree" color="ardoise-soft" text-color="ardoise"
+                   label="Ignorée" class="px-2 py-0.5 font-medium whitespace-nowrap" />
+        </div>
+        <div class="text-right leading-tight">
+          <span class="font-medium whitespace-nowrap">{{ props.row.rcode }}</span>
+          <div v-if="props.row.remplace_rcode" class="text-[11px] text-ardoise whitespace-nowrap">
+            remplace {{ props.row.remplace_rcode }}
+          </div>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 leading-snug"
+           style="overflow-wrap: anywhere">
+        <span class="font-medium text-slate-900">{{ props.row.client }}</span>
+        <span class="text-slate-300">·</span>
+        <span class="text-xs text-ardoise whitespace-nowrap">{{ props.row.canal }}</span>
+        <span class="text-slate-300">·</span>
+        <span class="text-xs text-slate-700">{{ props.row.chambres }}</span>
+      </div>
+      <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 leading-tight">
+        <div class="flex flex-wrap items-baseline gap-x-1">
+          <span class="whitespace-nowrap">{{ props.row.arrivee }}</span>
+          <span v-if="props.row.depart" class="whitespace-nowrap text-ardoise">→ {{ props.row.depart }}</span>
+          <span v-if="props.row.nuits" class="text-xs text-ardoise whitespace-nowrap">
+            ({{ props.row.nuits }} nuit{{ props.row.nuits > 1 ? 's' : '' }})
+          </span>
+        </div>
+        <span class="font-semibold text-slate-900 whitespace-nowrap">{{ props.row.total }}</span>
+      </div>
+    </div>
+  </td>
+  <td class="text-right align-middle w-px res-internet-td-action">
+    <div class="flex flex-col items-stretch gap-1.5">
+      <q-btn v-if="!props.row.ignoree" dense unelevated no-caps :color="props.row.action_couleur"
+             :label="props.row.action_label" class="px-2.5 font-medium whitespace-nowrap"
+             @click="$parent.$emit('action-reservation', props.row)" />
+      <q-btn dense flat no-caps color="ardoise"
+             :label="props.row.ignoree ? 'Réactiver' : 'Ignorer'"
+             class="px-2.5 font-medium whitespace-nowrap"
+             @click="$parent.$emit('changer-ignoree', props.row)" />
+    </div>
+  </td>
+</q-tr>
 """
 
 
@@ -232,7 +326,7 @@ async def reservations_internet() -> None:
         )
 
     async def informer_fiche_absente(rcode: int) -> None:
-        with ui.dialog() as dialogue, ui.card().classes("w-[28rem] gap-3 p-5"):
+        with ui.dialog() as dialogue, ui.card().classes("w-[28rem] max-w-full gap-3 p-5"):
             ui.label("Réservation introuvable").classes("text-base font-semibold")
             ui.label(f"Aucune réservation ne correspond au Rcode {rcode}. Vous pouvez ignorer cette annulation.")
             with ui.row().classes("w-full justify-end gap-2"):
@@ -265,6 +359,7 @@ async def reservations_internet() -> None:
                 ui.navigate.to(f"/reservations/{reservation_uuid or reservation_id}")
 
     with page(CHEMIN_RESERVATIONS_INTERNET, "Réservations Internet"):
+        ui.query(".nicegui-content").classes("page-reservations-internet")
         with ui.card().props("flat bordered").classes("w-full min-w-0 max-w-full rounded-lg px-4 py-3"):
             with ui.row().classes("w-full items-center justify-between gap-3"):
                 with ui.row().classes("items-center gap-3 min-w-0"):
@@ -314,12 +409,8 @@ async def reservations_internet() -> None:
                     .props("dense flat wrap-cells no-results-label='Aucune réservation ne correspond'")
                     .classes("w-full max-w-full tableau-reservations-internet")
                 )
-                tableau.add_slot("body-cell-statut", BADGE_STATUT)
-                tableau.add_slot("body-cell-rcode", CELLULE_RCODE)
-                tableau.add_slot("body-cell-client", CELLULE_CLIENT)
-                tableau.add_slot("body-cell-chambres", CELLULE_CHAMBRES)
-                tableau.add_slot("body-cell-sejour", CELLULE_SEJOUR)
-                tableau.add_slot("body-cell-action", BOUTONS_ACTION)
+                tableau.add_slot("header", ENTETE_TABLEAU)
+                tableau.add_slot("body", CORPS_TABLEAU)
                 tableau.on("action-reservation", gerer_action)
                 tableau.on("changer-ignoree", changer_ignoree)
                 recherche.bind_value_to(tableau, "filter")

@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 import pytest
 from fetching_reservations import DatedBatch, FetchingReservations, _reservation
+from handling_rooms import HandlingRooms, Room
 from nicegui import ui
 from nicegui.testing import User
 from sqlmodel import Session, select, update
@@ -875,4 +876,66 @@ async def test_modifier_wubook_avec_heure_check_in_met_a_jour_sur_la_fiche(
     assert fiche["reservation"]["heure_check_in"] == "18:30"
     assert fiche["reservation"]["heure_check_out"] == "11:00"
     assert "Heure check-in : 14:00 → 18:30" in fiche["reservation"]["notes_informatiques"]
+
+
+async def test_page_reservations_internet_affiche_nom_chambre_wubook_sans_type_local(
+    user: User, base, monkeypatch
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base) as session:
+        register_user(session, "noms-wubook@hotel-panorama.fr", "Réception", "panorama-noms-wubook")
+
+    reservation = _reservation(
+        "fetch_bookings",
+        _payload(
+            code=9701,
+            status=1,
+            arrival=aujourd_hui,
+            customer_name="Claire",
+            customer_surname="Martin",
+            id_channel=0,
+        ),
+    )
+    chambre_distante = Room.model_validate(
+        {
+            "id": 329039,
+            "name": "Double Classique",
+            "shortname": "2C",
+            "occupancy": 2,
+            "men": 2,
+            "children": 0,
+            "subroom": 0,
+            "anchorate": 0,
+            "price": 80.0,
+            "availability": 4,
+            "board": "nb",
+            "woodoo": 1,
+            "dec_avail": 0,
+            "min_price": 0,
+            "max_price": 0,
+            "rtype": 1,
+            "rtype_name": "Room",
+        }
+    )
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(reservation,)),
+    )
+    monkeypatch.setattr(HandlingRooms, "fetch_rooms", lambda self: [chambre_distante])
+
+    await user.open("/login")
+    user.find("Email").type("noms-wubook@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-noms-wubook")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+    await user.should_see(ui.table)
+
+    tableau = next(iter(user.find(ui.table).elements))
+    assert tableau.rows[0]["chambres"] == "Double Classique"
 

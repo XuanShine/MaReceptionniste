@@ -2,6 +2,7 @@ import logging
 import math
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum, StrEnum
@@ -18,6 +19,7 @@ from fetching_reservations import (
 from fetching_reservations import (
     Reservation as WubookReservation,
 )
+from handling_rooms import HandlingRooms
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import selectinload
@@ -149,11 +151,54 @@ STATUT_RESERVATION_INTERNET: dict[StatutReservationInternet, tuple[str, str]] = 
 }
 
 _TTL_CACHE_RESAS_SECONDES = 24 * 3600
+_TTL_CACHE_ECHEC_CHAMBRES_SECONDES = 300
 
 
 def _cle_cache_resas(hotel_id: int | None = None) -> str:
     hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
     return f"wubook:resas:{hid}"
+
+
+def _cle_cache_chambres_wubook(hotel_id: int | None = None) -> str:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    return f"wubook:chambres:{hid}"
+
+
+def _lire_cache_chambres_wubook(hotel_id: int | None = None) -> dict[int, str] | None:
+    payload = lire_json(_cle_cache_chambres_wubook(hotel_id))
+    if not isinstance(payload, dict):
+        return None
+    brut_noms = payload.get("noms")
+    if not isinstance(brut_noms, dict):
+        return None
+    noms: dict[int, str] = {}
+    for cle, valeur in brut_noms.items():
+        if not isinstance(valeur, str):
+            continue
+        try:
+            room_id = int(cle)
+        except (TypeError, ValueError):
+            continue
+        nom = valeur.strip()
+        if nom:
+            noms[room_id] = nom
+    return noms
+
+
+def _ecrire_cache_chambres_wubook(
+    noms: dict[int, str],
+    *,
+    hotel_id: int | None = None,
+    ttl_secondes: int = _TTL_CACHE_RESAS_SECONDES,
+) -> None:
+    payload = {
+        "noms": {
+            str(room_id): nom.strip()
+            for room_id, nom in noms.items()
+            if isinstance(nom, str) and nom.strip()
+        }
+    }
+    ecrire_json(_cle_cache_chambres_wubook(hotel_id), payload, ttl_secondes=ttl_secondes)
 
 
 def _encoder_cache(valeur: Any) -> Any:
@@ -212,6 +257,7 @@ def ecrire_cache_reservations_internet(
 
 def vider_cache_reservations_internet(hotel_id: int | None = None) -> None:
     supprimer_cle(_cle_cache_resas(hotel_id))
+    supprimer_cle(_cle_cache_chambres_wubook(hotel_id))
 
 
 def obtenir_reservation_internet(rcode: int) -> WubookReservation | None:
@@ -353,6 +399,30 @@ class _ClientWubook(FetchingReservations):
         return payload
 
 
+def _recuperer_noms_chambres_wubook(token: str, lcode: str) -> dict[int, str] | None:
+    client = HandlingRooms()
+    client.token = token
+    client.lcode = lcode
+    try:
+        rooms = client.fetch_rooms()
+    except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
+        detail = _resumer_erreur_wubook(erreur, secret=token)
+        _LOGGER.warning("Impossible de récupérer les noms de chambres WuBook (%s)", detail)
+        return None
+    finally:
+        try:
+            client.server("close")()
+        except Exception:
+            pass
+
+    noms: dict[int, str] = {}
+    for room in rooms:
+        nom = room.name.strip() or room.shortname.strip()
+        if nom:
+            noms[room.id] = nom
+    return noms
+
+
 def telecharger_reservations_wubook(
     *,
     aujourd_hui: date | None = None,
@@ -386,6 +456,14 @@ def telecharger_reservations_wubook(
             pass
 
     ecrire_cache_reservations_internet(nouvelles, telecharge_le=datetime.now(UTC), hotel_id=hid)
+    with get_session(hid) as session:
+        noms_locaux = _noms_chambres_wubook(session)
+    if _ids_chambres_reservations(nouvelles.values()) - noms_locaux.keys():
+        noms_distants = _recuperer_noms_chambres_wubook(token, lcode)
+        if noms_distants is not None:
+            _ecrire_cache_chambres_wubook(noms_distants, hotel_id=hid)
+        elif _lire_cache_chambres_wubook(hid) is None:
+            _ecrire_cache_chambres_wubook({}, hotel_id=hid, ttl_secondes=_TTL_CACHE_ECHEC_CHAMBRES_SECONDES)
     return len(nouvelles)
 
 
@@ -499,7 +577,7 @@ def lister_reservations_internet(
             )
             if rcode is not None
         }
-        noms_chambres = _noms_chambres_wubook(session)
+        noms_locaux = _noms_chambres_wubook(session)
         ignorees = {
             (rcode, statut)
             for rcode, statut in session.exec(
@@ -507,6 +585,9 @@ def lister_reservations_internet(
             )
         }
         annulations_traitees = set(session.exec(select(AnnulationInternetTraitee.rcode)))
+
+    noms_chambres = _resoudre_noms_chambres_distants(en_cache, noms_locaux)
+    noms_ancillary = _noms_chambres_ancillary(en_cache)
 
     lignes: list[dict] = []
     for reservation in en_cache:
@@ -534,7 +615,7 @@ def lister_reservations_internet(
                 "couleur": couleur,
                 "client": _nom_client_wubook(reservation) or "—",
                 "canal": _nom_canal(reservation.id_channel),
-                "chambres": _resumer_chambres(reservation, noms_chambres),
+                "chambres": _resumer_chambres(reservation, noms_chambres, noms_ancillary),
                 "date_debut": reservation.arrival,
                 "date_fin": reservation.departure,
                 "nuits": max((reservation.departure - reservation.arrival).days, 0),
@@ -1304,27 +1385,88 @@ def _noms_chambres_wubook(session: Session) -> dict[int, str]:
     noms: dict[int, str] = {}
     types_par_id: dict[int, str] = {}
     for type_chambre in session.exec(select(TypeChambre)):
-        if type_chambre.id is not None:
-            types_par_id[type_chambre.id] = type_chambre.libelle
-        if type_chambre.wubook_id is not None:
-            noms[type_chambre.wubook_id] = type_chambre.libelle
+        libelle = type_chambre.libelle.strip()
+        if type_chambre.id is not None and libelle:
+            types_par_id[type_chambre.id] = libelle
+        if type_chambre.wubook_id is not None and libelle:
+            noms[type_chambre.wubook_id] = libelle
     for virtuelle in session.exec(select(ChambreVirtuelle)):
         if virtuelle.wubook_id is not None:
-            noms[virtuelle.wubook_id] = virtuelle.nom_raccourci.strip() or types_par_id.get(
-                virtuelle.type_chambre_id, ""
-            )
+            nom = virtuelle.nom_raccourci.strip() or types_par_id.get(virtuelle.type_chambre_id, "")
+            if nom:
+                noms[virtuelle.wubook_id] = nom
     return noms
 
 
-def _resumer_chambres(reservation: WubookReservation, noms_chambres: dict[int, str]) -> str:
-    ids = (
-        [chambre.room_id for chambre in reservation.booked_rooms]
-        if reservation.booked_rooms
-        else list(reservation.room_ids)
-    )
-    if not ids:
+def _ids_chambres_reservations(reservations: Iterable[WubookReservation]) -> set[int]:
+    ids: set[int] = set()
+    for reservation in reservations:
+        if reservation.booked_rooms:
+            ids.update(chambre.room_id for chambre in reservation.booked_rooms)
+        else:
+            ids.update(reservation.room_ids)
+    return ids
+
+
+def _noms_chambres_ancillary(reservations: Iterable[WubookReservation]) -> dict[int, str]:
+    noms: dict[int, str] = {}
+    for reservation in reservations:
+        for chambre in reservation.booked_rooms:
+            if chambre.room_id in noms:
+                continue
+            nom = str(chambre.ancillary.get("channel_room_name") or "").strip()
+            if nom:
+                noms[chambre.room_id] = nom
+    return noms
+
+
+def _resoudre_noms_chambres_distants(
+    reservations: Iterable[WubookReservation],
+    noms_locaux: dict[int, str],
+) -> dict[int, str]:
+    if _ids_chambres_reservations(reservations) <= noms_locaux.keys():
+        return noms_locaux
+    noms_distants = _lire_cache_chambres_wubook()
+    if noms_distants is None:
+        try:
+            identifiants = identifiants_wubook_hotel()
+        except ImportWubookImpossible:
+            identifiants = None
+        if identifiants is not None:
+            recuperes = _recuperer_noms_chambres_wubook(*identifiants)
+            if recuperes is not None:
+                _ecrire_cache_chambres_wubook(recuperes)
+                noms_distants = recuperes
+            else:
+                _ecrire_cache_chambres_wubook({}, ttl_secondes=_TTL_CACHE_ECHEC_CHAMBRES_SECONDES)
+                noms_distants = {}
+        else:
+            noms_distants = {}
+    return {**noms_distants, **noms_locaux}
+
+
+def _resumer_chambres(
+    reservation: WubookReservation,
+    noms_chambres: dict[int, str],
+    noms_ancillary: dict[int, str] | None = None,
+) -> str:
+    ancillary_par_id = noms_ancillary or {}
+    if reservation.booked_rooms:
+        noms = [
+            noms_chambres.get(chambre.room_id)
+            or str(chambre.ancillary.get("channel_room_name") or "").strip()
+            or ancillary_par_id.get(chambre.room_id)
+            or f"#{chambre.room_id}"
+            for chambre in reservation.booked_rooms
+        ]
+    else:
+        noms = [
+            noms_chambres.get(identifiant) or ancillary_par_id.get(identifiant) or f"#{identifiant}"
+            for identifiant in reservation.room_ids
+        ]
+    if not noms:
         return "—"
-    comptes = Counter(noms_chambres.get(identifiant) or f"#{identifiant}" for identifiant in ids)
+    comptes = Counter(noms)
     return ", ".join(f"{nombre}× {nom}" if nombre > 1 else nom for nom, nombre in comptes.items())
 
 

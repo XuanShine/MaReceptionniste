@@ -12,6 +12,7 @@ from fetching_reservations import (
 from fetching_reservations import (
     Reservation as WubookReservation,
 )
+from handling_rooms import HandlingRooms, Room
 from sqlmodel import Session, select
 
 from ma_receptionniste import reservations_internet
@@ -50,6 +51,7 @@ from ma_receptionniste.reservations_internet import (
     _ClientWubook,
     classer_reservation_wubook,
     definir_reservation_internet_ignoree,
+    ecrire_cache_reservations_internet,
     enregistrer_reservation_internet,
     lister_reservations_internet,
     obtenir_reservation_internet,
@@ -1453,3 +1455,118 @@ def test_modification_wubook_refuse_sejour_ou_consommation_deja_factures(base, m
         conso_2 = session.get(Consommation, conso_facturee_id)
         assert resa_2.rcode == 8701
         assert conso_2 is not None and conso_2.facture_id is not None
+
+
+def _room_wubook(room_id: int, name: str, shortname: str, *, subroom: int = 0) -> Room:
+    return Room.model_validate(
+        {
+            "id": room_id,
+            "name": name,
+            "shortname": shortname,
+            "occupancy": 2,
+            "men": 2,
+            "children": 0,
+            "subroom": subroom,
+            "anchorate": 0,
+            "price": 80.0,
+            "availability": 4,
+            "board": "nb",
+            "woodoo": 1,
+            "dec_avail": 0,
+            "min_price": 0,
+            "max_price": 0,
+            "rtype": 1,
+            "rtype_name": "Room",
+        }
+    )
+
+
+def test_lister_resout_noms_chambres_via_wubook_et_ancillary_sans_catalogue_local(base, monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    with Session(base) as session:
+        session.add(TypeChambre(libelle="Suite Locale", wubook_id=111))
+        session.commit()
+
+    payload_ota = _payload_wubook(code=3004, arrival=aujourd_hui, id_channel=2, room_id=999001)
+    payload_ota["booked_rooms"][0]["ancillary"] = {"channel_room_name": "Chambre Supérieure OTA"}
+    reservations_api = (
+        _resa_wubook(code=3001, arrival=aujourd_hui, id_channel=0, room_id=111),
+        _resa_wubook(code=3002, arrival=aujourd_hui, id_channel=0, room_id=329039),
+        _resa_wubook(code=3003, arrival=aujourd_hui, id_channel=0, room_id=405127),
+        _reservation("fetch_bookings", payload_ota),
+        _resa_wubook(code=3005, arrival=aujourd_hui, id_channel=0, room_id=999001),
+        _resa_wubook(code=3006, arrival=aujourd_hui, id_channel=0, room_id=999002),
+    )
+
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=reservations_api),
+    )
+    monkeypatch.setattr(
+        HandlingRooms,
+        "fetch_rooms",
+        lambda self: [
+            _room_wubook(111, "Suite WuBook", "SUI"),
+            _room_wubook(329039, "Double Classique", "2C"),
+            _room_wubook(405127, "Single Classique", "1C", subroom=329039),
+        ],
+    )
+
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=10)
+    lignes, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    par_rcode = {ligne["rcode"]: ligne for ligne in lignes}
+
+    assert par_rcode[3001]["chambres"] == "Suite Locale"
+    assert par_rcode[3002]["chambres"] == "Double Classique"
+    assert par_rcode[3003]["chambres"] == "Single Classique"
+    assert par_rcode[3004]["chambres"] == "Chambre Supérieure OTA"
+    assert par_rcode[3005]["chambres"] == "Chambre Supérieure OTA"
+    assert par_rcode[3006]["chambres"] == "#999002"
+
+
+def test_lister_resout_noms_chambres_en_cache_existant_et_tolere_echec_fetch_rooms(base, monkeypatch) -> None:
+    aujourd_hui = date(2026, 11, 29)
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+
+    appels_fetch_rooms = 0
+
+    def fetch_rooms_ok(self):
+        nonlocal appels_fetch_rooms
+        appels_fetch_rooms += 1
+        return [_room_wubook(329039, "Double Classique", "2C")]
+
+    monkeypatch.setattr(HandlingRooms, "fetch_rooms", fetch_rooms_ok)
+    ecrire_cache_reservations_internet(
+        {3101: _resa_wubook(code=3101, arrival=aujourd_hui, id_channel=0, room_id=329039)}
+    )
+
+    lignes_1, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    lignes_2, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    assert lignes_1[0]["chambres"] == "Double Classique"
+    assert lignes_2[0]["chambres"] == "Double Classique"
+    assert appels_fetch_rooms == 1
+
+    vider_cache_reservations_internet()
+    appels_echec = 0
+
+    def fetch_rooms_ko(self):
+        nonlocal appels_echec
+        appels_echec += 1
+        raise OSError("WuBook indisponible (token-test)")
+
+    payload_ota = _payload_wubook(code=3102, arrival=aujourd_hui, id_channel=2, room_id=329039)
+    payload_ota["booked_rooms"][0]["ancillary"] = {"channel_room_name": "Double Éco Booking"}
+    monkeypatch.setattr(HandlingRooms, "fetch_rooms", fetch_rooms_ko)
+    resa_ota = _reservation("fetch_bookings", payload_ota)
+    monkeypatch.setattr(
+        FetchingReservations,
+        "fetch_bookings",
+        lambda self, dfrom, dto, axis="created": DatedBatch(reservations=(resa_ota,)),
+    )
+
+    assert telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=10) == 1
+    lignes_secours, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    assert lignes_secours[0]["chambres"] == "Double Éco Booking"
+    assert appels_echec == 1

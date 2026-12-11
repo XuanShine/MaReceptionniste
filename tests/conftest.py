@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config
+from handling_rooms import HandlingRooms
 from nicegui import Client
 from nicegui.testing import User
 from sqlalchemy import Engine, create_engine, text
@@ -101,6 +102,7 @@ def _environnement_test(monkeypatch: pytest.MonkeyPatch, migrator_engine: Engine
     monkeypatch.setenv("STORAGE_SECRET", os.environ["STORAGE_SECRET"])
     monkeypatch.setenv("DATA_ENCRYPTION_KEY", _TEST_ENCRYPTION_KEY)
     monkeypatch.setenv("FACTURES_DIR", tempfile.mkdtemp(dir=_DOSSIER))
+    monkeypatch.setattr(HandlingRooms, "fetch_rooms", lambda self: [])
 
     stockage._S3_CACHE = None
     reinitialiser_cache_tests()

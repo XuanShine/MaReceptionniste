@@ -13,6 +13,7 @@ from ma_receptionniste.auth import (
     hotel_courant_info,
     hotels_actifs_utilisateur,
 )
+from ma_receptionniste.chiffrement import est_staging
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.pages.composants.releve import Releve
@@ -210,7 +211,7 @@ def page(
     pleine_largeur: bool = False,
 ) -> Iterator[None]:
     """Cadre commun : menu latéral, barre de titre, puis le contenu de la page."""
-    ui.page_title(f"{titre} · Ma Réceptionniste")
+    ui.page_title(f"{prefixe_titre_staging()}{titre} · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
     if pleine_largeur:
         ui.query(".nicegui-content").classes("p-0")
@@ -231,6 +232,25 @@ def page(
 
 def badge(libelle: str, couleur: str) -> None:
     ui.badge(libelle).props(f"color={couleur}-soft text-color={couleur}").classes("px-2 py-1 font-medium")
+
+
+def prefixe_titre_staging() -> str:
+    return "[TEST] " if est_staging() else ""
+
+
+def bandeau_staging() -> None:
+    if not est_staging():
+        return
+    with (
+        ui.row()
+        .classes(
+            "w-full items-center justify-center gap-2 px-3 py-1.5 rounded-lg "
+            "bg-warning-soft text-warning border border-amber-300"
+        )
+        .mark("bandeau-staging")
+    ):
+        ui.icon("science", size="1rem")
+        ui.label("ENVIRONNEMENT DE TEST — WuBook désactivé").classes("text-xs font-semibold tracking-wide")
 
 
 def etat_vide(icone: str, phrase: str, action: str | None = None, cible: str | None = None) -> None:
@@ -263,6 +283,22 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
         tiroir.props.set_bool("mini", True)
         tiroir.classes(add="menu-reduit overflow-x-hidden")
     with tiroir:
+        bandeau_menu: ui.row | None = None
+        libelle_bandeau_menu: ui.label | None = None
+        if est_staging():
+            with (
+                ui.row()
+                .classes(
+                    "w-full items-center justify-center gap-1.5 px-3 py-1.5 "
+                    "bg-warning-soft text-warning border-b border-amber-200 no-wrap"
+                )
+                .mark("bandeau-staging-menu")
+            ) as bandeau_menu:
+                ui.icon("science", size="1rem")
+                libelle_bandeau_menu = ui.label("ENVIRONNEMENT DE TEST").classes(
+                    "text-xs font-bold tracking-wide truncate"
+                )
+                _infobulle(bandeau_menu, "Environnement de test — envoi WuBook désactivé")
         with ui.row().classes("w-full items-center no-wrap gap-2 justify-between px-3 pt-4 pb-3") as en_tete:
             marque = ui.column().classes("gap-0 min-w-0").mark("marque-menu")
             with marque:
@@ -370,6 +406,9 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                 tiroir.classes(remove="menu-reduit overflow-x-hidden")
                 en_tete.classes(add="justify-between px-3", remove="justify-center px-1")
             marque.set_visibility(not est_reduit)
+            if bandeau_menu is not None and libelle_bandeau_menu is not None:
+                libelle_bandeau_menu.set_visibility(not est_reduit)
+                bandeau_menu.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
             texte = _texte_reduction(est_reduit)
             bouton_reduire.set_icon("keyboard_double_arrow_right" if est_reduit else "keyboard_double_arrow_left")
             bouton_reduire.props["aria-label"] = texte

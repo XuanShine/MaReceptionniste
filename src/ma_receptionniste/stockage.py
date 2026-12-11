@@ -8,7 +8,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from ma_receptionniste.chiffrement import est_production
+from ma_receptionniste.chiffrement import est_deploiement_serveur
 
 
 class ErreurStockage(RuntimeError):
@@ -218,7 +218,7 @@ def obtenir_stockage() -> StockageFichiers:
                 )
             return _S3_CACHE[1]
 
-    if est_production():
+    if est_deploiement_serveur():
         raise ErreurStockage("S3_ENDPOINT_URL est obligatoire en production.")
     dossier = Path(os.environ.get("FACTURES_DIR", "data/factures"))
     return StockageLocal(dossier)

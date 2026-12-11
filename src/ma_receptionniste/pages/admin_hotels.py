@@ -28,7 +28,7 @@ from ma_receptionniste.auth import (
     logout_user,
     selectionner_hotel,
 )
-from ma_receptionniste.pages.layout import badge
+from ma_receptionniste.pages.layout import badge, bandeau_staging, prefixe_titre_staging
 from ma_receptionniste.tenant import run_io
 
 _CARTE_DIALOGUE = "w-[36rem] max-w-[94vw] p-5 gap-4"
@@ -150,9 +150,10 @@ async def console_admin_hotels() -> PlainTextResponse | None:
                                 ),
                             ).props("flat no-caps").mark(f"toggle-actif-{h.slug}")
 
-    ui.page_title("Administration plateforme · Ma Réceptionniste")
+    ui.page_title(f"{prefixe_titre_staging()}Administration plateforme · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
     with ui.column().classes("w-full max-w-[1200px] mx-auto px-6 py-6 gap-5"):
+        bandeau_staging()
         with ui.row().classes("w-full items-center justify-between gap-3 wrap"):
             with ui.column().classes("gap-0"):
                 ui.label("Administration de la plateforme").classes("text-2xl font-semibold")

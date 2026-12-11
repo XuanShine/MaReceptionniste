@@ -1,0 +1,9 @@
+services:
+  caddy:
+    profiles:
+      - caddy-disabled
+    ports: !reset []
+
+  app:
+    ports:
+      - "${APP_BIND_HOST:-127.0.0.1}:${APP_HOST_PORT:-8085}:8080"

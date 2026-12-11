@@ -98,11 +98,11 @@ services:
 
   migrate:
     build: .
-    image: ma-receptionniste:prod
+    image: ma-receptionniste:${APP_ENV:-prod}
     restart: "no"
     command: ["sh", "-c", "alembic upgrade head && python -m ma_receptionniste.comptes bootstrap-env"]
     environment:
-      APP_ENV: prod
+      APP_ENV: ${APP_ENV:-prod}
       DATABASE_URL: postgresql+psycopg://app_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-ma_receptionniste}
       DATABASE_MIGRATION_URL: postgresql+psycopg://app_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-ma_receptionniste}
       STORAGE_SECRET: ${STORAGE_SECRET:?Définissez STORAGE_SECRET}
@@ -120,11 +120,12 @@ services:
 
   app:
     build: .
-    image: ma-receptionniste:prod
+    image: ma-receptionniste:${APP_ENV:-prod}
     init: true
     restart: unless-stopped
     environment:
-      APP_ENV: prod
+      APP_ENV: ${APP_ENV:-prod}
+      WUBOOK_SYNC_AUTO: ${WUBOOK_SYNC_AUTO:-1}
       APP_DOMAIN: ${APP_DOMAIN:-hotelbonjour.hotelgrasse.fr}
       HOST: 0.0.0.0
       PORT: 8080

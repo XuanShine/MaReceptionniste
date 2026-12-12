@@ -191,6 +191,7 @@ COLONNES_RESERVATIONS_CLIENT = (
     ("Canal", A_GAUCHE),
     ("Statut", A_GAUCHE),
     ("Total TTC", f"{A_DROITE} font-semibold"),
+    ("", A_DROITE),
 )
 TH = "px-3 py-1.5 text-xs font-semibold text-ardoise bg-slate-50 border-b border-slate-200 whitespace-nowrap"
 TD = "px-3 h-9 border-b border-slate-100 whitespace-nowrap tabular-nums"
@@ -1083,7 +1084,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if onglet is None or onglet.is_deleted:
             return
         nb = len(donnees.get("reservations_client", []))
-        onglet.set_label(f"Réservations ({nb})" if nb else "Réservations")
+        onglet.set_label(f"Anciennes Réservations ({nb})" if nb else "Anciennes Réservations")
 
     async def rafraichir_reservations_client() -> None:
         await reservations_client_vue.refresh()
@@ -2250,12 +2251,25 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 .on("keydown.enter", lambda: sauver_champ("email_occupant"))
                                 .mark("email-reservation")
                             )
+                        with ui.grid(columns=2).classes("w-full gap-3"):
+                            heure_check_in = (
+                                _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
+                                .props(f'label="{CHAMPS_FICHE["heure_check_in"][1]}"')
+                                .classes(replace="w-full")
+                            )
+                            heure_check_out = (
+                                _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
+                                .props(f'label="{CHAMPS_FICHE["heure_check_out"][1]}"')
+                                .classes(replace="w-full")
+                            )
                         champs.update(
                             {
                                 "nom_occupant": occupant,
                                 "rechercher_client": loupe,
                                 "telephone_occupant": telephone_occupant,
                                 "email_occupant": email_occupant,
+                                "heure_check_in": heure_check_in,
+                                "heure_check_out": heure_check_out,
                             }
                         )
 
@@ -2376,28 +2390,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             verrouiller_client()
 
                         section_client()
-
-                    with (
-                        ui.card()
-                        .props("flat bordered")
-                        .classes("w-full rounded-lg px-4 py-3 gap-2")
-                        .mark("carte-horaires")
-                    ):
-                        ui.label("HORAIRES").classes(
-                            "text-[11px] font-semibold tracking-wider text-ardoise uppercase"
-                        )
-                        with ui.grid(columns=2).classes("w-full gap-3"):
-                            heure_check_in = (
-                                _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
-                                .props(f'label="{CHAMPS_FICHE["heure_check_in"][1]}"')
-                                .classes(replace="w-full")
-                            )
-                            heure_check_out = (
-                                _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
-                                .props(f'label="{CHAMPS_FICHE["heure_check_out"][1]}"')
-                                .classes(replace="w-full")
-                            )
-                        champs.update({"heure_check_in": heure_check_in, "heure_check_out": heure_check_out})
                 with ui.column().classes("col-span-7 gap-0"):
                     champs.update(
                         _onglets_contacts(
@@ -2768,10 +2760,10 @@ def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation 
     valeur = StatutReservation(str(statut))
     select_statut.props(remove="bg-color color")
     if valeur == StatutReservation.confirmee:
-        select_statut.props("bg-color=warning color=warning")
+        select_statut.props("bg-color=negative color=negative")
         select_statut.classes(
             replace=(
-                "w-44 rounded font-semibold shadow-sm ring-2 ring-warning/40 "
+                "w-44 rounded font-semibold shadow-sm ring-2 ring-negative/40 "
                 "[&_.q-field__native]:text-white [&_.q-field__native]:font-semibold "
                 "[&_.q-field__append]:text-white"
             )
@@ -3062,6 +3054,19 @@ def _liste_reservations_client(
                                 if est_courante:
                                     badge("Actuelle", "primary")
                         _td(format_euros(ligne["total"]), f"{A_DROITE} font-semibold")
+                        with (
+                            ui.element("td")
+                            .classes(f"{TD} {A_DROITE} align-middle")
+                            .on("click.stop", js_handler="() => {}")
+                        ):
+                            cible = None if est_courante else partial(ouvrir_reservation_client, ligne["uuid"])
+                            bouton_voir = (
+                                ui.button("Voir", icon="visibility", on_click=cible)
+                                .props(f"flat dense no-caps color={'grey-5' if est_courante else 'primary'}")
+                                .mark(f"voir-reservation-client-{ligne['id']}")
+                            )
+                            if est_courante:
+                                bouton_voir.disable()
 
 
 def _onglets_contacts(
@@ -3073,7 +3078,11 @@ def _onglets_contacts(
     notes_internes: str | None,
     reservations_client_vue: Callable[[], None],
 ) -> dict[str, ui.element]:
-    ouvert = "notes" if valeurs["notes"] else "info"
+    ouvert = (
+        "notes"
+        if ((valeurs.get("notes") or "").strip() or (valeurs.get("notes_client") or "").strip())
+        else "info"
+    )
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
         with (
             ui.tabs(value=ouvert)
@@ -3086,11 +3095,8 @@ def _onglets_contacts(
         ):
             ui.tab("info", "Info").mark("onglet-info")
             onglet_notes = ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes")
-            onglet_notes_client = ui.tab("notes_client", CHAMPS_FICHE["notes_client"][1]).mark(
-                "onglet-notes-client"
-            )
             ui.tab("echanges", "Échanges").mark("onglet-echanges")
-            onglet_reservations_client = ui.tab("reservations_client", "Réservations").mark(
+            onglet_reservations_client = ui.tab("reservations_client", "Anciennes Réservations").mark(
                 "onglet-reservations-client"
             )
             onglet_archives = ui.tab("archives", "Archives").mark("onglet-archives")
@@ -3121,27 +3127,50 @@ def _onglets_contacts(
                     _libelle("Rcode")
                     _lecture(str(rcode) if rcode is not None else "—").mark("rcode-reservation")
             with ui.tab_panel("notes").classes("p-3"):
-                notes = (
-                    ui.textarea()
-                    .bind_value(valeurs, "notes")
-                    .on("blur", lambda: sauver_champ("notes"))
-                    .props("rows=12")
-                    .classes("w-full")
-                    .on_value_change(lambda evenement: _pastille(onglet_notes, evenement.value))
-                    .mark("notes-reservation")
-                )
-                _pastille(onglet_notes, valeurs["notes"])
-            with ui.tab_panel("notes_client").classes("p-3"):
-                notes_client = (
-                    ui.textarea()
-                    .bind_value(valeurs, "notes_client")
-                    .on("blur", lambda: sauver_champ("notes_client"))
-                    .props("rows=12")
-                    .classes("w-full")
-                    .on_value_change(lambda evenement: _pastille(onglet_notes_client, evenement.value))
-                    .mark("notes-client")
-                )
-                _pastille(onglet_notes_client, valeurs["notes_client"])
+                with ui.grid(columns=2).classes("w-full gap-4 items-start").mark("grille-notes"):
+                    with ui.column().classes("w-full gap-1.5").mark("colonne-notes-client"):
+                        with ui.row().classes("w-full items-center gap-1.5 min-h-[1.25rem]"):
+                            ui.label(CHAMPS_FICHE["notes_client"][1]).classes(
+                                "text-xs font-semibold text-ardoise whitespace-nowrap"
+                            )
+                            (
+                                ui.icon("info", size="0.95rem")
+                                .classes("text-primary cursor-help shrink-0")
+                                .tooltip("Conservées sur la fiche client pour ses futures réservations.")
+                                .mark("info-notes-client")
+                            )
+                            ui.label("Gardées pour le futur").classes("text-[11px] text-ardoise").mark(
+                                "texte-info-notes-client"
+                            )
+                        notes_client = (
+                            ui.textarea()
+                            .bind_value(valeurs, "notes_client")
+                            .on("blur", lambda: sauver_champ("notes_client"))
+                            .props("rows=11")
+                            .classes("w-full")
+                            .mark("notes-client")
+                        )
+                    with ui.column().classes("w-full gap-1.5").mark("colonne-notes-reservation"):
+                        with ui.row().classes("w-full items-center gap-1.5 min-h-[1.25rem]"):
+                            ui.label("Notes Réservation").classes(
+                                "text-xs font-semibold text-ardoise whitespace-nowrap"
+                            )
+                        notes = (
+                            ui.textarea()
+                            .bind_value(valeurs, "notes")
+                            .on("blur", lambda: sauver_champ("notes"))
+                            .props("rows=11")
+                            .classes("w-full")
+                            .mark("notes-reservation")
+                        )
+
+                def _actualiser_pastille_notes(_evenement=None) -> None:
+                    rempli = bool((notes_client.value or "").strip() or (notes.value or "").strip())
+                    _pastille(onglet_notes, None, force=rempli)
+
+                notes_client.on_value_change(_actualiser_pastille_notes)
+                notes.on_value_change(_actualiser_pastille_notes)
+                _actualiser_pastille_notes()
             with ui.tab_panel("echanges").classes("p-4"):
                 ui.label("Aucun échange pour l'instant.").classes("text-sm text-ardoise").mark("echanges-vide")
             with ui.tab_panel("reservations_client").classes("p-3"):

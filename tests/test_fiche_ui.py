@@ -160,31 +160,48 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     enfants_info = list(grille_info.default_slot.children)
     assert enfants_info.index(partenaire) < enfants_info.index(numero_partenaire) < enfants_info.index(rcode)
 
-    # Carte Occupant (Réservation) / Fiche Client + Horaires dans la colonne de gauche
+    # Carte Occupant (Réservation) avec horaires / Fiche Client dans la colonne de gauche
     carte_client = _champ(user, "carte-client-reservation")
-    carte_horaires = _champ(user, "carte-horaires")
-    colonne_gauche = carte_client.parent_slot.parent
-    assert carte_horaires.parent_slot.parent is colonne_gauche
-    enfants_gauche = list(colonne_gauche.default_slot.children)
-    assert enfants_gauche.index(carte_horaires) == enfants_gauche.index(carte_client) + 1
+    await user.should_not_see(marker="carte-horaires")
 
     occupant = _champ(user, "occupant-reservation")
     telephone_resa = _champ(user, "telephone-reservation")
     email_resa = _champ(user, "email-reservation")
+    heure_in = _champ(user, "heure-check-in")
+    heure_out = _champ(user, "heure-check-out")
     nom = _champ(user, "nom-client")
     pays = _champ(user, "pays-client")
     telephone = _champ(user, "telephone-client")
     email = _champ(user, "email-client")
     adresse = _champ(user, "adresse-client")
-    for champ in (occupant, telephone_resa, email_resa, nom, pays, telephone, email, adresse):
+    for champ in (occupant, telephone_resa, email_resa, heure_in, heure_out, nom, pays, telephone, email, adresse):
         assert carte_client in list(champ.ancestors())
-    assert carte_horaires in list(_champ(user, "heure-check-in").ancestors())
-    assert carte_horaires in list(_champ(user, "heure-check-out").ancestors())
+    enfants_carte = list(carte_client.default_slot.children)
+    bloc_coord_resa = telephone_resa.parent_slot.parent
+    bloc_horaires_resa = heure_in.parent_slot.parent
+    separateur_client = next(el for el in enfants_carte if isinstance(el, ui.separator))
+    assert (
+        enfants_carte.index(bloc_coord_resa)
+        < enfants_carte.index(bloc_horaires_resa)
+        < enfants_carte.index(separateur_client)
+    )
+    assert heure_out.parent_slot.parent is bloc_horaires_resa
 
-    # Onglet dédié Notes Client
-    user.find(marker="onglet-notes-client").click()
-    assert onglets_contacts.value == "notes_client"
+    # Onglet Notes scindé en deux colonnes : Notes Client (gauche) et Notes Réservation (droite)
+    await user.should_not_see(marker="onglet-notes-client")
+    user.find(marker="onglet-notes").click()
+    assert onglets_contacts.value == "notes"
+    grille_notes = _champ(user, "grille-notes")
+    colonne_notes_client = _champ(user, "colonne-notes-client")
+    colonne_notes_resa = _champ(user, "colonne-notes-reservation")
+    assert list(grille_notes.default_slot.children) == [colonne_notes_client, colonne_notes_resa]
     notes_client = _champ(user, "notes-client")
+    notes_resa = _champ(user, "notes-reservation")
+    assert colonne_notes_client in list(notes_client.ancestors())
+    assert colonne_notes_client in list(_champ(user, "info-notes-client").ancestors())
+    assert _champ(user, "texte-info-notes-client").text == "Gardées pour le futur"
+    assert colonne_notes_client in list(_champ(user, "texte-info-notes-client").ancestors())
+    assert colonne_notes_resa in list(notes_resa.ancestors())
 
     telephone_resa.set_value("06 11 22 33 44")
     user.find(marker="telephone-reservation").trigger("blur")
@@ -207,7 +224,7 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     assert resa["telephone_occupant"] == "06 11 22 33 44"
     assert resa["email_occupant"] == "resa@example.com"
     assert fiche["client"]["notes_client"] == "Préfère étage calme"
-    assert _champ(user, "onglet-notes-client")._props.get("alert") == "accent"
+    assert _champ(user, "onglet-notes")._props.get("alert") == "accent"
 
     # Onglets du bas : Séjours, Consommations, Règlements, Facturation avec icônes
     onglets_bas = _champ(user, "onglets-fiche")
@@ -248,9 +265,9 @@ async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
     assert ligne_entete in list(select_statut.ancestors())
     await user.should_not_see(marker="badge-statut")
 
-    # Confirmé : bien visible (important)
-    assert select_statut._props.get("bg-color") == "warning"
-    assert select_statut._props.get("color") == "warning"
+    # Confirmé : rouge pour attirer l'attention du réceptionniste
+    assert select_statut._props.get("bg-color") == "negative"
+    assert select_statut._props.get("color") == "negative"
 
     # En cours : vert
     select_statut.set_value(StatutReservation.en_cours.value)
@@ -273,13 +290,14 @@ async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
     assert badge_statut._props.get("color") == "negative-soft"
     assert ligne_entete in list(badge_statut.ancestors())
 
-    # Reprise -> le sélecteur Confirmé réapparaît
+    # Reprise -> le sélecteur Confirmé réapparaît en rouge
     user.find("Reprendre").click()
     await user.should_see("Réservation reprise", retries=20)
     await user.should_not_see(marker="badge-statut")
     select_reprise = _champ(user, "statut-reservation")
     assert select_reprise.value == StatutReservation.confirmee.value
-    assert select_reprise._props.get("bg-color") == "warning"
+    assert select_reprise._props.get("bg-color") == "negative"
+    assert select_reprise._props.get("color") == "negative"
 
 
 async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
@@ -1630,9 +1648,8 @@ async def test_onglets_contacts_ordre_et_onglet_echanges_vide(user: User) -> Non
     assert [(tab._props["name"], tab._props["label"]) for tab in tabs] == [
         ("info", "Info"),
         ("notes", "Notes"),
-        ("notes_client", "Notes Client"),
         ("echanges", "Échanges"),
-        ("reservations_client", "Réservations"),
+        ("reservations_client", "Anciennes Réservations"),
         ("archives", "Archives"),
     ]
 
@@ -1666,7 +1683,7 @@ async def test_onglet_reservations_client_liste_trie_navigue_et_se_met_a_jour(us
     ajouter_sejour(resa_b, chambre_103, date(2027, 9, 1), date(2027, 9, 3), prix_nuit_centimes=9000)
 
     await user.open(url_reservation(resa_future))
-    assert _champ(user, "onglet-reservations-client")._props["label"] == "Réservations (3)"
+    assert _champ(user, "onglet-reservations-client")._props["label"] == "Anciennes Réservations (3)"
     user.find(marker="onglet-reservations-client").click()
 
     tableau = _champ(user, "liste-reservations-client")
@@ -1691,11 +1708,16 @@ async def test_onglet_reservations_client_liste_trie_navigue_et_se_met_a_jour(us
     with user.scope(marker=f"reservation-client-{resa_passee_annulee}"):
         await user.should_see("Annulée")
 
-    # Cliquer sur une autre réservation du client ouvre sa fiche.
-    user.find(marker=f"reservation-client-{resa_sans_sejour}").click()
+    assert _champ(user, f"voir-reservation-client-{resa_future}").enabled is False
+    assert _champ(user, f"voir-reservation-client-{resa_sans_sejour}").enabled is True
+    assert _champ(user, f"voir-reservation-client-{resa_passee_annulee}").enabled is True
+
+    # Cliquer sur le bouton Voir d'une autre réservation ouvre sa fiche.
+    user.find(marker=f"voir-reservation-client-{resa_sans_sejour}").click()
     await user.should_see(f"Réservation n° {resa_sans_sejour}", retries=20)
     with user.scope(marker=f"reservation-client-{resa_sans_sejour}"):
         await user.should_see("Actuelle")
+    assert _champ(user, f"voir-reservation-client-{resa_sans_sejour}").enabled is False
 
     # Changer le client met à jour dynamiquement l'onglet et la liste.
     user.find(marker="loupe-occupant").click()
@@ -1703,10 +1725,10 @@ async def test_onglet_reservations_client_liste_trie_navigue_et_se_met_a_jour(us
     await user.should_see(marker=f"resultat-client-{client_b}", retries=20)
     user.find(marker=f"resultat-client-{client_b}").click()
     for _ in range(40):
-        if _champ(user, "onglet-reservations-client")._props["label"] == "Réservations (2)":
+        if _champ(user, "onglet-reservations-client")._props["label"] == "Anciennes Réservations (2)":
             break
         await asyncio.sleep(0.05)
-    assert _champ(user, "onglet-reservations-client")._props["label"] == "Réservations (2)"
+    assert _champ(user, "onglet-reservations-client")._props["label"] == "Anciennes Réservations (2)"
     await user.should_see(marker=f"reservation-client-{resa_b}")
     await user.should_see(marker=f"reservation-client-{resa_sans_sejour}")
     await user.should_not_see(marker=f"reservation-client-{resa_future}")
@@ -1717,5 +1739,5 @@ async def test_onglet_reservations_client_liste_trie_navigue_et_se_met_a_jour(us
     with user.scope(kind=ui.dialog, marker="confirmation-delier-client"):
         user.find(kind=ui.button, content="Délier").click()
     await user.should_see("Client délié", retries=20)
-    assert _champ(user, "onglet-reservations-client")._props["label"] == "Réservations"
+    assert _champ(user, "onglet-reservations-client")._props["label"] == "Anciennes Réservations"
     assert _champ(user, "reservations-client-vide").text == "Aucun client associé à cette réservation."

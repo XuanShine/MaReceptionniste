@@ -297,6 +297,56 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
     border-top: 0;
   }
 }
+.fiche2-conteneur { container-type: inline-size; container-name: fiche2; }
+.fiche2-grille-principale {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+.fiche2-colonne-principale,
+.fiche2-colonne-laterale {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+.fiche2-grille-logistique {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: end;
+}
+.fiche2-grille-contacts-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+.fiche2-sejour-ligne-haute,
+.fiche2-sejour-ligne-basse {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+@container fiche2 (min-width: 480px) {
+  .fiche2-grille-logistique { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fiche2-grille-contacts-duo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container fiche2 (min-width: 740px) {
+  .fiche2-grille-logistique { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container fiche2 (min-width: 1020px) {
+  .fiche2-grille-principale {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    align-items: start;
+  }
+  .fiche2-colonne-principale { grid-column: span 8 / span 8; }
+  .fiche2-colonne-laterale { grid-column: span 4 / span 4; }
+  .fiche2-grille-logistique {
+    grid-template-columns: 7.5rem 7.5rem minmax(9rem, 1.2fr) minmax(8rem, 1fr) 6.5rem;
+  }
+}
 @media (max-width: 1080px) {
   .page-reservations-internet > .nicegui-column > .nicegui-row:first-child,
   .page-reservations-internet > .nicegui-column > .nicegui-row:first-child > .nicegui-row,
@@ -305,13 +355,16 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   .page-evenements > .nicegui-column > .nicegui-row:first-child,
   .page-evenements > .nicegui-column > .nicegui-row:first-child > .nicegui-row,
   .page-responsive > .nicegui-column > .nicegui-row:first-child,
-  .page-responsive > .nicegui-column > .nicegui-row:first-child > .nicegui-row {
+  .page-responsive > .nicegui-column > .nicegui-row:first-child > .nicegui-row,
+  .page-fiche2 > .nicegui-column > .nicegui-row:first-child,
+  .page-fiche2 > .nicegui-column > .nicegui-row:first-child > .nicegui-row {
     flex-wrap: wrap;
     row-gap: 0.5rem;
   }
   .page-dashboard > .nicegui-column,
   .page-evenements > .nicegui-column,
-  .page-responsive > .nicegui-column {
+  .page-responsive > .nicegui-column,
+  .page-fiche2 > .nicegui-column {
     padding: 0.75rem;
   }
   .tableau-reservations-internet .res-internet-desktop { display: none; }
@@ -355,11 +408,13 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   .page-dashboard,
   .page-evenements,
   .page-responsive,
-  .page-admin-hotels { padding: 0.5rem; }
+  .page-admin-hotels,
+  .page-fiche2 { padding: 0.5rem; }
   .page-reservations-internet > .nicegui-column,
   .page-dashboard > .nicegui-column,
   .page-evenements > .nicegui-column,
-  .page-responsive > .nicegui-column { padding: 0.5rem 0.25rem; gap: 0.75rem; }
+  .page-responsive > .nicegui-column,
+  .page-fiche2 > .nicegui-column { padding: 0.5rem 0.25rem; gap: 0.75rem; }
 }
 .tableau-responsive.q-table--dense .q-table th,
 .tableau-responsive.q-table--dense .q-table td { padding: 6px 8px; }

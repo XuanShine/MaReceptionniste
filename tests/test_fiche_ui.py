@@ -1700,3 +1700,90 @@ async def test_onglet_reservations_client_liste_trie_navigue_et_se_met_a_jour(us
     await user.should_see("Client délié", retries=20)
     assert _champ(user, "onglet-reservations-client")._props["label"] == "Réservations"
     assert _champ(user, "reservations-client-vide").text == "Aucun client associé à cette réservation."
+
+
+async def test_bouton_aide_parcours_checkin_affiche_et_cache_les_pastilles(user: User) -> None:
+    await _ouvrir_session(user, "aide-checkin@hotel-panorama.fr")
+    reservation_id = _reservation_de_la_capture()
+    marqueurs_etapes = (
+        ("etape-checkin-1", "1", "1. Changer le statut"),
+        ("etape-checkin-2", "2", "2. Vérifier l'occupant"),
+        ("etape-checkin-3", "3", "3. Vérifier les notes"),
+        ("etape-checkin-4", "4", "4. Vérifier le séjour"),
+        ("etape-checkin-5", "5", "5. Vérifier les consommations"),
+        ("etape-checkin-6", "6", "6. Vérifier les règlements"),
+        ("etape-checkin-7-onglet", "7", "7. Faire la facturation (optionnel)"),
+        ("etape-checkin-7-bouton", "7", "7. Faire la facturation (optionnel)"),
+    )
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Séjours (1)")
+
+    bouton_aide = _champ(user, "bouton-aide-checkin")
+    bouton_modifications = _champ(user, "bouton-modifications")
+    assert bouton_aide.parent_slot is bouton_modifications.parent_slot
+    assert bouton_aide._props.get("aria-pressed") == "false"
+    assert bouton_aide._props.get("outline") is True
+    for marqueur, _, _ in marqueurs_etapes:
+        await user.should_not_see(marker=marqueur)
+
+    # Premier clic : affiche toutes les pastilles aux emplacements attendus.
+    user.find(marker="bouton-aide-checkin").click()
+    assert bouton_aide._props.get("aria-pressed") == "true"
+    assert bouton_aide._props.get("color") == "secondary"
+    assert "outline" not in bouton_aide._props
+
+    for marqueur, numero, infobulle in marqueurs_etapes:
+        await user.should_see(marker=marqueur)
+        pastille = _champ(user, marqueur)
+        assert pastille.text == numero
+        tooltips = [el for el in pastille.descendants() if isinstance(el, ui.tooltip)]
+        assert [tip.text for tip in tooltips] == [infobulle]
+
+    assert _champ(user, "etape-checkin-1").parent_slot is _champ(user, "statut-reservation").parent_slot
+    assert _champ(user, "etape-checkin-2").parent_slot is _champ(user, "occupant-reservation").parent_slot
+    assert _champ(user, "etape-checkin-3") in _champ(user, "onglet-notes").default_slot.children
+    assert _champ(user, "etape-checkin-4") in _champ(user, "onglet-reservations").default_slot.children
+    assert _champ(user, "etape-checkin-5") in _champ(user, "onglet-consommations").default_slot.children
+    assert _champ(user, "etape-checkin-6") in _champ(user, "onglet-reglements").default_slot.children
+
+    pastille_7_onglet = _champ(user, "etape-checkin-7-onglet")
+    pastille_7_bouton = _champ(user, "etape-checkin-7-bouton")
+    assert pastille_7_onglet in _champ(user, "onglet-facturation").default_slot.children
+    assert pastille_7_bouton in _champ(user, "bouton-facturer").default_slot.children
+    assert pastille_7_onglet._props.get("color") == "secondary-soft"
+    assert pastille_7_onglet._props.get("text-color") == "secondary"
+    assert pastille_7_bouton._props.get("color") == "secondary-soft"
+    assert pastille_7_bouton._props.get("text-color") == "secondary"
+
+    # L'état actif survit aux rafraîchissements @ui.refreshable (infos et actions).
+    user.find("Annuler la réservation").click()
+    await user.should_see("Annuler la réservation ?", retries=10)
+    user.find(kind=ui.button, content="Annuler la réservation").click()
+    await user.should_see("Réservation annulée", retries=20)
+    await user.should_see(marker="etape-checkin-1")
+    await user.should_see(marker="etape-checkin-2")
+    await user.should_see(marker="etape-checkin-7-bouton")
+
+    user.find("Reprendre").click()
+    await user.should_see("Réservation reprise", retries=20)
+    await user.should_see(marker="etape-checkin-1")
+    await user.should_see(marker="etape-checkin-2")
+    await user.should_see(marker="etape-checkin-7-bouton")
+
+    # Second clic : masque de nouveau toutes les pastilles, y compris celles recréées.
+    user.find(marker="bouton-aide-checkin").click()
+    assert bouton_aide._props.get("aria-pressed") == "false"
+    assert bouton_aide._props.get("outline") is True
+    assert bouton_aide._props.get("color") == "ardoise"
+    for marqueur, _, _ in marqueurs_etapes:
+        await user.should_not_see(marker=marqueur)
+
+    # Réouverture de la fiche alors que l'aide est active : reste masquée par défaut.
+    user.find(marker="bouton-aide-checkin").click()
+    await user.should_see(marker="etape-checkin-1")
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Séjours (1)")
+    assert _champ(user, "bouton-aide-checkin")._props.get("aria-pressed") == "false"
+    for marqueur, _, _ in marqueurs_etapes:
+        await user.should_not_see(marker=marqueur)

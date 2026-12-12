@@ -127,6 +127,17 @@ ONGLETS_COMPTES: dict[str, tuple[str, str]] = {
     "consommations": ("Consommations", "room_service"),
     "reglements": ("Règlements", "payments"),
 }
+ETAPES_CHECKIN: tuple[tuple[int, str, bool], ...] = (
+    (1, "Changer le statut", False),
+    (2, "Vérifier l'occupant", False),
+    (3, "Vérifier les notes", False),
+    (4, "Vérifier le séjour", False),
+    (5, "Vérifier les consommations", False),
+    (6, "Vérifier les règlements", False),
+    (7, "Faire la facturation (optionnel)", True),
+)
+_ETAPES_CHECKIN_PAR_NUMERO: dict[int, tuple[int, str, bool]] = {etape[0]: etape for etape in ETAPES_CHECKIN}
+_ETAPE_ONGLET_COMPTES: dict[str, int] = {"reservations": 4, "consommations": 5, "reglements": 6}
 OPTIONS_STATUT = {
     statut.value: STATUT_SEJOUR[statut].libelle
     for statut in (
@@ -262,6 +273,27 @@ class EntreeCtrlZ:
     detail: str | None = None
 
 
+class _AideCheckIn:
+    """État local de l'aide guidée pour le parcours check-in sur la fiche."""
+
+    def __init__(self) -> None:
+        self.actif: bool = False
+        self._pastilles: list[ui.element] = []
+
+    def enregistrer(self, pastille: ui.element) -> ui.element:
+        self._pastilles = [element for element in self._pastilles if not element.is_deleted]
+        pastille.set_visibility(self.actif)
+        self._pastilles.append(pastille)
+        return pastille
+
+    def basculer(self) -> bool:
+        self.actif = not self.actif
+        self._pastilles = [element for element in self._pastilles if not element.is_deleted]
+        for pastille in self._pastilles:
+            pastille.set_visibility(self.actif)
+        return self.actif
+
+
 @dataclass
 class EnteteFiche:
     titre: ui.label
@@ -367,6 +399,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     entete_refs: list[EnteteFiche] = []
     historique_ctrl_z: list[EntreeCtrlZ] = []
     ouvrir_clients: list[Callable[..., None]] = []
+    aide_checkin = None if est_brouillon else _AideCheckIn()
     brouillon: BrouillonLigne | None = None
     ajout_en_cours = False
     enregistrement_en_cours = False
@@ -1094,26 +1127,28 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     @ui.refreshable
     def statut_entete() -> None:
         statut = statut_courant()
-        if statut == StatutReservation.annulee:
-            champs.pop("statut", None)
-            etiquette = (
-                ui.badge(STATUT_SEJOUR[StatutReservation.annulee].libelle)
-                .props("color=negative-soft text-color=negative")
-                .classes("px-2 py-1 font-medium")
-                .mark("badge-statut")
-            )
-            champs["badge_statut"] = etiquette
-            return
-        champs.pop("badge_statut", None)
-        select_statut = ui.select(OPTIONS_STATUT).bind_value(valeurs, "statut").mark("statut-reservation")
-        _styliser_select_statut(select_statut, valeurs.get("statut"))
-        champs["statut"] = select_statut
+        with ui.row().classes("items-center gap-1.5 no-wrap"):
+            if statut == StatutReservation.annulee:
+                champs.pop("statut", None)
+                etiquette = (
+                    ui.badge(STATUT_SEJOUR[StatutReservation.annulee].libelle)
+                    .props("color=negative-soft text-color=negative")
+                    .classes("px-2 py-1 font-medium")
+                    .mark("badge-statut")
+                )
+                champs["badge_statut"] = etiquette
+            else:
+                champs.pop("badge_statut", None)
+                select_statut = ui.select(OPTIONS_STATUT).bind_value(valeurs, "statut").mark("statut-reservation")
+                _styliser_select_statut(select_statut, valeurs.get("statut"))
+                champs["statut"] = select_statut
 
-        def _quand_statut_change(evenement) -> None:
-            _styliser_select_statut(select_statut, evenement.value)
-            quand_statut_change(evenement.value)
+                def _quand_statut_change(evenement) -> None:
+                    _styliser_select_statut(select_statut, evenement.value)
+                    quand_statut_change(evenement.value)
 
-        select_statut.on_value_change(_quand_statut_change)
+                select_statut.on_value_change(_quand_statut_change)
+            _pastille_checkin(aide_checkin, 1)
 
     async def ouvrir_reservation_client(cible_uuid: str) -> None:
         if est_brouillon:
@@ -1606,9 +1641,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     def actions() -> None:
         annulee = donnees["reservation"]["statut"] == StatutReservation.annulee
         facturation_active = not est_brouillon and not annulee
-        ui.button("Facturer", icon="receipt_long", on_click=consulter_facture).props("outline").set_enabled(
-            facturation_active
-        )
+        with (
+            ui.button("Facturer", icon="receipt_long", on_click=consulter_facture)
+            .props("outline")
+            .mark("bouton-facturer") as bouton_facturer
+        ):
+            _pastille_checkin(aide_checkin, 7, marque="etape-checkin-7-bouton", classes="ml-1.5")
+        bouton_facturer.set_enabled(facturation_active)
         bouton_devis(reservation_id, actif=facturation_active, avant=purger_tout)
         ui.button("Annuler la réservation", icon="event_busy", on_click=confirmation_annulation.open).props(
             "outline color=negative"
@@ -2269,6 +2308,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 ouvrir_modifications,
                 statut_entete,
                 afficher_ctrl_z=not est_brouillon,
+                aide_checkin=aide_checkin,
             )
             entete_refs.append(vue_entete)
             rafraichir_ctrl_z()
@@ -2304,6 +2344,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 .mark("loupe-occupant")
                             )
                             loupe.tooltip("Rechercher ce nom dans le répertoire client")
+                            _pastille_checkin(aide_checkin, 2, classes="ml-1")
                         with ui.element("div").classes("w-full fiche-grille-duo"):
                             telephone_occupant = (
                                 ui.input("Tél. résa")
@@ -2474,6 +2515,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             rcode=donnees["reservation"]["rcode"],
                             notes_internes=donnees["reservation"]["notes_internes"],
                             reservations_client_vue=reservations_client_vue,
+                            aide_checkin=aide_checkin,
                         )
                     )
             actualiser_onglet_reservations_client()
@@ -2489,13 +2531,15 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     .classes("w-full px-3 text-ardoise border-b border-slate-200")
                     .mark("onglets-fiche") as onglets
                 ):
-                    onglets_comptes = {
-                        cle: ui.tab(cle, libelle, icon=icone).mark(f"onglet-{cle}")
-                        for cle, (libelle, icone) in ONGLETS_COMPTES.items()
-                    }
-                    onglet_facturation = ui.tab("facturation", "Facturation", icon="receipt_long").mark(
+                    onglets_comptes: dict[str, ui.tab] = {}
+                    for cle, (libelle, icone) in ONGLETS_COMPTES.items():
+                        with ui.tab(cle, libelle, icon=icone).mark(f"onglet-{cle}") as onglet_compte:
+                            _pastille_checkin(aide_checkin, _ETAPE_ONGLET_COMPTES[cle], classes="ml-1.5")
+                        onglets_comptes[cle] = onglet_compte
+                    with ui.tab("facturation", "Facturation", icon="receipt_long").mark(
                         "onglet-facturation"
-                    )
+                    ) as onglet_facturation:
+                        _pastille_checkin(aide_checkin, 7, marque="etape-checkin-7-onglet", classes="ml-1.5")
                 champs["onglet_facturation"] = onglet_facturation
                 actualiser_pastille_facturation()
                 compter()
@@ -2938,6 +2982,7 @@ def _entete(
     statut_entete: Callable[[], None],
     *,
     afficher_ctrl_z: bool = False,
+    aide_checkin: _AideCheckIn | None = None,
 ) -> EnteteFiche:
     badge_ctrl_z: ui.badge | None = None
     conteneur_ctrl_z: ui.column | None = None
@@ -2957,6 +3002,29 @@ def _entete(
             sous_titre = ui.label(_texte_details_entete(fiche)).classes("text-sm text-ardoise")
         ui.space().classes("fiche-entete-espace")
         with ui.row().classes("fiche-entete-actions"):
+            if aide_checkin is not None:
+                bouton_aide = (
+                    ui.button("Aide", icon="help_outline")
+                    .props('outline dense color=ardoise aria-pressed="false"')
+                    .classes("font-medium")
+                    .mark("bouton-aide-checkin")
+                )
+                info_aide = ui.tooltip("Afficher le parcours check-in")
+                info_aide.props["target"] = f"#{bouton_aide.html_id}"
+
+                def basculer_aide() -> None:
+                    actif = aide_checkin.basculer()
+                    if actif:
+                        bouton_aide.props(remove="outline")
+                        bouton_aide.props("color=secondary")
+                        bouton_aide.props["aria-pressed"] = "true"
+                        info_aide.set_text("Masquer le parcours check-in")
+                    else:
+                        bouton_aide.props("outline color=ardoise")
+                        bouton_aide.props["aria-pressed"] = "false"
+                        info_aide.set_text("Afficher le parcours check-in")
+
+                bouton_aide.on_click(basculer_aide)
             with (
                 ui.button("Modifications", icon="list_alt", on_click=ouvrir_modifications)
                 .props("outline dense color=ardoise")
@@ -3210,6 +3278,7 @@ def _onglets_contacts(
     rcode: int | None,
     notes_internes: str | None,
     reservations_client_vue: Callable[[], None],
+    aide_checkin: _AideCheckIn | None = None,
 ) -> dict[str, ui.element]:
     ouvert = "notes"
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
@@ -3223,7 +3292,8 @@ def _onglets_contacts(
             .mark("onglets-contacts") as onglets
         ):
             ui.tab("info", "Info").mark("onglet-info")
-            onglet_notes = ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes")
+            with ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes") as onglet_notes:
+                _pastille_checkin(aide_checkin, 3, classes="ml-1.5")
             ui.tab("echanges", "Échanges").mark("onglet-echanges")
             onglet_reservations_client = ui.tab("reservations_client", "Anciennes Réservations").mark(
                 "onglet-reservations-client"
@@ -3334,6 +3404,35 @@ def _onglets_contacts(
 
 def _pastille(onglet: ui.tab, texte: str | None, *, force: bool = False) -> None:
     onglet.props.set_optional("alert", "accent" if (force or bool((texte or "").strip())) else None)
+
+
+def _pastille_checkin(
+    aide: _AideCheckIn | None,
+    etape: int,
+    *,
+    marque: str | None = None,
+    classes: str = "",
+) -> ui.badge | None:
+    if aide is None:
+        return None
+    numero, libelle, optionnel = _ETAPES_CHECKIN_PAR_NUMERO[etape]
+    props = (
+        "rounded color=secondary-soft text-color=secondary"
+        if optionnel
+        else "rounded color=secondary text-color=white"
+    )
+    classes_base = (
+        "inline-flex items-center justify-center min-w-5 h-5 px-1.5 "
+        "text-[11px] font-bold leading-none shrink-0"
+    )
+    if optionnel:
+        classes_base += " border border-dashed border-current"
+    if classes:
+        classes_base += f" {classes}"
+    pastille = ui.badge(str(numero)).props(props).classes(classes_base).mark(marque or f"etape-checkin-{numero}")
+    with pastille:
+        ui.tooltip(f"{numero}. {libelle}")
+    return aide.enregistrer(pastille)
 
 
 def _libelle(texte: str) -> None:

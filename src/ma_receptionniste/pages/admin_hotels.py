@@ -31,7 +31,7 @@ from ma_receptionniste.auth import (
 from ma_receptionniste.pages.layout import badge, bandeau_staging, prefixe_titre_staging
 from ma_receptionniste.tenant import run_io
 
-_CARTE_DIALOGUE = "w-[36rem] max-w-[94vw] p-5 gap-4"
+_CARTE_DIALOGUE = "w-[36rem] max-w-[94vw] p-4 sm:p-5 gap-4"
 
 
 @ui.page(CHEMIN_ADMIN_HOTELS)
@@ -95,21 +95,21 @@ async def console_admin_hotels() -> PlainTextResponse | None:
                 with (
                     ui.card()
                     .props("flat bordered")
-                    .classes("w-full p-4 gap-3")
+                    .classes("w-full max-w-full min-w-0 p-3 sm:p-4 gap-3")
                     .mark(f"hotel-admin-{h.slug}")
                 ):
-                    with ui.row().classes("w-full items-center justify-between gap-3 wrap"):
-                        with ui.column().classes("gap-0.5 min-w-[14rem]"):
-                            with ui.row().classes("items-center gap-2"):
-                                ui.label(h.nom).classes("text-base font-semibold")
+                    with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                        with ui.column().classes("gap-0.5 flex-1 min-w-0"):
+                            with ui.row().classes("items-center gap-2 flex-wrap"):
+                                ui.label(h.nom).classes("text-base font-semibold [overflow-wrap:anywhere]")
                                 if h.est_template:
                                     badge("Modèle (template)", "primary")
                                 badge("Actif" if h.actif else "Inactif", "positive" if h.actif else "ardoise")
                             ui.label(
                                 f"slug: {h.slug} · {h.nb_utilisateurs} compte(s) · "
                                 f"{h.timezone} · {h.devise} · taxe {h.taxe_sejour_centimes / 100:.2f} €"
-                            ).classes("text-xs text-ardoise")
-                        with ui.row().classes("items-center gap-2 wrap"):
+                            ).classes("text-xs text-ardoise [overflow-wrap:anywhere]")
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
                             if h.est_template and h.actif:
                                 ui.button(
                                     "Ouvrir le modèle",
@@ -152,15 +152,16 @@ async def console_admin_hotels() -> PlainTextResponse | None:
 
     ui.page_title(f"{prefixe_titre_staging()}Administration plateforme · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
-    with ui.column().classes("w-full max-w-[1200px] mx-auto px-6 py-6 gap-5"):
+    ui.query(".nicegui-content").classes("page-admin-hotels")
+    with ui.column().classes("w-full max-w-[1200px] mx-auto px-2 sm:px-6 py-3 sm:py-6 gap-4 sm:gap-5 min-w-0"):
         bandeau_staging()
-        with ui.row().classes("w-full items-center justify-between gap-3 wrap"):
-            with ui.column().classes("gap-0"):
-                ui.label("Administration de la plateforme").classes("text-2xl font-semibold")
+        with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+            with ui.column().classes("gap-0 min-w-0"):
+                ui.label("Administration de la plateforme").classes("text-xl sm:text-2xl font-semibold")
                 ui.label(f"Super-administrateur : {utilisateur.nom} ({utilisateur.email})").classes(
-                    "text-sm text-ardoise"
+                    "text-sm text-ardoise break-all"
                 )
-            with ui.row().classes("items-center gap-2"):
+            with ui.row().classes("items-center gap-2 flex-wrap"):
                 if mes_hotels:
                     ui.button(
                         "Choisir un hôtel",
@@ -169,7 +170,7 @@ async def console_admin_hotels() -> PlainTextResponse | None:
                     ).props("outline no-caps")
                 ui.button("Se déconnecter", icon="logout", on_click=deconnecter).props("flat no-caps")
 
-        with ui.row().classes("w-full items-center gap-3 wrap"):
+        with ui.row().classes("w-full items-center gap-3 flex-wrap"):
             ui.button(
                 "Créer un hôtel",
                 icon="add_business",
@@ -199,14 +200,16 @@ async def _afficher_membres(hotel: ResumeHotelAdmin) -> None:
         else:
             with ui.column().classes("w-full gap-2 max-h-[50dvh] overflow-y-auto"):
                 for m in membres:
-                    with ui.row().classes("w-full items-center justify-between gap-2 py-1 border-b border-slate-100"):
-                        with ui.column().classes("gap-0"):
-                            ui.label(m.nom).classes("text-sm font-semibold")
-                            ui.label(m.email).classes("text-xs text-ardoise")
-                        with ui.row().classes("items-center gap-1"):
+                    with ui.row().classes(
+                        "w-full items-center justify-between gap-2 py-1.5 flex-wrap border-b border-slate-100"
+                    ):
+                        with ui.column().classes("gap-0 flex-1 min-w-0"):
+                            ui.label(m.nom).classes("text-sm font-semibold [overflow-wrap:anywhere]")
+                            ui.label(m.email).classes("text-xs text-ardoise break-all")
+                        with ui.row().classes("items-center gap-1 flex-wrap"):
                             badge("Hôtelier admin" if m.est_admin else "Employé", "ardoise")
                             badge("Actif" if m.actif else "Inactif", "positive" if m.actif else "ardoise")
-        with ui.row().classes("w-full justify-end"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Fermer", on_click=dialogue.delete).props("flat no-caps")
     dialogue.open()
 
@@ -233,7 +236,7 @@ def _confirmer_action_hotel(
             if hasattr(res, "__await__"):
                 await res
 
-        with ui.row().classes("w-full justify-end gap-2"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Annuler", on_click=dialogue.delete).props("flat no-caps")
             ui.button("Confirmer", on_click=valider).props("no-caps")
     dialogue.open()
@@ -269,10 +272,13 @@ async def _ouvrir_dialogue_creation(actualiser: Callable[[], object]) -> None:
         nom.on_value_change(sur_nom_change)
         slug.on_value_change(sur_slug_change)
 
-        with ui.row().classes("w-full gap-2"):
-            timezone = ui.input("Fuseau horaire", value="Europe/Paris").classes("flex-1")
-            devise = ui.input("Devise", value="EUR").classes("w-24")
-            taxe_euros = ui.number("Taxe séjour (€)", value=2.0, min=0, step=0.1, format="%.2f").classes("w-36")
+        with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-12 gap-2"):
+            timezone = ui.input("Fuseau horaire", value="Europe/Paris").classes("w-full min-w-0 sm:col-span-6")
+            devise = ui.input("Devise", value="EUR").classes("w-full min-w-0 sm:col-span-2")
+            taxe_euros = (
+                ui.number("Taxe séjour (€)", value=2.0, min=0, step=0.1, format="%.2f")
+                .classes("w-full min-w-0 sm:col-span-4")
+            )
 
         ui.separator()
         ui.label("Compte hôtelier administrateur").classes("text-sm font-semibold")
@@ -344,7 +350,7 @@ async def _ouvrir_dialogue_creation(actualiser: Callable[[], object]) -> None:
             else:
                 _afficher_identifiants_crees(resultat)
 
-        with ui.row().classes("w-full justify-end gap-2"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Annuler", on_click=dialogue.delete).props("flat no-caps")
             ui.button("Créer l'hôtel", on_click=creer).props("no-caps").mark("admin-valider-creation")
 
@@ -353,16 +359,18 @@ async def _ouvrir_dialogue_creation(actualiser: Callable[[], object]) -> None:
 
 def _afficher_identifiants_crees(resultat: ResultatCreationHotel) -> None:
     with ui.dialog() as dialogue, ui.card().classes(_CARTE_DIALOGUE):
-        ui.label(f"Établissement prêt : {resultat.hotel.nom}").classes("text-lg font-semibold")
-        ui.label(f"Slug : {resultat.hotel.slug} · UUID : {resultat.hotel.uuid}").classes("text-xs text-ardoise")
+        ui.label(f"Établissement prêt : {resultat.hotel.nom}").classes("text-lg font-semibold [overflow-wrap:anywhere]")
+        ui.label(f"Slug : {resultat.hotel.slug} · UUID : {resultat.hotel.uuid}").classes(
+            "text-xs text-ardoise break-all"
+        )
         ui.label(
             f"Compte hôtelier admin : {resultat.admin.nom} — {resultat.admin.email}"
-        ).classes("text-sm font-medium")
+        ).classes("text-sm font-medium [overflow-wrap:anywhere]")
         if resultat.employes_crees:
             ui.label("Employés copiés (notez ces mots de passe initiaux) :").classes("text-sm font-semibold pt-2")
             with ui.column().classes("w-full gap-1 max-h-[35dvh] overflow-y-auto"):
                 for emp in resultat.employes_crees:
-                    ui.label(f"• {emp.nom} : {emp.email} / {emp.mot_de_passe}").classes("text-xs font-mono")
+                    ui.label(f"• {emp.nom} : {emp.email} / {emp.mot_de_passe}").classes("text-xs font-mono break-all")
         with ui.row().classes("w-full justify-end"):
             ui.button("Fermer", on_click=dialogue.delete).props("no-caps")
     dialogue.open()

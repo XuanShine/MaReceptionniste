@@ -24,6 +24,47 @@ _COLONNES_APERCU = [
     {"name": "exemples", "label": "Aperçu (WuBook → Local)", "field": "exemples", "align": "left"},
 ]
 
+_ENTETE_APERCU = """
+<q-tr :props="props" class="table-resp-desktop">
+  <q-th v-for="col in props.cols" :key="col.name" :props="props">{{ col.label }}</q-th>
+</q-tr>
+<tr class="table-resp-mobile table-resp-mobile-entete">
+  <th class="text-left table-resp-th-fin">
+    <div class="flex items-center justify-between gap-2">
+      <span>Type de chambre</span>
+      <span>Nuits · Variations</span>
+    </div>
+  </th>
+</tr>
+"""
+
+_CORPS_APERCU = """
+<q-tr :props="props" class="table-resp-desktop">
+  <q-td key="libelle" :props="props">{{ props.row.libelle }}</q-td>
+  <q-td key="modifiees" :props="props">{{ props.row.modifiees }}</q-td>
+  <q-td key="hausses" :props="props">{{ props.row.hausses }}</q-td>
+  <q-td key="baisses" :props="props">{{ props.row.baisses }}</q-td>
+  <q-td key="exemples" :props="props">
+    <div class="leading-snug" style="overflow-wrap: anywhere">{{ props.row.exemples }}</div>
+  </q-td>
+</q-tr>
+<q-tr :props="props" class="table-resp-mobile">
+  <td class="text-left align-top table-resp-td-infos">
+    <div class="flex flex-col gap-1 min-w-0">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+        <span class="font-medium text-slate-900">{{ props.row.libelle }}</span>
+        <span class="text-xs text-slate-700 tabular-nums whitespace-nowrap">
+          {{ props.row.modifiees }} n. ({{ props.row.hausses }} / {{ props.row.baisses }})
+        </span>
+      </div>
+      <div v-if="props.row.exemples" class="text-xs text-ardoise leading-snug" style="overflow-wrap: anywhere">
+        {{ props.row.exemples }}
+      </div>
+    </div>
+  </td>
+</q-tr>
+"""
+
 
 def _charger_disponibilites(debut: date, fin: date) -> dict:
     return disponibilites_par_type(matrice_disponibilites(debut, fin))
@@ -176,41 +217,50 @@ def disponibilites() -> None:
             if apercu.reservations_internet_en_attente > 0:
                 nb_res = apercu.reservations_internet_en_attente
                 with ui.row().classes(
-                    "w-full items-center gap-2 rounded bg-amber-50 border border-amber-300 px-3 py-2 text-amber-900"
+                    "w-full items-center gap-2 rounded bg-amber-50 border border-amber-300 "
+                    "px-3 py-2 text-amber-900 flex-wrap"
                 ):
-                    ui.icon("warning", size="1.2rem")
+                    ui.icon("warning", size="1.2rem").classes("shrink-0")
                     ui.label(
                         f"{nb_res} réservation{'s' if nb_res > 1 else ''} Internet en attente sur cette période : "
                         "traitez-les d'abord pour éviter une surréservation."
-                    ).classes("text-sm flex-1")
+                    ).classes("text-sm flex-1 min-w-[12rem]")
                     ui.link("Voir", CHEMIN_RESERVATIONS_INTERNET).classes("text-sm font-semibold underline")
             elif apercu.cache_internet_absent:
                 with ui.row().classes(
-                    "w-full items-center gap-2 rounded bg-amber-50 border border-amber-300 px-3 py-2 text-amber-900"
+                    "w-full items-center gap-2 rounded bg-amber-50 border border-amber-300 "
+                    "px-3 py-2 text-amber-900 flex-wrap"
                 ):
-                    ui.icon("info", size="1.2rem")
+                    ui.icon("info", size="1.2rem").classes("shrink-0")
                     ui.label(
                         "Les réservations Internet n'ont pas encore été téléchargées dans cette session : "
                         "vérifiez-les avant l'envoi."
-                    ).classes("text-sm flex-1")
+                    ).classes("text-sm flex-1 min-w-[12rem]")
                     ui.link("Ouvrir", CHEMIN_RESERVATIONS_INTERNET).classes("text-sm font-semibold underline")
 
-            ui.table(
-                columns=_COLONNES_APERCU,
-                rows=[
-                    {
-                        "id": resume_type.wubook_id,
-                        "libelle": resume_type.libelle,
-                        "modifiees": resume_type.modifiees,
-                        "hausses": f"+{resume_type.hausses}" if resume_type.hausses else "0",
-                        "baisses": f"-{resume_type.baisses}" if resume_type.baisses else "0",
-                        "exemples": _formater_exemples(resume_type.exemples),
-                    }
-                    for resume_type in apercu.resumes_types
-                ],
-                row_key="id",
-                pagination=0,
-            ).props("flat bordered dense hide-bottom").classes("w-full max-h-64 overflow-auto")
+            with ui.element("div").classes("w-full max-w-full min-w-0 apercu-wubook-carte"):
+                tableau_apercu = (
+                    ui.table(
+                        columns=_COLONNES_APERCU,
+                        rows=[
+                            {
+                                "id": resume_type.wubook_id,
+                                "libelle": resume_type.libelle,
+                                "modifiees": resume_type.modifiees,
+                                "hausses": f"+{resume_type.hausses}" if resume_type.hausses else "0",
+                                "baisses": f"-{resume_type.baisses}" if resume_type.baisses else "0",
+                                "exemples": _formater_exemples(resume_type.exemples),
+                            }
+                            for resume_type in apercu.resumes_types
+                        ],
+                        row_key="id",
+                        pagination=0,
+                    )
+                    .props("flat bordered dense hide-bottom wrap-cells")
+                    .classes("w-full max-w-full max-h-64 overflow-auto tableau-responsive tableau-apercu-wubook")
+                )
+                tableau_apercu.add_slot("header", _ENTETE_APERCU)
+                tableau_apercu.add_slot("body", _CORPS_APERCU)
 
             if apercu.types_sans_wubook_id:
                 ui.label(
@@ -304,12 +354,12 @@ def disponibilites() -> None:
                 type="positive",
             )
 
-    with page("/disponibilites", "Disponibilités"):
+    with page("/disponibilites", "Disponibilités", responsive=True):
         with ui.dialog().props("persistent").mark("dialogue-upload-wubook") as dialogue_upload:
-            with ui.card().classes("w-full max-w-3xl gap-3"):
+            with ui.card().classes("w-full max-w-3xl gap-3 p-4 sm:p-5"):
                 ui.label("Envoyer les disponibilités sur WuBook ?").classes("text-lg font-semibold")
-                contenu_dialogue = ui.column().classes("w-full gap-2")
-                with ui.row().classes("w-full justify-end gap-2"):
+                contenu_dialogue = ui.column().classes("w-full gap-2 min-w-0")
+                with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
                     ui.button("Annuler", on_click=dialogue_upload.close).props("flat")
                     bouton_confirmer_upload = ui.button(
                         "Confirmer l'envoi",
@@ -317,54 +367,80 @@ def disponibilites() -> None:
                         on_click=confirmer_envoi_wubook,
                     ).mark("confirmer-upload-wubook")
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg gap-3"):
-            with ui.row().classes("w-full items-end gap-3"):
-                date_debut = (
-                    ui.input("Date de début", value=aujourd_hui.isoformat())
-                    .props("type=date")
-                    .mark("disponibilites-debut")
-                )
-                date_fin = (
-                    ui.input("Date de fin (exclue)", value=(aujourd_hui + timedelta(days=365)).isoformat())
-                    .props("type=date")
-                    .mark("disponibilites-fin")
-                )
-                bouton = ui.button("Afficher", icon="search", on_click=afficher)
-                chargement = ui.spinner(size="sm")
-                chargement.set_visibility(False)
-                ui.space()
-                bouton_wubook = ui.button(
-                    "Envoyer sur WuBook",
-                    icon="cloud_upload",
-                    on_click=preparer_envoi_wubook,
-                ).mark("envoyer-wubook")
-            ui.label("Nombre de chambres disponibles par type et par nuit.").classes("text-sm text-ardoise")
-            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
-                libelle_mode_instance = (
-                    ui.label().classes("text-xs text-amber-800 font-medium").mark("wubook-mode-instance")
-                )
-                libelle_dernier_envoi = ui.label().classes("text-xs text-ardoise").mark("wubook-dernier-envoi")
-                with ui.row().classes("items-center gap-2") as ligne_file_auto:
-                    libelle_file_auto = ui.label().classes("text-xs text-primary font-medium").mark("wubook-file-auto")
-                    bouton_sync_maintenant = (
-                        ui.button("Synchroniser maintenant", on_click=synchroniser_auto_maintenant)
-                        .props("flat dense size=sm color=primary")
-                        .mark("wubook-sync-maintenant")
+        with ui.column().classes("w-full gap-4 min-w-0 disponibilites-conteneur"):
+            with ui.card().props("flat bordered").classes(
+                "w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"
+            ):
+                with ui.element("div").classes("w-full disponibilites-barre"):
+                    with ui.element("div").classes("disponibilites-dates"):
+                        date_debut = (
+                            ui.input("Date de début", value=aujourd_hui.isoformat())
+                            .props("type=date")
+                            .classes("w-full min-w-0")
+                            .mark("disponibilites-debut")
+                        )
+                        date_fin = (
+                            ui.input("Date de fin (exclue)", value=(aujourd_hui + timedelta(days=365)).isoformat())
+                            .props("type=date")
+                            .classes("w-full min-w-0")
+                            .mark("disponibilites-fin")
+                        )
+                    with ui.element("div").classes("disponibilites-actions"):
+                        bouton = ui.button("Afficher", icon="search", on_click=afficher)
+                        chargement = ui.spinner(size="sm")
+                        chargement.set_visibility(False)
+                        bouton_wubook = (
+                            ui.button(
+                                "Envoyer sur WuBook",
+                                icon="cloud_upload",
+                                on_click=preparer_envoi_wubook,
+                            )
+                            .classes("disponibilites-bouton-wubook")
+                            .mark("envoyer-wubook")
+                        )
+                ui.label("Nombre de chambres disponibles par type et par nuit.").classes("text-sm text-ardoise")
+                with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                    libelle_mode_instance = (
+                        ui.label()
+                        .classes("text-xs text-amber-800 font-medium [overflow-wrap:anywhere]")
+                        .mark("wubook-mode-instance")
                     )
-                libelle_ota_reportees = (
-                    ui.label().classes("text-xs text-amber-800 font-medium").mark("wubook-ota-reportees")
-                )
-                libelle_erreur_sync = ui.label().classes("text-xs text-negative").mark("wubook-derniere-erreur")
-            rafraichir_etat_wubook()
+                    libelle_dernier_envoi = (
+                        ui.label()
+                        .classes("text-xs text-ardoise [overflow-wrap:anywhere]")
+                        .mark("wubook-dernier-envoi")
+                    )
+                    with ui.row().classes("items-center gap-2 flex-wrap") as ligne_file_auto:
+                        libelle_file_auto = (
+                            ui.label()
+                            .classes("text-xs text-primary font-medium [overflow-wrap:anywhere]")
+                            .mark("wubook-file-auto")
+                        )
+                        bouton_sync_maintenant = (
+                            ui.button("Synchroniser maintenant", on_click=synchroniser_auto_maintenant)
+                            .props("flat dense size=sm color=primary")
+                            .mark("wubook-sync-maintenant")
+                        )
+                    libelle_ota_reportees = (
+                        ui.label()
+                        .classes("text-xs text-amber-800 font-medium [overflow-wrap:anywhere]")
+                        .mark("wubook-ota-reportees")
+                    )
+                    libelle_erreur_sync = (
+                        ui.label()
+                        .classes("text-xs text-negative [overflow-wrap:anywhere]")
+                        .mark("wubook-derniere-erreur")
+                    )
+                rafraichir_etat_wubook()
 
-        resume = ui.label().classes("text-sm text-ardoise").mark("disponibilites-periode")
-        vide = ui.label("Aucun type de chambre configuré.").classes("text-sm text-ardoise")
-        vide.set_visibility(False)
-        tableau = (
-            ui.table(columns=[], rows=[], row_key="id", pagination=0)
-            .props("flat bordered dense hide-bottom")
-            .classes("w-full max-h-[65vh] overflow-auto")
-            .mark("tableau-disponibilites")
-        )
-        tableau.set_visibility(False)
+            resume = ui.label().classes("text-sm text-ardoise").mark("disponibilites-periode")
+            vide = ui.label("Aucun type de chambre configuré.").classes("text-sm text-ardoise")
+            vide.set_visibility(False)
+            tableau = (
+                ui.table(columns=[], rows=[], row_key="id", pagination=0)
+                .props("flat bordered dense hide-bottom")
+                .classes("w-full max-w-full max-h-[65vh] overflow-auto tableau-disponibilites")
+                .mark("tableau-disponibilites")
+            )
+            tableau.set_visibility(False)
         background_tasks.create(afficher(), context=ui.context.client)

@@ -145,11 +145,11 @@ async def afficher_devis(devis_id: int) -> None:
 async def _contenu_devis(devis: Devis) -> None:
     email = await run_io(email_du_sejour, devis.reservation_id)
     source_pdf = f"/devis/{devis.uuid}.pdf"
-    with context.client.layout, ui.dialog() as dialogue, ui.card().classes("w-full max-w-3xl gap-3"):
+    with context.client.layout, ui.dialog() as dialogue, ui.card().classes("w-full max-w-3xl gap-3 p-4 sm:p-5"):
         ui.label(f"Devis n° {devis.numero}").classes("text-lg font-semibold")
         _afficher_pdf(ui.column().classes("w-full"), source_pdf, marker="pdf-devis")
         _actions_document(TypeDocument.devis, devis.id, source_pdf, email)
-        with ui.row().classes("w-full justify-end"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button(
                 "Télécharger le PDF",
                 icon="download",
@@ -185,33 +185,39 @@ async def carte_identite_hotel() -> None:
             return
         ui.notify("Informations de facturation enregistrées", type="positive")
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
+    with ui.card().props("flat bordered").classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"):
         ui.label("Informations de facturation de l'hôtel").classes("text-sm font-semibold")
         ui.label("Le nom, l'adresse, le SIRET et le régime de TVA sont requis pour émettre une facture.").classes(
             "text-sm text-ardoise"
         )
-        with ui.grid(columns=2).classes("w-full gap-3"):
-            nom = ui.input("Nom", value=identite.nom).classes("col-span-2").mark("nom-hotel")
+        with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-3"):
+            nom = ui.input("Nom", value=identite.nom).classes("w-full min-w-0 sm:col-span-2").mark("nom-hotel")
             adresse = (
                 ui.textarea("Adresse", value=identite.adresse)
                 .props("rows=3")
-                .classes("col-span-2")
+                .classes("w-full min-w-0 sm:col-span-2")
                 .mark("adresse-hotel")
             )
-            siret = ui.input("SIRET", value=identite.siret or "").mark("siret-hotel")
-            regime = ui.select(
-                {cle.value: libelle for cle, libelle in LIBELLES_REGIME_TVA.items()},
-                label="Régime de TVA",
-                value=identite.regime_tva.value if identite.regime_tva is not None else None,
-                clearable=True,
-            ).mark("regime-tva")
+            siret = ui.input("SIRET", value=identite.siret or "").classes("w-full min-w-0").mark("siret-hotel")
+            regime = (
+                ui.select(
+                    {cle.value: libelle for cle, libelle in LIBELLES_REGIME_TVA.items()},
+                    label="Régime de TVA",
+                    value=identite.regime_tva.value if identite.regime_tva is not None else None,
+                    clearable=True,
+                )
+                .classes("w-full min-w-0")
+                .mark("regime-tva")
+            )
             complements = (
                 ui.textarea("Informations Supplémentaires", value=identite.complements)
                 .props("rows=3")
-                .classes("col-span-2")
+                .classes("w-full min-w-0 sm:col-span-2")
                 .mark("informations-supplementaires-hotel")
             )
-        ui.button("Enregistrer les informations de facturation", on_click=enregistrer).mark("enregistrer-identite")
+        ui.button("Enregistrer les informations de facturation", on_click=enregistrer).classes(
+            "w-full sm:w-auto self-start"
+        ).mark("enregistrer-identite")
 
 
 async def ouvrir_facturation(sejour_id: int, *, user_id: int | None, apres) -> None:
@@ -277,8 +283,8 @@ def _contenu_facture(facture, historique, email: str, user_id: int | None, apres
     type_document = TypeDocument.avoir if est_avoir else TypeDocument.facture
     titre = f"Avoir n° {facture.numero}" if est_avoir else f"Facture n° {facture.numero}"
 
-    with ui.dialog().props("persistent") as dialogue, ui.card().classes("w-full max-w-3xl gap-3"):
-        with ui.row().classes("items-center gap-2"):
+    with ui.dialog().props("persistent") as dialogue, ui.card().classes("w-full max-w-3xl gap-3 p-4 sm:p-5"):
+        with ui.row().classes("items-center gap-2 flex-wrap"):
             ui.label(titre).classes("text-lg font-semibold")
             if facture.est_annulee:
                 ui.badge("Annulée", color="negative")
@@ -308,7 +314,7 @@ def _contenu_facture(facture, historique, email: str, user_id: int | None, apres
         elif not est_avoir and not facture.courante:
             ui.label("Cette version est conservée.").classes("text-sm text-ardoise")
         _actions_document(type_document, facture.id, f"/factures/{facture.uuid}.pdf", email)
-        with ui.row().classes("w-full justify-end"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             if not est_avoir and not facture.est_annulee and facture.courante:
                 ui.button(
                     "Annuler (avoir)",
@@ -361,14 +367,14 @@ def confirmer_annulation_facture(
     with (
         page.layout,
         ui.dialog().props("persistent").mark("dialogue-confirmer-avoir") as dialogue,
-        ui.card().classes("w-[28rem] gap-3 p-5"),
+        ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"),
     ):
         ui.label(f"Annuler la facture n° {numero} ?").classes("text-base font-semibold")
         ui.label(
             f"Une facture d'avoir sera émise pour annuler la facture n° {numero}. "
             "Les prestations et règlements liés redeviendront disponibles pour une nouvelle facturation."
         ).classes("text-sm text-ardoise")
-        with ui.row().classes("w-full justify-end gap-2"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Retour", on_click=dialogue.delete).props("flat color=ardoise").mark("retour-annuler-facture")
             bouton = (
                 ui.button("Annuler la facture (avoir)", on_click=confirmer)
@@ -705,7 +711,13 @@ def _afficher_pdf(conteneur: ui.column, source: str, *, marker: str = "pdf-factu
     """Affiche le PDF dans le dialogue. ``source`` est l'URL archivée ou une URI data locale."""
     conteneur.clear()
     with conteneur:
-        (ui.element("iframe").props(f'src="{source}"').classes("w-full").style("height: 28rem; border: 0").mark(marker))
+        (
+            ui.element("iframe")
+            .props(f'src="{source}"')
+            .classes("w-full")
+            .style("height: min(28rem, 55dvh); border: 0")
+            .mark(marker)
+        )
 
 
 async def _reessayer_pdf(conteneur: ui.column, facture_id: int, facture_uuid: str | None = None) -> None:
@@ -740,11 +752,16 @@ def _actions_document(type_document: TypeDocument, document_id: int, source_pdf:
             bouton.enable()
 
     suffixe = type_document.name
-    with ui.row().classes("w-full items-end gap-2"):
+    with ui.row().classes("w-full items-end gap-2 flex-wrap"):
         ui.button("Imprimer", icon="print", on_click=lambda: ui.navigate.to(source_pdf, new_tab=True)).mark(
             f"imprimer-{suffixe}"
         )
-        champ = ui.input("Email", value=email).props("type=email").classes("flex-1").mark(f"email-{suffixe}")
+        champ = (
+            ui.input("Email", value=email)
+            .props("type=email")
+            .classes("flex-1 min-w-[12rem]")
+            .mark(f"email-{suffixe}")
+        )
         bouton = ui.button("Envoyer par email", on_click=creer_brouillon).mark(f"envoyer-{suffixe}")
         bouton.tooltip("Préparer un brouillon avec le PDF en pièce jointe")
 
@@ -759,13 +776,13 @@ async def _rouvrir(dialogue, facture_id: int, apres) -> None:
 
 def _dialogue_sans_archive(numero: int, jour) -> None:
     """Ancien numéro de facture sans PDF. Aucune nouvelle facturation n'est possible."""
-    with context.client.layout, ui.dialog() as dialogue, ui.card().classes("max-w-xl gap-3"):
+    with context.client.layout, ui.dialog() as dialogue, ui.card().classes("w-full max-w-xl gap-3 p-4 sm:p-5"):
         ui.label(f"Facture n° {numero}").classes("text-lg font-semibold")
         quand = f" du {jour:%d/%m/%Y}" if jour else ""
         ui.label(
             f"La facture n° {numero}{quand} n'a pas de PDF archivé. "
             "La facturation par sélection n'est pas disponible sans cette archive."
         ).classes("text-sm")
-        with ui.row().classes("w-full justify-end"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Fermer", on_click=dialogue.delete).props("flat")
     dialogue.open()

@@ -15,9 +15,6 @@ from ma_receptionniste.saisie import (
 from ma_receptionniste.tenant import run_io
 from ma_receptionniste.wubook import ImportWubookImpossible, lister_supplements_wubook
 
-_COLONNES = "grid-template-columns: minmax(12rem, 1fr) 8rem 6rem 6rem 8rem 9rem 7rem 14rem;"
-_ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise"
-_CELLULE = "px-4 h-11 flex items-center"
 _ESPACE_FINE = "\u202f"
 
 
@@ -46,12 +43,12 @@ def _libelle_taux(pour_mille: int) -> str:
     return f"{texte}{_ESPACE_FINE}%"
 
 
-def _champ_tva(valeur: int = TAUX_TVA_DEFAUT) -> ui.select:
+def _champ_tva(valeur: int = TAUX_TVA_DEFAUT, *, classes: str = "w-full min-w-0") -> ui.select:
     return ui.select(
         {taux: _libelle_taux(taux) for taux in TAUX_TVA_POUR_MILLE},
         label="TVA",
         value=valeur,
-    ).classes("w-28")
+    ).classes(classes)
 
 
 def _taux_saisi(valeur: int | None) -> int | None:
@@ -92,18 +89,18 @@ async def produits() -> None:
             )
             etat_vide("inventory_2" if not catalogue else "search_off", message)
             return
-        with ui.element("div").classes("grid w-full border-b border-slate-200").style(_COLONNES):
+        with ui.element("div").classes("w-full border-b border-slate-200 produits-entete"):
             for titre, classes in (
                 ("Nom", ""),
-                ("Prix TTC", " justify-end"),
-                ("TVA", " justify-end"),
+                ("Prix TTC", " text-right"),
+                ("TVA", " text-right"),
                 ("Récurrent", ""),
                 ("ID WuBook", ""),
                 ("Qté/jour WuBook", ""),
                 ("État", ""),
                 ("", ""),
             ):
-                ui.label(titre).classes(_ENTETE + classes)
+                ui.label(titre).classes("text-xs font-semibold text-ardoise" + classes)
         for produit in lignes:
             _ligne(produit)
 
@@ -114,25 +111,31 @@ async def produits() -> None:
         async def basculer_celui_ci(produit: Produit = produit) -> None:
             await basculer(produit.id, not produit.actif)
 
-        with ui.element("div").classes("grid w-full items-center border-b border-slate-100 text-sm").style(
-            _COLONNES
-        ).mark(f"ligne-produit-{produit.id}"):
-            ui.label(produit.nom).classes(_CELLULE).mark(f"nom-produit-{produit.id}")
-            ui.label(format_euros(produit.prix_unitaire_centimes)).classes(f"{_CELLULE} justify-end tabular-nums")
-            ui.label(_libelle_taux(produit.taux_tva_pour_mille)).classes(f"{_CELLULE} justify-end tabular-nums").mark(
+        with (
+            ui.element("div")
+            .classes("w-full border-b border-slate-100 text-sm produits-ligne")
+            .mark(f"ligne-produit-{produit.id}")
+        ):
+            ui.label(produit.nom).classes("prod-cell-nom").mark(f"nom-produit-{produit.id}")
+            ui.label(format_euros(produit.prix_unitaire_centimes)).classes("prod-cell-prix")
+            ui.label(_libelle_taux(produit.taux_tva_pour_mille)).classes("prod-cell-tva").mark(
                 f"tva-produit-{produit.id}"
             )
-            ui.label("Oui" if produit.recurrent else "—").classes(_CELLULE).mark(f"recurrent-etat-{produit.id}")
-            ui.label(str(produit.wubook_addon_id or "—")).classes(_CELLULE).mark(f"wubook-addon-id-{produit.id}")
-            ui.label("Oui" if produit.wubook_quantite_par_jour else "—").classes(_CELLULE).mark(
+            ui.label("Oui" if produit.recurrent else "—").classes("prod-cell-recurrent").mark(
+                f"recurrent-etat-{produit.id}"
+            )
+            ui.label(str(produit.wubook_addon_id or "—")).classes("prod-cell-wubook").mark(
+                f"wubook-addon-id-{produit.id}"
+            )
+            ui.label("Oui" if produit.wubook_quantite_par_jour else "—").classes("prod-cell-parjour").mark(
                 f"wubook-par-jour-{produit.id}"
             )
-            with ui.element("div").classes(_CELLULE):
+            with ui.element("div").classes("prod-cell-etat"):
                 if produit.actif:
                     badge("Actif", "positive")
                 else:
                     badge("Inactif", "ardoise")
-            with ui.element("div").classes(f"{_CELLULE} justify-end gap-1"):
+            with ui.element("div").classes("prod-cell-actions"):
                 ui.button("Modifier", on_click=modifier_celui_ci).props("flat dense color=primary").mark(
                     f"modifier-produit-{produit.id}"
                 )
@@ -276,10 +279,10 @@ async def produits() -> None:
         finally:
             bouton_lister_wubook.props(remove="loading")
 
-    with page("/produits", "Produits"):
+    with page("/produits", "Produits", responsive=True):
         with (
             ui.dialog().mark("dialogue-supplements-wubook") as dialogue_wubook,
-            ui.card().classes("w-[36rem] gap-3 p-5"),
+            ui.card().classes("w-[36rem] max-w-full gap-3 p-4 sm:p-5"),
         ):
             ui.label("Suppléments WuBook").classes("text-base font-semibold")
             tableau_wubook = (
@@ -292,53 +295,77 @@ async def produits() -> None:
                     row_key="id",
                     pagination=0,
                 )
-                .classes("w-full max-h-[60vh] select-text")
+                .props("wrap-cells")
+                .classes("w-full max-w-full max-h-[60vh] select-text")
                 .mark("supplements-wubook")
             )
             tableau_wubook.props["no-data-label"] = "Aucun supplément WuBook"
             ui.button("Fermer", on_click=dialogue_wubook.close).props("flat").classes("self-end")
-        with ui.dialog() as dialogue, ui.card().classes("w-[28rem] gap-3 p-5"):
+        with ui.dialog() as dialogue, ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"):
             ui.label("Modifier le produit").classes("text-base font-semibold")
-            nom_edition = ui.input("Nom").mark("nom-edition")
-            prix_edition = _champ_prix("Prix TTC").mark("prix-edition")
-            tva_edition = _champ_tva().mark("tva-edition")
-            wubook_edition = ui.input("ID du supplément WuBook").props("inputmode=numeric").mark("wubook-edition")
+            nom_edition = ui.input("Nom").classes("w-full").mark("nom-edition")
+            with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-3"):
+                prix_edition = _champ_prix("Prix TTC").classes("w-full min-w-0").mark("prix-edition")
+                tva_edition = _champ_tva().mark("tva-edition")
+            wubook_edition = (
+                ui.input("ID du supplément WuBook")
+                .props("inputmode=numeric")
+                .classes("w-full")
+                .mark("wubook-edition")
+            )
             wubook_par_jour_edition = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-edition")
             recurrent_edition = ui.checkbox("Récurrent").mark("recurrent-edition")
-            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+            with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
                 ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
                 bouton_enregistrer = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-produit")
-        with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-            with ui.row().classes("w-full items-center justify-between"):
-                ui.label("Nouveau produit").classes("text-sm font-semibold")
-                bouton_lister_wubook = (
-                    ui.button("Lister ID produit Channel Manager", icon="list", on_click=lister_ids_wubook)
-                    .props("outline")
-                    .mark("lister-produits-wubook")
-                )
-            with ui.row().classes("w-full items-end gap-3"):
-                nom = ui.input("Nom").classes("w-80").mark("nom-produit")
-                prix = _champ_prix("Prix TTC").classes("w-36").mark("prix-produit")
-                tva = _champ_tva().mark("tva-produit")
-                wubook = (
-                    ui.input("ID du supplément WuBook")
-                    .props("inputmode=numeric")
-                    .classes("w-52")
-                    .mark("wubook-produit")
-                )
-                recurrent = ui.checkbox("Récurrent").mark("recurrent-produit")
-                wubook_par_jour = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-produit")
-                bouton_creer = ui.button("Ajouter le produit", icon="add", on_click=ajouter).mark("creer-produit")
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 overflow-x-auto"):
-            with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
-                compteur = ui.label().classes("text-sm text-ardoise")
-                recherche = (
-                    ui.input(placeholder="Rechercher un produit…")
-                    .props("clearable")
-                    .classes("w-96")
-                    .on_value_change(filtrer)
-                    .mark("recherche-produit")
-                )
-                with recherche.add_slot("prepend"):
-                    ui.icon("search", size="1.1rem")
-            tableau()
+        with ui.column().classes("w-full gap-4 min-w-0 produits-conteneur"):
+            with (
+                ui.card()
+                .props("flat bordered")
+                .classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3 overflow-hidden")
+            ):
+                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                    ui.label("Nouveau produit").classes("text-sm font-semibold")
+                    bouton_lister_wubook = (
+                        ui.button("Lister ID produit Channel Manager", icon="list", on_click=lister_ids_wubook)
+                        .props("outline")
+                        .mark("lister-produits-wubook")
+                    )
+                with ui.element("div").classes("w-full produits-form-champs"):
+                    nom = ui.input("Nom").classes("w-full min-w-0").mark("nom-produit")
+                    prix = _champ_prix("Prix TTC").classes("w-full min-w-0").mark("prix-produit")
+                    tva = _champ_tva().mark("tva-produit")
+                    wubook = (
+                        ui.input("ID du supplément WuBook")
+                        .props("inputmode=numeric")
+                        .classes("w-full min-w-0")
+                        .mark("wubook-produit")
+                    )
+                with ui.element("div").classes("w-full produits-form-action"):
+                    with ui.row().classes("items-center gap-x-4 gap-y-1 flex-wrap"):
+                        recurrent = ui.checkbox("Récurrent").mark("recurrent-produit")
+                        wubook_par_jour = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-produit")
+                    bouton_creer = (
+                        ui.button("Ajouter le produit", icon="add", on_click=ajouter)
+                        .classes("produits-bouton-creer shrink-0")
+                        .mark("creer-produit")
+                    )
+            with (
+                ui.card()
+                .props("flat bordered")
+                .classes("w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden")
+            ):
+                with ui.row().classes(
+                    "w-full items-center justify-between gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+                ):
+                    compteur = ui.label().classes("text-sm text-ardoise")
+                    recherche = (
+                        ui.input(placeholder="Rechercher un produit…")
+                        .props("clearable")
+                        .classes("w-full sm:w-80 md:w-96 max-w-full")
+                        .on_value_change(filtrer)
+                        .mark("recherche-produit")
+                    )
+                    with recherche.add_slot("prepend"):
+                        ui.icon("search", size="1.1rem")
+                tableau()

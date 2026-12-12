@@ -15,7 +15,7 @@ from ma_receptionniste.comptes import (
 from ma_receptionniste.pages.layout import CHEMIN_UTILISATEURS, badge, page
 from ma_receptionniste.tenant import run_io
 
-_CARTE_DIALOGUE = "w-[28rem] max-w-full p-5 gap-4"
+_CARTE_DIALOGUE = "w-[28rem] max-w-full p-4 sm:p-5 gap-4"
 
 
 @ui.page(CHEMIN_UTILISATEURS)
@@ -35,26 +35,37 @@ async def utilisateurs() -> PlainTextResponse | None:
 
     @ui.refreshable
     def liste(comptes: list[CompteUtilisateur]) -> None:
-        with ui.card().props("flat bordered").classes("w-full p-0 gap-0 divide-y divide-slate-100"):
+        with ui.card().props("flat bordered").classes(
+            "w-full max-w-full min-w-0 rounded-lg p-0 gap-0 divide-y divide-slate-100 overflow-hidden"
+        ):
             for compte in comptes:
-                with ui.row().classes("w-full items-center gap-3 px-4 py-3").mark(f"utilisateur-{compte.id}"):
-                    with ui.column().classes("flex-1 gap-0 min-w-[12rem]"):
-                        ui.label(compte.nom).classes("font-semibold")
-                        ui.label(compte.email).classes("text-sm text-ardoise break-all")
-                    badge("Administrateur" if compte.est_admin else "Personnel", "ardoise")
-                    badge("Actif" if compte.actif else "Inactif", "positive" if compte.actif else "ardoise")
-                    badge("PIN configuré" if compte.pin_configure else "Sans PIN", "ardoise")
-                    ui.button(
-                        "Modifier le PIN" if compte.pin_configure else "Définir un PIN",
-                        on_click=lambda compte=compte: _modifier_pin(compte, actualiser),
-                    ).props("flat")
-                    ui.button(
-                        "Désactiver" if compte.actif else "Réactiver",
-                        on_click=lambda compte=compte: _changer_etat(compte, actualiser),
-                    ).props("flat")
+                with (
+                    ui.row()
+                    .classes("w-full items-center justify-between gap-3 px-3 sm:px-4 py-3 flex-wrap")
+                    .mark(f"utilisateur-{compte.id}")
+                ):
+                    with ui.row().classes("items-center gap-3 flex-1 min-w-[min(14rem,100%)] flex-wrap"):
+                        with ui.column().classes("flex-1 gap-0 min-w-[min(12rem,100%)]"):
+                            ui.label(compte.nom).classes("font-semibold [overflow-wrap:anywhere]")
+                            ui.label(compte.email).classes("text-sm text-ardoise break-all")
+                        with ui.row().classes("items-center gap-1.5 flex-wrap"):
+                            badge("Administrateur" if compte.est_admin else "Personnel", "ardoise")
+                            badge("Actif" if compte.actif else "Inactif", "positive" if compte.actif else "ardoise")
+                            badge("PIN configuré" if compte.pin_configure else "Sans PIN", "ardoise")
+                    with ui.row().classes("items-center gap-1 flex-wrap ml-auto"):
+                        ui.button(
+                            "Modifier le PIN" if compte.pin_configure else "Définir un PIN",
+                            on_click=lambda compte=compte: _modifier_pin(compte, actualiser),
+                        ).props("flat dense")
+                        ui.button(
+                            "Désactiver" if compte.actif else "Réactiver",
+                            on_click=lambda compte=compte: _changer_etat(compte, actualiser),
+                        ).props("flat dense")
 
-    with page(CHEMIN_UTILISATEURS, "Utilisateurs"):
-        ui.button("Créer un compte", icon="person_add", on_click=lambda: _creer(actualiser))
+    with page(CHEMIN_UTILISATEURS, "Utilisateurs", responsive=True):
+        ui.button("Créer un compte", icon="person_add", on_click=lambda: _creer(actualiser)).classes(
+            "w-full sm:w-auto self-start"
+        )
         liste(comptes)
     return None
 
@@ -83,7 +94,7 @@ def _confirmer(
             await actualiser()
 
     mot_de_passe.on("keydown.enter", valider)
-    with ui.row().classes("w-full justify-end gap-2"):
+    with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
         ui.button("Annuler", on_click=dialogue.delete).props("flat")
         ui.button(libelle, on_click=valider).mark("confirmer-operation-compte")
 

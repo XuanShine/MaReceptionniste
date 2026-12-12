@@ -18,11 +18,101 @@ COLONNES = [
     {"name": "statut", "label": "Statut", "field": "statut", "align": "left", "sortable": True},
     {"name": "total", "label": "Total TTC", "field": "total", "align": "right"},
 ]
-BADGE_STATUT = """
-<q-td :props="props">
-  <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.value"
-           class="px-2 py-1 font-medium" />
-</q-td>
+ENTETE_TABLEAU = """
+<q-tr :props="props" class="table-resp-desktop">
+  <q-th v-for="col in props.cols" :key="col.name" :props="props">{{ col.label }}</q-th>
+</q-tr>
+<tr class="table-resp-mobile table-resp-mobile-entete">
+  <th class="text-left table-resp-th-sous">
+    <div class="flex items-center justify-between gap-2">
+      <button type="button" class="table-tri" :class="props.colsMap.statut.__thClass"
+              @click="props.sort('statut')">
+        Statut
+        <q-icon name="arrow_upward" :class="props.colsMap.statut.__iconClass" />
+      </button>
+      <button type="button" class="table-tri" :class="props.colsMap.canal.__thClass"
+              @click="props.sort('canal')">
+        Canal
+        <q-icon name="arrow_upward" :class="props.colsMap.canal.__iconClass" />
+      </button>
+    </div>
+  </th>
+</tr>
+<tr class="table-resp-mobile table-resp-mobile-entete">
+  <th class="text-left table-resp-th-sous">
+    <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      <button type="button" class="table-tri" :class="props.colsMap.client.__thClass"
+              @click="props.sort('client')">
+        Client
+        <q-icon name="arrow_upward" :class="props.colsMap.client.__iconClass" />
+      </button>
+      <span class="text-slate-300">·</span>
+      <span>Chambres</span>
+    </div>
+  </th>
+</tr>
+<tr class="table-resp-mobile table-resp-mobile-entete">
+  <th class="text-left table-resp-th-fin">
+    <div class="flex items-center justify-between gap-2">
+      <span>Séjour</span>
+      <span>Total TTC</span>
+    </div>
+  </th>
+</tr>
+"""
+
+CORPS_TABLEAU = """
+<q-tr :props="props" class="table-resp-desktop"
+      @click="$parent.$emit('rowClick', null, props.row, props.pageIndex)">
+  <q-td key="client" :props="props">
+    <div class="min-w-[7.5rem] max-w-[16rem] leading-snug" style="overflow-wrap: anywhere">
+      {{ props.row.client }}
+    </div>
+  </q-td>
+  <q-td key="canal" :props="props">{{ props.row.canal }}</q-td>
+  <q-td key="chambres" :props="props">
+    <div class="min-w-[7rem] max-w-[18rem] leading-snug" style="overflow-wrap: anywhere">
+      {{ props.row.chambres }}
+    </div>
+  </q-td>
+  <q-td key="arrivee" :props="props">{{ props.row.arrivee }}</q-td>
+  <q-td key="depart" :props="props">{{ props.row.depart }}</q-td>
+  <q-td key="nuits" :props="props">{{ props.row.nuits }}</q-td>
+  <q-td key="statut" :props="props">
+    <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.row.statut"
+             class="px-2 py-1 font-medium whitespace-nowrap" />
+  </q-td>
+  <q-td key="total" :props="props">{{ props.row.total }}</q-td>
+</q-tr>
+<q-tr :props="props" class="table-resp-mobile"
+      @click="$parent.$emit('rowClick', null, props.row, props.pageIndex)">
+  <td class="text-left align-top table-resp-td-infos">
+    <div class="flex flex-col gap-1.5 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.row.statut"
+                 class="px-2 py-0.5 font-medium whitespace-nowrap" />
+        <span class="text-xs text-ardoise whitespace-nowrap">{{ props.row.canal }}</span>
+      </div>
+      <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 leading-snug"
+           style="overflow-wrap: anywhere">
+        <span class="font-medium text-slate-900">{{ props.row.client }}</span>
+        <span class="text-slate-300">·</span>
+        <span class="text-xs text-slate-700">{{ props.row.chambres }}</span>
+      </div>
+      <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 leading-tight">
+        <div v-if="props.row.arrivee || props.row.depart" class="flex flex-wrap items-baseline gap-x-1">
+          <span class="whitespace-nowrap">{{ props.row.arrivee }}</span>
+          <span v-if="props.row.depart" class="whitespace-nowrap text-ardoise">→ {{ props.row.depart }}</span>
+          <span v-if="props.row.nuits" class="text-xs text-ardoise whitespace-nowrap">
+            ({{ props.row.nuits }} nuit{{ props.row.nuits > 1 ? 's' : '' }})
+          </span>
+        </div>
+        <span v-else class="text-xs text-ardoise">Aucun séjour</span>
+        <span class="font-semibold text-slate-900 whitespace-nowrap">{{ props.row.total }}</span>
+      </div>
+    </div>
+  </td>
+</q-tr>
 """
 
 
@@ -49,19 +139,24 @@ async def reservations() -> None:
     # Les réservations sans séjour (juste créées) d'abord, puis de l'arrivée la plus lointaine à la plus ancienne.
     lignes.sort(key=lambda reservation: reservation["date_debut"] or date.max, reverse=True)
 
-    with page("/reservations", "Réservations"):
-        with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):
-            with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                ui.icon("add_circle", size="1.25rem").classes("text-primary")
-                ui.label("Nouvelle réservation").classes("text-sm text-ardoise whitespace-nowrap")
+    with page("/reservations", "Réservations", responsive=True):
+        with ui.card().props("flat bordered").classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3"):
+            with ui.row().classes("w-full items-center justify-between sm:justify-start gap-3 flex-wrap"):
+                with ui.row().classes("items-center gap-3 min-w-0"):
+                    ui.icon("add_circle", size="1.25rem").classes("text-primary shrink-0")
+                    ui.label("Nouvelle réservation").classes("text-sm text-ardoise")
                 ui.button("Créer", on_click=nouvelle_reservation).mark("creer-reservation")
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
-            with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+        with ui.card().props("flat bordered").classes(
+            "w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden reservations-carte"
+        ):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+            ):
                 ui.label(f"{len(lignes)} réservation{'s' if len(lignes) > 1 else ''}").classes("text-sm text-ardoise")
                 recherche = (
                     ui.input(placeholder="Rechercher un client, une chambre, un canal…")
                     .props("clearable")
-                    .classes("w-96")
+                    .classes("w-full sm:w-80 md:w-96 max-w-full")
                 )
                 with recherche.add_slot("prepend"):
                     ui.icon("search", size="1.1rem")
@@ -72,9 +167,10 @@ async def reservations() -> None:
                 ui.table(
                     columns=COLONNES, rows=[_ligne_tableau(ligne) for ligne in lignes], row_key="id", pagination=50
                 )
-                .props("dense flat no-results-label='Aucune réservation ne correspond'")
-                .classes("w-full [&_tbody_tr]:cursor-pointer")
+                .props("dense flat wrap-cells no-results-label='Aucune réservation ne correspond'")
+                .classes("w-full max-w-full tableau-responsive tableau-reservations [&_tbody_tr]:cursor-pointer")
             )
-            tableau.add_slot("body-cell-statut", BADGE_STATUT)
+            tableau.add_slot("header", ENTETE_TABLEAU)
+            tableau.add_slot("body", CORPS_TABLEAU)
             tableau.on("rowClick", lambda e: ui.navigate.to(f"/reservations/{e.args[1]['uuid']}"))
             recherche.bind_value_to(tableau, "filter")

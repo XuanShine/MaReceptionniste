@@ -210,16 +210,21 @@ def page(
     afficher_entete: bool = True,
     pleine_largeur: bool = False,
     menu_masquable: bool | None = None,
+    responsive: bool = False,
 ) -> Iterator[None]:
     """Cadre commun : menu latéral, barre de titre, puis le contenu de la page."""
     ui.page_title(f"{prefixe_titre_staging()}{titre} · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
     if pleine_largeur:
         ui.query(".nicegui-content").classes("p-0")
+    if responsive:
+        ui.query(".nicegui-content").classes("page-responsive")
     releve = Releve(ui.context.client.request.state.session_reception)
     peut_masquer_menu = afficher_entete if menu_masquable is None else menu_masquable
     _menu(actif, releve, toujours_visible=not peut_masquer_menu)
     classes_conteneur = "w-full px-2 py-2 gap-2" if pleine_largeur else "w-full max-w-[1400px] mx-auto px-6 py-4 gap-4"
+    if responsive:
+        classes_conteneur += " min-w-0"
     with ui.column().classes(classes_conteneur):
         if afficher_entete:
             with ui.row().classes("w-full items-center justify-between no-wrap"):
@@ -246,17 +251,19 @@ def bandeau_staging() -> None:
     with (
         ui.row()
         .classes(
-            "w-full items-center justify-center gap-2 px-3 py-1.5 rounded-lg "
+            "w-full items-center justify-center gap-2 px-3 py-1.5 rounded-lg flex-wrap "
             "bg-warning-soft text-warning border border-amber-300"
         )
         .mark("bandeau-staging")
     ):
         ui.icon("science", size="1rem")
-        ui.label("ENVIRONNEMENT DE TEST — WuBook désactivé").classes("text-xs font-semibold tracking-wide")
+        ui.label("ENVIRONNEMENT DE TEST — WuBook désactivé").classes(
+            "text-xs font-semibold tracking-wide text-center [overflow-wrap:anywhere]"
+        )
 
 
 def etat_vide(icone: str, phrase: str, action: str | None = None, cible: str | None = None) -> None:
-    with ui.column().classes("w-full items-center gap-2 py-10 text-ardoise"):
+    with ui.column().classes("w-full items-center gap-2 py-10 px-4 text-center text-ardoise"):
         ui.icon(icone, size="2.5rem").classes("text-slate-300")
         ui.label(phrase).classes("text-sm")
         if action and cible:

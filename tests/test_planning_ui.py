@@ -722,13 +722,25 @@ async def test_le_planning_optimise_son_entete_sa_largeur_et_ses_dates(user: Use
 
     await user.open("/")
     await user.should_see(marker="conteneur-planning")
-    await user.should_not_see(marker="afficher-menu")
+    await user.should_see(marker="afficher-menu")
     await user.should_not_see(marker="periode-planning")
     await user.should_not_see(date_longue(date.today()))
 
     bouton_delogement = next(iter(user.find("Délogement : OFF").elements))
     bouton_nouvelle = next(iter(user.find("Nouvelle réservation").elements))
+    bouton_menu = next(iter(user.find(marker="afficher-menu").elements))
     assert bouton_nouvelle.parent_slot.parent is bouton_delogement.parent_slot.parent
+    assert bouton_menu.parent_slot.parent is bouton_delogement.parent_slot.parent
+    assert bouton_menu.parent_slot.children[0] is bouton_menu
+
+    user.find(marker="afficher-menu").click()
+    tiroir = next(iter(user.find(ui.left_drawer).elements))
+    assert tiroir.value is False
+    assert bouton_menu.props.get("icon") == "menu"
+
+    user.find(marker="afficher-menu").click()
+    assert tiroir.value is True
+    assert bouton_menu.props.get("icon") == "menu_open"
 
     conteneur_page = next(
         element

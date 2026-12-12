@@ -132,7 +132,7 @@ def _ajuster_affichage_menu() -> None:
     info.set_text(texte)
 
 
-def _commande_affichage_menu() -> None:
+def commande_affichage_menu() -> None:
     cache = _menu_cache()
     texte = _texte_affichage(cache)
     bouton = (
@@ -209,6 +209,7 @@ def page(
     *,
     afficher_entete: bool = True,
     pleine_largeur: bool = False,
+    menu_masquable: bool | None = None,
 ) -> Iterator[None]:
     """Cadre commun : menu latéral, barre de titre, puis le contenu de la page."""
     ui.page_title(f"{prefixe_titre_staging()}{titre} · Ma Réceptionniste")
@@ -216,13 +217,14 @@ def page(
     if pleine_largeur:
         ui.query(".nicegui-content").classes("p-0")
     releve = Releve(ui.context.client.request.state.session_reception)
-    _menu(actif, releve, toujours_visible=not afficher_entete)
+    peut_masquer_menu = afficher_entete if menu_masquable is None else menu_masquable
+    _menu(actif, releve, toujours_visible=not peut_masquer_menu)
     classes_conteneur = "w-full px-2 py-2 gap-2" if pleine_largeur else "w-full max-w-[1400px] mx-auto px-6 py-4 gap-4"
     with ui.column().classes(classes_conteneur):
         if afficher_entete:
             with ui.row().classes("w-full items-center justify-between no-wrap"):
                 with ui.row().classes("items-center gap-2 no-wrap min-w-0"):
-                    _commande_affichage_menu()
+                    commande_affichage_menu()
                     ui.label(titre).classes("text-xl font-semibold")
                 with ui.row().classes("items-center gap-4 no-wrap"):
                     ui.label(date_longue(aujourd_hui_hotel())).classes("text-sm text-ardoise first-letter:uppercase")

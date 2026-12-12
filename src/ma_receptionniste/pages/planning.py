@@ -20,6 +20,7 @@ from ma_receptionniste.models import EtatChambre, HauteurPlanning, ReglagesPlann
 from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import (
     CHEMIN_GESTION_CHAMBRES,
+    commande_affichage_menu,
     etat_vide,
     fermer_reservation,
     nouvelle_reservation,
@@ -688,6 +689,7 @@ async def planning() -> None:
         ancre_index = max(0, min(nb_jours - 1, (jour_ancre - debut_fenetre).days))
 
         with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+            commande_affichage_menu()
             ui.button(
                 icon="chevron_left",
                 on_click=lambda: decaler_jours(-_PAS_FLECHES_JOURS),
@@ -843,7 +845,7 @@ async def planning() -> None:
             )
             ui.run_javascript("requestAnimationFrame(() => window.__planning?.syncAll())")
 
-    with page("/", "Planning", afficher_entete=False, pleine_largeur=True):
+    with page("/", "Planning", afficher_entete=False, pleine_largeur=True, menu_masquable=True):
         # La grille est dans la première réponse. Lire la position avant bloquerait l'affichage
         # sur un aller-retour navigateur, y compris quand rien n'est mémorisé.
         await contenu()

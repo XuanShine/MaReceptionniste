@@ -452,9 +452,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             champ = champs.get(cle)
             if champ is not None and not champ.is_deleted:
                 champ.set_enabled(modifiable)
-        bouton_delier = champs.get("delier_client")
-        if bouton_delier is not None and not bouton_delier.is_deleted:
-            bouton_delier.set_enabled(modifiable)
+        for cle in ("delier_client", "copier_coordonnees_client"):
+            bouton = champs.get(cle)
+            if bouton is not None and not bouton.is_deleted:
+                bouton.set_enabled(modifiable)
         for cle in ("rechercher_client", "lier_client"):
             bouton = champs.get(cle)
             if bouton is not None and not bouton.is_deleted:
@@ -1060,6 +1061,35 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             telephone=(str(valeurs.get("telephone_occupant") or "")).strip() or None,
             email=(str(valeurs.get("email_occupant") or "")).strip() or None,
         )
+
+    async def copier_coordonnees_vers_client() -> None:
+        if client_id is None or modifie_dossier:
+            return
+        synchroniser_valeurs_depuis_champs(("telephone_occupant", "email_occupant"))
+        a_copier: dict[str, str] = {}
+        tel_resa = str(valeurs.get("telephone_occupant") or "").strip()
+        email_resa = str(valeurs.get("email_occupant") or "").strip()
+        if tel_resa:
+            a_copier["telephone"] = tel_resa
+        if email_resa:
+            a_copier["email"] = email_resa
+        if not a_copier:
+            ui.notify("Aucun téléphone ni email de réservation à copier", type="info")
+            return
+        deja_identiques = all(str(valeurs.get(cle) or "").strip() == valeur for cle, valeur in a_copier.items())
+        for cle, valeur in a_copier.items():
+            valeurs[cle] = valeur
+            champ = champs.get(cle)
+            if champ is not None and not champ.is_deleted:
+                champ.set_value(valeur)
+        if est_brouillon:
+            ui.notify("Coordonnées copiées dans la fiche client", type="positive")
+            return
+        if deja_identiques:
+            ui.notify("Les coordonnées client sont déjà à jour", type="info")
+            return
+        if await sauver_champs_modifies(tuple(a_copier)):
+            ui.notify("Coordonnées copiées dans la fiche client", type="positive")
 
     @ui.refreshable
     def statut_entete() -> None:
@@ -2315,7 +2345,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         @ui.refreshable
                         def section_client() -> None:
-                            with ui.row().classes("w-full items-center justify-between gap-2"):
+                            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label("FICHE CLIENT").classes(
                                         "text-[11px] font-semibold tracking-wider text-ardoise uppercase"
@@ -2328,6 +2358,20 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                             .mark("client-sejour-id")
                                         )
                                 if client_id is not None:
+                                    bouton_copier = (
+                                        ui.button(
+                                            "Copier tél/email",
+                                            icon="content_copy",
+                                            on_click=copier_coordonnees_vers_client,
+                                        )
+                                        .props(
+                                            "outline dense no-caps size=sm color=primary "
+                                            'aria-label="Copier tél et email résa vers le client"'
+                                        )
+                                        .tooltip("Copier Tél. résa et Email résa vers la fiche client")
+                                        .mark("copier-coordonnees-client")
+                                    )
+                                    champs["copier_coordonnees_client"] = bouton_copier
                                     with ui.row().classes("items-center gap-0.5"):
                                         bouton_delier = (
                                             ui.button(icon="link_off", on_click=confirmation_delier_client.open)
@@ -2345,6 +2389,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     "email",
                                     "adresse",
                                     "delier_client",
+                                    "copier_coordonnees_client",
                                 ):
                                     champs.pop(cle, None)
                                 with (
@@ -3166,11 +3211,7 @@ def _onglets_contacts(
     notes_internes: str | None,
     reservations_client_vue: Callable[[], None],
 ) -> dict[str, ui.element]:
-    ouvert = (
-        "notes"
-        if ((valeurs.get("notes") or "").strip() or (valeurs.get("notes_client") or "").strip())
-        else "info"
-    )
+    ouvert = "notes"
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
         with (
             ui.tabs(value=ouvert)

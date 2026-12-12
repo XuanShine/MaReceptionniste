@@ -136,12 +136,14 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     reservation_id = _reservation_de_la_capture()
 
     await user.open(url_reservation(reservation_id))
-    await user.should_see("Numéro Partenaire")
-    await user.should_not_see("Type voiture")
+    onglets_contacts = _champ(user, "onglets-contacts")
+    assert onglets_contacts.value == "notes"
 
     # Onglet Info : Partenaire -> Numéro Partenaire -> Rcode
-    onglets_contacts = _champ(user, "onglets-contacts")
+    user.find(marker="onglet-info").click()
     assert onglets_contacts.value == "info"
+    await user.should_see("Numéro Partenaire")
+    await user.should_not_see("Type voiture")
     assert all(onglet._props.get("label") != "Contacts" for onglet in onglets_contacts.default_slot.children)
 
     # Saisie et persistance de Numéro Partenaire
@@ -1119,10 +1121,11 @@ async def test_auto_save_des_champs_et_retablissement_sur_erreur_de_validation(u
         await asyncio.sleep(0.05)
     assert fiche_sejour(reservation_id)["reservation"]["statut"] == StatutReservation.en_cours
 
-    # Saisie dans Notes puis bascule vers Info -> enregistre automatiquement au changement d'onglet.
-    user.find("Notes").click()
+    # Saisie dans Notes (ouvert par défaut) puis bascule vers Info -> enregistre automatiquement au changement d'onglet.
+    assert _champ(user, "onglets-contacts").value == "notes"
     _champ(user, "notes-reservation").set_value("Arrivée tardive 23h")
-    user.find("Info").click()
+    user.find(marker="onglet-info").click()
+    assert _champ(user, "onglets-contacts").value == "info"
     for _ in range(40):
         if fiche_sejour(reservation_id)["reservation"]["notes"] == "Arrivée tardive 23h":
             break
@@ -1655,7 +1658,7 @@ async def test_onglets_contacts_ordre_et_onglet_echanges_vide(user: User) -> Non
 
     await user.open(url_reservation(reservation_id))
     onglets_contacts = _champ(user, "onglets-contacts")
-    assert onglets_contacts.value == "info"
+    assert onglets_contacts.value == "notes"
     tabs = list(onglets_contacts.default_slot.children)
     assert [(tab._props["name"], tab._props["label"]) for tab in tabs] == [
         ("info", "Info"),
@@ -1753,3 +1756,64 @@ async def test_onglet_reservations_client_liste_trie_navigue_et_se_met_a_jour(us
     await user.should_see("Client délié", retries=20)
     assert _champ(user, "onglet-reservations-client")._props["label"] == "Anciennes Réservations"
     assert _champ(user, "reservations-client-vide").text == "Aucun client associé à cette réservation."
+
+
+async def test_copier_coordonnees_resa_vers_fiche_client(user: User) -> None:
+    await _ouvrir_session(user, "copie-coord@hotel-panorama.fr")
+
+    # Sans client lié : bouton absent.
+    reservation_sans_client = creer_reservation()
+    await user.open(url_reservation(reservation_sans_client))
+    await user.should_see("Aucune fiche client rattachée.")
+    await user.should_not_see(marker="copier-coordonnees-client")
+
+    # Avec client lié ayant déjà des coordonnées : bouton placé au milieu entre FICHE CLIENT n° et Délier.
+    client_id = creer_client("DURAND COPIE", telephone="01 00 00 00 00", email="ancien@hotel.fr")
+    reservation_id = creer_reservation(client_id)
+    await user.open(url_reservation(reservation_id))
+
+    bouton_copier = _champ(user, "copier-coordonnees-client")
+    entete_client = bouton_copier.parent_slot.parent
+    enfants_entete = [el for el in entete_client.default_slot.children if not isinstance(el, ui.tooltip)]
+    bloc_titre_client = _champ(user, "client-sejour-id").parent_slot.parent
+    bloc_delier = _champ(user, "delier-client").parent_slot.parent
+    assert enfants_entete == [bloc_titre_client, bouton_copier, bloc_delier]
+
+    # Tél. résa et Email résa vides : rien n'est écrasé.
+    user.find(marker="copier-coordonnees-client").click()
+    await user.should_see("Aucun téléphone ni email de réservation à copier", retries=20)
+    assert _champ(user, "telephone-client").value == "01 00 00 00 00"
+    assert _champ(user, "email-client").value == "ancien@hotel.fr"
+
+    # Saisie uniquement de Tél. résa sans blur : seul le téléphone client est mis à jour et persisté.
+    _champ(user, "telephone-reservation").set_value("06 22 33 44 55")
+    user.find(marker="copier-coordonnees-client").click()
+    await user.should_see("Coordonnées copiées dans la fiche client", retries=20)
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["telephone"] == "06 22 33 44 55":
+            break
+        await asyncio.sleep(0.05)
+    assert _champ(user, "telephone-client").value == "06 22 33 44 55"
+    assert _champ(user, "email-client").value == "ancien@hotel.fr"
+    assert fiche_sejour(reservation_id)["client"]["telephone"] == "06 22 33 44 55"
+    assert fiche_sejour(reservation_id)["client"]["email"] == "ancien@hotel.fr"
+
+    # Saisie d'Email résa : l'email client est mis à jour et persisté, le téléphone reste inchangé.
+    _champ(user, "email-reservation").set_value("nouveau@example.com")
+    user.find(marker="copier-coordonnees-client").click()
+    for _ in range(40):
+        if fiche_sejour(reservation_id)["client"]["email"] == "nouveau@example.com":
+            break
+        await asyncio.sleep(0.05)
+    assert _champ(user, "telephone-client").value == "06 22 33 44 55"
+    assert _champ(user, "email-client").value == "nouveau@example.com"
+    assert fiche_sejour(reservation_id)["client"]["telephone"] == "06 22 33 44 55"
+    assert fiche_sejour(reservation_id)["client"]["email"] == "nouveau@example.com"
+
+    # Délier le client : le bouton disparaît.
+    user.find(marker="delier-client").click()
+    await user.should_see("Délier le client ?", retries=10)
+    with user.scope(kind=ui.dialog, marker="confirmation-delier-client"):
+        user.find(kind=ui.button, content="Délier").click()
+    await user.should_see("Client délié", retries=20)
+    await user.should_not_see(marker="copier-coordonnees-client")

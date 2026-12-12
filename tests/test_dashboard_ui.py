@@ -444,3 +444,73 @@ async def test_dashboard_menage_recharge_localement_sans_reconstruire_la_vue(use
     assert next(iter(user.find(ui.table).elements)).id == tableau_id
     await user.should_not_see(marker=f"menage-chambre-{ch1_id}")
     await user.should_see(marker=f"menage-chambre-{ch3_id}")
+
+
+async def test_dashboard_structure_responsive(user: User, base) -> None:
+    from ma_receptionniste.pages.theme import CSS
+
+    for regle in ("@container dashboard", "@container dashboard-table (max-width: 780px)", ".page-dashboard"):
+        assert regle in CSS
+
+    aujourd_hui = date.today()
+    demain = aujourd_hui + timedelta(days=1)
+    hier = aujourd_hui - timedelta(days=1)
+    with Session(base) as session:
+        ch1 = Chambre(nom="501", position=1, etat=EtatChambre.pret)
+        ch2 = Chambre(nom="502", position=2, etat=EtatChambre.pret)
+        ch3 = Chambre(nom="503", position=3, etat=EtatChambre.pret)
+        session.add_all([ch1, ch2, ch3])
+        session.flush()
+        r_arr = Reservation(nom_occupant="Client Arrivée Responsive", heure_check_in="14:00")
+        r_dep = Reservation(
+            nom_occupant="Client Départ Responsive",
+            statut=StatutReservation.en_cours,
+            heure_check_out="11:00",
+        )
+        r_dep2 = Reservation(
+            nom_occupant="Client Départ Deux",
+            statut=StatutReservation.en_cours,
+            heure_check_out="10:30",
+        )
+        session.add_all([r_arr, r_dep, r_dep2])
+        session.flush()
+        session.add_all(
+            [
+                Sejour(reservation_id=r_arr.id, chambre_id=ch1.id, date_debut=aujourd_hui, date_fin=demain),
+                Sejour(reservation_id=r_dep.id, chambre_id=ch2.id, date_debut=hier, date_fin=aujourd_hui),
+                Sejour(reservation_id=r_dep2.id, chambre_id=ch3.id, date_debut=hier, date_fin=aujourd_hui),
+            ]
+        )
+        session.commit()
+
+    await _connecter_dashboard(user, base, "responsive@hotel-panorama.fr")
+    await user.open("/dashboard")
+    await user.should_see("Réservations du jour", retries=20)
+
+    tableau = next(iter(user.find(ui.table).elements))
+    assert tableau.props.get("wrap-cells") is True
+    assert "tableau-dashboard" in tableau._classes
+    assert "max-w-full" in tableau._classes
+    assert {"header", "body"}.issubset(tableau.slots)
+    entete_arr = tableau.slots["header"].template or ""
+    corps_arr = tableau.slots["body"].template or ""
+    for extrait in ("dashboard-table-desktop", "dashboard-table-mobile", "rowClick"):
+        assert extrait in corps_arr
+    assert "dashboard-table-desktop" in entete_arr
+    assert "dashboard-table-mobile" in entete_arr
+
+    user.find(marker="tab-departs").click()
+    await user.should_see(marker="compteur-reservations-jour", content="2 réservations", retries=20)
+    tableau_departs = next(iter(user.find(ui.table).elements))
+    entete_dep = tableau_departs.slots["header"].template or ""
+    corps_dep = tableau_departs.slots["body"].template or ""
+    assert 'rowspan="3"' in entete_dep
+    assert "@click.stop=\"$parent.$emit('checkout', props.row)\"" in corps_dep
+    assert "rowClick" in corps_dep
+
+    user.find(marker="onglet-pilotage").click()
+    await user.should_see(kind=ui.echart, retries=20)
+    echart = next(iter(user.find(ui.echart).elements))
+    options = echart.options
+    assert options["tooltip"].get("confine") is True
+    assert options["xAxis"]["axisLabel"].get("hideOverlap") is True

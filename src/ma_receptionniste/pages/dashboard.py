@@ -20,124 +20,560 @@ from ma_receptionniste.tenant import run_io
 
 _COLONNES_PAR_ONGLET: dict[str, list[dict]] = {
     "arrivees": [
-        {"name": "heure", "label": "Heure", "field": "heure", "align": "left", "sortable": True},
-        {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
-        {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left", "sortable": True},
-        {"name": "personnes", "label": "Pers.", "field": "personnes", "align": "right", "sortable": True},
-        {"name": "nuits", "label": "Nuits", "field": "nuits", "align": "right", "sortable": True},
-        {"name": "canal", "label": "Canal", "field": "canal", "align": "left", "sortable": True},
-        {"name": "etiquettes", "label": "Étiquettes", "field": "etiquettes_texte", "align": "left"},
-        {"name": "solde", "label": "Solde", "field": "solde_centimes", "align": "right", "sortable": True},
-        {"name": "statut", "label": "Statut", "field": "statut", "align": "left", "sortable": True},
+        {
+            "name": "heure",
+            "label": "Heure",
+            "field": "heure",
+            "align": "left",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "client",
+            "label": "Client",
+            "field": "client",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "chambres",
+            "label": "Chambres",
+            "field": "chambres",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "personnes",
+            "label": "Pers.",
+            "field": "personnes",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "nuits",
+            "label": "Nuits",
+            "field": "nuits",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "canal",
+            "label": "Canal",
+            "field": "canal",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "etiquettes",
+            "label": "Étiquettes",
+            "field": "etiquettes_texte",
+            "align": "left",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "solde",
+            "label": "Solde",
+            "field": "solde_centimes",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "statut",
+            "label": "Statut",
+            "field": "statut",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
     ],
     "departs": [
-        {"name": "heure", "label": "Heure", "field": "heure", "align": "left", "sortable": True},
-        {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
-        {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left", "sortable": True},
-        {"name": "personnes", "label": "Pers.", "field": "personnes", "align": "right", "sortable": True},
-        {"name": "canal", "label": "Canal", "field": "canal", "align": "left", "sortable": True},
-        {"name": "facture", "label": "Facture", "field": "facture_texte", "align": "left", "sortable": True},
-        {"name": "solde", "label": "Solde", "field": "solde_centimes", "align": "right", "sortable": True},
-        {"name": "statut", "label": "Statut", "field": "statut", "align": "left", "sortable": True},
-        {"name": "action", "label": "Action", "field": "id", "align": "right"},
+        {
+            "name": "heure",
+            "label": "Heure",
+            "field": "heure",
+            "align": "left",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "client",
+            "label": "Client",
+            "field": "client",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "chambres",
+            "label": "Chambres",
+            "field": "chambres",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "personnes",
+            "label": "Pers.",
+            "field": "personnes",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "canal",
+            "label": "Canal",
+            "field": "canal",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "facture",
+            "label": "Facture",
+            "field": "facture_texte",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "solde",
+            "label": "Solde",
+            "field": "solde_centimes",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "statut",
+            "label": "Statut",
+            "field": "statut",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "action",
+            "label": "Action",
+            "field": "id",
+            "align": "right",
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
     ],
     "en_maison": [
-        {"name": "mouvement", "label": "Mouvement", "field": "mouvement", "align": "left", "sortable": True},
-        {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
-        {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left", "sortable": True},
-        {"name": "depart", "label": "Départ", "field": "depart", "align": "left", "sortable": True},
-        {"name": "personnes", "label": "Pers.", "field": "personnes", "align": "right", "sortable": True},
-        {"name": "canal", "label": "Canal", "field": "canal", "align": "left", "sortable": True},
-        {"name": "etiquettes", "label": "Étiquettes", "field": "etiquettes_texte", "align": "left"},
-        {"name": "solde", "label": "Solde", "field": "solde_centimes", "align": "right", "sortable": True},
-        {"name": "statut", "label": "Statut", "field": "statut", "align": "left", "sortable": True},
+        {
+            "name": "mouvement",
+            "label": "Mouvement",
+            "field": "mouvement",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "client",
+            "label": "Client",
+            "field": "client",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "chambres",
+            "label": "Chambres",
+            "field": "chambres",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "depart",
+            "label": "Départ",
+            "field": "depart",
+            "align": "left",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "personnes",
+            "label": "Pers.",
+            "field": "personnes",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "canal",
+            "label": "Canal",
+            "field": "canal",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "etiquettes",
+            "label": "Étiquettes",
+            "field": "etiquettes_texte",
+            "align": "left",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "solde",
+            "label": "Solde",
+            "field": "solde_centimes",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "statut",
+            "label": "Statut",
+            "field": "statut",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
     ],
     "tous": [
-        {"name": "mouvement", "label": "Aujourd'hui", "field": "mouvement", "align": "left", "sortable": True},
-        {"name": "heure", "label": "Heure", "field": "heure", "align": "left", "sortable": True},
-        {"name": "client", "label": "Client", "field": "client", "align": "left", "sortable": True},
-        {"name": "chambres", "label": "Chambres", "field": "chambres", "align": "left", "sortable": True},
-        {"name": "arrivee", "label": "Arrivée", "field": "arrivee", "align": "left", "sortable": True},
-        {"name": "depart", "label": "Départ", "field": "depart", "align": "left", "sortable": True},
-        {"name": "canal", "label": "Canal", "field": "canal", "align": "left", "sortable": True},
-        {"name": "solde", "label": "Solde", "field": "solde_centimes", "align": "right", "sortable": True},
-        {"name": "statut", "label": "Statut", "field": "statut", "align": "left", "sortable": True},
+        {
+            "name": "mouvement",
+            "label": "Aujourd'hui",
+            "field": "mouvement",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "heure",
+            "label": "Heure",
+            "field": "heure",
+            "align": "left",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "client",
+            "label": "Client",
+            "field": "client",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "chambres",
+            "label": "Chambres",
+            "field": "chambres",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "arrivee",
+            "label": "Arrivée",
+            "field": "arrivee",
+            "align": "left",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "depart",
+            "label": "Départ",
+            "field": "depart",
+            "align": "left",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "canal",
+            "label": "Canal",
+            "field": "canal",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "solde",
+            "label": "Solde",
+            "field": "solde_centimes",
+            "align": "right",
+            "sortable": True,
+            "classes": "w-px whitespace-nowrap",
+            "headerClasses": "whitespace-nowrap",
+        },
+        {
+            "name": "statut",
+            "label": "Statut",
+            "field": "statut",
+            "align": "left",
+            "sortable": True,
+            "headerClasses": "whitespace-nowrap",
+        },
     ],
 }
 
-_SLOT_CLIENT = """
-<q-td :props="props">
-  <div class="font-medium text-slate-800">{{ props.row.client }}</div>
-  <div v-if="props.row.notes_apercu" class="text-xs text-ardoise truncate max-w-[260px]">
-    {{ props.row.notes_apercu }}
-  </div>
-</q-td>
-"""
+_HTML_CHAMBRES_BADGES = (
+    '<div v-if="props.row.chambres_details.length" class="flex flex-wrap gap-1">\n'
+    '  <q-badge v-for="ch in props.row.chambres_details" :key="ch.id"\n'
+    "           :color=\"ch.prete ? 'positive-soft' : 'warning-soft'\"\n"
+    "           :text-color=\"ch.prete ? 'positive' : 'warning'\"\n"
+    '           :label="ch.nom"\n'
+    '           class="px-2 py-0.5 font-medium" />\n'
+    "</div>\n"
+    '<span v-else class="text-ardoise">—</span>'
+)
 
-_SLOT_CHAMBRES = """
-<q-td :props="props">
-  <div v-if="props.row.chambres_details.length" class="flex flex-wrap gap-1">
-    <q-badge v-for="ch in props.row.chambres_details" :key="ch.id"
-             :color="ch.prete ? 'positive-soft' : 'warning-soft'"
-             :text-color="ch.prete ? 'positive' : 'warning'"
-             :label="ch.nom"
-             class="px-2 py-0.5 font-medium" />
-  </div>
-  <span v-else class="text-ardoise">—</span>
-</q-td>
-"""
+_HTML_ETIQUETTES_SPANS = (
+    '<span v-for="et in props.row.etiquettes" :key="et.id"\n'
+    '      class="px-2 py-0.5 rounded-full text-xs font-semibold leading-tight"\n'
+    '      :style="{ backgroundColor: et.couleur, color: et.texte_couleur }">\n'
+    "  {{ et.nom }}\n"
+    "</span>"
+)
 
-_SLOT_ETIQUETTES = """
-<q-td :props="props">
-  <div v-if="props.row.etiquettes.length" class="flex flex-wrap gap-1">
-    <span v-for="et in props.row.etiquettes" :key="et.id"
-          class="px-2 py-0.5 rounded-full text-xs font-semibold leading-tight"
-          :style="{ backgroundColor: et.couleur, color: et.texte_couleur }">
-      {{ et.nom }}
-    </span>
-  </div>
-  <span v-else class="text-ardoise">—</span>
-</q-td>
-"""
+_HTML_SOLDE = (
+    '<span :class="props.row.solde_centimes > 0 ? \'text-negative font-semibold\' : \'text-positive\'">\n'
+    "  {{ props.row.solde_affiche }}\n"
+    "</span>"
+)
 
-_SLOT_SOLDE = """
-<q-td :props="props">
-  <span :class="props.row.solde_centimes > 0 ? 'text-negative font-semibold' : 'text-positive'">
-    {{ props.row.solde_affiche }}
-  </span>
-</q-td>
-"""
+_HTML_FACTURE_BADGES = (
+    '<q-badge v-if="props.row.facture_emise" color="positive-soft" text-color="positive" label="Émise"\n'
+    '         class="px-2 py-0.5 font-medium" />\n'
+    '<q-badge v-else-if="props.row.total_centimes > 0" color="warning-soft" text-color="warning"\n'
+    '         label="À émettre" class="px-2 py-0.5 font-medium" />'
+)
 
-_SLOT_FACTURE = """
-<q-td :props="props">
-  <q-badge v-if="props.row.facture_emise" color="positive-soft" text-color="positive" label="Émise"
-           class="px-2 py-0.5 font-medium" />
-  <q-badge v-else-if="props.row.total_centimes > 0" color="warning-soft" text-color="warning" label="À émettre"
-           class="px-2 py-0.5 font-medium" />
-  <span v-else class="text-ardoise">—</span>
-</q-td>
-"""
+_HTML_STATUT_BADGES = (
+    '<q-badge :color="props.row.couleur + \'-soft\'" :text-color="props.row.couleur"\n'
+    '         :label="props.row.statut" class="px-2 py-1 font-medium" />\n'
+    '<q-badge v-if="props.row.arrivee_badge" :color="props.row.arrive ? \'positive-soft\' : \'ardoise-soft\'"\n'
+    "         :text-color=\"props.row.arrive ? 'positive' : 'ardoise'\" :label=\"props.row.arrivee_badge\"\n"
+    '         class="px-1.5 py-0.5 text-xs" />'
+)
 
-_SLOT_STATUT = """
-<q-td :props="props">
-  <div class="flex items-center gap-1.5">
-    <q-badge :color="props.row.couleur + '-soft'" :text-color="props.row.couleur" :label="props.value"
-             class="px-2 py-1 font-medium" />
-    <q-badge v-if="props.row.arrivee_badge" :color="props.row.arrive ? 'positive-soft' : 'ardoise-soft'"
-             :text-color="props.row.arrive ? 'positive' : 'ardoise'" :label="props.row.arrivee_badge"
-             class="px-1.5 py-0.5 text-xs" />
-  </div>
-</q-td>
-"""
+_HTML_ACTION_DEPART = (
+    '<q-btn v-if="props.row.peut_checkout" dense unelevated no-caps size="sm" color="primary" label="Check-out"\n'
+    '       class="px-2.5 font-medium whitespace-nowrap" @click.stop="$parent.$emit(\'checkout\', props.row)" />\n'
+    '<span v-else-if="props.row.statut_code !== \'parti\'" class="text-xs text-ardoise whitespace-nowrap">\n'
+    "  Multi-séjours\n"
+    "</span>\n"
+    '<span v-else class="text-xs text-ardoise">—</span>'
+)
 
-_SLOT_ACTION_DEPART = """
-<q-td :props="props">
-  <q-btn v-if="props.row.peut_checkout" dense unelevated no-caps size="sm" color="primary" label="Check-out"
-         class="px-2.5 font-medium" @click.stop="$parent.$emit('checkout', props.row)" />
-  <span v-else-if="props.row.statut_code !== 'parti'" class="text-xs text-ardoise">Multi-séjours</span>
-  <span v-else class="text-xs text-ardoise">—</span>
-</q-td>
-"""
+_CELLULES_DESKTOP: dict[str, str] = {
+    "heure": '<q-td key="heure" :props="props">{{ props.row.heure }}</q-td>',
+    "mouvement": '<q-td key="mouvement" :props="props">{{ props.row.mouvement }}</q-td>',
+    "client": (
+        '<q-td key="client" :props="props">\n'
+        '  <div class="font-medium text-slate-800">{{ props.row.client }}</div>\n'
+        '  <div v-if="props.row.notes_apercu" class="text-xs text-ardoise truncate max-w-[260px]">\n'
+        "    {{ props.row.notes_apercu }}\n"
+        "  </div>\n"
+        "</q-td>"
+    ),
+    "chambres": f'<q-td key="chambres" :props="props">\n{_HTML_CHAMBRES_BADGES}\n</q-td>',
+    "personnes": '<q-td key="personnes" :props="props">{{ props.row.personnes }}</q-td>',
+    "nuits": '<q-td key="nuits" :props="props">{{ props.row.nuits }}</q-td>',
+    "arrivee": '<q-td key="arrivee" :props="props">{{ props.row.arrivee_affichee }}</q-td>',
+    "depart": '<q-td key="depart" :props="props">{{ props.row.depart_affiche }}</q-td>',
+    "canal": '<q-td key="canal" :props="props">{{ props.row.canal }}</q-td>',
+    "etiquettes": (
+        '<q-td key="etiquettes" :props="props">\n'
+        f'  <div v-if="props.row.etiquettes.length" class="flex flex-wrap gap-1">\n{_HTML_ETIQUETTES_SPANS}\n  </div>\n'
+        '  <span v-else class="text-ardoise">—</span>\n'
+        "</q-td>"
+    ),
+    "facture": (
+        f'<q-td key="facture" :props="props">\n{_HTML_FACTURE_BADGES}\n'
+        '  <span v-else class="text-ardoise">—</span>\n'
+        "</q-td>"
+    ),
+    "solde": f'<q-td key="solde" :props="props">\n{_HTML_SOLDE}\n</q-td>',
+    "statut": (
+        '<q-td key="statut" :props="props">\n'
+        f'  <div class="flex items-center gap-1.5">\n{_HTML_STATUT_BADGES}\n  </div>\n'
+        "</q-td>"
+    ),
+    "action": f'<q-td key="action" :props="props">\n{_HTML_ACTION_DEPART}\n</q-td>',
+}
+
+
+def _bouton_tri(col: str, libelle: str) -> str:
+    return (
+        '<button type="button" class="dashboard-tri" '
+        f':class="props.colsMap.{col}.__thClass" @click="props.sort(\'{col}\')">\n'
+        f"  {libelle}\n"
+        f'  <q-icon name="arrow_upward" :class="props.colsMap.{col}.__iconClass" />\n'
+        "</button>"
+    )
+
+
+def _entete_tableau(onglet: str) -> str:
+    sep = '<span class="text-slate-300">·</span>'
+    l1_gauche = _bouton_tri("statut", "Statut")
+    if onglet in ("arrivees", "departs"):
+        l1_droite = _bouton_tri("heure", "Heure")
+    elif onglet == "en_maison":
+        l1_droite = _bouton_tri("mouvement", "Mouvement")
+    else:
+        l1_droite = f'{_bouton_tri("mouvement", "Aujourd\'hui")}\n{sep}\n{_bouton_tri("heure", "Heure")}'
+
+    th_action = (
+        '\n  <th rowspan="3" class="text-right align-middle w-px whitespace-nowrap dashboard-th-action">Action</th>'
+        if onglet == "departs"
+        else ""
+    )
+
+    l2 = f'{_bouton_tri("client", "Client")}\n{sep}\n{_bouton_tri("chambres", "Chambres")}\n{sep}\n'
+    l2 += _bouton_tri("canal", "Canal")
+
+    if onglet == "arrivees":
+        l3_gauche = f'{_bouton_tri("personnes", "Pers.")}\n{sep}\n{_bouton_tri("nuits", "Nuits")}\n{sep}\n'
+        l3_gauche += "<span>Étiquettes</span>"
+    elif onglet == "departs":
+        l3_gauche = f'{_bouton_tri("personnes", "Pers.")}\n{sep}\n{_bouton_tri("facture", "Facture")}'
+    elif onglet == "en_maison":
+        l3_gauche = f'{_bouton_tri("depart", "Départ")}\n{sep}\n{_bouton_tri("personnes", "Pers.")}\n{sep}\n'
+        l3_gauche += "<span>Étiquettes</span>"
+    else:
+        l3_gauche = f'{_bouton_tri("arrivee", "Arrivée")}\n<span>→</span>\n{_bouton_tri("depart", "Départ")}'
+
+    l3_droite = _bouton_tri("solde", "Solde")
+
+    return (
+        '<q-tr :props="props" class="dashboard-table-desktop">\n'
+        '  <q-th v-for="col in props.cols" :key="col.name" :props="props">{{ col.label }}</q-th>\n'
+        "</q-tr>\n"
+        '<tr class="dashboard-table-mobile dashboard-mobile-entete">\n'
+        '  <th class="text-left dashboard-th-sous">\n'
+        '    <div class="flex flex-wrap items-center justify-between gap-2">\n'
+        f"      {l1_gauche}\n"
+        f'      <div class="flex items-center gap-1.5">{l1_droite}</div>\n'
+        "    </div>\n"
+        f"  </th>{th_action}\n"
+        "</tr>\n"
+        '<tr class="dashboard-table-mobile dashboard-mobile-entete">\n'
+        '  <th class="text-left dashboard-th-sous">\n'
+        '    <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">\n'
+        f"      {l2}\n"
+        "    </div>\n"
+        "  </th>\n"
+        "</tr>\n"
+        '<tr class="dashboard-table-mobile dashboard-mobile-entete">\n'
+        '  <th class="text-left dashboard-th-fin">\n'
+        '    <div class="flex flex-wrap items-center justify-between gap-2">\n'
+        f'      <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">{l3_gauche}</div>\n'
+        f"      {l3_droite}\n"
+        "    </div>\n"
+        "  </th>\n"
+        "</tr>"
+    )
+
+
+def _corps_tableau(onglet: str) -> str:
+    cellules_desktop = "\n  ".join(_CELLULES_DESKTOP[col["name"]] for col in _COLONNES_PAR_ONGLET[onglet])
+
+    if onglet in ("arrivees", "departs"):
+        l1_droite = '<span class="text-xs font-medium text-slate-700 whitespace-nowrap">{{ props.row.heure }}</span>'
+    elif onglet == "en_maison":
+        l1_droite = '<span class="text-xs font-medium text-slate-700">{{ props.row.mouvement }}</span>'
+    else:
+        l1_droite = (
+            '<div class="flex items-center gap-1.5 text-xs text-slate-700">\n'
+            '  <span class="font-medium">{{ props.row.mouvement }}</span>\n'
+            '  <span class="text-slate-300">·</span>\n'
+            '  <span class="whitespace-nowrap">{{ props.row.heure }}</span>\n'
+            "</div>"
+        )
+
+    etiquettes_mobile = (
+        '  <div v-if="props.row.etiquettes.length" class="flex flex-wrap gap-1">\n'
+        f"{_HTML_ETIQUETTES_SPANS}\n"
+        "  </div>"
+    )
+    if onglet == "arrivees":
+        l3_gauche = (
+            '<span class="text-slate-700">\n'
+            "  {{ props.row.personnes }} pers. · {{ props.row.nuits }} nuit{{ props.row.nuits > 1 ? 's' : '' }}\n"
+            "</span>\n"
+            f"{etiquettes_mobile}"
+        )
+    elif onglet == "departs":
+        l3_gauche = f'<span class="text-slate-700">{{{{ props.row.personnes }}}} pers.</span>\n{_HTML_FACTURE_BADGES}'
+    elif onglet == "en_maison":
+        l3_gauche = (
+            '<span class="text-slate-700">\n'
+            "  Départ {{ props.row.depart_affiche }} · {{ props.row.personnes }} pers.\n"
+            "</span>\n"
+            f"{etiquettes_mobile}"
+        )
+    else:
+        l3_gauche = (
+            '<div class="flex flex-wrap items-baseline gap-x-1 text-slate-700">\n'
+            '  <span class="whitespace-nowrap">{{ props.row.arrivee_affichee }}</span>\n'
+            '  <span class="text-slate-400">→</span>\n'
+            '  <span class="whitespace-nowrap">{{ props.row.depart_affiche }}</span>\n'
+            "</div>"
+        )
+
+    td_action_mobile = (
+        '\n  <td class="text-right align-middle w-px dashboard-td-action">\n'
+        f"    {_HTML_ACTION_DEPART}\n"
+        "  </td>"
+        if onglet == "departs"
+        else ""
+    )
+
+    clic_ligne = "@click=\"$parent.$emit('rowClick', null, props.row, props.pageIndex)\""
+    return (
+        f'<q-tr :props="props" class="dashboard-table-desktop" {clic_ligne}>\n'
+        f"  {cellules_desktop}\n"
+        "</q-tr>\n"
+        f'<q-tr :props="props" class="dashboard-table-mobile" {clic_ligne}>\n'
+        '  <td class="text-left align-top dashboard-td-infos">\n'
+        '    <div class="flex flex-col gap-1.5 min-w-0">\n'
+        '      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">\n'
+        f'        <div class="flex flex-wrap items-center gap-1">{_HTML_STATUT_BADGES}</div>\n'
+        f"        {l1_droite}\n"
+        "      </div>\n"
+        '      <div class="flex flex-col gap-1 min-w-0">\n'
+        '        <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 leading-snug"\n'
+        '             style="overflow-wrap: anywhere">\n'
+        '          <span class="font-medium text-slate-900">{{ props.row.client }}</span>\n'
+        '          <span class="text-slate-300">·</span>\n'
+        '          <span class="text-xs text-ardoise">{{ props.row.canal }}</span>\n'
+        "        </div>\n"
+        '        <div v-if="props.row.notes_apercu" class="text-xs text-ardoise" style="overflow-wrap: anywhere">\n'
+        "          {{ props.row.notes_apercu }}\n"
+        "        </div>\n"
+        f"        {_HTML_CHAMBRES_BADGES}\n"
+        "      </div>\n"
+        '      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs leading-tight">\n'
+        f'        <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0">{l3_gauche}</div>\n'
+        f'        <span class="font-medium whitespace-nowrap">{_HTML_SOLDE}</span>\n'
+        "      </div>\n"
+        "    </div>\n"
+        f"  </td>{td_action_mobile}\n"
+        "</q-tr>"
+    )
 
 _BADGES_MENAGE: dict[str, tuple[str, str]] = {
     "enchainement": ("negative", "negative-soft"),
@@ -235,7 +671,7 @@ def _classes_carte_menage(prete: bool, categorie: str) -> str:
             else "border-amber-200 bg-amber-50/40 hover:bg-amber-50"
         )
     )
-    return f"rounded-lg border {bordure} p-2.5 cursor-pointer transition-colors"
+    return f"rounded-lg border {bordure} p-2.5 cursor-pointer transition-colors min-w-0"
 
 
 def _props_badge_etat_menage(prete: bool) -> str:
@@ -276,14 +712,21 @@ def _carte_kpi(
     def _classes_badge(c: str) -> str:
         return f"rounded-lg p-2 bg-{c}-soft text-{c} flex shrink-0"
 
-    with ui.card().props("flat bordered").classes("flex-row items-center gap-3 px-4 py-3 rounded-lg").mark(marque):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("flex-row items-center gap-2.5 sm:gap-3 px-3 py-2.5 sm:px-4 sm:py-3 rounded-lg min-w-0 w-full no-wrap")
+        .mark(marque)
+    ):
         badge_icone = ui.element("div").classes(_classes_badge(couleur))
         with badge_icone:
             el_icone = ui.icon(icone, size="1.25rem")
-        with ui.column().classes("gap-0 min-w-0"):
-            el_valeur = ui.label(str(valeur)).classes("text-2xl font-semibold leading-none tabular-nums truncate")
-            ui.label(libelle).classes("text-xs font-medium text-slate-700 mt-1")
-            el_sous_texte = ui.label(sous_texte).classes("text-[11px] text-ardoise truncate")
+        with ui.column().classes("gap-0 min-w-0 flex-1"):
+            el_valeur = ui.label(str(valeur)).classes(
+                "text-xl sm:text-2xl font-semibold leading-none tabular-nums truncate w-full"
+            )
+            ui.label(libelle).classes("text-xs font-medium text-slate-700 mt-1 leading-tight")
+            el_sous_texte = ui.label(sous_texte).classes("text-[11px] text-ardoise truncate w-full")
 
     def maj(
         nouvelle_valeur: str | int,
@@ -321,14 +764,15 @@ async def dashboard() -> None:
     maj_exploitation_menage: dict[str, Callable[[dict], Awaitable[None]] | None] = {"fn": None}
 
     with page("/dashboard", "Dashboard"):
+        ui.query(".nicegui-content").classes("page-dashboard")
         # Dialogue de confirmation de check-out si un solde reste dû
         with (
             ui.dialog().mark("dialogue-confirmation-checkout") as dialogue_checkout,
-            ui.card().classes("w-[28rem] max-w-full gap-3 p-5"),
+            ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"),
         ):
             titre_checkout = ui.label("Confirmer le départ ?").classes("text-base font-semibold")
             message_checkout = ui.label("").classes("text-sm text-slate-700")
-            with ui.row().classes("w-full justify-end gap-2 mt-2"):
+            with ui.row().classes("w-full justify-end gap-2 mt-2 flex-wrap"):
                 ui.button("Annuler", on_click=dialogue_checkout.close).props("flat color=ardoise")
                 bouton_fiche_checkout = ui.button(
                     "Ouvrir la fiche",
@@ -350,62 +794,74 @@ async def dashboard() -> None:
                     "confirmer-checkout"
                 )
 
-        # Barre d'onglets principaux et contrôles contextuels
-        with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-2"):
-            with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
-                with ui.tabs(value="exploitation").props(
-                    "dense no-caps inline-label active-color=primary indicator-color=primary"
-                ) as onglets_principaux:
-                    ui.tab("exploitation", "Exploitation / Jour J", icon="today").mark("onglet-exploitation")
-                    ui.tab("pilotage", "Pilotage / Stats", icon="insights").mark("onglet-pilotage")
-
-                with ui.row().classes("items-center gap-2 flex-wrap") as barre_exploitation:
-                    btn_hier = (
-                        ui.button("Hier", on_click=lambda: changer_jour(aujourd_hui - timedelta(days=1)))
-                        .props("dense")
-                        .mark("jour-hier")
-                    )
-                    btn_auj = (
-                        ui.button("Aujourd'hui", on_click=lambda: changer_jour(aujourd_hui))
-                        .props("dense")
-                        .mark("jour-aujourdhui")
-                    )
-                    btn_demain = (
-                        ui.button("Demain", on_click=lambda: changer_jour(aujourd_hui + timedelta(days=1)))
-                        .props("dense")
-                        .mark("jour-demain")
-                    )
-                    ui.button(
-                        icon="chevron_left",
-                        on_click=lambda: changer_jour(etat["jour"] - timedelta(days=1)),
-                    ).props("flat round dense color=ardoise").mark("jour-precedent")
+        conteneur_dashboard = ui.column().classes("w-full gap-4 min-w-0 dashboard-conteneur")
+        with conteneur_dashboard:
+            # Barre d'onglets principaux et contrôles contextuels
+            with ui.card().props("flat bordered").classes("w-full rounded-lg px-3 py-2 sm:px-4 min-w-0 max-w-full"):
+                with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
                     with (
-                        ui.button(date_longue(etat["jour"]), icon="calendar_today")
-                        .props("outline dense color=ardoise")
-                        .classes("first-letter:uppercase")
-                        .mark("bouton-calendrier-jour") as btn_calendrier
+                        ui.tabs(value="exploitation")
+                        .props(
+                            "dense no-caps inline-label outside-arrows mobile-arrows "
+                            "active-color=primary indicator-color=primary"
+                        )
+                        .classes("max-w-full") as onglets_principaux
                     ):
-                        with ui.menu().mark("menu-calendrier-jour") as menu_calendrier:
-                            calendrier_jour = ui.date(value=etat["jour"].isoformat()).mark("calendrier-jour")
-                    ui.button(
-                        icon="chevron_right",
-                        on_click=lambda: changer_jour(etat["jour"] + timedelta(days=1)),
-                    ).props("flat round dense color=ardoise").mark("jour-suivant")
-                    ui.button(icon="refresh", on_click=lambda: vue_exploitation.refresh()).props(
-                        "flat round dense color=ardoise"
-                    ).tooltip("Actualiser").mark("actualiser-exploitation")
+                        ui.tab("exploitation", "Exploitation / Jour J", icon="today").mark("onglet-exploitation")
+                        ui.tab("pilotage", "Pilotage / Stats", icon="insights").mark("onglet-pilotage")
 
-                with ui.row().classes("items-center gap-3 flex-wrap") as barre_pilotage:
-                    ui.select(
-                        PERIODES_PILOTAGE,
-                        value=etat["periode"],
-                        on_change=lambda e: changer_periode(e.value),
-                    ).classes("w-52").mark("select-periode-pilotage")
-                    libelle_plage_pilotage = ui.label("").classes("text-sm text-ardoise")
-                    ui.button(icon="refresh", on_click=lambda: vue_pilotage.refresh()).props(
-                        "flat round dense color=ardoise"
-                    ).tooltip("Actualiser").mark("actualiser-pilotage")
-                barre_pilotage.set_visibility(False)
+                    with ui.row().classes("items-center gap-2 flex-wrap max-w-full") as barre_exploitation:
+                        with ui.row().classes("items-center gap-1.5 flex-wrap"):
+                            btn_hier = (
+                                ui.button("Hier", on_click=lambda: changer_jour(aujourd_hui - timedelta(days=1)))
+                                .props("dense")
+                                .mark("jour-hier")
+                            )
+                            btn_auj = (
+                                ui.button("Aujourd'hui", on_click=lambda: changer_jour(aujourd_hui))
+                                .props("dense")
+                                .mark("jour-aujourdhui")
+                            )
+                            btn_demain = (
+                                ui.button("Demain", on_click=lambda: changer_jour(aujourd_hui + timedelta(days=1)))
+                                .props("dense")
+                                .mark("jour-demain")
+                            )
+                        with ui.row().classes("items-center gap-1 flex-wrap max-w-full"):
+                            ui.button(
+                                icon="chevron_left",
+                                on_click=lambda: changer_jour(etat["jour"] - timedelta(days=1)),
+                            ).props("flat round dense color=ardoise").mark("jour-precedent")
+                            with (
+                                ui.button(date_longue(etat["jour"]), icon="calendar_today")
+                                .props("outline dense color=ardoise")
+                                .classes("first-letter:uppercase max-w-full")
+                                .mark("bouton-calendrier-jour") as btn_calendrier
+                            ):
+                                with ui.menu().mark("menu-calendrier-jour") as menu_calendrier:
+                                    calendrier_jour = ui.date(value=etat["jour"].isoformat()).mark("calendrier-jour")
+                            ui.button(
+                                icon="chevron_right",
+                                on_click=lambda: changer_jour(etat["jour"] + timedelta(days=1)),
+                            ).props("flat round dense color=ardoise").mark("jour-suivant")
+                            ui.button(icon="refresh", on_click=lambda: vue_exploitation.refresh()).props(
+                                "flat round dense color=ardoise"
+                            ).tooltip("Actualiser").mark("actualiser-exploitation")
+
+                    with (
+                        ui.row().classes("items-center gap-2 sm:gap-3 flex-wrap w-full sm:w-auto max-w-full")
+                        as barre_pilotage
+                    ):
+                        ui.select(
+                            PERIODES_PILOTAGE,
+                            value=etat["periode"],
+                            on_change=lambda e: changer_periode(e.value),
+                        ).classes("w-full sm:w-52 max-w-full").mark("select-periode-pilotage")
+                        libelle_plage_pilotage = ui.label("").classes("text-sm text-ardoise")
+                        ui.button(icon="refresh", on_click=lambda: vue_pilotage.refresh()).props(
+                            "flat round dense color=ardoise"
+                        ).tooltip("Actualiser").mark("actualiser-pilotage")
+                    barre_pilotage.set_visibility(False)
 
         def _maj_controles_jour() -> None:
             j = etat["jour"]
@@ -508,7 +964,7 @@ async def dashboard() -> None:
             ind = donnees["indicateurs"]
 
             # Ligne 1 : 6 cartes KPI
-            with ui.element("div").classes("w-full grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3"):
+            with ui.element("div").classes("w-full grid gap-2.5 sm:gap-3 dashboard-kpi-exploitation"):
                 _carte_kpi(
                     "Arrivées",
                     ind["arrivees_total"],
@@ -564,13 +1020,13 @@ async def dashboard() -> None:
                 )
 
             # Ligne 2 : grille principale 8 / 4
-            with ui.element("div").classes("w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start"):
-                with ui.column().classes("lg:col-span-8 w-full gap-4 min-w-0"):
+            with ui.element("div").classes("w-full grid gap-4 items-start dashboard-grille-principale"):
+                with ui.column().classes("w-full gap-4 min-w-0 dashboard-colonne-principale"):
                     maj_reservations = _section_reservations(donnees["mouvements"], etat, _demander_checkout)
                     maj_menage = _section_menage(donnees["menage"], etat, _basculer_menage)
                     _section_activite(donnees["activite"])
 
-                with ui.column().classes("lg:col-span-4 w-full gap-4 min-w-0"):
+                with ui.element("div").classes("w-full grid gap-4 items-start min-w-0 dashboard-colonne-laterale"):
                     maj_alertes = _section_alertes(donnees["alertes"])
                     _section_wubook(donnees["wubook"])
                     _section_prestations(donnees["prestations"], donnees["jour"], etat)
@@ -623,13 +1079,14 @@ async def dashboard() -> None:
 
         onglets_principaux.on_value_change(_changer_onglet_principal)
 
-        with ui.tab_panels(onglets_principaux, value="exploitation", animated=False).classes(
-            "w-full bg-transparent p-0"
-        ):
-            with ui.tab_panel("exploitation").classes("p-0 w-full flex flex-col gap-4"):
-                await vue_exploitation()
-            with ui.tab_panel("pilotage").classes("p-0 w-full flex flex-col gap-4"):
-                await vue_pilotage()
+        with conteneur_dashboard:
+            with ui.tab_panels(onglets_principaux, value="exploitation", animated=False).classes(
+                "w-full bg-transparent p-0"
+            ):
+                with ui.tab_panel("exploitation").classes("p-0 w-full flex flex-col gap-4 min-w-0"):
+                    await vue_exploitation()
+                with ui.tab_panel("pilotage").classes("p-0 w-full flex flex-col gap-4 min-w-0"):
+                    await vue_pilotage()
 
 
 def _section_reservations(
@@ -642,11 +1099,16 @@ def _section_reservations(
     lignes_courantes: list[list[dict]] = [[]]
     tableau_courant: list[ui.table | None] = [None]
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-reservations"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 overflow-hidden min-w-0 dashboard-carte-reservations")
+        .mark("carte-reservations")
+    ):
         with ui.row().classes(
-            "w-full items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 flex-wrap"
+            "w-full items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
         ):
-            with ui.row().classes("items-center gap-3"):
+            with ui.row().classes("items-center gap-2 sm:gap-3 flex-wrap"):
                 ui.label("Réservations du jour").classes("font-medium")
                 compteur_label = ui.label("").classes("text-sm text-ardoise").mark("compteur-reservations-jour")
             with ui.row().classes("items-center gap-1 flex-wrap"):
@@ -677,11 +1139,12 @@ def _section_reservations(
                     .mark("tab-toutes"),
                 }
 
-        recherche = (
-            ui.input(value=etat["recherche"], placeholder="Rechercher une réservation")
-            .props("outlined dense clearable")
-            .classes("mx-4 mt-3 mb-1")
-        )
+        with ui.element("div").classes("w-full px-3 sm:px-4 pt-3 pb-1"):
+            recherche = (
+                ui.input(value=etat["recherche"], placeholder="Rechercher une réservation")
+                .props("outlined dense clearable")
+                .classes("w-full")
+            )
 
         def _maj_styles_onglets() -> None:
             courant = etat["sous_onglet"]
@@ -726,8 +1189,8 @@ def _section_reservations(
             lignes_courantes[0] = [_ligne_tableau(ligne, onglet) for ligne in lignes]
             tableau = (
                 ui.table(columns=_COLONNES_PAR_ONGLET[onglet], rows=lignes_courantes[0], row_key="id", pagination=50)
-                .props("dense flat")
-                .classes("w-full [&_tbody_tr]:cursor-pointer")
+                .props("dense flat wrap-cells")
+                .classes("w-full max-w-full tableau-dashboard [&_tbody_tr]:cursor-pointer")
             )
             tableau_courant[0] = tableau
 
@@ -761,20 +1224,10 @@ def _section_reservations(
             filtrer_courant[0] = filtrer
             filtrer()
 
-            tableau.add_slot("body-cell-client", _SLOT_CLIENT)
-            tableau.add_slot("body-cell-chambres", _SLOT_CHAMBRES)
-            tableau.add_slot("body-cell-solde", _SLOT_SOLDE)
-            tableau.add_slot("body-cell-statut", _SLOT_STATUT)
-            if onglet in ("arrivees", "en_maison"):
-                tableau.add_slot("body-cell-etiquettes", _SLOT_ETIQUETTES)
+            tableau.add_slot("header", _entete_tableau(onglet))
+            tableau.add_slot("body", _corps_tableau(onglet))
             if onglet == "departs":
-                tableau.add_slot("body-cell-facture", _SLOT_FACTURE)
-                tableau.add_slot("body-cell-action", _SLOT_ACTION_DEPART)
                 tableau.on("checkout", on_checkout)
-            if onglet == "tous":
-                tableau.add_slot("body-cell-arrivee", '<q-td :props="props">{{ props.row.arrivee_affichee }}</q-td>')
-            if onglet in ("en_maison", "tous"):
-                tableau.add_slot("body-cell-depart", '<q-td :props="props">{{ props.row.depart_affiche }}</q-td>')
             tableau.on("rowClick", lambda evenement: ui.navigate.to(f"/reservations/{evenement.args[1]['uuid']}"))
 
         _maj_styles_onglets()
@@ -818,11 +1271,16 @@ def _section_menage(
     def _signature_affichage(ch: dict) -> tuple:
         return (ch["categorie"], ch["client"], ch["heure_check_in"], ch["heure_check_out"])
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-menage"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 overflow-hidden min-w-0 dashboard-carte-menage")
+        .mark("carte-menage")
+    ):
         with ui.row().classes(
-            "w-full items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 flex-wrap"
+            "w-full items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
         ):
-            with ui.row().classes("items-center gap-3 flex-wrap"):
+            with ui.row().classes("items-center gap-2 sm:gap-3 flex-wrap"):
                 ui.label("Suivi ménage").classes("font-medium")
                 badge_enchainements = (
                     ui.badge("")
@@ -843,7 +1301,7 @@ def _section_menage(
                     .classes("px-2 py-0.5 text-xs font-medium")
                 )
 
-            with ui.row().classes("items-center gap-1"):
+            with ui.row().classes("items-center gap-1 flex-wrap"):
                 filtres = {
                     "toutes": (
                         ui.button("Toutes", on_click=lambda: changer_filtre("toutes"))
@@ -891,7 +1349,7 @@ def _section_menage(
             compteurs_etages.clear()
             cartes_chambres.clear()
             etages = donnees_menage["valeur"]["etages"]
-            with ui.column().classes("w-full p-4 gap-4"):
+            with ui.column().classes("w-full p-3 sm:p-4 gap-3 sm:gap-4"):
                 if not etages:
                     etat_vide("bed", "Aucune chambre configurée.")
                     return
@@ -903,7 +1361,7 @@ def _section_menage(
                         continue
                     nb_affichees += len(chambres_filtrees)
                     with ui.column().classes("w-full gap-2"):
-                        with ui.row().classes("items-center gap-2"):
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
                             ui.label(etage_info["libelle"]).classes(
                                 "text-xs font-semibold uppercase tracking-wide text-ardoise"
                             )
@@ -911,7 +1369,7 @@ def _section_menage(
                                 f"{etage_info['nb_pretes']}/{etage_info['nb_total']} prêtes"
                             ).classes("text-xs text-ardoise")
                             compteurs_etages[etage_info["etage"]] = compteur_etage
-                        with ui.element("div").classes("w-full grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2"):
+                        with ui.element("div").classes("w-full grid gap-2 dashboard-grille-menage"):
                             for ch in chambres_filtrees:
                                 prete = ch["prete"]
                                 couleur_cat, soft_cat = _BADGES_MENAGE[ch["categorie"]]
@@ -923,11 +1381,13 @@ def _section_menage(
                                 carte.on("click", lambda _, cid=ch["id"]: on_basculer(cid))
                                 with carte:
                                     with ui.row().classes("w-full items-center justify-between gap-1 no-wrap"):
-                                        ui.label(ch["nom"]).classes("font-semibold text-sm text-slate-800 truncate")
+                                        ui.label(ch["nom"]).classes(
+                                            "font-semibold text-sm text-slate-800 min-w-0 flex-1 truncate"
+                                        )
                                         badge_etat = (
                                             ui.badge("Prête" if prete else "Non prête")
                                             .props(_props_badge_etat_menage(prete))
-                                            .classes("px-1.5 py-0.5 text-[11px] font-medium")
+                                            .classes("px-1.5 py-0.5 text-[11px] font-medium shrink-0")
                                         )
                                     with ui.row().classes("w-full items-center gap-1 mt-1.5 flex-wrap"):
                                         ui.badge(ch["categorie_label"]).props(
@@ -938,7 +1398,7 @@ def _section_menage(
                                         elif ch["heure_check_out"]:
                                             ui.label(f"OUT {ch['heure_check_out']}").classes("text-[11px] text-ardoise")
                                     if ch["client"]:
-                                        ui.label(ch["client"]).classes("text-xs text-slate-600 truncate mt-1")
+                                        ui.label(ch["client"]).classes("text-xs text-slate-600 truncate w-full mt-1")
                                 cartes_chambres[ch["id"]] = (carte, badge_etat, _signature_affichage(ch))
                 if nb_affichees == 0:
                     etat_vide("cleaning_services", "Aucune chambre pour ce filtre.")
@@ -984,8 +1444,15 @@ def _section_menage(
 
 
 def _section_activite(activite: list[dict]) -> None:
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-activite"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-activite")
+    ):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+        ):
             ui.label("Activité récente").classes("font-medium")
             ui.label(f"{len(activite)} entrée{'s' if len(activite) > 1 else ''}").classes("text-xs text-ardoise")
         if not activite:
@@ -993,7 +1460,9 @@ def _section_activite(activite: list[dict]) -> None:
             return
         with ui.column().classes("w-full divide-y divide-slate-100"):
             for entree in activite:
-                with ui.row().classes("w-full items-start justify-between gap-3 px-4 py-2.5"):
+                with ui.row().classes(
+                    "w-full items-start justify-between gap-x-3 gap-y-1 px-3 sm:px-4 py-2.5 flex-wrap"
+                ):
                     with ui.column().classes("gap-0.5 min-w-0 flex-1"):
                         with ui.row().classes("items-center gap-2 flex-wrap"):
                             ui.label(entree["auteur"]).classes("text-xs font-semibold text-slate-700")
@@ -1001,9 +1470,10 @@ def _section_activite(activite: list[dict]) -> None:
                                 libelle = entree["client"] or f"Réservation #{entree['reservation_id']}"
                                 cible = entree.get("reservation_uuid") or entree["reservation_id"]
                                 ui.link(libelle, f"/reservations/{cible}").classes(
-                                    "text-xs font-medium text-primary no-underline hover:underline"
+                                    "text-xs font-medium text-primary no-underline hover:underline "
+                                    "[overflow-wrap:anywhere]"
                                 )
-                        ui.label(entree["description"]).classes("text-sm text-slate-700")
+                        ui.label(entree["description"]).classes("text-sm text-slate-700 [overflow-wrap:anywhere]")
                     ui.label(date_heure(entree["date"])).classes("text-xs text-ardoise whitespace-nowrap")
 
 
@@ -1013,23 +1483,31 @@ def _bloc_alerte(titre: str, couleur: str, items: list[dict], formater) -> None:
     with ui.column().classes("w-full gap-1.5"):
         with ui.row().classes("items-center gap-2"):
             ui.badge(str(len(items))).props(f"color={couleur}-soft text-color={couleur}").classes(
-                "px-2 py-0.5 text-xs font-semibold"
+                "px-2 py-0.5 text-xs font-semibold shrink-0"
             )
             ui.label(titre).classes(f"text-xs font-semibold text-{couleur}")
         with ui.column().classes("w-full gap-1 pl-2 border-l-2 border-slate-200"):
             for item in items:
                 libelle, detail = formater(item)
-                with ui.row().classes("w-full items-center justify-between gap-2 text-xs"):
+                with ui.row().classes("w-full items-center justify-between gap-2 text-xs no-wrap"):
                     ui.link(libelle, f"/reservations/{item['reservation_uuid']}").classes(
-                        "font-medium text-slate-800 no-underline hover:text-primary hover:underline truncate"
+                        "font-medium text-slate-800 no-underline hover:text-primary hover:underline "
+                        "min-w-0 flex-1 truncate"
                     )
-                    ui.label(detail).classes("text-ardoise whitespace-nowrap")
+                    ui.label(detail).classes("text-ardoise whitespace-nowrap shrink-0")
 
 
 def _section_alertes(alertes: dict[str, list[dict]]) -> Callable[[dict[str, list[dict]]], Awaitable[None]]:
     donnees_alertes = {"valeur": alertes}
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-alertes"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-alertes")
+    ):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+        ):
             ui.label("Alertes & Points de vigilance").classes("font-medium")
             badge_total = (
                 ui.badge("").props("color=negative-soft text-color=negative").classes("px-2 py-0.5 font-semibold")
@@ -1044,11 +1522,11 @@ def _section_alertes(alertes: dict[str, list[dict]]) -> Callable[[dict[str, list
             courantes = donnees_alertes["valeur"]
             total = sum(len(liste) for liste in courantes.values())
             if total == 0:
-                with ui.row().classes("w-full items-center gap-2 px-4 py-4 text-positive"):
+                with ui.row().classes("w-full items-center gap-2 px-3 sm:px-4 py-4 text-positive"):
                     ui.icon("check_circle", size="1.25rem")
                     ui.label("Aucune alerte à traiter").classes("text-sm font-medium")
                 return
-            with ui.column().classes("w-full p-4 gap-3"):
+            with ui.column().classes("w-full p-3 sm:p-4 gap-3"):
                 _bloc_alerte(
                     "Arrivées sur chambre non prête",
                     "negative",
@@ -1103,14 +1581,21 @@ def _section_alertes(alertes: dict[str, list[dict]]) -> Callable[[dict[str, list
 
 
 def _section_wubook(wubook: dict) -> None:
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-wubook"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-wubook")
+    ):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+        ):
             ui.label("WuBook & Réservations Internet").classes("font-medium")
             ui.badge("Prod" if wubook["upload_autorise"] else "Test").props(
                 f"color={'positive-soft' if wubook['upload_autorise'] else 'ardoise-soft'} "
                 f"text-color={'positive' if wubook['upload_autorise'] else 'ardoise'}"
             ).classes("px-2 py-0.5 text-xs font-medium")
-        with ui.column().classes("w-full p-4 gap-2.5"):
+        with ui.column().classes("w-full p-3 sm:p-4 gap-2.5"):
             with ui.row().classes("w-full items-center justify-between gap-2"):
                 ui.label("En attente (cache local)").classes("text-sm text-slate-700")
                 ui.badge(str(wubook["nb_total"])).props(
@@ -1143,9 +1628,11 @@ def _section_wubook(wubook: dict) -> None:
                     "text-xs text-warning"
                 )
             if wubook["derniere_erreur"]:
-                ui.label(f"Erreur synchro : {wubook['derniere_erreur']}").classes("text-xs text-negative")
+                ui.label(f"Erreur synchro : {wubook['derniere_erreur']}").classes(
+                    "text-xs text-negative [overflow-wrap:anywhere]"
+                )
 
-            with ui.row().classes("w-full items-center justify-between gap-2 pt-1"):
+            with ui.row().classes("w-full items-center justify-between gap-2 pt-1 flex-wrap"):
                 ui.link("Réservations Internet", CHEMIN_RESERVATIONS_INTERNET).classes(
                     "text-xs font-medium text-primary no-underline hover:underline"
                 )
@@ -1157,12 +1644,17 @@ def _section_wubook(wubook: dict) -> None:
 def _section_prestations(prestations: dict[str, list[dict]], jour: date, etat: dict) -> None:
     lendemain = jour + timedelta(days=1)
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-prestations"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-prestations")
+    ):
         with ui.row().classes(
-            "w-full items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 flex-wrap"
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
         ):
             ui.label("Prestations & Services").classes("font-medium")
-            with ui.row().classes("items-center gap-1"):
+            with ui.row().classes("items-center gap-1 flex-wrap"):
                 btn_jour = ui.button(
                     f"Jour ({date_courte(jour)[:5]})",
                     on_click=lambda: basculer("jour"),
@@ -1196,20 +1688,25 @@ def _section_prestations(prestations: dict[str, list[dict]], jour: date, etat: d
                 for produit in elements:
                     with ui.expansion(value=False).props("dense").classes("w-full") as panneau:
                         with panneau.add_slot("header"):
-                            with ui.row().classes("w-full items-center justify-between pr-2"):
-                                ui.label(produit["libelle"]).classes("text-sm font-medium text-slate-800")
-                                ui.badge(str(produit["total"])).props("color=primary-soft text-color=primary").classes(
-                                    "px-2 py-0.5 font-semibold"
+                            with ui.row().classes("w-full items-center justify-between gap-2 pr-2 no-wrap min-w-0"):
+                                ui.label(produit["libelle"]).classes(
+                                    "text-sm font-medium text-slate-800 min-w-0 flex-1 truncate"
                                 )
-                        with ui.column().classes("w-full px-4 pb-2 gap-1"):
+                                ui.badge(str(produit["total"])).props("color=primary-soft text-color=primary").classes(
+                                    "px-2 py-0.5 font-semibold shrink-0"
+                                )
+                        with ui.column().classes("w-full px-3 sm:px-4 pb-2 gap-1"):
                             for detail in produit["details"]:
-                                with ui.row().classes("w-full items-center justify-between text-xs gap-2"):
+                                with ui.row().classes("w-full items-center justify-between text-xs gap-2 no-wrap"):
                                     ui.link(
                                         f"Ch. {detail['chambre']} · {detail['client']}",
                                         f"/reservations/{detail['reservation_uuid']}",
-                                    ).classes("text-slate-700 no-underline hover:text-primary hover:underline truncate")
+                                    ).classes(
+                                        "text-slate-700 no-underline hover:text-primary hover:underline "
+                                        "min-w-0 flex-1 truncate"
+                                    )
                                     ui.label(f"×{detail['quantite']}").classes(
-                                        "font-semibold text-slate-800 tabular-nums"
+                                        "font-semibold text-slate-800 tabular-nums shrink-0"
                                     )
 
         _maj_boutons()
@@ -1220,34 +1717,41 @@ def _section_disponibilites(dispos: dict, changer_jour) -> None:
     ce_soir = dispos["ce_soir_par_type"]
     prevision = dispos["prevision_7j"]
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-disponibilites"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-disponibilites")
+    ):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+        ):
             ui.label("Disponibilités ce soir & 7 jours").classes("font-medium")
             ui.link("Grille", "/disponibilites").classes(
                 "text-xs font-medium text-primary no-underline hover:underline"
             )
-        with ui.column().classes("w-full p-4 gap-3"):
+        with ui.column().classes("w-full p-3 sm:p-4 gap-3"):
             if not ce_soir and dispos["sans_type_total"] == 0:
                 ui.label("Aucune chambre configurée.").classes("text-sm text-ardoise")
             else:
                 with ui.column().classes("w-full gap-1.5"):
                     for item in ce_soir:
-                        with ui.row().classes("w-full items-center justify-between text-sm gap-2"):
-                            ui.label(item["libelle"]).classes("text-slate-700 truncate flex-1")
+                        with ui.row().classes("w-full items-center justify-between text-sm gap-2 no-wrap"):
+                            ui.label(item["libelle"]).classes("text-slate-700 truncate flex-1 min-w-0")
                             if item["prix_defaut_centimes"] > 0:
                                 ui.label(format_euros(item["prix_defaut_centimes"])).classes(
-                                    "text-xs text-ardoise tabular-nums"
+                                    "text-xs text-ardoise tabular-nums shrink-0 whitespace-nowrap"
                                 )
                             couleur = "positive" if item["libres"] > 0 else "negative"
                             ui.badge(f"{item['libres']}/{item['total']}").props(
                                 f"color={couleur}-soft text-color={couleur}"
-                            ).classes("px-2 py-0.5 text-xs font-semibold tabular-nums")
+                            ).classes("px-2 py-0.5 text-xs font-semibold tabular-nums shrink-0")
                     if dispos["sans_type_total"] > 0:
-                        with ui.row().classes("w-full items-center justify-between text-sm gap-2"):
-                            ui.label("Sans type").classes("text-ardoise flex-1")
+                        with ui.row().classes("w-full items-center justify-between text-sm gap-2 no-wrap"):
+                            ui.label("Sans type").classes("text-ardoise flex-1 min-w-0 truncate")
                             ui.badge(f"{dispos['sans_type_libres']}/{dispos['sans_type_total']}").props(
                                 "color=ardoise-soft text-color=ardoise"
-                            ).classes("px-2 py-0.5 text-xs font-semibold tabular-nums")
+                            ).classes("px-2 py-0.5 text-xs font-semibold tabular-nums shrink-0")
 
             ui.separator()
             ui.label("Prévision 7 jours").classes("text-xs font-semibold text-ardoise")
@@ -1256,36 +1760,48 @@ def _section_disponibilites(dispos: dict, changer_jour) -> None:
                     ligne = (
                         ui.row()
                         .classes(
-                            "w-full items-center gap-2 text-xs px-2 py-1 rounded cursor-pointer "
-                            "hover:bg-slate-50 no-wrap"
+                            "w-full items-center gap-1.5 sm:gap-2 text-xs px-1.5 sm:px-2 py-1 rounded "
+                            "cursor-pointer hover:bg-slate-50 no-wrap"
                         )
                         .mark(f"prevision-jour-{item['jour'].isoformat()}")
                     )
                     ligne.on("click", lambda _, cible=item["jour"]: changer_jour(cible))
                     with ligne:
-                        ui.label(_jour_court_fr(item["jour"])).classes("w-20 text-slate-700 font-medium shrink-0")
+                        ui.label(_jour_court_fr(item["jour"])).classes(
+                            "w-[4.5rem] sm:w-20 text-slate-700 font-medium shrink-0 whitespace-nowrap"
+                        )
                         largeur = min(max(item["taux_occupation"], 0.0), 100.0)
                         couleur_barre = "bg-negative" if item["complet"] else "bg-primary"
-                        with ui.element("div").classes("flex-1 h-2 bg-slate-100 rounded-full overflow-hidden"):
+                        with ui.element("div").classes(
+                            "flex-1 min-w-[2.5rem] h-2 bg-slate-100 rounded-full overflow-hidden"
+                        ):
                             ui.element("div").classes(f"h-full {couleur_barre} rounded-full").style(
                                 f"width: {largeur:.0f}%"
                             )
                         ui.label(_format_pourcent(item["taux_occupation"])).classes(
-                            "w-14 text-right text-ardoise tabular-nums shrink-0"
+                            "w-12 sm:w-14 text-right text-ardoise tabular-nums shrink-0 whitespace-nowrap"
                         )
                         if item["complet"]:
                             ui.badge("Complet").props("color=negative-soft text-color=negative").classes(
-                                "px-1.5 py-0 text-[10px] font-semibold"
+                                "px-1.5 py-0 text-[10px] font-semibold shrink-0 whitespace-nowrap"
                             )
                         else:
                             ui.label(f"{item['libres']} lib.").classes(
-                                "w-12 text-right font-medium text-slate-700 tabular-nums shrink-0"
+                                "w-11 sm:w-12 text-right font-medium text-slate-700 tabular-nums shrink-0 "
+                                "whitespace-nowrap"
                             )
 
 
 def _section_evenements(evenements: list[dict]) -> None:
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-evenements"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-evenements")
+    ):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+        ):
             ui.label("Événements (7 jours)").classes("font-medium")
             ui.link("Voir tout", CHEMIN_EVENEMENTS).classes(
                 "text-xs font-medium text-primary no-underline hover:underline"
@@ -1295,8 +1811,8 @@ def _section_evenements(evenements: list[dict]) -> None:
             return
         with ui.column().classes("w-full divide-y divide-slate-100"):
             for ev in evenements:
-                with ui.column().classes("w-full px-4 py-2.5 gap-1"):
-                    with ui.row().classes("w-full items-center justify-between gap-2"):
+                with ui.column().classes("w-full px-3 sm:px-4 py-2.5 gap-1"):
+                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                         with ui.row().classes("items-center gap-1.5 flex-wrap"):
                             texte_couleur = couleur_texte_lisible(ev["couleur"])
                             ui.label(ev["importance_label"]).classes(
@@ -1315,38 +1831,45 @@ def _section_evenements(evenements: list[dict]) -> None:
                         )
                     chambres_txt = "Toutes les chambres" if ev["toutes_chambres"] else ", ".join(ev["chambres_noms"])
                     if chambres_txt:
-                        ui.label(chambres_txt).classes("text-xs text-ardoise")
+                        ui.label(chambres_txt).classes("text-xs text-ardoise [overflow-wrap:anywhere]")
                     if ev["note"]:
-                        ui.label(ev["note"]).classes("text-sm text-slate-700")
+                        ui.label(ev["note"]).classes("text-sm text-slate-700 [overflow-wrap:anywhere]")
 
 
 def _section_caisse(caisse: dict) -> None:
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-caisse"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-caisse")
+    ):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+        ):
             ui.label("Caisse & Encaissements du jour").classes("font-medium")
             ui.label(f"{caisse['nb_reglements']} règlement{'s' if caisse['nb_reglements'] > 1 else ''}").classes(
                 "text-xs text-ardoise"
             )
-        with ui.column().classes("w-full p-4 gap-2.5"):
+        with ui.column().classes("w-full p-3 sm:p-4 gap-2.5"):
             ui.label(format_euros(caisse["total_encaisse_centimes"])).classes(
-                "text-2xl font-semibold text-primary tabular-nums"
+                "text-xl sm:text-2xl font-semibold text-primary tabular-nums"
             )
             if caisse["par_mode"]:
                 with ui.column().classes("w-full gap-1"):
                     for mode in caisse["par_mode"]:
-                        with ui.row().classes("w-full items-center justify-between text-xs"):
+                        with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
                             ui.label(f"{mode['libelle']} ({mode['nb']})").classes("text-slate-700")
                             ui.label(format_euros(mode["montant_centimes"])).classes("font-medium tabular-nums")
             else:
                 ui.label("Aucun encaissement sur cette journée.").classes("text-xs text-ardoise")
             ui.separator()
-            with ui.row().classes("w-full items-center justify-between text-xs"):
+            with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
                 ui.label("Reste à encaisser (départs)").classes("text-ardoise")
                 solde_dep = caisse["reste_a_encaisser_departs_centimes"]
                 ui.label(format_euros(solde_dep)).classes(
                     f"font-semibold tabular-nums {'text-negative' if solde_dep > 0 else 'text-positive'}"
                 )
-            with ui.row().classes("w-full items-center justify-between text-xs"):
+            with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
                 ui.label("Factures émises ce jour").classes("text-ardoise")
                 ui.label(
                     f"{caisse['factures_emises_nb']} · {format_euros(caisse['factures_emises_centimes'])}"
@@ -1370,7 +1893,7 @@ def _rendre_pilotage(donnees: dict) -> None:
     deltas = ind["deltas"]
 
     # Ligne 1 : 5 KPIs
-    with ui.element("div").classes("w-full grid grid-cols-2 md:grid-cols-5 gap-3"):
+    with ui.element("div").classes("w-full grid gap-2.5 sm:gap-3 dashboard-kpi-pilotage"):
         for titre, valeur, delta_txt, delta_val, sous_texte, icone, couleur in (
             (
                 "Taux d'occupation",
@@ -1419,28 +1942,39 @@ def _rendre_pilotage(donnees: dict) -> None:
                 "ardoise",
             ),
         ):
-            with ui.card().props("flat bordered").classes("p-3.5 rounded-lg gap-1.5"):
-                with ui.row().classes("w-full items-center justify-between gap-2"):
-                    with ui.row().classes("items-center gap-2"):
-                        ui.icon(icone, size="1.1rem").classes(f"text-{couleur}")
-                        ui.label(titre).classes("text-xs font-medium text-ardoise")
+            with ui.card().props("flat bordered").classes("p-3 sm:p-3.5 rounded-lg gap-1.5 min-w-0 w-full"):
+                with ui.row().classes("w-full items-center justify-between gap-1.5 flex-wrap"):
+                    with ui.row().classes("items-center gap-1.5 min-w-0"):
+                        ui.icon(icone, size="1.1rem").classes(f"text-{couleur} shrink-0")
+                        ui.label(titre).classes("text-xs font-medium text-ardoise leading-tight")
                     if delta_val != 0 or titre == "Durée moyenne":
                         _badge_delta(delta_txt, delta_val)
-                ui.label(valeur).classes("text-2xl font-semibold text-slate-800 tabular-nums")
-                ui.label(sous_texte).classes("text-[11px] text-ardoise truncate")
+                ui.label(valeur).classes(
+                    "text-xl sm:text-2xl font-semibold text-slate-800 tabular-nums truncate w-full"
+                )
+                ui.label(sous_texte).classes("text-[11px] text-ardoise truncate w-full")
 
     # Ligne 2 : graphique occupation et CA hébergement
     serie = donnees["serie"]
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-4 gap-2").mark("carte-graphique-pilotage"):
-        with ui.row().classes("w-full items-center justify-between"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-3 sm:p-4 gap-2 min-w-0 overflow-hidden")
+        .mark("carte-graphique-pilotage")
+    ):
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
             ui.label("Occupation et chiffre d'affaires hébergement").classes("font-medium")
             ui.label(donnees["periode_libelle"]).classes("text-xs text-ardoise")
         ui.echart(
             {
-                "tooltip": {"trigger": "axis"},
-                "legend": {"data": ["CA hébergement (€)", "Occupation (%)"], "bottom": 0},
-                "grid": {"left": "4%", "right": "4%", "top": "12%", "bottom": "18%", "containLabel": True},
-                "xAxis": {"type": "category", "data": [p["label"] for p in serie]},
+                "tooltip": {"trigger": "axis", "confine": True},
+                "legend": {"data": ["CA hébergement (€)", "Occupation (%)"], "bottom": 0, "type": "scroll"},
+                "grid": {"left": 8, "right": 8, "top": 36, "bottom": 34, "containLabel": True},
+                "xAxis": {
+                    "type": "category",
+                    "data": [p["label"] for p in serie],
+                    "axisLabel": {"hideOverlap": True},
+                },
                 "yAxis": [
                     {"type": "value", "name": "CA (€)"},
                     {"type": "value", "name": "TO (%)", "min": 0, "max": 100},
@@ -1462,22 +1996,31 @@ def _rendre_pilotage(donnees: dict) -> None:
                     },
                 ],
             }
-        ).classes("w-full h-72")
+        ).classes("w-full h-60 sm:h-72 min-w-0")
 
     # Ligne 3 : Canaux & Types
-    with ui.element("div").classes("w-full grid grid-cols-1 lg:grid-cols-2 gap-4"):
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-canaux"):
-            with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+    with ui.element("div").classes("w-full grid gap-4 dashboard-grille-duo"):
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+            .mark("carte-canaux")
+        ):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+            ):
                 ui.label("Répartition par canal").classes("font-medium")
                 ui.label(f"{len(donnees['par_canal'])} canaux").classes("text-xs text-ardoise")
             if not donnees["par_canal"]:
                 etat_vide("public", "Aucune réservation sur cette période.")
             else:
-                with ui.column().classes("w-full p-4 gap-3"):
+                with ui.column().classes("w-full p-3 sm:p-4 gap-3"):
                     for item in donnees["par_canal"]:
                         with ui.column().classes("w-full gap-1"):
-                            with ui.row().classes("w-full items-center justify-between text-sm gap-2"):
-                                ui.label(item["canal"]).classes("font-medium text-slate-800")
+                            with ui.row().classes(
+                                "w-full items-center justify-between text-sm gap-x-2 gap-y-0.5 flex-wrap"
+                            ):
+                                ui.label(item["canal"]).classes("font-medium text-slate-800 [overflow-wrap:anywhere]")
                                 ui.label(
                                     f"{item['reservations']} résa · {item['nuits']} nuits · "
                                     f"{format_euros(item['ca_hebergement_centimes'])} · "
@@ -1489,11 +2032,18 @@ def _rendre_pilotage(donnees: dict) -> None:
                                         f"width: {min(max(item['part_ca_pct'], 0.0), 100.0):.0f}%"
                                     )
                                 ui.label(_format_pourcent(item["part_ca_pct"])).classes(
-                                    "w-14 text-right text-xs font-medium text-slate-700 tabular-nums"
+                                    "w-14 text-right text-xs font-medium text-slate-700 tabular-nums shrink-0"
                                 )
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-types-chambre"):
-            with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+            .mark("carte-types-chambre")
+        ):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+            ):
                 ui.label("Performance par type de chambre").classes("font-medium")
                 ui.label(f"{len(donnees['par_type'])} types").classes("text-xs text-ardoise")
             if not donnees["par_type"]:
@@ -1501,62 +2051,82 @@ def _rendre_pilotage(donnees: dict) -> None:
             else:
                 with ui.column().classes("w-full divide-y divide-slate-100"):
                     for item in donnees["par_type"]:
-                        with ui.row().classes("w-full items-center justify-between px-4 py-2.5 text-sm gap-2"):
-                            with ui.column().classes("gap-0 min-w-0"):
-                                ui.label(item["type_chambre"]).classes("font-medium text-slate-800")
+                        with ui.row().classes(
+                            "w-full items-center justify-between px-3 sm:px-4 py-2.5 text-sm gap-2 flex-wrap"
+                        ):
+                            with ui.column().classes("gap-0 min-w-0 flex-1"):
+                                ui.label(item["type_chambre"]).classes(
+                                    "font-medium text-slate-800 [overflow-wrap:anywhere]"
+                                )
                                 ui.label(f"{item['nuits_vendues']}/{item['nuits_vendables']} nuits").classes(
                                     "text-xs text-ardoise tabular-nums"
                                 )
-                            with ui.row().classes("items-center gap-3 text-xs tabular-nums"):
+                            with ui.row().classes("items-center gap-2 sm:gap-3 text-xs tabular-nums flex-wrap"):
                                 ui.badge(_format_pourcent(item["taux_occupation"])).props(
                                     "color=primary-soft text-color=primary"
                                 ).classes("px-2 py-0.5 font-semibold")
                                 ui.label(format_euros(item["ca_hebergement_centimes"])).classes(
-                                    "font-semibold text-slate-800"
+                                    "font-semibold text-slate-800 whitespace-nowrap"
                                 )
-                                ui.label(f"ADR {format_euros(item['adr_centimes'])}").classes("text-ardoise")
+                                ui.label(f"ADR {format_euros(item['adr_centimes'])}").classes(
+                                    "text-ardoise whitespace-nowrap"
+                                )
 
     # Ligne 4 : Encaissements & Pick-up
     enc = donnees["encaissements"]
     pickup = donnees["pickup"]
-    with ui.element("div").classes("w-full grid grid-cols-1 lg:grid-cols-2 gap-4"):
+    with ui.element("div").classes("w-full grid gap-4 dashboard-grille-duo"):
         with (
-            ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-encaissements-periode")
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+            .mark("carte-encaissements-periode")
         ):
-            with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+            ):
                 ui.label("Encaissements de la période").classes("font-medium")
                 ui.label(f"{enc['nb_reglements']} règlement{'s' if enc['nb_reglements'] > 1 else ''}").classes(
                     "text-xs text-ardoise"
                 )
-            with ui.column().classes("w-full p-4 gap-2.5"):
+            with ui.column().classes("w-full p-3 sm:p-4 gap-2.5"):
                 ui.label(format_euros(enc["total_centimes"])).classes(
-                    "text-2xl font-semibold text-primary tabular-nums"
+                    "text-xl sm:text-2xl font-semibold text-primary tabular-nums"
                 )
                 if enc["par_mode"]:
                     with ui.column().classes("w-full gap-1"):
                         for mode in enc["par_mode"]:
-                            with ui.row().classes("w-full items-center justify-between text-sm"):
+                            with ui.row().classes("w-full items-center justify-between gap-2 text-sm flex-wrap"):
                                 ui.label(f"{mode['libelle']} ({mode['nb']})").classes("text-slate-700")
                                 ui.label(format_euros(mode["montant_centimes"])).classes("font-medium tabular-nums")
                 else:
                     ui.label("Aucun règlement enregistré sur cette période.").classes("text-xs text-ardoise")
                 ui.separator()
-                with ui.row().classes("w-full items-center justify-between text-xs"):
+                with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
                     ui.label("Factures émises sur la période").classes("text-ardoise")
                     ui.label(f"{enc['factures_emises_nb']} · {format_euros(enc['factures_emises_centimes'])}").classes(
                         "font-semibold text-slate-700 tabular-nums"
                     )
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0").mark("carte-pickup"):
-            with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+            .mark("carte-pickup")
+        ):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+            ):
                 ui.label("Pick-up & Annulations récentes").classes("font-medium")
                 ui.label("Prises de réservations").classes("text-xs text-ardoise")
-            with ui.column().classes("w-full p-4 gap-3"):
+            with ui.column().classes("w-full p-3 sm:p-4 gap-3"):
                 for titre_bloc, bloc in (
                     ("Dernières 24 heures", pickup["dernieres_24h"]),
                     ("7 derniers jours", pickup["derniers_7j"]),
                 ):
-                    with ui.row().classes("w-full items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50"):
+                    with ui.row().classes(
+                        "w-full items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 flex-wrap"
+                    ):
                         with ui.column().classes("gap-0"):
                             ui.label(titre_bloc).classes("text-xs font-semibold text-slate-700")
                             ui.label(
@@ -1566,7 +2136,7 @@ def _rendre_pilotage(donnees: dict) -> None:
                         ui.label(format_euros(bloc["ca_hebergement_centimes"])).classes(
                             "text-sm font-semibold text-primary tabular-nums"
                         )
-                with ui.row().classes("w-full items-center justify-between text-xs pt-1"):
+                with ui.row().classes("w-full items-center justify-between gap-2 text-xs pt-1 flex-wrap"):
                     ui.label("Annulations (7 derniers jours)").classes("text-ardoise")
                     nb_annul = pickup["derniers_7j"]["annulations"]
                     ui.badge(str(nb_annul)).props(

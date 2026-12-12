@@ -17,10 +17,6 @@ from ma_receptionniste.pages.layout import CHEMIN_EVENEMENTS, CHEMIN_GESTION_CHA
 from ma_receptionniste.pages.theme import couleur_texte_lisible, date_courte
 from ma_receptionniste.tenant import run_io
 
-_COLONNES_EVENEMENTS = "grid-template-columns: 14rem minmax(10rem, 1.2fr) 9rem 8rem minmax(12rem, 1.6fr) 12rem;"
-_ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise"
-_CELLULE = "px-4 py-2.5 min-h-11 flex items-center"
-
 
 def formater_periode_incluse(debut: date, fin: date) -> str:
     if debut == fin:
@@ -115,11 +111,9 @@ async def evenements_page() -> None:
             )
             etat_vide("event_note" if not liste_evenements else "search_off", message)
             return
-        with (
-            ui.element("div").classes("grid w-full min-w-[65rem] border-b border-slate-200").style(_COLONNES_EVENEMENTS)
-        ):
+        with ui.element("div").classes("w-full border-b border-slate-200 evenements-entete"):
             for titre in ("Période (incluse)", "Chambres", "Importance", "Occupation", "Note", ""):
-                ui.label(titre).classes(_ENTETE)
+                ui.label(titre).classes("text-xs font-semibold text-ardoise")
         for ev in lignes:
             _ligne_evenement(ev)
 
@@ -132,27 +126,26 @@ async def evenements_page() -> None:
 
         with (
             ui.element("div")
-            .classes("grid w-full min-w-[65rem] items-center border-b border-slate-100 text-sm")
-            .style(_COLONNES_EVENEMENTS)
+            .classes("w-full border-b border-slate-100 text-sm evenements-ligne")
             .mark(f"ligne-evenement-{ev['id']}")
         ):
             ui.label(formater_periode_incluse(ev["date_debut"], ev["date_fin"])).classes(
-                f"{_CELLULE} tabular-nums"
+                "ev-cell-periode tabular-nums"
             ).mark(f"periode-evenement-{ev['id']}")
-            ui.label(libelle_chambres_evenement(ev)).classes(f"{_CELLULE} [overflow-wrap:anywhere]").mark(
+            ui.label(libelle_chambres_evenement(ev)).classes("ev-cell-chambres [overflow-wrap:anywhere]").mark(
                 f"chambres-evenement-{ev['id']}"
             )
-            with ui.element("div").classes(_CELLULE).mark(f"importance-evenement-{ev['id']}"):
+            with ui.element("div").classes("ev-cell-importance").mark(f"importance-evenement-{ev['id']}"):
                 pastille_importance(ev["importance_label"], ev["couleur"])
-            with ui.element("div").classes(_CELLULE).mark(f"occupation-evenement-{ev['id']}"):
+            with ui.element("div").classes("ev-cell-occupation").mark(f"occupation-evenement-{ev['id']}"):
                 if ev["bloquer_reservations"]:
                     badge("Bloquée", "negative")
                 else:
                     badge("Libre", "ardoise")
-            ui.label(ev["note"] or "—").classes(f"{_CELLULE} [overflow-wrap:anywhere]").mark(
+            ui.label(ev["note"] or "—").classes("ev-cell-note [overflow-wrap:anywhere]").mark(
                 f"note-evenement-{ev['id']}"
             )
-            with ui.element("div").classes(f"{_CELLULE} justify-end gap-1"):
+            with ui.element("div").classes("ev-cell-actions"):
                 ui.button("Modifier", on_click=modifier_celui_ci).props("flat dense color=primary").mark(
                     f"modifier-evenement-{ev['id']}"
                 )
@@ -172,12 +165,8 @@ async def evenements_page() -> None:
         couleur_actuelle = item["couleur"]
         couleur_defaut = item["couleur_defaut"]
 
-        with (
-            ui.row()
-            .classes("w-full items-center justify-between gap-4 px-4 py-3 flex-wrap")
-            .mark(f"ligne-importance-{code}")
-        ):
-            with ui.row().classes("items-center gap-3 min-w-[14rem]"):
+        with ui.element("div").classes("w-full evenements-ligne-importance").mark(f"ligne-importance-{code}"):
+            with ui.row().classes("items-center gap-3 no-wrap min-w-0 evenements-importance-identite"):
                 apercu = (
                     ui.element("div")
                     .classes("w-8 h-8 rounded-md border border-slate-300 shrink-0")
@@ -187,15 +176,15 @@ async def evenements_page() -> None:
                 champ_libelle = (
                     ui.input("Nom", value=libelle)
                     .props("dense outlined")
-                    .classes("w-48")
+                    .classes("evenements-importance-nom")
                     .mark(f"nom-importance-{code}")
                 )
 
-            with ui.row().classes("items-center gap-2"):
+            with ui.row().classes("items-center gap-2 evenements-importance-controles"):
                 champ_couleur = (
                     ui.color_input("Couleur", value=couleur_actuelle)
                     .props("dense outlined")
-                    .classes("w-40")
+                    .classes("evenements-importance-couleur")
                     .mark(f"couleur-importance-{code}")
                 )
 
@@ -212,10 +201,13 @@ async def evenements_page() -> None:
                 async def retablir_defaut() -> None:
                     await appliquer_importance(code, couleur_defaut)
 
-                ui.button("Enregistrer", on_click=sauver_importance).props("dense").mark(f"enregistrer-couleur-{code}")
+                ui.button("Enregistrer", on_click=sauver_importance).props("dense").classes("shrink-0").mark(
+                    f"enregistrer-couleur-{code}"
+                )
                 bouton_defaut = (
                     ui.button("Couleur par défaut", on_click=retablir_defaut)
                     .props("flat dense color=ardoise")
+                    .classes("shrink-0")
                     .mark(f"defaut-couleur-{code}")
                 )
                 if couleur_actuelle == couleur_defaut:
@@ -364,11 +356,14 @@ async def evenements_page() -> None:
             ecriture = False
 
     with page(CHEMIN_EVENEMENTS, "Événement"):
-        with ui.dialog() as dialogue, ui.card().classes("w-[32rem] max-w-full gap-3 p-5"):
+        ui.query(".nicegui-content").classes("page-evenements")
+        with ui.dialog() as dialogue, ui.card().classes("w-[32rem] max-w-full gap-3 p-4 sm:p-5"):
             ui.label("Modifier l'événement").classes("text-base font-semibold")
-            with ui.row().classes("w-full gap-3"):
-                debut_edition = ui.input("Date de début").props("type=date").classes("flex-1").mark("debut-edition")
-                fin_edition = ui.input("Date de fin (incluse)").props("type=date").classes("flex-1").mark("fin-edition")
+            with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-3"):
+                debut_edition = ui.input("Date de début").props("type=date").classes("w-full").mark("debut-edition")
+                fin_edition = (
+                    ui.input("Date de fin (incluse)").props("type=date").classes("w-full").mark("fin-edition")
+                )
             importance_edition = (
                 ui.select(options_importance(), label="Importance").classes("w-full").mark("importance-edition")
             )
@@ -392,91 +387,111 @@ async def evenements_page() -> None:
             importance_edition.on_value_change(_sur_importance_edition)
             toutes_edition.on_value_change(_sur_toutes_edition)
 
-            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+            with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
                 ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
                 bouton_enregistrer = ui.button("Enregistrer", on_click=enregistrer_edition).mark(
                     "enregistrer-evenement"
                 )
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-            ui.label("Nouvel événement").classes("text-sm font-semibold")
-            if not choix_chambres:
-                with ui.row().classes("items-center gap-2 text-sm text-ardoise"):
-                    ui.icon("info", size="1.1rem")
-                    ui.label("Aucune chambre n'est encore configurée.")
-                    ui.link("Ajouter une chambre", CHEMIN_GESTION_CHAMBRES).classes(
-                        "text-primary font-medium no-underline hover:underline"
+        with ui.column().classes("w-full gap-4 min-w-0 evenements-conteneur"):
+            with (
+                ui.card()
+                .props("flat bordered")
+                .classes("w-full max-w-full rounded-lg px-3 sm:px-4 py-3 gap-3 min-w-0 overflow-hidden")
+            ):
+                ui.label("Nouvel événement").classes("text-sm font-semibold")
+                if not choix_chambres:
+                    with ui.row().classes("items-center gap-2 text-sm text-ardoise flex-wrap"):
+                        ui.icon("info", size="1.1rem")
+                        ui.label("Aucune chambre n'est encore configurée.")
+                        ui.link("Ajouter une chambre", CHEMIN_GESTION_CHAMBRES).classes(
+                            "text-primary font-medium no-underline hover:underline"
+                        )
+                with ui.element("div").classes("w-full evenements-form-champs"):
+                    date_debut = (
+                        ui.input("Date de début", value=aujourd_hui.isoformat())
+                        .props("type=date")
+                        .classes("w-full min-w-0")
+                        .mark("evenement-debut")
                     )
-            with ui.row().classes("w-full items-end gap-3 flex-wrap"):
-                date_debut = (
-                    ui.input("Date de début", value=aujourd_hui.isoformat())
-                    .props("type=date")
-                    .classes("w-40")
-                    .mark("evenement-debut")
-                )
-                date_fin = (
-                    ui.input("Date de fin (incluse)", value=aujourd_hui.isoformat())
-                    .props("type=date")
-                    .classes("w-44")
-                    .mark("evenement-fin")
-                )
-                importance = (
-                    ui.select(
-                        options_importance(),
-                        label="Importance",
-                        value=ImportanceEvenement.bloquant.value,
+                    date_fin = (
+                        ui.input("Date de fin (incluse)", value=aujourd_hui.isoformat())
+                        .props("type=date")
+                        .classes("w-full min-w-0")
+                        .mark("evenement-fin")
                     )
-                    .classes("w-40")
-                    .mark("evenement-importance")
-                )
-                chambres = (
-                    ui.select(choix_chambres, label="Chambres", multiple=True, value=[])
-                    .props("use-chips")
-                    .classes("min-w-[15rem] flex-1")
-                    .mark("evenement-chambres")
-                )
-                toutes_chambres = ui.checkbox("Toutes les chambres", value=False).mark("evenement-toutes-chambres")
-                bloquer = ui.checkbox("Bloquer les réservations", value=True).mark("evenement-bloquer")
-            with ui.row().classes("w-full items-end gap-3 flex-wrap"):
-                note = (
-                    ui.input("Note", placeholder="Motif ou information affichée au survol sur le planning…")
-                    .classes("min-w-[18rem] flex-1")
-                    .mark("evenement-note")
-                )
-                bouton_creer = ui.button("Ajouter l'événement", icon="add", on_click=ajouter).mark("creer-evenement")
+                    importance = (
+                        ui.select(
+                            options_importance(),
+                            label="Importance",
+                            value=ImportanceEvenement.bloquant.value,
+                        )
+                        .classes("w-full min-w-0")
+                        .mark("evenement-importance")
+                    )
+                    chambres = (
+                        ui.select(choix_chambres, label="Chambres", multiple=True, value=[])
+                        .props("use-chips")
+                        .classes("w-full min-w-0")
+                        .mark("evenement-chambres")
+                    )
+                with ui.row().classes("w-full items-center gap-x-4 gap-y-1 flex-wrap"):
+                    toutes_chambres = ui.checkbox("Toutes les chambres", value=False).mark("evenement-toutes-chambres")
+                    bloquer = ui.checkbox("Bloquer les réservations", value=True).mark("evenement-bloquer")
+                with ui.element("div").classes("w-full evenements-form-action"):
+                    note = (
+                        ui.input("Note", placeholder="Motif ou information affichée au survol sur le planning…")
+                        .classes("w-full min-w-0 flex-1")
+                        .mark("evenement-note")
+                    )
+                    bouton_creer = (
+                        ui.button("Ajouter l'événement", icon="add", on_click=ajouter)
+                        .classes("evenements-bouton-creer shrink-0")
+                        .mark("creer-evenement")
+                    )
 
-            def _ajuster_fin(e) -> None:
-                d1 = _parser_date(e.value)
-                d2 = _parser_date(date_fin.value)
-                if d1 is not None and (d2 is None or d2 < d1):
-                    date_fin.set_value(d1.isoformat())
+                def _ajuster_fin(e) -> None:
+                    d1 = _parser_date(e.value)
+                    d2 = _parser_date(date_fin.value)
+                    if d1 is not None and (d2 is None or d2 < d1):
+                        date_fin.set_value(d1.isoformat())
 
-            def _sur_importance_creation(e) -> None:
-                bloquer.set_value(e.value == ImportanceEvenement.bloquant.value)
+                def _sur_importance_creation(e) -> None:
+                    bloquer.set_value(e.value == ImportanceEvenement.bloquant.value)
 
-            def _sur_toutes_creation(e) -> None:
-                chambres.set_enabled(not bool(e.value))
+                def _sur_toutes_creation(e) -> None:
+                    chambres.set_enabled(not bool(e.value))
 
-            date_debut.on_value_change(_ajuster_fin)
-            importance.on_value_change(_sur_importance_creation)
-            toutes_chambres.on_value_change(_sur_toutes_creation)
+                date_debut.on_value_change(_ajuster_fin)
+                importance.on_value_change(_sur_importance_creation)
+                toutes_chambres.on_value_change(_sur_toutes_creation)
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 overflow-x-auto"):
-            with ui.row().classes("w-full items-center justify-between px-4 py-3 border-b border-slate-200"):
-                compteur = ui.label().classes("text-sm text-ardoise")
-                recherche = (
-                    ui.input(placeholder="Rechercher un événement…")
-                    .props("clearable")
-                    .classes("w-96 max-w-full")
-                    .on_value_change(filtrer)
-                    .mark("recherche-evenement")
-                )
-                with recherche.add_slot("prepend"):
-                    ui.icon("search", size="1.1rem")
-            tableau_evenements()
+            with (
+                ui.card()
+                .props("flat bordered")
+                .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+            ):
+                with ui.row().classes(
+                    "w-full items-center justify-between gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+                ):
+                    compteur = ui.label().classes("text-sm text-ardoise")
+                    recherche = (
+                        ui.input(placeholder="Rechercher un événement…")
+                        .props("clearable")
+                        .classes("w-full sm:w-80 md:w-96 max-w-full")
+                        .on_value_change(filtrer)
+                        .mark("recherche-evenement")
+                    )
+                    with recherche.add_slot("prepend"):
+                        ui.icon("search", size="1.1rem")
+                tableau_evenements()
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
-            with ui.column().classes("w-full px-4 py-3 gap-0.5"):
-                ui.label("Gestion de l'importance").classes("text-sm font-semibold")
-                ui.label("Personnalisez le nom et la couleur de chaque niveau.").classes("text-xs text-ardoise")
-            panneau_importances()
+            with (
+                ui.card()
+                .props("flat bordered")
+                .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+            ):
+                with ui.column().classes("w-full px-3 sm:px-4 py-3 gap-0.5"):
+                    ui.label("Gestion de l'importance").classes("text-sm font-semibold")
+                    ui.label("Personnalisez le nom et la couleur de chaque niveau.").classes("text-xs text-ardoise")
+                panneau_importances()

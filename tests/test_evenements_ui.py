@@ -160,3 +160,44 @@ async def test_planning_colore_les_cases_par_importance_et_affiche_l_infobulle(u
     await user.should_see(kind=ui.tooltip, content="Fermeture")
     await user.should_see(kind=ui.tooltip, content="Réservations bloquées")
     await user.should_see(kind=ui.tooltip, content="Marché de Noël")
+
+
+async def test_page_evenements_structure_responsive(user: User, base) -> None:
+    from ma_receptionniste.pages.theme import CSS
+
+    for regle in (".page-evenements", "@container evenements", ".evenements-ligne", ".evenements-ligne-importance"):
+        assert regle in CSS
+
+    c101 = creer_chambre("101", 1)
+    aujourd_hui = date.today()
+    ev_id = creer_evenement(
+        date_debut=aujourd_hui,
+        date_fin=aujourd_hui + timedelta(days=1),
+        importance=ImportanceEvenement.bloquant,
+        note="Réfection façade",
+        bloquer_reservations=True,
+        chambres_ids=[c101],
+    )
+
+    await _ouvrir(user)
+    await user.open("/evenements")
+    await user.should_see(marker=f"ligne-evenement-{ev_id}", retries=20)
+
+    ligne = next(iter(user.find(marker=f"ligne-evenement-{ev_id}").elements))
+    assert "min-w-[65rem]" not in ligne._classes
+    assert "evenements-ligne" in ligne._classes
+
+    cellules = (
+        (f"periode-evenement-{ev_id}", "ev-cell-periode"),
+        (f"chambres-evenement-{ev_id}", "ev-cell-chambres"),
+        (f"importance-evenement-{ev_id}", "ev-cell-importance"),
+        (f"occupation-evenement-{ev_id}", "ev-cell-occupation"),
+        (f"note-evenement-{ev_id}", "ev-cell-note"),
+    )
+    for marker_cell, classe_attendue in cellules:
+        el = next(iter(user.find(marker=marker_cell).elements))
+        assert classe_attendue in el._classes
+    assert any("ev-cell-actions" in el._classes for el in ligne)
+
+    ligne_importance = next(iter(user.find(marker="ligne-importance-bloquant").elements))
+    assert "evenements-ligne-importance" in ligne_importance._classes

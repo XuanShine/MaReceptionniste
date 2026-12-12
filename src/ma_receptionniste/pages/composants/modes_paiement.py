@@ -69,8 +69,10 @@ async def carte_modes_paiement() -> None:
                 "Mode de paiement désactivé" if mode.actif else "Mode de paiement réactivé",
             )
 
-        with ui.row().classes("w-full items-center justify-between gap-2 py-1").mark(f"mode-paiement-{mode.code}"):
-            with ui.row().classes("items-center gap-2 min-w-0"):
+        with ui.row().classes("w-full items-center justify-between gap-2 py-2 flex-wrap").mark(
+            f"mode-paiement-{mode.code}"
+        ):
+            with ui.row().classes("items-center gap-2 min-w-0 flex-1 flex-wrap"):
                 ui.label(mode.libelle).classes("text-sm [overflow-wrap:anywhere]")
                 if mode.actif:
                     badge("Actif", "positive")
@@ -78,22 +80,22 @@ async def carte_modes_paiement() -> None:
                     badge("Inactif", "ardoise")
                 if mode.ota:
                     badge("OTA", "ardoise")
-            with ui.row().classes("gap-1"):
+            with ui.row().classes("items-center gap-1 flex-wrap ml-auto"):
                 ui.button("Modifier", on_click=lambda: ouvrir(mode)).props("flat dense")
                 ui.button("Désactiver" if mode.actif else "Réactiver", on_click=basculer).props(
                     "flat dense color=ardoise"
                 )
 
-    with ui.dialog().props("persistent") as dialogue, ui.card().classes("w-full max-w-sm"):
+    with ui.dialog().props("persistent") as dialogue, ui.card().classes("w-[24rem] max-w-full p-4 sm:p-5 gap-3"):
         titre = ui.label().classes("text-lg font-semibold")
         libelle = ui.input("Libellé").props("autofocus").classes("w-full").on("keydown.enter", enregistrer)
         ota = ui.checkbox("OTA").mark("champ-mode-paiement-ota")
-        with ui.row().classes("w-full justify-end"):
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             bouton_annuler = ui.button("Annuler", on_click=dialogue.close).props("flat")
             bouton_enregistrer = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-mode-paiement")
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-2"):
-        with ui.row().classes("w-full items-center justify-between gap-2"):
+    with ui.card().props("flat bordered").classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-2"):
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
             ui.label("Modes de paiement").classes("text-sm font-semibold")
             ui.button("Ajouter un mode de paiement", icon="add", on_click=lambda: ouvrir()).props("dense unelevated")
         await tableau()

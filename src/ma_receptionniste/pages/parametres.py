@@ -91,11 +91,7 @@ _AVERTISSEMENTS = frozenset(
 )
 _CHAMP = "borderless dense hide-bottom-space"
 _CHAMP_CLASSES = "w-full rounded px-2 hover:bg-slate-100 focus-within:bg-slate-100"
-_ENTETE = "px-4 py-2 text-xs font-semibold text-ardoise border-b border-slate-200"
-_CELLULE = "px-4 h-11 flex items-center border-b border-slate-100"
-_COLONNES_TYPES = "grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 1fr) 7rem 7rem 9rem 8rem 8rem 11rem 12rem;"
-_COLONNES_OCCUPATIONS = "grid-template-columns: 8rem 1fr 8rem;"
-_COLONNES_CHAMBRES = "grid-template-columns: 6rem 8rem 6rem minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr) 9rem 11rem;"
+_ENTETE = "text-xs font-semibold text-ardoise"
 _LOGGER = logging.getLogger(__name__)
 
 _CSS_ORDRE_CHAMBRES = """
@@ -246,7 +242,7 @@ enregistrer_routes_modeles()
 
 @ui.page(CHEMIN_INFORMATIONS_HOTEL)
 async def informations_hotel() -> None:
-    with page(CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel"):
+    with page(CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel", responsive=True):
         await _faits_etablissement()
         await carte_identite_hotel()
         await _carte_wubook()
@@ -254,7 +250,7 @@ async def informations_hotel() -> None:
 
 @ui.page(CHEMIN_TAXE_SEJOUR)
 async def taxe_de_sejour() -> None:
-    with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour"):
+    with page(CHEMIN_TAXE_SEJOUR, "Taxe de séjour", responsive=True):
         await carte_taxes_sejour()
 
 
@@ -283,11 +279,15 @@ async def parametres_planning() -> None:
             bouton.enable()
 
     champs = {}
-    with page(CHEMIN_REGLAGES_PLANNING, "Réglages Planning"):
-        with ui.card().props("flat bordered").classes("w-full max-w-3xl rounded-lg gap-4"):
+    with page(CHEMIN_REGLAGES_PLANNING, "Réglages Planning", responsive=True):
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-3xl min-w-0 rounded-lg px-3 sm:px-4 py-3 sm:py-4 gap-4")
+        ):
             ui.label("Grille du planning").classes("text-base font-semibold")
             ui.label("Ces réglages s’appliquent à tous les utilisateurs.").classes("text-sm text-ardoise")
-            with ui.grid().classes("w-full grid-cols-1 sm:grid-cols-2 gap-4"):
+            with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-4"):
                 for cle, libelle in (
                     ("jours_avant", "Jours à charger avant aujourd’hui"),
                     ("jours_apres", "Jours à charger après aujourd’hui"),
@@ -298,6 +298,7 @@ async def parametres_planning() -> None:
                             libelle, value=getattr(reglages, cle), min=0, max=JOURS_CHARGEMENT_PLANNING_MAX, step=1
                         )
                         .props("outlined dense")
+                        .classes("w-full min-w-0")
                         .mark(cle)
                     )
                 champs["zoom"] = (
@@ -307,6 +308,7 @@ async def parametres_planning() -> None:
                         value=reglages.zoom,
                     )
                     .props("outlined dense")
+                    .classes("w-full min-w-0")
                     .mark("zoom")
                 )
                 champs["hauteur"] = (
@@ -316,12 +318,13 @@ async def parametres_planning() -> None:
                         value=reglages.hauteur,
                     )
                     .props("outlined dense")
+                    .classes("w-full min-w-0")
                     .mark("hauteur")
                 )
             ui.label("Aujourd’hui est inclus. Les jours précédents visibles sont limités aux jours chargés.").classes(
                 "text-sm text-ardoise"
             )
-            with ui.column().classes("gap-1"):
+            with ui.column().classes("w-full min-w-0 gap-1"):
                 for cle, libelle in (
                     ("afficher_partenaire", "Afficher le partenaire sur les réservations"),
                     ("afficher_reglement", "Afficher l’état du règlement sur les réservations"),
@@ -329,13 +332,17 @@ async def parametres_planning() -> None:
                 ):
                     champs[cle] = ui.switch(libelle, value=getattr(reglages, cle)).mark(cle)
 
-        with ui.card().props("flat bordered").classes("w-full max-w-3xl rounded-lg gap-4"):
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-3xl min-w-0 rounded-lg px-3 sm:px-4 py-3 sm:py-4 gap-4")
+        ):
             ui.label("Infobulles du planning").classes("text-base font-semibold")
             ui.label(
                 "Choisissez les informations affichées au survol des séjours et des chambres, "
                 "indépendamment des blocs de la grille."
             ).classes("text-sm text-ardoise")
-            with ui.column().classes("gap-1"):
+            with ui.column().classes("w-full min-w-0 gap-1"):
                 for cle, libelle in (
                     ("infobulles_actives", "Activer les infobulles sur les séjours"),
                     (
@@ -356,7 +363,7 @@ async def parametres_planning() -> None:
             )
             ui.separator()
             ui.label("Informations affichées dans l’infobulle des séjours").classes("text-sm font-medium")
-            with ui.grid().classes("w-full grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1"):
+            with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1"):
                 for cle, libelle in (
                     ("infobulle_occupation", "Occupation (adultes / enfants)"),
                     ("infobulle_chambre_groupe", "Chambre, type et groupe (multi-chambres)"),
@@ -375,7 +382,11 @@ async def parametres_planning() -> None:
                     interrupteur.bind_enabled_from(champs["infobulles_actives"], "value")
                     champs[cle] = interrupteur
 
-        bouton = ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-reglages-planning")
+        bouton = (
+            ui.button("Enregistrer", on_click=enregistrer)
+            .classes("w-full sm:w-auto self-start")
+            .mark("enregistrer-reglages-planning")
+        )
 
 
 @ui.page(CHEMIN_FACTURATION)
@@ -386,28 +397,33 @@ async def parametres_facturation() -> None:
     personnalise_facture = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.facture))
     personnalise_avoir = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.avoir))
     personnalise_devis = bool(await run_io(modele_odt_personnalise_existe, TypeDocument.devis))
-    with page(CHEMIN_FACTURATION, "Facturation"):
-        with ui.column().classes("w-full gap-2"):
-            ui.label("Modèles de document LibreOffice").classes("text-base font-semibold")
-            ui.label(
-                "Téléchargez le modèle actif et modifiez sa mise en page dans LibreOffice Writer. "
-                "Conservez les champs automatiques, puis déposez le fichier .odt."
-            ).classes("text-sm text-ardoise")
-        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-3"):
-            _carte_modele_odt(TypeDocument.facture, personnalise_initial=personnalise_facture)
-            _carte_modele_odt(TypeDocument.avoir, personnalise_initial=personnalise_avoir)
-            _carte_modele_odt(TypeDocument.devis, personnalise_initial=personnalise_devis)
-        with ui.grid().classes("w-full gap-4 grid-cols-1 lg:grid-cols-3"):
-            _carte_modele_email(TypeDocument.facture, facture)
-            _carte_modele_email(TypeDocument.avoir, avoir)
-            _carte_modele_email(TypeDocument.devis, devis)
-        with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-2"):
-            ui.label("Variables disponibles").classes("text-sm font-semibold")
-            ui.label("Insérez ces variables dans l’objet ou le message.").classes("text-sm text-ardoise")
-            for variable, libelle in VARIABLES_EMAIL.items():
-                with ui.row().classes("items-center gap-2 text-sm"):
-                    ui.label(f"{{{{ {variable} }}}}").classes("font-mono")
-                    ui.label(libelle).classes("text-ardoise")
+    with page(CHEMIN_FACTURATION, "Facturation", responsive=True):
+        with ui.column().classes("w-full gap-4 min-w-0 facturation-conteneur"):
+            with ui.column().classes("w-full gap-2"):
+                ui.label("Modèles de document LibreOffice").classes("text-base font-semibold")
+                ui.label(
+                    "Téléchargez le modèle actif et modifiez sa mise en page dans LibreOffice Writer. "
+                    "Conservez les champs automatiques, puis déposez le fichier .odt."
+                ).classes("text-sm text-ardoise")
+            with ui.element("div").classes("w-full facturation-grille-cartes"):
+                _carte_modele_odt(TypeDocument.facture, personnalise_initial=personnalise_facture)
+                _carte_modele_odt(TypeDocument.avoir, personnalise_initial=personnalise_avoir)
+                _carte_modele_odt(TypeDocument.devis, personnalise_initial=personnalise_devis)
+            with ui.element("div").classes("w-full facturation-grille-cartes"):
+                _carte_modele_email(TypeDocument.facture, facture)
+                _carte_modele_email(TypeDocument.avoir, avoir)
+                _carte_modele_email(TypeDocument.devis, devis)
+            with (
+                ui.card()
+                .props("flat bordered")
+                .classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-2")
+            ):
+                ui.label("Variables disponibles").classes("text-sm font-semibold")
+                ui.label("Insérez ces variables dans l’objet ou le message.").classes("text-sm text-ardoise")
+                for variable, libelle in VARIABLES_EMAIL.items():
+                    with ui.row().classes("w-full items-baseline gap-x-2 gap-y-0.5 text-sm flex-wrap"):
+                        ui.label(f"{{{{ {variable} }}}}").classes("font-mono break-all")
+                        ui.label(libelle).classes("text-ardoise [overflow-wrap:anywhere]")
 
 
 def _carte_modele_odt(document: TypeDocument, *, personnalise_initial: bool = False) -> None:
@@ -452,10 +468,14 @@ def _carte_modele_odt(document: TypeDocument, *, personnalise_initial: bool = Fa
             depot.reset()
             depot.enable()
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3 overflow-hidden")
+    ):
         ui.label(f"Modèle de {document.value.lower()}").classes("text-sm font-semibold")
         etat = ui.label().classes("text-sm text-ardoise")
-        with ui.row().classes("items-center gap-2"):
+        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
             ui.button(
                 "Télécharger le modèle actif",
                 icon="download",
@@ -479,7 +499,7 @@ def _carte_modele_odt(document: TypeDocument, *, personnalise_initial: bool = Fa
                 on_rejected=rejeter,
             )
             .props("accept=.odt flat bordered")
-            .classes("w-full")
+            .classes("w-full max-w-full min-w-0")
             .mark(f"deposer-modele-odt-{document.name}")
         )
         definir_etat(personnalise_initial)
@@ -502,27 +522,29 @@ def _carte_modele_email(type_document: TypeDocument, modele: ModeleEmail) -> Non
         ui.notify(f"Modèle d’email enregistré pour {document}", type="positive")
 
     suffixe = type_document.name
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
+    with ui.card().props("flat bordered").classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"):
         ui.label(f"Modèle d’email pour {document}").classes("text-sm font-semibold")
-        sujet = ui.input("Objet", value=modele.sujet).classes("w-full").mark(f"sujet-email-{suffixe}")
+        sujet = ui.input("Objet", value=modele.sujet).classes("w-full min-w-0").mark(f"sujet-email-{suffixe}")
         message = (
             ui.textarea("Message", value=modele.message)
             .props("rows=7")
-            .classes("w-full")
+            .classes("w-full min-w-0")
             .mark(f"message-email-{suffixe}")
         )
-        ui.button("Enregistrer le modèle", on_click=enregistrer).mark(f"enregistrer-modele-email-{suffixe}")
+        ui.button("Enregistrer le modèle", on_click=enregistrer).classes("w-full sm:w-auto self-start").mark(
+            f"enregistrer-modele-email-{suffixe}"
+        )
 
 
 @ui.page(CHEMIN_MODES_PAIEMENT)
 async def modes_de_paiement() -> None:
-    with page(CHEMIN_MODES_PAIEMENT, "Modes de paiement"):
+    with page(CHEMIN_MODES_PAIEMENT, "Modes de paiement", responsive=True):
         await carte_modes_paiement()
 
 
 @ui.page(CHEMIN_ETIQUETTES)
 async def parametres_etiquettes() -> None:
-    with page(CHEMIN_ETIQUETTES, "Étiquettes"):
+    with page(CHEMIN_ETIQUETTES, "Étiquettes", responsive=True):
         await carte_etiquettes()
 
 
@@ -587,11 +609,13 @@ async def parametres() -> None:
         await corps.refresh()
 
     def _types(types: list[dict]) -> None:
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 overflow-x-auto"):
+        with ui.card().props("flat bordered").classes(
+            "w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden"
+        ):
             if not types:
                 etat_vide("category", "Aucun type. Importez les types de chambres de WuBook avec le bouton ci-dessus.")
                 return
-            with ui.element("div").classes("grid w-full min-w-[94rem] text-sm").style(_COLONNES_TYPES):
+            with ui.element("div").classes("w-full border-b border-slate-200 text-sm chambres-types-entete"):
                 for titre, classes in (
                     ("Libellé", ""),
                     ("Description", ""),
@@ -603,82 +627,90 @@ async def parametres() -> None:
                     ("Channel Manager", " text-center"),
                     ("", ""),
                 ):
-                    ui.label(titre).classes(_ENTETE + classes)
-                for ligne in types:
-                    _ligne_type(ligne)
+                    ui.label(titre).classes(f"{_ENTETE}{classes}")
+            for ligne in types:
+                _ligne_type(ligne)
 
     def _ligne_type(ligne: dict) -> None:
-        with ui.element("div").classes(_CELLULE):
-            libelle = ui.input(value=ligne["libelle"]).props(_CHAMP, remove="outlined").classes(_CHAMP_CLASSES)
-        with ui.element("div").classes(_CELLULE):
-            description = (
-                ui.input(value=ligne["description"], placeholder="Description")
-                .props(_CHAMP, remove="outlined")
-                .classes(_CHAMP_CLASSES)
-                .mark(f"description-type-{ligne['id']}")
-            )
-        ui.label(str(ligne["wubook_id"]) if ligne["wubook_id"] is not None else "—").classes(
-            f"{_CELLULE} tabular-nums text-ardoise"
-        )
-        with ui.element("div").classes(_CELLULE):
-            raccourci = (
-                ui.input(value=ligne["nom_raccourci"] or "")
-                .props(f"{_CHAMP} maxlength=4", remove="outlined")
-                .classes(_CHAMP_CLASSES)
-            )
-        disponibilites[ligne["id"]] = (
-            ui.label("—").classes(f"{_CELLULE} tabular-nums").mark(f"disponibilite-type-{ligne['id']}")
-        )
-        with ui.element("div").classes(_CELLULE):
-            prix = _prix(ligne["prix_defaut"])
-        with ui.element("div").classes(_CELLULE):
-            mini = _prix(ligne["prix_mini"])
-        with ui.element("div").classes(f"{_CELLULE} justify-center"):
-            channel = ui.checkbox(value=ligne["channel_manager_uniquement"]).props("dense")
-
-        async def enregistrer() -> None:
-            if _type_inchange(
-                ligne, libelle.value, raccourci.value, prix.value, mini.value, channel.value, description.value
+        with ui.element("div").classes("w-full border-b border-slate-100 text-sm chambres-type-ligne"):
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Libellé"'):
+                libelle = ui.input(value=ligne["libelle"]).props(_CHAMP, remove="outlined").classes(_CHAMP_CLASSES)
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Description"'):
+                description = (
+                    ui.input(value=ligne["description"], placeholder="Description")
+                    .props(_CHAMP, remove="outlined")
+                    .classes(_CHAMP_CLASSES)
+                    .mark(f"description-type-{ligne['id']}")
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="wubook_id"'):
+                ui.label(str(ligne["wubook_id"]) if ligne["wubook_id"] is not None else "—").classes(
+                    "tabular-nums text-ardoise"
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Raccourci"'):
+                raccourci = (
+                    ui.input(value=ligne["nom_raccourci"] or "")
+                    .props(f"{_CHAMP} maxlength=4", remove="outlined")
+                    .classes(_CHAMP_CLASSES)
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Disponibles aujourd’hui"'):
+                disponibilites[ligne["id"]] = (
+                    ui.label("—").classes("tabular-nums").mark(f"disponibilite-type-{ligne['id']}")
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix"'):
+                prix = _prix(ligne["prix_defaut"])
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix mini"'):
+                mini = _prix(ligne["prix_mini"])
+            with ui.element("div").classes("chambres-champ-cell chambres-type-channel").props(
+                'data-label="Channel Manager"'
             ):
-                return
-            await _sauver(
-                lambda: run_io(
-                    enregistrer_type_chambre,
-                    ligne["id"],
-                    libelle.value or "",
-                    raccourci.value or "",
-                    float(prix.value or 0),
-                    float(mini.value or 0),
-                    bool(channel.value),
-                    description=description.value or "",
-                ),
-                "Type enregistré",
-            )
+                channel = ui.checkbox(value=ligne["channel_manager_uniquement"]).props("dense")
 
-        for champ in (libelle, description, raccourci, prix, mini):
-            champ.on("blur", enregistrer).on("keydown.enter", enregistrer)
-        channel.on_value_change(enregistrer)
+            async def enregistrer() -> None:
+                if _type_inchange(
+                    ligne, libelle.value, raccourci.value, prix.value, mini.value, channel.value, description.value
+                ):
+                    return
+                await _sauver(
+                    lambda: run_io(
+                        enregistrer_type_chambre,
+                        ligne["id"],
+                        libelle.value or "",
+                        raccourci.value or "",
+                        float(prix.value or 0),
+                        float(mini.value or 0),
+                        bool(channel.value),
+                        description=description.value or "",
+                    ),
+                    "Type enregistré",
+                )
 
-        async def supprimer() -> None:
-            await _sauver(lambda: run_io(supprimer_type_chambre, ligne["id"]), None)
+            for champ in (libelle, description, raccourci, prix, mini):
+                champ.on("blur", enregistrer).on("keydown.enter", enregistrer)
+            channel.on_value_change(enregistrer)
 
-        with ui.element("div").classes(f"{_CELLULE} justify-end gap-1 no-wrap"):
-            _menu_virtuelles(ligne)
-            ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
+            async def supprimer() -> None:
+                await _sauver(lambda: run_io(supprimer_type_chambre, ligne["id"]), None)
+
+            with ui.element("div").classes("chambres-type-actions"):
+                _menu_virtuelles(ligne)
+                ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
 
     def _menu_virtuelles(ligne: dict) -> None:
         fleche = ui.button(icon="chevron_right").props("flat round dense").classes("text-ardoise")
         with fleche:
-            menu = ui.menu().mark(f"virtuelles-{ligne['id']}")
+            menu = ui.menu().classes("max-w-[94vw]").mark(f"virtuelles-{ligne['id']}")
             menu.props["auto-close"] = False
             with menu:
-                with ui.column().classes("p-3 gap-2"):
-                    with ui.row().classes("items-end gap-2 px-1 text-xs font-semibold text-ardoise no-wrap"):
-                        ui.label("wubook_id").classes("w-24")
-                        ui.label("Raccourci").classes("w-24")
-                        ui.label("Description").classes("w-64")
-                        ui.label("Prix").classes("w-32")
-                        ui.label("Prix mini").classes("w-32")
+                with ui.column().classes("p-3 gap-2 chambres-virtuelles-conteneur"):
+                    with ui.element("div").classes(
+                        "w-full border-b border-slate-200 pb-1.5 text-xs font-semibold text-ardoise virtuelles-entete"
+                    ):
+                        ui.label("wubook_id")
+                        ui.label("Raccourci")
+                        ui.label("Description")
+                        ui.label("Prix")
+                        ui.label("Prix mini")
+                        ui.element("div")
                     for virtuelle in ligne["virtuelles"]:
                         _ligne_virtuelle(virtuelle)
                     _ajout_virtuelle(ligne["id"])
@@ -693,19 +725,26 @@ async def parametres() -> None:
         menu.on("hide", fermer)
 
     def _ligne_virtuelle(virtuelle: dict) -> None:
-        with ui.row().classes("items-center gap-2 no-wrap"):
-            ui.label(str(virtuelle["wubook_id"]) if virtuelle["wubook_id"] is not None else "—").classes(
-                "w-24 tabular-nums text-ardoise"
-            )
-            raccourci = _champ_raccourci(virtuelle["nom_raccourci"])
-            description = (
-                ui.input(value=virtuelle["description"], placeholder="Description")
-                .props("dense")
-                .classes("w-64")
-                .mark(f"description-virtuelle-{virtuelle['id']}")
-            )
-            prix = _champ_prix(virtuelle["prix_defaut"])
-            mini = _champ_prix(virtuelle["prix_mini"])
+        with ui.element("div").classes("w-full virtuelles-ligne"):
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="wubook_id"'):
+                ui.label(str(virtuelle["wubook_id"]) if virtuelle["wubook_id"] is not None else "—").classes(
+                    "tabular-nums text-ardoise"
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Raccourci"'):
+                raccourci = _champ_raccourci(virtuelle["nom_raccourci"])
+            with ui.element("div").classes("chambres-champ-cell virtuelles-description").props(
+                'data-label="Description"'
+            ):
+                description = (
+                    ui.input(value=virtuelle["description"], placeholder="Description")
+                    .props("dense")
+                    .classes("w-full min-w-0")
+                    .mark(f"description-virtuelle-{virtuelle['id']}")
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix"'):
+                prix = _champ_prix(virtuelle["prix_defaut"])
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix mini"'):
+                mini = _champ_prix(virtuelle["prix_mini"])
 
             async def enregistrer() -> None:
                 if _virtuelle_inchangee(virtuelle, raccourci.value, prix.value, mini.value, description.value):
@@ -728,20 +767,27 @@ async def parametres() -> None:
             async def supprimer() -> None:
                 await _sauver(lambda: run_io(supprimer_chambre_virtuelle, virtuelle["id"]), None)
 
-            ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
+            with ui.element("div").classes("virtuelles-actions"):
+                ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
 
     def _ajout_virtuelle(type_chambre_id: int) -> None:
-        with ui.row().classes("items-center gap-2 no-wrap").mark(f"ajout-virtuelle-{type_chambre_id}"):
-            ui.element("div").classes("w-24")
-            raccourci = _champ_raccourci("").mark("raccourci")
-            description = (
-                ui.input(placeholder="Description")
-                .props("dense")
-                .classes("w-64")
-                .mark(f"description-nouvelle-virtuelle-{type_chambre_id}")
-            )
-            prix = _champ_prix(None).mark("prix")
-            mini = _champ_prix(None).mark("prix-mini")
+        with ui.element("div").classes("w-full virtuelles-ligne").mark(f"ajout-virtuelle-{type_chambre_id}"):
+            ui.element("div").classes("virtuelles-spacer")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Raccourci"'):
+                raccourci = _champ_raccourci("").mark("raccourci")
+            with ui.element("div").classes("chambres-champ-cell virtuelles-description").props(
+                'data-label="Description"'
+            ):
+                description = (
+                    ui.input(placeholder="Description")
+                    .props("dense")
+                    .classes("w-full min-w-0")
+                    .mark(f"description-nouvelle-virtuelle-{type_chambre_id}")
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix"'):
+                prix = _champ_prix(None).mark("prix")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix mini"'):
+                mini = _champ_prix(None).mark("prix-mini")
 
             async def ajouter() -> None:
                 try:
@@ -763,52 +809,56 @@ async def parametres() -> None:
 
             for champ in (raccourci, description, prix, mini):
                 champ.on("keydown.enter", ajouter)
-            ui.button("Ajouter une chambre virtuelle", icon="add", on_click=ajouter).props("flat dense")
+            with ui.element("div").classes("virtuelles-actions"):
+                ui.button("Ajouter une chambre virtuelle", icon="add", on_click=ajouter).props("flat dense")
 
     def _occupations(occupations: list[dict]) -> None:
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
+        with ui.card().props("flat bordered").classes(
+            "w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden"
+        ):
             if not occupations:
                 etat_vide("bed", "Aucune occupation. Ajoutez la première avec le formulaire ci-dessus.")
                 return
-            with ui.element("div").classes("grid w-full text-sm").style(_COLONNES_OCCUPATIONS):
+            with ui.element("div").classes("w-full border-b border-slate-200 text-sm chambres-occupations-entete"):
                 for titre in ("Personnes", "Lits", ""):
                     ui.label(titre).classes(_ENTETE)
-                for ligne in occupations:
-                    _ligne_occupation(ligne)
+            for ligne in occupations:
+                _ligne_occupation(ligne)
 
     def _ligne_occupation(ligne: dict) -> None:
-        with ui.element("div").classes(_CELLULE):
-            personnes = (
-                ui.number(value=ligne["nombre_personnes"], min=0, precision=0)
-                .props(_CHAMP, remove="outlined")
-                .classes(_CHAMP_CLASSES)
-            )
-        with ui.element("div").classes(_CELLULE):
-            lits = ui.input(value=ligne["type_lits"]).props(_CHAMP, remove="outlined").classes(_CHAMP_CLASSES)
+        with ui.element("div").classes("w-full border-b border-slate-100 text-sm chambres-occupation-ligne"):
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Personnes"'):
+                personnes = (
+                    ui.number(value=ligne["nombre_personnes"], min=0, precision=0)
+                    .props(_CHAMP, remove="outlined")
+                    .classes(_CHAMP_CLASSES)
+                )
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Lits"'):
+                lits = ui.input(value=ligne["type_lits"]).props(_CHAMP, remove="outlined").classes(_CHAMP_CLASSES)
 
-        async def enregistrer() -> None:
-            personnes_saisies = int(personnes.value or 0)
-            lits_saisis = (lits.value or "").strip()
-            if personnes_saisies == ligne["nombre_personnes"] and lits_saisis == ligne["type_lits"]:
-                return
-            await _sauver(
-                lambda: run_io(
-                    modifier_occupation_chambre,
-                    ligne["id"],
-                    personnes_saisies,
-                    lits_saisis,
-                ),
-                "Occupation enregistrée",
-            )
+            async def enregistrer() -> None:
+                personnes_saisies = int(personnes.value or 0)
+                lits_saisis = (lits.value or "").strip()
+                if personnes_saisies == ligne["nombre_personnes"] and lits_saisis == ligne["type_lits"]:
+                    return
+                await _sauver(
+                    lambda: run_io(
+                        modifier_occupation_chambre,
+                        ligne["id"],
+                        personnes_saisies,
+                        lits_saisis,
+                    ),
+                    "Occupation enregistrée",
+                )
 
-        personnes.on("blur", enregistrer).on("keydown.enter", enregistrer)
-        lits.on("blur", enregistrer).on("keydown.enter", enregistrer)
+            personnes.on("blur", enregistrer).on("keydown.enter", enregistrer)
+            lits.on("blur", enregistrer).on("keydown.enter", enregistrer)
 
-        async def supprimer() -> None:
-            await _sauver(lambda: run_io(supprimer_occupation_chambre, ligne["id"]), None)
+            async def supprimer() -> None:
+                await _sauver(lambda: run_io(supprimer_occupation_chambre, ligne["id"]), None)
 
-        with ui.element("div").classes(f"{_CELLULE} justify-end"):
-            ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
+            with ui.element("div").classes("chambres-occ-actions"):
+                ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
 
     def _chambres(ecran: dict) -> None:
         chambres = ecran["chambres"]
@@ -835,58 +885,60 @@ async def parametres() -> None:
                     f"requestAnimationFrame(() => document.querySelector('{selecteur}')?.focus())"
                 )
 
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 overflow-x-auto"):
+        with ui.card().props("flat bordered").classes(
+            "w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden"
+        ):
             if not chambres:
                 etat_vide("bed", "Aucune chambre. Ajoutez la première avec le formulaire ci-dessus.")
                 return
             options_types = _options_types(ecran["types"])
             options_occupations = _options_occupations(ecran["occupations"])
             options_virtuelles = _options_virtuelles(ecran["virtuelles"])
-            with ui.element("div").classes("w-full min-w-[75rem] text-sm"):
-                with ui.element("div").classes("grid").style(_COLONNES_CHAMBRES):
-                    for titre in (
-                        "Position",
-                        "Chambre",
-                        "Étage",
-                        "Type",
-                        "Chambres virtuelles",
-                        "Occupation",
-                        "État",
-                        "",
+            with ui.element("div").classes("w-full border-b border-slate-200 text-sm chambres-liste-entete"):
+                for titre in (
+                    "Position",
+                    "Chambre",
+                    "Étage",
+                    "Type",
+                    "Chambres virtuelles",
+                    "Occupation",
+                    "État",
+                    "",
+                ):
+                    ui.label(titre).classes(_ENTETE)
+            with ui.element("div").mark("ordre-chambres") as liste:
+                for chambre in chambres:
+                    with (
+                        ui.element("div")
+                        .classes("w-full border-b border-slate-100 text-sm chambres-liste-ligne")
+                        .props(f'data-chambre-ordre="{chambre["id"]}"')
                     ):
-                        ui.label(titre).classes(_ENTETE)
-                with ui.element("div").mark("ordre-chambres") as liste:
-                    for chambre in chambres:
-                        with (
-                            ui.element("div")
-                            .classes("grid")
-                            .style(_COLONNES_CHAMBRES)
-                            .props(f'data-chambre-ordre="{chambre["id"]}"')
-                        ):
-                            _ligne_chambre(chambre, options_types, options_occupations, options_virtuelles)
-                liste.on("dragstart", js_handler=_JS_DEBUT_DEPLACEMENT_CHAMBRE)
-                liste.on("dragover", js_handler=_JS_SURVOL_DEPLACEMENT_CHAMBRE)
-                liste.on("dragleave", js_handler=_JS_FIN_DEPLACEMENT_CHAMBRE)
-                liste.on("dragend", js_handler=_JS_FIN_DEPLACEMENT_CHAMBRE)
-                liste.on("drop", enregistrer_ordre, args=["ordre"], js_handler=_JS_DEPOT_CHAMBRE)
-                liste.on(
-                    "keydown", enregistrer_ordre, args=["ordre", "focus"], js_handler=_JS_DEPLACEMENT_CHAMBRE_CLAVIER
-                )
+                        _ligne_chambre(chambre, options_types, options_occupations, options_virtuelles)
+            liste.on("dragstart", js_handler=_JS_DEBUT_DEPLACEMENT_CHAMBRE)
+            liste.on("dragover", js_handler=_JS_SURVOL_DEPLACEMENT_CHAMBRE)
+            liste.on("dragleave", js_handler=_JS_FIN_DEPLACEMENT_CHAMBRE)
+            liste.on("dragend", js_handler=_JS_FIN_DEPLACEMENT_CHAMBRE)
+            liste.on("drop", enregistrer_ordre, args=["ordre"], js_handler=_JS_DEPOT_CHAMBRE)
+            liste.on(
+                "keydown", enregistrer_ordre, args=["ordre", "focus"], js_handler=_JS_DEPLACEMENT_CHAMBRE_CLAVIER
+            )
 
     def _ligne_chambre(chambre: dict, options_types: dict, options_occupations: dict, options_virtuelles: dict) -> None:
         prete = chambre["etat"] == "pret"
-        with ui.element("div").classes(f"{_CELLULE} gap-1 !px-2 tabular-nums text-ardoise"):
-            with (
-                ui.element("button")
-                .props(f'type=button draggable=true data-poignee-chambre="{chambre["id"]}"')
-                .props('title="Glisser ou utiliser les flèches haut et bas"')
-                .classes("flex h-7 w-7 shrink-0 items-center justify-center rounded cursor-grab hover:bg-slate-100")
-            ) as poignee:
-                poignee.props["aria-label"] = f"Déplacer la chambre {chambre['nom']} avec les flèches haut et bas"
-                ui.icon("drag_indicator", size="xs").props("aria-hidden=true").classes("pointer-events-none")
-            ui.label(str(chambre["position"]))
-        ui.label(chambre["nom"]).classes(f"{_CELLULE} font-semibold tabular-nums")
-        with ui.element("div").classes(_CELLULE):
+        with ui.element("div").classes("chambres-champ-cell chambres-liste-position").props('data-label="Position"'):
+            with ui.row().classes("items-center gap-1 no-wrap tabular-nums text-ardoise"):
+                with (
+                    ui.element("button")
+                    .props(f'type=button draggable=true data-poignee-chambre="{chambre["id"]}"')
+                    .props('title="Glisser ou utiliser les flèches haut et bas"')
+                    .classes("flex h-7 w-7 shrink-0 items-center justify-center rounded cursor-grab hover:bg-slate-100")
+                ) as poignee:
+                    poignee.props["aria-label"] = f"Déplacer la chambre {chambre['nom']} avec les flèches haut et bas"
+                    ui.icon("drag_indicator", size="xs").props("aria-hidden=true").classes("pointer-events-none")
+                ui.label(str(chambre["position"]))
+        with ui.element("div").classes("chambres-champ-cell").props('data-label="Chambre"'):
+            ui.label(chambre["nom"]).classes("font-semibold tabular-nums [overflow-wrap:anywhere]")
+        with ui.element("div").classes("chambres-champ-cell").props('data-label="Étage"'):
             etage = (
                 ui.number(value=chambre["etage"], precision=0, step=1)
                 .props(_CHAMP, remove="outlined")
@@ -903,14 +955,14 @@ async def parametres() -> None:
             )
 
         etage.on("blur", changer_etage).on("keydown.enter", changer_etage)
-        with ui.element("div").classes(_CELLULE):
+        with ui.element("div").classes("chambres-champ-cell").props('data-label="Type"'):
             select_type = (
                 ui.select(
                     _avec_choix(options_types, chambre["type_chambre_id"], chambre["type_chambre"]),
                     value=chambre["type_chambre_id"],
                 )
                 .props("dense options-dense borderless", remove="outlined")
-                .classes("w-full")
+                .classes("w-full min-w-0")
                 .mark(f"type-chambre-{chambre['id']}")
             )
 
@@ -921,11 +973,13 @@ async def parametres() -> None:
             )
 
         select_type.on_value_change(changer_type)
-        with ui.element("div").classes(_CELLULE.replace("h-11", "min-h-11")):
+        with ui.element("div").classes("chambres-champ-cell chambres-liste-virtuelles").props(
+            'data-label="Chambres virtuelles"'
+        ):
             select_virtuelles = (
                 ui.select(options_virtuelles, value=chambre["chambres_virtuelles_ids"], multiple=True)
                 .props("dense options-dense borderless use-chips", remove="outlined")
-                .classes("w-full")
+                .classes("w-full min-w-0")
                 .mark(f"virtuelles-chambre-{chambre['id']}")
             )
 
@@ -938,14 +992,14 @@ async def parametres() -> None:
             )
 
         select_virtuelles.on_value_change(changer_virtuelles)
-        with ui.element("div").classes(_CELLULE):
+        with ui.element("div").classes("chambres-champ-cell").props('data-label="Occupation"'):
             select_occupation = (
                 ui.select(
                     _avec_choix(options_occupations, chambre["occupation_chambre_id"], None),
                     value=chambre["occupation_chambre_id"],
                 )
                 .props("dense options-dense borderless", remove="outlined")
-                .classes("w-full")
+                .classes("w-full min-w-0")
             )
 
         async def changer_occupation() -> None:
@@ -955,14 +1009,15 @@ async def parametres() -> None:
             )
 
         select_occupation.on_value_change(changer_occupation)
-        with ui.element("div").classes(_CELLULE):
-            badge(chambre["etat_label"], "positive" if prete else "warning")
+        with ui.element("div").classes("chambres-champ-cell").props('data-label="État"'):
+            with ui.element("div"):
+                badge(chambre["etat_label"], "positive" if prete else "warning")
 
         async def basculer() -> None:
             await run_io(basculer_etat, chambre["id"])
             await corps.refresh()
 
-        with ui.element("div").classes(f"{_CELLULE} justify-end"):
+        with ui.element("div").classes("chambres-liste-actions"):
             ui.button("Marquer non prête" if prete else "Marquer prête", on_click=basculer).props(
                 "flat dense color=primary"
             )
@@ -1040,75 +1095,107 @@ async def parametres() -> None:
         await corps.refresh()
         ui.notify("Chambre ajoutée", type="positive")
 
-    with page(CHEMIN_GESTION_CHAMBRES, "Gestion des chambres"):
-        with ui.column().classes("w-full gap-3"):
-            with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-                ui.label("Types de chambre").classes("text-sm font-semibold")
-                ui.label(
-                    "La mise à jour remplace tous les types et toutes les chambres virtuelles par les données WuBook."
-                ).classes("text-sm text-ardoise")
-                with ui.dialog().props("persistent") as confirmation_import, ui.card().classes("max-w-xl"):
-                    ui.label("Remplacer le catalogue local ?").classes("text-lg font-semibold")
+    with page(CHEMIN_GESTION_CHAMBRES, "Gestion des chambres", responsive=True):
+        with ui.column().classes("w-full gap-4 min-w-0 chambres-conteneur"):
+            with ui.column().classes("w-full gap-3 min-w-0"):
+                with ui.card().props("flat bordered").classes(
+                    "w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"
+                ):
+                    ui.label("Types de chambre").classes("text-sm font-semibold")
                     ui.label(
-                        "Les types de chambres et les chambres virtuelles existants seront supprimés puis "
-                        "remplacés par ceux de WuBook. Les modifications locales seront écrasées."
-                    )
+                        "La mise à jour remplace tous les types et toutes les chambres virtuelles "
+                        "par les données WuBook."
+                    ).classes("text-sm text-ardoise")
+                    with ui.dialog().props("persistent") as confirmation_import, ui.card().classes(
+                        "w-full max-w-xl gap-3 p-4 sm:p-5"
+                    ):
+                        ui.label("Remplacer le catalogue local ?").classes("text-lg font-semibold")
+                        ui.label(
+                            "Les types de chambres et les chambres virtuelles existants seront supprimés puis "
+                            "remplacés par ceux de WuBook. Les modifications locales seront écrasées."
+                        )
+                        ui.label(
+                            "Les chambres physiques sont conservées. Leurs affectations sont rétablies par wubook_id ; "
+                            "un type absent de WuBook ou sans wubook_id sera désaffecté."
+                        )
+                        ui.label(
+                            "Les affectations des chambres virtuelles sont rétablies par wubook_id ; "
+                            "celles absentes de WuBook ou sans wubook_id seront désaffectées."
+                        )
+                        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+                            ui.button("Annuler", on_click=confirmation_import.close).props("flat")
+                            bouton_confirmer = ui.button("Remplacer et importer", on_click=importer_types)
+                    bouton_import = ui.button(
+                        "Mettre à jour les types de chambres de WuBook", icon="sync", on_click=confirmation_import.open
+                    ).classes("w-full sm:w-auto self-start")
+                slot_types = ui.column().classes("w-full min-w-0")
+            with ui.column().classes("w-full gap-3 min-w-0"):
+                with ui.card().props("flat bordered").classes(
+                    "w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"
+                ):
+                    ui.label("Occupations").classes("text-sm font-semibold")
                     ui.label(
-                        "Les chambres physiques sont conservées. Leurs affectations sont rétablies par wubook_id ; "
-                        "un type absent de WuBook ou sans wubook_id sera désaffecté."
-                    )
-                    ui.label(
-                        "Les affectations des chambres virtuelles sont rétablies par wubook_id ; "
-                        "celles absentes de WuBook ou sans wubook_id seront désaffectées."
-                    )
-                    with ui.row().classes("w-full justify-end"):
-                        ui.button("Annuler", on_click=confirmation_import.close).props("flat")
-                        bouton_confirmer = ui.button("Remplacer et importer", on_click=importer_types)
-                bouton_import = ui.button(
-                    "Mettre à jour les types de chambres de WuBook", icon="sync", on_click=confirmation_import.open
-                )
-            slot_types = ui.column().classes("w-full")
-        with ui.column().classes("w-full gap-3"):
-            with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-                ui.label("Occupations").classes("text-sm font-semibold")
-                ui.label(
-                    "Une occupation est partagée. La modifier change le nombre de personnes "
-                    "et le type de lits de chaque chambre qui la cite."
-                ).classes("text-sm text-ardoise")
-                with ui.row().classes("w-full items-start gap-3 no-wrap"):
-                    personnes_nouvelles = ui.number("Personnes", value=1, min=0, precision=0).classes("w-32")
-                    lits_nouveaux = ui.input("Type de lits").classes("w-56").on("keydown.enter", ajouter_occupation)
-                    ui.button("Ajouter", icon="add", on_click=ajouter_occupation).classes("mt-0.5")
-            slot_occupations = ui.column().classes("w-full")
-        with ui.column().classes("w-full gap-3"):
-            with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-                ui.label("Chambres").classes("text-sm font-semibold")
-                with ui.row().classes("w-full items-start gap-3").mark("ajout-chambre"):
-                    nom = ui.input("Nom ou numéro *").classes("w-48").on("keydown.enter", ajouter_chambre)
-                    type_nouvelle = ui.select({None: "Aucune"}, label="Type", value=None).classes("w-56")
-                    virtuelles_nouvelle = (
-                        ui.select({}, label="Chambres virtuelles", value=[], multiple=True)
-                        .props("use-chips")
-                        .classes("w-56")
-                        .mark("virtuelles-nouvelle-chambre")
-                    )
-                    occupation_nouvelle = ui.select({None: "Aucune"}, label="Occupation", value=None).classes("w-56")
-                    etage_nouveau = (
-                        ui.number("Étage", value=0, precision=0, step=1).classes("w-24").mark("etage-nouvelle-chambre")
-                    )
-                    ui.button("Ajouter", icon="add", on_click=ajouter_chambre).classes("mt-0.5")
-            slot_chambres = ui.column().classes("w-full")
+                        "Une occupation est partagée. La modifier change le nombre de personnes "
+                        "et le type de lits de chaque chambre qui la cite."
+                    ).classes("text-sm text-ardoise")
+                    with ui.element("div").classes("w-full chambres-form-occupation"):
+                        personnes_nouvelles = (
+                            ui.number("Personnes", value=1, min=0, precision=0).classes("w-full min-w-0")
+                        )
+                        lits_nouveaux = (
+                            ui.input("Type de lits")
+                            .classes("w-full min-w-0")
+                            .on("keydown.enter", ajouter_occupation)
+                        )
+                        ui.button("Ajouter", icon="add", on_click=ajouter_occupation).classes(
+                            "w-full sm:w-auto shrink-0"
+                        )
+                slot_occupations = ui.column().classes("w-full min-w-0")
+            with ui.column().classes("w-full gap-3 min-w-0"):
+                with ui.card().props("flat bordered").classes(
+                    "w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"
+                ):
+                    ui.label("Chambres").classes("text-sm font-semibold")
+                    with ui.element("div").classes("w-full chambres-form-ajout").mark("ajout-chambre"):
+                        nom = (
+                            ui.input("Nom ou numéro *")
+                            .classes("w-full min-w-0")
+                            .on("keydown.enter", ajouter_chambre)
+                        )
+                        type_nouvelle = ui.select({None: "Aucune"}, label="Type", value=None).classes(
+                            "w-full min-w-0"
+                        )
+                        virtuelles_nouvelle = (
+                            ui.select({}, label="Chambres virtuelles", value=[], multiple=True)
+                            .props("use-chips")
+                            .classes("w-full min-w-0")
+                            .mark("virtuelles-nouvelle-chambre")
+                        )
+                        occupation_nouvelle = ui.select(
+                            {None: "Aucune"}, label="Occupation", value=None
+                        ).classes("w-full min-w-0")
+                        etage_nouveau = (
+                            ui.number("Étage", value=0, precision=0, step=1)
+                            .classes("w-full min-w-0")
+                            .mark("etage-nouvelle-chambre")
+                        )
+                        ui.button("Ajouter", icon="add", on_click=ajouter_chambre).classes(
+                            "w-full sm:w-auto shrink-0"
+                        )
+                slot_chambres = ui.column().classes("w-full min-w-0")
         await corps()
         ui.timer(30, actualiser_disponibilites, immediate=False).mark("actualisation-disponibilites")
 
 
 def _champ_raccourci(valeur: str) -> ui.input:
-    return ui.input(value=valeur).props("dense maxlength=4").classes("w-24")
+    return ui.input(value=valeur).props("dense maxlength=4").classes("w-full min-w-0")
 
 
 def _champ_prix(valeur: float | None) -> ui.number:
     return (
-        ui.number(value=valeur, min=0, precision=2, step=0.01, format="%.2f", suffix="€").props("dense").classes("w-32")
+        ui.number(value=valeur, min=0, precision=2, step=0.01, format="%.2f", suffix="€")
+        .props("dense")
+        .classes("w-full min-w-0")
     )
 
 
@@ -1161,8 +1248,10 @@ def _type_inchange(
 
 async def _faits_etablissement() -> None:
     hotel = await run_io(hotel_courant_info)
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3"):
-        with ui.row().classes("w-full items-start gap-10 wrap"):
+    with ui.card().props("flat bordered").classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3"):
+        with ui.element("div").classes(
+            "w-full grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3"
+        ):
             _fait("Établissement", hotel.nom if hotel is not None else "—")
             if hotel is not None:
                 _fait("Identifiant (slug)", hotel.slug)
@@ -1173,33 +1262,41 @@ async def _faits_etablissement() -> None:
 async def _carte_wubook() -> None:
     cfg = await run_io(lire_config_wubook_hotel)
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-        with ui.row().classes("w-full items-center justify-between"):
+    with ui.card().props("flat bordered").classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"):
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
             ui.label("Synchronisation WuBook").classes("text-sm font-semibold")
             statut_badge = badge(
                 "Token configuré" if cfg.token_configure else "Token non configuré",
                 "positive" if cfg.token_configure else "ardoise",
             )
-        with ui.grid(columns=2).classes("w-full gap-3"):
-            lcode = ui.input("Code établissement WuBook (LCODE)", value=cfg.lcode or "").mark("wubook-lcode")
-            token = ui.input("Clé API WuBook (laisser vide pour conserver)", password=True).mark("wubook-token")
-            effacer_token = ui.checkbox("Supprimer la clé API enregistrée").classes("col-span-2")
+        with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-3"):
+            lcode = (
+                ui.input("Code établissement WuBook (LCODE)", value=cfg.lcode or "")
+                .classes("w-full min-w-0")
+                .mark("wubook-lcode")
+            )
+            token = (
+                ui.input("Clé API WuBook (laisser vide pour conserver)", password=True)
+                .classes("w-full min-w-0")
+                .mark("wubook-token")
+            )
+            effacer_token = ui.checkbox("Supprimer la clé API enregistrée").classes("sm:col-span-2")
             sync_auto = ui.switch("Synchronisation automatique des disponibilités", value=cfg.sync_auto).classes(
-                "col-span-2"
+                "sm:col-span-2"
             )
             sync_delai = ui.number(
                 "Délai min avant synchronisation (s)",
                 value=cfg.sync_delai_secondes,
                 min=1,
                 step=1,
-            )
+            ).classes("w-full min-w-0")
             sync_horizon = ui.number(
                 "Horizon de synchronisation (jours)",
                 value=cfg.sync_horizon_jours,
                 min=1,
                 max=730,
                 step=1,
-            )
+            ).classes("w-full min-w-0")
 
         async def enregistrer_wubook() -> None:
             try:
@@ -1223,8 +1320,12 @@ async def _carte_wubook() -> None:
                 statut_badge.set_text("Token configuré" if nouvelle.token_configure else "Token non configuré")
             ui.notify("Configuration WuBook enregistrée.", type="positive")
 
-        ui.button("Enregistrer WuBook", on_click=enregistrer_wubook).mark("enregistrer-wubook")
+        ui.button("Enregistrer WuBook", on_click=enregistrer_wubook).classes("w-full sm:w-auto self-start").mark(
+            "enregistrer-wubook"
+        )
+
+
 def _fait(titre: str, valeur: str) -> None:
-    with ui.column().classes("gap-0"):
+    with ui.column().classes("gap-0 min-w-0"):
         ui.label(titre).classes("text-xs text-ardoise")
-        ui.label(valeur).classes("text-sm font-semibold")
+        ui.label(valeur).classes("text-sm font-semibold [overflow-wrap:anywhere]")

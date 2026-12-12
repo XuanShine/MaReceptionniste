@@ -68,10 +68,10 @@ class Releve:
 
         with ui.dialog().props("persistent no-shake").mark("dialogue-releve") as self.dialogue:
             with ui.card().classes("w-full min-h-0 items-center justify-center p-0"):
-                with ui.column().classes("w-full max-w-[30rem] gap-4 p-6"):
+                with ui.column().classes("w-full max-w-[30rem] gap-4 p-4 sm:p-6"):
                     self.titre = ui.label("Changer d’utilisateur").classes("text-xl font-semibold")
                     self.contenu = ui.column().classes("w-full min-h-0 gap-3")
-                    with ui.row().classes("w-full justify-between"):
+                    with ui.row().classes("w-full justify-between gap-2 flex-wrap"):
                         self.annuler = ui.button("Annuler", on_click=self._annuler).props("flat")
                         ui.button("Se déconnecter", on_click=self.deconnecter).props("flat")
 
@@ -199,7 +199,7 @@ class Releve:
                     if not bouton.is_deleted:
                         bouton.enable()
 
-            with ui.row().classes("w-full items-center justify-end"):
+            with ui.row().classes("w-full items-center justify-end gap-2 flex-wrap"):
                 ui.button("Choisir un autre utilisateur", on_click=self._lister).props("flat no-caps")
                 bouton = ui.button("Changer et recharger" if changement else "Reprendre la session", on_click=valider)
             champ.on("keydown.enter", valider)

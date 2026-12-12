@@ -57,14 +57,16 @@ def _client_ip() -> str:
 def _carte(titre: str, page: str) -> Iterator[None]:
     ui.page_title(f"{prefixe_titre_staging()}{page} · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
-    with ui.column().classes("absolute-center items-center gap-6 w-[26rem] max-w-[92vw]"):
-        bandeau_staging()
-        with ui.column().classes("items-center gap-0"):
-            ui.label("Ma Réceptionniste").classes("text-2xl font-semibold text-primary")
-            ui.label("Gestion hôtelière").classes("text-sm text-ardoise tracking-wide")
-        with ui.card().props("flat bordered").classes("w-full p-6 gap-4 rounded-xl"):
-            ui.label(titre).classes("text-base font-semibold")
-            yield
+    ui.query(".nicegui-content").classes("p-0")
+    with ui.column().classes("w-full min-h-[100dvh] items-center justify-center px-4 py-6"):
+        with ui.column().classes("items-center gap-5 sm:gap-6 w-full max-w-[26rem]"):
+            bandeau_staging()
+            with ui.column().classes("items-center gap-0 text-center"):
+                ui.label("Ma Réceptionniste").classes("text-2xl font-semibold text-primary")
+                ui.label("Gestion hôtelière").classes("text-sm text-ardoise tracking-wide")
+            with ui.card().props("flat bordered").classes("w-full p-4 sm:p-6 gap-4 rounded-xl"):
+                ui.label(titre).classes("text-base font-semibold")
+                yield
 
 
 def _destination_apres_login(user: User, hotels: list[Hotel], redirect_to: str) -> str:
@@ -170,14 +172,14 @@ async def choisir_hotel(redirect_to: str = "/") -> None:
         ui.navigate.to("/login")
 
     with _carte("Choisir un établissement", "Établissement"):
-        ui.label(f"Connecté en tant que {user.nom}").classes("text-sm text-ardoise")
+        ui.label(f"Connecté en tant que {user.nom}").classes("text-sm text-ardoise [overflow-wrap:anywhere]")
         with ui.column().classes("w-full gap-2 max-h-[45dvh] overflow-y-auto"):
             for hotel in hotels:
                 libelle = f"{hotel.nom} (modèle)" if hotel.est_template else hotel.nom
                 ui.button(libelle, icon="apartment", on_click=lambda h=hotel: ouvrir(h)).props(
                     "outline no-caps align=left"
                 ).classes("w-full").mark(f"choisir-hotel-{hotel.slug}")
-        with ui.row().classes("w-full items-center justify-between pt-2"):
+        with ui.row().classes("w-full items-center justify-between gap-2 pt-2 flex-wrap"):
             if est_super_admin_courant():
                 ui.button(
                     "Console admin",

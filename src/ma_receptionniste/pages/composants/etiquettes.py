@@ -158,16 +158,16 @@ async def carte_etiquettes() -> None:
                 couleur = item["couleur"]
                 with (
                     ui.row()
-                    .classes("w-full items-center justify-between gap-4 px-4 py-3 flex-wrap")
+                    .classes("w-full items-center justify-between gap-3 px-3 sm:px-4 py-3 flex-wrap")
                     .mark(f"ligne-etiquette-{item['id']}")
                 ):
-                    with ui.row().classes("items-center gap-3 min-w-0"):
+                    with ui.row().classes("items-center gap-3 min-w-0 flex-1 flex-wrap"):
                         ui.label(item["nom"]).classes(
                             "px-2.5 py-0.5 rounded text-xs font-semibold [overflow-wrap:anywhere]"
                         ).style(f"background-color: {couleur}; color: {couleur_texte_lisible(couleur)};")
                         ui.label(couleur).classes("text-xs font-mono text-ardoise")
                         ui.label(_libelle_nb_sejours(item["nb_sejours"])).classes("text-xs text-ardoise")
-                    with ui.row().classes("items-center gap-1"):
+                    with ui.row().classes("items-center gap-1 flex-wrap ml-auto"):
                         ui.button("Modifier", on_click=lambda item=item: ouvrir_edition(item)).props(
                             "flat dense color=primary"
                         ).mark(f"modifier-etiquette-{item['id']}")
@@ -176,7 +176,7 @@ async def carte_etiquettes() -> None:
                         ).mark(f"supprimer-etiquette-{item['id']}")
 
     with ui.dialog().props("persistent").mark("dialogue-modifier-etiquette") as dialogue_edition:
-        with ui.card().classes("w-[28rem] max-w-full gap-3 p-5"):
+        with ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"):
             ui.label("Modifier l'étiquette").classes("text-base font-semibold")
             nom_edition = (
                 ui.input("Nom")
@@ -184,11 +184,11 @@ async def carte_etiquettes() -> None:
                 .on("keydown.enter", enregistrer_edition)
                 .mark("nom-edition-etiquette")
             )
-            with ui.row().classes("w-full items-center gap-3"):
+            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                 couleur_edition = (
                     ui.color_input("Couleur", value=COULEUR_ETIQUETTE_PAR_DEFAUT)
                     .props("dense outlined")
-                    .classes("w-44")
+                    .classes("w-full sm:w-44")
                     .mark("couleur-edition-etiquette")
                 )
                 apercu_edition = ui.label("Aperçu").classes(
@@ -200,7 +200,7 @@ async def carte_etiquettes() -> None:
             couleur_edition.on_value_change(
                 lambda _: _maj_pastille(apercu_edition, nom_edition.value, couleur_edition.value)
             )
-            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+            with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
                 bouton_annuler_edition = ui.button("Annuler", on_click=dialogue_edition.close).props(
                     "flat color=ardoise"
                 )
@@ -209,10 +209,10 @@ async def carte_etiquettes() -> None:
                 )
 
     with ui.dialog().props("persistent").mark("confirmation-suppression-etiquette") as dialogue_suppression:
-        with ui.card().classes("w-[28rem] max-w-full gap-3 p-5"):
+        with ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"):
             titre_suppression = ui.label().classes("text-base font-semibold")
             message_suppression = ui.label().classes("text-sm text-ardoise")
-            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+            with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
                 bouton_annuler_suppression = ui.button("Annuler", on_click=dialogue_suppression.close).props(
                     "flat color=ardoise"
                 )
@@ -220,35 +220,48 @@ async def carte_etiquettes() -> None:
                     "color=negative"
                 ).mark("confirmer-suppression-etiquette")
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-        ui.label("Nouvelle étiquette").classes("text-sm font-semibold")
-        with ui.row().classes("w-full items-end gap-3 flex-wrap"):
-            nom_nouvelle = (
-                ui.input("Nom", placeholder="Ex. VIP, Groupe, Lit bébé…")
-                .classes("w-64")
-                .on("keydown.enter", creer)
-                .mark("nom-nouvelle-etiquette")
-            )
-            couleur_nouvelle = (
-                ui.color_input("Couleur", value=COULEUR_ETIQUETTE_PAR_DEFAUT)
-                .props("dense outlined")
-                .classes("w-40")
-                .mark("couleur-nouvelle-etiquette")
-            )
-            apercu_nouvelle = ui.label("Aperçu").classes(
-                "px-2.5 py-1 rounded text-xs font-semibold [overflow-wrap:anywhere] self-center"
-            ).mark("apercu-nouvelle-etiquette")
-            _maj_pastille(apercu_nouvelle, "", COULEUR_ETIQUETTE_PAR_DEFAUT)
-            nom_nouvelle.on_value_change(
-                lambda _: _maj_pastille(apercu_nouvelle, nom_nouvelle.value, couleur_nouvelle.value)
-            )
-            couleur_nouvelle.on_value_change(
-                lambda _: _maj_pastille(apercu_nouvelle, nom_nouvelle.value, couleur_nouvelle.value)
-            )
-            bouton_creer = ui.button("Ajouter l'étiquette", icon="add", on_click=creer).mark("creer-etiquette")
+    with ui.column().classes("w-full gap-4 min-w-0 etiquettes-conteneur"):
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3 overflow-hidden")
+        ):
+            ui.label("Nouvelle étiquette").classes("text-sm font-semibold")
+            with ui.element("div").classes("w-full etiquettes-form"):
+                nom_nouvelle = (
+                    ui.input("Nom", placeholder="Ex. VIP, Groupe, Lit bébé…")
+                    .classes("w-full min-w-0")
+                    .on("keydown.enter", creer)
+                    .mark("nom-nouvelle-etiquette")
+                )
+                couleur_nouvelle = (
+                    ui.color_input("Couleur", value=COULEUR_ETIQUETTE_PAR_DEFAUT)
+                    .props("dense outlined")
+                    .classes("w-full min-w-0")
+                    .mark("couleur-nouvelle-etiquette")
+                )
+                apercu_nouvelle = ui.label("Aperçu").classes(
+                    "px-2.5 py-1 rounded text-xs font-semibold [overflow-wrap:anywhere] self-center justify-self-start"
+                ).mark("apercu-nouvelle-etiquette")
+                _maj_pastille(apercu_nouvelle, "", COULEUR_ETIQUETTE_PAR_DEFAUT)
+                nom_nouvelle.on_value_change(
+                    lambda _: _maj_pastille(apercu_nouvelle, nom_nouvelle.value, couleur_nouvelle.value)
+                )
+                couleur_nouvelle.on_value_change(
+                    lambda _: _maj_pastille(apercu_nouvelle, nom_nouvelle.value, couleur_nouvelle.value)
+                )
+                bouton_creer = (
+                    ui.button("Ajouter l'étiquette", icon="add", on_click=creer)
+                    .classes("etiquettes-bouton-creer shrink-0")
+                    .mark("creer-etiquette")
+                )
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3"):
-            ui.label("Étiquettes configurées").classes("text-sm font-semibold")
-            compteur = ui.label().classes("text-sm text-ardoise")
-        liste()
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden")
+        ):
+            with ui.row().classes("w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 flex-wrap"):
+                ui.label("Étiquettes configurées").classes("text-sm font-semibold")
+                compteur = ui.label().classes("text-sm text-ardoise")
+            liste()

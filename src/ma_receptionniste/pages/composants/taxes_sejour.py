@@ -265,19 +265,21 @@ async def carte_taxes_sejour() -> None:
             for item in taxes:
                 with (
                     ui.row()
-                    .classes("w-full items-center justify-between gap-4 px-4 py-3 flex-wrap")
+                    .classes("w-full items-center justify-between gap-3 px-3 sm:px-4 py-3 flex-wrap")
                     .mark(f"ligne-taxe-sejour-{item['id']}")
                 ):
-                    with ui.column().classes("gap-1 min-w-0"):
+                    with ui.column().classes("gap-1 min-w-0 flex-1"):
                         with ui.row().classes("items-center gap-2 flex-wrap"):
-                            ui.label(item["nom"]).classes("text-sm font-semibold")
+                            ui.label(item["nom"]).classes("text-sm font-semibold [overflow-wrap:anywhere]")
                             if item["par_defaut"]:
                                 badge("Par défaut", "primary")
                             if item["actif"]:
                                 badge("Active", "positive")
                             else:
                                 badge("Désactivée", "ardoise")
-                        with ui.row().classes("items-center gap-3 flex-wrap text-xs text-ardoise tabular-nums"):
+                        with ui.row().classes(
+                            "items-center gap-x-3 gap-y-1 flex-wrap text-xs text-ardoise tabular-nums"
+                        ):
                             ui.label(
                                 f"{format_euros(item['prix_unitaire_centimes'])} · "
                                 f"{LIBELLES_MODE_CALCUL_TAXE[item['mode_calcul']]}"
@@ -286,7 +288,7 @@ async def carte_taxes_sejour() -> None:
                             if item["wubook_addon_id"] is not None:
                                 ui.label(f"WuBook #{item['wubook_addon_id']}")
                             ui.label(_libelle_nb_lignes(item["nb_lignes"]))
-                    with ui.row().classes("items-center gap-1"):
+                    with ui.row().classes("items-center gap-1 flex-wrap ml-auto"):
                         ui.button("Modifier", on_click=lambda item=item: ouvrir_edition(item)).props(
                             "flat dense color=primary"
                         ).mark(f"modifier-taxe-sejour-{item['id']}")
@@ -299,7 +301,7 @@ async def carte_taxes_sejour() -> None:
                         ).mark(f"supprimer-taxe-sejour-{item['id']}")
 
     with ui.dialog().props("persistent").mark("dialogue-modifier-taxe-sejour") as dialogue_edition:
-        with ui.card().classes("w-[32rem] max-w-full gap-3 p-5"):
+        with ui.card().classes("w-[32rem] max-w-full gap-3 p-4 sm:p-5"):
             ui.label("Modifier la taxe de séjour").classes("text-base font-semibold")
             nom_edition = (
                 ui.input("Nom")
@@ -307,13 +309,25 @@ async def carte_taxes_sejour() -> None:
                 .on("keydown.enter", enregistrer_edition)
                 .mark("nom-edition-taxe-sejour")
             )
-            with ui.grid(columns=2).classes("w-full gap-3"):
-                prix_edition = _champ_prix("Tarif unitaire").mark("prix-edition-taxe-sejour")
-                mode_edition = ui.select(_options_mode_calcul(), label="Mode de calcul").mark(
-                    "mode-edition-taxe-sejour"
+            with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-3"):
+                prix_edition = _champ_prix("Tarif unitaire").classes("w-full min-w-0").mark("prix-edition-taxe-sejour")
+                mode_edition = (
+                    ui.select(_options_mode_calcul(), label="Mode de calcul")
+                    .classes("w-full min-w-0")
+                    .mark("mode-edition-taxe-sejour")
                 )
-                debut_edition = ui.input("Valide du").props("type=date clearable").mark("debut-edition-taxe-sejour")
-                fin_edition = ui.input("Valide au").props("type=date clearable").mark("fin-edition-taxe-sejour")
+                debut_edition = (
+                    ui.input("Valide du")
+                    .props("type=date clearable")
+                    .classes("w-full min-w-0")
+                    .mark("debut-edition-taxe-sejour")
+                )
+                fin_edition = (
+                    ui.input("Valide au")
+                    .props("type=date clearable")
+                    .classes("w-full min-w-0")
+                    .mark("fin-edition-taxe-sejour")
+                )
             wubook_edition = (
                 ui.input("ID du supplément WuBook")
                 .props("inputmode=numeric")
@@ -321,7 +335,7 @@ async def carte_taxes_sejour() -> None:
                 .mark("wubook-edition-taxe-sejour")
             )
             defaut_edition = ui.checkbox("Appliquer par défaut sur les séjours").mark("defaut-edition-taxe-sejour")
-            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+            with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
                 bouton_annuler_edition = ui.button("Annuler", on_click=dialogue_edition.close).props(
                     "flat color=ardoise"
                 )
@@ -330,10 +344,10 @@ async def carte_taxes_sejour() -> None:
                 )
 
     with ui.dialog().props("persistent").mark("confirmation-suppression-taxe-sejour") as dialogue_suppression:
-        with ui.card().classes("w-[28rem] max-w-full gap-3 p-5"):
+        with ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"):
             titre_suppression = ui.label().classes("text-base font-semibold")
             message_suppression = ui.label().classes("text-sm text-ardoise")
-            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+            with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
                 bouton_annuler_suppression = ui.button("Annuler", on_click=dialogue_suppression.close).props(
                     "flat color=ardoise"
                 )
@@ -343,40 +357,65 @@ async def carte_taxes_sejour() -> None:
                     .mark("confirmer-suppression-taxe-sejour")
                 )
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg px-4 py-3 gap-3"):
-        ui.label("Nouvelle taxe de séjour").classes("text-sm font-semibold")
-        with ui.row().classes("w-full items-end gap-3 flex-wrap"):
-            nom_nouvelle = (
-                ui.input("Nom", placeholder="Ex. Taxe de séjour 2027")
-                .classes("w-60")
-                .on("keydown.enter", creer)
-                .mark("nom-nouvelle-taxe-sejour")
-            )
-            prix_nouvelle = _champ_prix("Tarif unitaire").classes("w-32").mark("prix-nouvelle-taxe-sejour")
-            prix_nouvelle.set_value(2.0)
-            mode_nouvelle = (
-                ui.select(
-                    _options_mode_calcul(),
-                    label="Mode de calcul",
-                    value=ModeCalculTaxeSejour.par_adulte_et_nuit.value,
+    with ui.column().classes("w-full gap-4 min-w-0 taxes-sejour-conteneur"):
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3 overflow-hidden")
+        ):
+            ui.label("Nouvelle taxe de séjour").classes("text-sm font-semibold")
+            with ui.element("div").classes("w-full taxes-form-champs"):
+                nom_nouvelle = (
+                    ui.input("Nom", placeholder="Ex. Taxe de séjour 2027")
+                    .classes("w-full min-w-0")
+                    .on("keydown.enter", creer)
+                    .mark("nom-nouvelle-taxe-sejour")
                 )
-                .classes("w-52")
-                .mark("mode-nouvelle-taxe-sejour")
-            )
-            debut_nouvelle = (
-                ui.input("Valide du").props("type=date clearable").classes("w-40").mark("debut-nouvelle-taxe-sejour")
-            )
-            fin_nouvelle = (
-                ui.input("Valide au").props("type=date clearable").classes("w-40").mark("fin-nouvelle-taxe-sejour")
-            )
-            wubook_nouvelle = (
-                ui.input("ID WuBook").props("inputmode=numeric").classes("w-32").mark("wubook-nouvelle-taxe-sejour")
-            )
-            defaut_nouvelle = ui.checkbox("Par défaut").mark("defaut-nouvelle-taxe-sejour")
-            bouton_creer = ui.button("Ajouter la taxe", icon="add", on_click=creer).mark("creer-taxe-sejour")
+                prix_nouvelle = (
+                    _champ_prix("Tarif unitaire").classes("w-full min-w-0").mark("prix-nouvelle-taxe-sejour")
+                )
+                prix_nouvelle.set_value(2.0)
+                mode_nouvelle = (
+                    ui.select(
+                        _options_mode_calcul(),
+                        label="Mode de calcul",
+                        value=ModeCalculTaxeSejour.par_adulte_et_nuit.value,
+                    )
+                    .classes("w-full min-w-0")
+                    .mark("mode-nouvelle-taxe-sejour")
+                )
+                debut_nouvelle = (
+                    ui.input("Valide du")
+                    .props("type=date clearable")
+                    .classes("w-full min-w-0")
+                    .mark("debut-nouvelle-taxe-sejour")
+                )
+                fin_nouvelle = (
+                    ui.input("Valide au")
+                    .props("type=date clearable")
+                    .classes("w-full min-w-0")
+                    .mark("fin-nouvelle-taxe-sejour")
+                )
+                wubook_nouvelle = (
+                    ui.input("ID WuBook")
+                    .props("inputmode=numeric")
+                    .classes("w-full min-w-0")
+                    .mark("wubook-nouvelle-taxe-sejour")
+                )
+            with ui.element("div").classes("w-full taxes-form-action"):
+                defaut_nouvelle = ui.checkbox("Par défaut").mark("defaut-nouvelle-taxe-sejour")
+                bouton_creer = (
+                    ui.button("Ajouter la taxe", icon="add", on_click=creer)
+                    .classes("taxes-bouton-creer shrink-0")
+                    .mark("creer-taxe-sejour")
+                )
 
-    with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-3"):
-            ui.label("Taxes de séjour configurées").classes("text-sm font-semibold")
-            compteur = ui.label().classes("text-sm text-ardoise")
-        liste()
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden")
+        ):
+            with ui.row().classes("w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 flex-wrap"):
+                ui.label("Taxes de séjour configurées").classes("text-sm font-semibold")
+                compteur = ui.label().classes("text-sm text-ardoise")
+            liste()

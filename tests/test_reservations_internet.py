@@ -735,7 +735,8 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     supplement_total = preparer_brouillon_internet(8101)["consommations"][0]
     assert (supplement_total["quantite"], supplement_total["prix_unitaire_centimes"]) == (2, 1000)
     assert supplement_total["montant"] == supplement_lie["montant"] == 2000
-    assert "dates" not in supplement_total
+    assert supplement_total["quantite_par_jour"] == 1
+    assert supplement_total["dates"] == petit_dejeuner["dates"]
 
     # Rien écrit en base avant confirmation
     with Session(base) as session:
@@ -1570,3 +1571,268 @@ def test_lister_resout_noms_chambres_en_cache_existant_et_tolere_echec_fetch_roo
     lignes_secours, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
     assert lignes_secours[0]["chambres"] == "Double Éco Booking"
     assert appels_echec == 1
+
+
+@pytest.mark.parametrize("addon_id_wubook", [25344, "25344"])
+def test_import_produit_lie_recurrent_repartit_ou_ajoute_premiere_nuitee(
+    base, monkeypatch, addon_id_wubook: int | str
+) -> None:
+    debut = date(2026, 12, 14)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        chambre = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        session.add(chambre)
+        session.add(
+            Produit(
+                nom="Petit-déjeuner",
+                prix_unitaire_centimes=1200,
+                taux_tva_pour_mille=55,
+                recurrent=True,
+                wubook_addon_id=25344,
+                wubook_quantite_par_jour=False,
+            )
+        )
+        session.commit()
+        chambre_id = chambre.id
+
+    def _resa_directe(code: int, nb_nuits: int, number: int, price: float) -> WubookReservation:
+        fin = debut + timedelta(days=nb_nuits)
+        roomdays = [
+            {"day": (debut + timedelta(days=i)).strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0}
+            for i in range(nb_nuits)
+        ]
+        return _resa_wubook(
+            code=code,
+            arrival=debut,
+            departure=fin,
+            id_channel=0,
+            amount=60.0 * nb_nuits + price,
+            extra={
+                "booked_rooms": [{"room_id": 329039, "roomdays": roomdays}],
+                "addons_list": [
+                    {
+                        "id": addon_id_wubook,
+                        "name": "Petit-Déjeuner Continental (total)",
+                        "number": number,
+                        "perday": 0,
+                        "price": price,
+                    }
+                ],
+            },
+        )
+
+    ecrire_cache_reservations_internet(
+        {
+            9801: _resa_directe(9801, 2, 4, 40.0),
+            9802: _resa_directe(9802, 3, 2, 20.0),
+            9803: _resa_directe(9803, 2, 3, 30.0),
+            9804: _resa_directe(9804, 2, 3, 25.0),
+        }
+    )
+
+    [conso_divisible] = preparer_brouillon_internet(9801)["consommations"]
+    assert conso_divisible["libelle"] == "Petit-déjeuner"
+    assert conso_divisible["taux_tva_pour_mille"] == 55
+    assert conso_divisible["chambre_id"] == chambre_id
+    assert conso_divisible["quantite_par_jour"] == 2
+    assert conso_divisible["dates"] == [debut, debut + timedelta(days=1)]
+    assert (conso_divisible["quantite"], conso_divisible["prix_unitaire_centimes"], conso_divisible["montant"]) == (
+        4,
+        1000,
+        4000,
+    )
+
+    brouillon_9802 = preparer_brouillon_internet(9802)
+    [conso_non_div_3n] = brouillon_9802["consommations"]
+    assert conso_non_div_3n["libelle"] == "Petit-déjeuner"
+    assert conso_non_div_3n["taux_tva_pour_mille"] == 55
+    assert conso_non_div_3n["chambre_id"] == chambre_id
+    assert conso_non_div_3n["quantite_par_jour"] == 2
+    assert conso_non_div_3n["dates"] == [debut]
+    assert (conso_non_div_3n["quantite"], conso_non_div_3n["prix_unitaire_centimes"], conso_non_div_3n["montant"]) == (
+        2,
+        1000,
+        2000,
+    )
+
+    [conso_non_div_2n] = preparer_brouillon_internet(9803)["consommations"]
+    assert conso_non_div_2n["quantite_par_jour"] == 3
+    assert conso_non_div_2n["dates"] == [debut]
+    assert (conso_non_div_2n["quantite"], conso_non_div_2n["prix_unitaire_centimes"], conso_non_div_2n["montant"]) == (
+        3,
+        1000,
+        3000,
+    )
+
+    [conso_montant_non_div] = preparer_brouillon_internet(9804)["consommations"]
+    assert conso_montant_non_div["quantite_par_jour"] == 1
+    assert conso_montant_non_div["dates"] == [debut]
+    assert (
+        conso_montant_non_div["quantite"],
+        conso_montant_non_div["prix_unitaire_centimes"],
+        conso_montant_non_div["montant"],
+    ) == (1, 2500, 2500)
+
+    resultat = enregistrer_reservation_internet(
+        9802, None, {}, None, brouillon_9802["lignes"], brouillon_9802["consommations"]
+    )
+    fiche = fiche_sejour(resultat.reservation_id)
+    [conso_bdd] = fiche["consommations"]
+    assert conso_bdd["libelle"] == "Petit-déjeuner"
+    assert conso_bdd["chambre_id"] == chambre_id
+    assert conso_bdd["quantite_par_jour"] == 2
+    assert conso_bdd["dates"] == [debut]
+    assert (conso_bdd["quantite"], conso_bdd["prix_unitaire_centimes"], conso_bdd["montant"]) == (2, 1000, 2000)
+    with Session(base) as session:
+        ligne_bdd = session.exec(
+            select(Consommation).where(Consommation.reservation_id == resultat.reservation_id)
+        ).one()
+        assert ligne_bdd.taux_tva_pour_mille == 55
+        assert ligne_bdd.quantite_par_jour == 2
+        assert [jour.date for jour in ligne_bdd.dates] == [debut]
+
+
+def test_import_produit_lie_non_recurrent_et_fallback_habituel(base) -> None:
+    debut = date(2026, 12, 14)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.add_all(
+            [
+                Produit(
+                    nom="Place de parking",
+                    prix_unitaire_centimes=1500,
+                    taux_tva_pour_mille=200,
+                    recurrent=False,
+                    wubook_addon_id=31344,
+                    wubook_quantite_par_jour=True,
+                ),
+                Produit(
+                    nom="Corbeille de fruits",
+                    prix_unitaire_centimes=800,
+                    taux_tva_pour_mille=55,
+                    recurrent=False,
+                ),
+            ]
+        )
+        session.commit()
+
+    jours = [debut + timedelta(days=i) for i in range(2)]
+    roomdays = [{"day": jour.strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0} for jour in jours]
+    ecrire_cache_reservations_internet(
+        {
+            9805: _resa_wubook(
+                code=9805,
+                arrival=debut,
+                departure=debut + timedelta(days=2),
+                id_channel=0,
+                amount=180.0,
+                extra={
+                    "booked_rooms": [{"room_id": 329039, "roomdays": roomdays}],
+                    "addons_list": [
+                        {"id": 31344, "name": "Parking WuBook", "number": 1, "perday": 0, "price": 20.0},
+                        {"id": 99999, "name": "Corbeille de fruits", "number": 1, "perday": 0, "price": 8.0},
+                        {"id": None, "name": "Supplément inconnu", "number": 1, "perday": 0, "price": 12.0},
+                        {"id": "abc", "name": "Service bagages", "number": 2, "perday": 0, "price": 10.0},
+                        {"id": True, "name": "Navette", "number": 1, "perday": 0, "price": 10.0},
+                    ],
+                },
+            )
+        }
+    )
+
+    consos = preparer_brouillon_internet(9805)["consommations"]
+    parking, corbeille, inconnu, bagages, navette = consos
+    assert (parking["libelle"], parking["taux_tva_pour_mille"], parking["quantite"], parking["montant"]) == (
+        "Place de parking",
+        200,
+        2,
+        2000,
+    )
+    assert "quantite_par_jour" not in parking and "dates" not in parking
+    assert (corbeille["libelle"], corbeille["taux_tva_pour_mille"], corbeille["montant"]) == (
+        "Corbeille de fruits",
+        55,
+        800,
+    )
+    assert (inconnu["libelle"], inconnu["taux_tva_pour_mille"], inconnu["montant"]) == ("Supplément inconnu", 100, 1200)
+    assert (bagages["libelle"], bagages["taux_tva_pour_mille"], bagages["quantite"], bagages["montant"]) == (
+        "Service bagages",
+        100,
+        2,
+        1000,
+    )
+    assert (navette["libelle"], navette["taux_tva_pour_mille"], navette["montant"]) == ("Navette", 100, 1000)
+
+
+def test_import_produit_lie_recurrent_sans_chambre_attribuee(base) -> None:
+    debut = date(2026, 12, 14)
+    fin = debut + timedelta(days=3)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        suite = TypeChambre(libelle="Suite", wubook_id=469743)
+        session.add_all([double, suite])
+        session.flush()
+        chambre_suite = Chambre(nom="301", position=1, type_chambre_id=suite.id)
+        session.add(chambre_suite)
+        session.add(
+            Produit(
+                nom="Petit-déjeuner",
+                prix_unitaire_centimes=1000,
+                taux_tva_pour_mille=55,
+                recurrent=True,
+                wubook_addon_id=25344,
+                wubook_quantite_par_jour=False,
+            )
+        )
+        session.commit()
+        chambre_id = chambre_suite.id
+
+    jours = [debut + timedelta(days=i) for i in range(3)]
+    roomdays = [{"day": jour.strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0} for jour in jours]
+    ecrire_cache_reservations_internet(
+        {
+            9806: _resa_wubook(
+                code=9806,
+                arrival=debut,
+                departure=fin,
+                id_channel=0,
+                amount=200.0,
+                extra={
+                    "booked_rooms": [{"room_id": 329039, "roomdays": roomdays}],
+                    "addons_list": [
+                        {
+                            "id": 25344,
+                            "name": "Petit-Déjeuner Continental (total)",
+                            "number": 2,
+                            "perday": 0,
+                            "price": 20.0,
+                        }
+                    ],
+                },
+            )
+        }
+    )
+
+    brouillon = preparer_brouillon_internet(9806)
+    assert brouillon["chambres_manquantes"] is True
+    [conso] = brouillon["consommations"]
+    assert conso["libelle"] == "Petit-déjeuner"
+    assert conso["chambre_id"] is None
+    assert conso["quantite_par_jour"] == 2
+    assert conso["dates"] == [debut]
+    assert (conso["quantite"], conso["montant"]) == (2, 2000)
+
+    brouillon["lignes"][0]["chambre_id"] = chambre_id
+    brouillon["lignes"][0]["chambre_nom"] = "301"
+    brouillon["lignes"][0]["chambre_manquante"] = False
+    resultat = enregistrer_reservation_internet(9806, None, {}, None, brouillon["lignes"], brouillon["consommations"])
+    [conso_bdd] = fiche_sejour(resultat.reservation_id)["consommations"]
+    assert conso_bdd["chambre_id"] == chambre_id
+    assert conso_bdd["quantite_par_jour"] == 2
+    assert conso_bdd["dates"] == [debut]
+    assert (conso_bdd["quantite"], conso_bdd["montant"]) == (2, 2000)

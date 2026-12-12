@@ -26,7 +26,12 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from ma_receptionniste.cache_redis import ecrire_json, lire_json, supprimer_cle
-from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
+from ma_receptionniste.consommation_recurrente import (
+    chambres_du_sejour,
+    definir_dates,
+    jours_du_sejour,
+    jours_par_chambre,
+)
 from ma_receptionniste.consultations import STATUT_SEJOUR, fiche_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.disponibilites_wubook import signaler_modification_disponibilites
@@ -1720,6 +1725,7 @@ def _construire_consommations(
     if reservation.id_channel == 0:
         addons = reservation.rest.get("addons_list")
         nuits_totales = max(nuits(reservation.arrival, reservation.departure), 1)
+        chambre_recurrente, dates_recurrentes = _chambre_et_dates_recurrentes(sejours)
         if isinstance(addons, list):
             for addon in addons:
                 if not isinstance(addon, dict) or addon.get("price") is None:
@@ -1744,12 +1750,16 @@ def _construire_consommations(
                     "montant": quantite * pu,
                     "importee_wubook": True,
                 }
-                if par_jour and recurrent and quantite == qte_demandee:
+                if recurrent and dates_recurrentes:
                     # WuBook fournit le total du séjour. Préserver ce montant lors de la répartition.
-                    chambre_id = next(iter(chambres_du_sejour(sejours)), None)
-                    dates = jours_par_chambre(sejours).get(chambre_id, set())
-                    if len(dates) == nuits_totales:
-                        ligne.update(chambre_id=chambre_id, quantite_par_jour=quantite_wubook, dates=sorted(dates))
+                    nb_nuits_dates = len(dates_recurrentes)
+                    if quantite % nb_nuits_dates == 0:
+                        quantite_jour = quantite // nb_nuits_dates
+                        dates = list(dates_recurrentes)
+                    else:
+                        quantite_jour = quantite
+                        dates = [dates_recurrentes[0]]
+                    ligne.update(chambre_id=chambre_recurrente, quantite_par_jour=quantite_jour, dates=dates)
                 consommations.append(ligne)
                 prochain_id -= 1
 
@@ -1775,20 +1785,48 @@ def _construire_consommations(
     return consommations, ecart
 
 
+def _identifiant_addon_wubook(valeur: object) -> int | None:
+    if isinstance(valeur, bool):
+        return None
+    if isinstance(valeur, int):
+        return valeur if valeur > 0 else None
+    if isinstance(valeur, str):
+        texte = valeur.strip()
+        if texte.isascii() and texte.isdecimal():
+            entier = int(texte)
+            return entier if entier > 0 else None
+    return None
+
+
+def _chambre_et_dates_recurrentes(sejours: list[dict]) -> tuple[int | None, list[date]]:
+    chambre_id = next(iter(chambres_du_sejour(sejours)), None)
+    if chambre_id is not None:
+        return chambre_id, sorted(jours_par_chambre(sejours).get(chambre_id, set()))
+    if not sejours:
+        return None, []
+    premier = min(sejours, key=lambda ligne: ligne["date_debut"])
+    return None, jours_du_sejour(premier)
+
+
 def _resoudre_addon(
     addon: dict, produits_par_nom: dict[str, Produit], produits_par_addon: dict[int, Produit]
 ) -> tuple[str, int, bool, bool]:
     nom_defaut = str(addon.get("name") or "Supplément").strip() or "Supplément"
     taux_defaut = TAUX_TVA_DEFAUT
-    addon_id = addon.get("id")
-    if type(addon_id) is int:
+    addon_id = _identifiant_addon_wubook(addon.get("id"))
+    if addon_id is not None:
         produit = produits_par_addon.get(addon_id)
         if produit is not None:
-            return produit.nom, produit.taux_tva_pour_mille, produit.recurrent, produit.wubook_quantite_par_jour
+            return (
+                produit.nom,
+                produit.taux_tva_pour_mille,
+                bool(produit.recurrent),
+                bool(produit.wubook_quantite_par_jour),
+            )
     produit = produits_par_nom.get(nom_defaut.lower())
     par_jour = bool(addon.get("perday"))
     if produit is not None:
-        return produit.nom, produit.taux_tva_pour_mille, produit.recurrent, par_jour
+        return produit.nom, produit.taux_tva_pour_mille, bool(produit.recurrent), par_jour
     return nom_defaut, taux_defaut, False, par_jour
 
 

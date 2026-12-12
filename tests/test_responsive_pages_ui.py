@@ -8,9 +8,12 @@ from ma_receptionniste.auth import logout_user, register_user
 from ma_receptionniste.models import (
     Chambre,
     Client,
+    Consommation,
     Devis,
+    ModeReglement,
     OccupationChambre,
     Produit,
+    Reglement,
     Reservation,
     Sejour,
     TypeChambre,
@@ -77,6 +80,11 @@ def test_theme_contient_les_regles_responsive(user: User) -> None:
         "@container chambres (min-width: 1020px)",
         "@container chambres (min-width: 1120px)",
         "@container virtuelles (min-width: 740px)",
+        ".fiche-conteneur",
+        "@container fiche (min-width: 960px)",
+        "@container fiche (max-width: 1059px)",
+        "@container fiche (max-width: 899px)",
+        "@container fiche (max-width: 679px)",
     ):
         assert regle in CSS
 
@@ -112,6 +120,22 @@ async def test_pages_donnees_et_tableaux_responsive(user: User, base) -> None:
                 total_a_payer_centimes=18000,
                 pdf_chemin="devis/D-2026-01.pdf",
                 pdf_empreinte="0" * 64,
+            )
+        )
+        session.add(
+            Consommation(
+                reservation_id=reservation.id,
+                chambre_id=chambre.id,
+                libelle="Eau minérale",
+                quantite=1,
+                prix_unitaire_centimes=300,
+            )
+        )
+        session.add(
+            Reglement(
+                reservation_id=reservation.id,
+                mode=ModeReglement.carte.value,
+                montant_centimes=5000,
             )
         )
         session.commit()
@@ -172,14 +196,36 @@ async def test_pages_donnees_et_tableaux_responsive(user: User, base) -> None:
     assert "tableau-disponibilites" in tableau_dispo._classes
     assert "max-w-full" in tableau_dispo._classes
 
-    # 5. Exclusion explicite : Planning (/) et Détails Réservation (/reservations/{uuid})
+    # 5. Exclusion explicite : Planning (/) ; Détails Réservation (/reservations/{uuid}) est désormais responsive
     await user.open("/")
     await user.should_see("Aujourd'hui", retries=20)
     assert "page-responsive" not in _classes_nicegui_content(user)
 
     await user.open(url_reservation(reservation_id))
     await user.should_see("Fiche séjour", retries=20)
-    assert "page-responsive" not in _classes_nicegui_content(user)
+    assert "page-responsive" in _classes_nicegui_content(user)
+    elements_fiche = list(user.find(ui.element).elements)
+    for classe in (
+        "fiche-conteneur",
+        "fiche-grille-haute",
+        "fiche-col-client",
+        "fiche-col-onglets",
+        "fiche-table-sejours",
+        "fiche-table-consommations",
+        "fiche-table-reglements",
+        "fiche-totaux",
+        "fiche-barre-saisie",
+    ):
+        assert any(classe in el._classes for el in elements_fiche), f"{classe} absent de Détails Réservation"
+
+    for classe_ligne, attendus in (
+        ("fiche-sejour-ligne", {"Arrivé", "Type", "Chambre", "Début", "Fin", "Montant", "Taxe de séjour"}),
+        ("fiche-conso-ligne", {"Date", "Chambre", "PU TTC", "Montant"}),
+        ("fiche-regl-ligne", {"Date", "Mode", "Montant"}),
+    ):
+        rangee = next(el for el in elements_fiche if classe_ligne in el._classes)
+        labels = {cellule.props.get("data-label") for cellule in rangee.default_slot.children}
+        assert attendus.issubset(labels), f"data-label manquants pour {classe_ligne}: {attendus - labels}"
 
 
 async def test_produits_parametres_utilisateurs_auth_et_admin_responsive(user: User, base) -> None:

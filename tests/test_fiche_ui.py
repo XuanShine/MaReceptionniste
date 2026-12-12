@@ -253,6 +253,18 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     assert fiche_sejour(reservation_id)["reservation"]["facturation"] == "Facturer entreprise"
     assert _champ(user, "onglet-facturation")._props.get("alert") == "accent"
 
+    # Empilement smartphone : Fiche client -> Info/Notes/Échanges -> Séjours/Consommations/Règlements
+    carte_fiche = carte_client.parent_slot.parent.parent_slot.parent.parent_slot.parent
+    grille_haute = carte_client.parent_slot.parent.parent_slot.parent
+    assert "fiche-grille-haute" in grille_haute._classes
+    enfants_haute = list(grille_haute.default_slot.children)
+    assert len(enfants_haute) == 2
+    assert "fiche-col-client" in enfants_haute[0]._classes
+    assert "fiche-col-onglets" in enfants_haute[1]._classes
+    bloc_bas = onglets_bas.parent_slot.parent
+    enfants_carte_fiche = list(carte_fiche.default_slot.children)
+    assert enfants_carte_fiche.index(grille_haute) < enfants_carte_fiche.index(bloc_bas)
+
 
 async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
     await _ouvrir_session(user, "style-statut@hotel-panorama.fr")
@@ -581,7 +593,7 @@ async def test_delier_client_avec_confirmation(user: User) -> None:
 
     await user.open(url_reservation(reservation_id))
     assert _champ(user, "delier-client").enabled is True
-    assert _champ(user, "changer-client").enabled is True
+    await user.should_not_see(marker="changer-client")
     assert _champ(user, "nom-client").value == "MOREAU DELIER"
 
     # Annulation dans la fenêtre de confirmation -> rien ne change
@@ -749,9 +761,9 @@ async def test_la_loupe_pre_remplit_la_recherche_avec_l_occupant(user: User) -> 
     assert _champ(user, "recherche-client").value == "ZÉPHYRIN LOUPE"
     await user.should_see(f"resultat-client-{connu}", retries=20)
 
-    # Le badge identifiant du client n'est pas cliquable et le bouton changer-client est présent.
+    # Le badge identifiant du client reste cliquable sans bouton changer-client.
     assert _champ(user, "client-sejour-id").text == f"n° {ancien}"
-    await user.should_see(marker="changer-client")
+    await user.should_not_see(marker="changer-client")
     user.find(marker="client-sejour-id").click()
     assert _champ(user, "recherche-client").value == "ZÉPHYRIN LOUPE"
 

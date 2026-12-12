@@ -72,9 +72,7 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 .res-internet-tri:hover .q-table__sort-icon { opacity: 0.64; }
 .res-internet-tri.sorted .q-table__sort-icon { opacity: 0.86; }
 .res-internet-tri.sort-desc .q-table__sort-icon { transform: rotate(180deg); }
-@media (max-width: 639px) {
-  .page-reservations-internet { padding: 0.5rem; }
-  .page-reservations-internet > .nicegui-column { padding: 0.5rem 0.25rem; gap: 0.75rem; }
+@media (max-width: 1080px) {
   .page-reservations-internet > .nicegui-column > .nicegui-row:first-child,
   .page-reservations-internet > .nicegui-column > .nicegui-row:first-child > .nicegui-row {
     flex-wrap: wrap;
@@ -115,6 +113,10 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
     gap: 4px;
     padding: 6px 10px;
   }
+}
+@media (max-width: 639px) {
+  .page-reservations-internet { padding: 0.5rem; }
+  .page-reservations-internet > .nicegui-column { padding: 0.5rem 0.25rem; gap: 0.75rem; }
 }
 """
 

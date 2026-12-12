@@ -210,7 +210,13 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
         "total",
         "action",
     ]
+    from ma_receptionniste.pages.theme import CSS
+
     assert {"header", "body"}.issubset(tableau.slots)
+    assert "@media (max-width: 1080px)" in CSS
+    assert CSS.index("@media (max-width: 1080px)") < CSS.index(
+        ".tableau-reservations-internet .res-internet-mobile { display: table-row; }"
+    )
     entete = tableau.slots["header"].template or ""
     for extrait in (
         "res-internet-desktop",

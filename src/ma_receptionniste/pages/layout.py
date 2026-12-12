@@ -18,6 +18,7 @@ from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.theme import date_longue
+from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
 from ma_receptionniste.saisie import creer_reservation
 from ma_receptionniste.tenant import run_io
 
@@ -507,3 +508,30 @@ async def ouvrir_nouvelle_reservation(client_id: int | None = None) -> None:
 
 def _initiales(nom: str) -> str:
     return "".join(mot[0] for mot in nom.split()[:2]).upper() or "?"
+
+
+def afficher_lien_reinitialisation(resultat: ResultatEmissionReinitialisation) -> None:
+    """Affiche un lien de réinitialisation temporaire en lecture seule avec bouton de copie."""
+    with ui.dialog() as dialogue, ui.card().classes("w-[32rem] max-w-[94vw] p-4 sm:p-5 gap-4"):
+        ui.label("Lien de réinitialisation généré").classes("text-base font-semibold")
+        ui.label(
+            f"Transmettez ce lien à {resultat.nom} ({resultat.email}). "
+            f"Il est valable {resultat.duree_minutes} minutes et utilisable une seule fois."
+        ).classes("text-sm text-ardoise [overflow-wrap:anywhere]")
+        champ = (
+            ui.input("Lien temporaire", value=resultat.lien)
+            .props("readonly outlined")
+            .classes("w-full font-mono text-xs")
+            .mark("lien-reinitialisation-genere")
+        )
+
+        async def copier() -> None:
+            await ui.clipboard.write(champ.value or resultat.lien)
+            ui.notify("Lien copié dans le presse-papiers.", type="positive")
+
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+            ui.button("Copier le lien", icon="content_copy", on_click=copier).props("outline no-caps").mark(
+                "btn-copier-lien-reinitialisation"
+            )
+            ui.button("Fermer", on_click=dialogue.delete).props("no-caps")
+    dialogue.open()

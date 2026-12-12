@@ -42,7 +42,21 @@ os.environ["PIN_SECRET"] = "test-pin-secret-pour-la-suite-de-tests-64-caracteres
 os.environ["STORAGE_SECRET"] = "test-storage-secret-pour-la-suite-de-tests-64-caracteres-minimum-0123"
 _TEST_ENCRYPTION_KEY = base64.urlsafe_b64encode(hashlib.sha256(b"ma-receptionniste-tests-key").digest()).decode("ascii")
 os.environ["DATA_ENCRYPTION_KEY"] = _TEST_ENCRYPTION_KEY
-for _cle_externe in ("S3_ENDPOINT_URL", "REDIS_URL", "NICEGUI_REDIS_URL", "GOTENBERG_URL"):
+for _cle_externe in (
+    "S3_ENDPOINT_URL",
+    "REDIS_URL",
+    "NICEGUI_REDIS_URL",
+    "GOTENBERG_URL",
+    "SMTP_HOST",
+    "SMTP_PORT",
+    "SMTP_SECURITY",
+    "SMTP_USER",
+    "SMTP_PASSWORD",
+    "SMTP_FROM",
+    "SMTP_TIMEOUT",
+    "APP_PUBLIC_URL",
+    "APP_DOMAIN",
+):
     os.environ.pop(_cle_externe, None)
 
 from ma_receptionniste import db, stockage  # noqa: E402
@@ -94,7 +108,21 @@ def migrator_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def _environnement_test(monkeypatch: pytest.MonkeyPatch, migrator_engine: Engine) -> Iterator[int]:
-    for cle in ("S3_ENDPOINT_URL", "REDIS_URL", "NICEGUI_REDIS_URL", "GOTENBERG_URL"):
+    for cle in (
+        "S3_ENDPOINT_URL",
+        "REDIS_URL",
+        "NICEGUI_REDIS_URL",
+        "GOTENBERG_URL",
+        "SMTP_HOST",
+        "SMTP_PORT",
+        "SMTP_SECURITY",
+        "SMTP_USER",
+        "SMTP_PASSWORD",
+        "SMTP_FROM",
+        "SMTP_TIMEOUT",
+        "APP_PUBLIC_URL",
+        "APP_DOMAIN",
+    ):
         monkeypatch.delenv(cle, raising=False)
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("WUBOOK_SYNC_AUTO", "0")

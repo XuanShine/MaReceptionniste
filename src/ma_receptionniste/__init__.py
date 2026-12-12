@@ -1,3 +1,4 @@
+import logging
 import os
 from contextlib import suppress
 
@@ -12,8 +13,11 @@ from ma_receptionniste.disponibilites_wubook import (
     arreter_sync_auto_disponibilites,
     demarrer_sync_auto_disponibilites,
 )
+from ma_receptionniste.envoi_email import ErreurConfigurationEmail, valider_configuration_smtp
 from ma_receptionniste.facturation_odt import sante_gotenberg
 from ma_receptionniste.stockage import obtenir_stockage
+
+_LOGGER = logging.getLogger(__name__)
 
 _SECRETS_DEFAUT = frozenset(
     {
@@ -56,6 +60,16 @@ def valider_configuration_production() -> None:
     for nom in ("S3_ENDPOINT_URL", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
         if not (os.environ.get(nom) or "").strip():
             erreurs.append(f"{nom} doit être défini")
+
+    try:
+        config_smtp = valider_configuration_smtp()
+    except ErreurConfigurationEmail as erreur:
+        erreurs.append(str(erreur))
+    else:
+        if config_smtp is None:
+            _LOGGER.warning(
+                "SMTP_HOST non configuré : l'envoi d'e-mails de réinitialisation de mot de passe est désactivé."
+            )
 
     if erreurs:
         raise RuntimeError("Configuration de production invalide : " + " ; ".join(erreurs))

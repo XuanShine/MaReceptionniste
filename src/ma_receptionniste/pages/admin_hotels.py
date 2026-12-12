@@ -8,6 +8,7 @@ from nicegui import ui
 from ma_receptionniste.administration import (
     AccesSuperAdminRefuse,
     ErreurAdministration,
+    MembreHotelAdmin,
     ResultatCreationHotel,
     ResumeHotelAdmin,
     creer_hotel_avec_admin,
@@ -17,6 +18,7 @@ from ma_receptionniste.administration import (
     lister_hotels_admin,
     lister_membres_hotel_admin,
     ouvrir_hotel_template_super_admin,
+    reinitialiser_mot_de_passe_par_super_admin,
     slugifier_hotel,
 )
 from ma_receptionniste.auth import (
@@ -28,7 +30,13 @@ from ma_receptionniste.auth import (
     logout_user,
     selectionner_hotel,
 )
-from ma_receptionniste.pages.layout import badge, bandeau_staging, prefixe_titre_staging
+from ma_receptionniste.envoi_email import smtp_est_configure
+from ma_receptionniste.pages.layout import (
+    afficher_lien_reinitialisation,
+    badge,
+    bandeau_staging,
+    prefixe_titre_staging,
+)
 from ma_receptionniste.tenant import run_io
 
 _CARTE_DIALOGUE = "w-[36rem] max-w-[94vw] p-4 sm:p-5 gap-4"
@@ -209,8 +217,70 @@ async def _afficher_membres(hotel: ResumeHotelAdmin) -> None:
                         with ui.row().classes("items-center gap-1 flex-wrap"):
                             badge("Hôtelier admin" if m.est_admin else "Employé", "ardoise")
                             badge("Actif" if m.actif else "Inactif", "positive" if m.actif else "ardoise")
+                            if m.actif:
+                                ui.button(
+                                    "Réinitialiser MDP",
+                                    on_click=lambda membre=m: _ouvrir_dialogue_reinitialisation_super_admin(membre),
+                                ).props("flat dense no-caps").mark(f"admin-reset-mdp-{m.user_id}")
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Fermer", on_click=dialogue.delete).props("flat no-caps")
+    dialogue.open()
+
+
+def _ouvrir_dialogue_reinitialisation_super_admin(membre: MembreHotelAdmin) -> None:
+    smtp_actif = smtp_est_configure()
+    with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(f"Réinitialiser le mot de passe de {membre.nom}").classes("text-lg font-semibold")
+        ui.label(membre.email).classes("text-xs text-ardoise break-all")
+
+        selecteur_mode: ui.radio | None = None
+        if smtp_actif:
+            selecteur_mode = ui.radio(
+                {
+                    "email": "Envoyer le lien par e-mail",
+                    "lien": "Générer un lien temporaire à copier",
+                },
+                value="email",
+            ).classes("w-full")
+        else:
+            ui.label(
+                "Générez un lien temporaire (valable 60 minutes, à usage unique) à transmettre à cet utilisateur."
+            ).classes("text-sm text-ardoise")
+
+        mot_de_passe = (
+            ui.input("Votre mot de passe super-admin", password=True)
+            .props("autocomplete=current-password")
+            .classes("w-full")
+            .mark("admin-reset-mdp-confirm")
+        )
+
+        async def valider() -> None:
+            client = dialogue.client
+            envoyer_par_email = False if selecteur_mode is None else selecteur_mode.value == "email"
+            try:
+                resultat = await run_io(
+                    reinitialiser_mot_de_passe_par_super_admin,
+                    membre.user_id,
+                    envoyer_email=envoyer_par_email,
+                    mot_de_passe_super_admin=mot_de_passe.value or "",
+                )
+            except ErreurAdministration as erreur:
+                mot_de_passe.value = ""
+                ui.notify(str(erreur), type="negative")
+                return
+            if resultat is None:
+                return
+            with client:
+                dialogue.delete()
+                if resultat.email_envoye:
+                    ui.notify(f"E-mail de réinitialisation envoyé à {resultat.email}.", type="positive")
+                else:
+                    afficher_lien_reinitialisation(resultat)
+
+        mot_de_passe.on("keydown.enter", valider)
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+            ui.button("Annuler", on_click=dialogue.delete).props("flat no-caps")
+            ui.button("Confirmer", on_click=valider).props("no-caps").mark("admin-reset-mdp-valider")
     dialogue.open()
 
 

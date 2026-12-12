@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from fastapi.responses import PlainTextResponse
 from nicegui import ui
@@ -12,8 +13,11 @@ from ma_receptionniste.comptes import (
     lister_comptes,
     modifier_email,
     modifier_pin,
+    reinitialiser_mot_de_passe_par_admin,
 )
-from ma_receptionniste.pages.layout import CHEMIN_UTILISATEURS, badge, page
+from ma_receptionniste.envoi_email import smtp_est_configure
+from ma_receptionniste.pages.layout import CHEMIN_UTILISATEURS, afficher_lien_reinitialisation, badge, page
+from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
 from ma_receptionniste.tenant import run_io
 
 _CARTE_DIALOGUE = "w-[28rem] max-w-full p-4 sm:p-5 gap-4"
@@ -63,6 +67,11 @@ async def utilisateurs() -> PlainTextResponse | None:
                             "Modifier le PIN" if compte.pin_configure else "Définir un PIN",
                             on_click=lambda compte=compte: _modifier_pin(compte, actualiser),
                         ).props("flat dense")
+                        if compte.actif and not compte.est_super_admin:
+                            ui.button(
+                                "Réinitialiser le mot de passe",
+                                on_click=lambda compte=compte: _reinitialiser_mdp(compte, actualiser),
+                            ).props("flat dense").mark(f"reinitialiser-mdp-{compte.id}")
                         ui.button(
                             "Désactiver" if compte.actif else "Réactiver",
                             on_click=lambda compte=compte: _changer_etat(compte, actualiser),
@@ -79,9 +88,11 @@ async def utilisateurs() -> PlainTextResponse | None:
 def _confirmer(
     dialogue: ui.dialog,
     libelle: str,
-    operation: Callable[[str], None],
+    operation: Callable[[str], Any],
     actualiser: Callable[[], Awaitable[None]],
     succes: str,
+    *,
+    apres_succes: Callable[[Any], None] | None = None,
 ) -> None:
     mot_de_passe = ui.input("Votre mot de passe complet", password=True).props("autocomplete=current-password")
     mot_de_passe.classes("w-full")
@@ -89,14 +100,17 @@ def _confirmer(
     async def valider() -> None:
         client = dialogue.client
         try:
-            await run_io(operation, mot_de_passe.value or "")
+            resultat = await run_io(operation, mot_de_passe.value or "")
         except ErreurCompte as erreur:
             mot_de_passe.value = ""
             ui.notify(str(erreur), type="negative")
             return
         with client:
             dialogue.delete()
-            ui.notify(succes, type="positive")
+            if apres_succes is not None:
+                apres_succes(resultat)
+            else:
+                ui.notify(succes, type="positive")
             await actualiser()
 
     mot_de_passe.on("keydown.enter", valider)
@@ -165,4 +179,67 @@ def _changer_etat(compte: CompteUtilisateur, actualiser: Callable[[], Awaitable[
             definir_compte_actif(compte.id, not compte.actif, mot_de_passe_admin=secret)
 
         _confirmer(dialogue, action, changer, actualiser, succes)
+    dialogue.open()
+
+
+def _reinitialiser_mdp(compte: CompteUtilisateur, actualiser: Callable[[], Awaitable[None]]) -> None:
+    smtp_actif = smtp_est_configure()
+    with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(f"Réinitialiser le mot de passe de {compte.nom}").classes("text-base font-semibold")
+        ui.label(compte.email).classes("text-xs text-ardoise break-all")
+
+        if not smtp_actif and compte.multi_hotels:
+            ui.label(
+                "Ce compte appartient à plusieurs établissements et aucun serveur SMTP n'est configuré. "
+                "Contactez un super-administrateur pour réinitialiser ce mot de passe."
+            ).classes("text-sm text-ardoise")
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Fermer", on_click=dialogue.delete).props("flat no-caps")
+            dialogue.open()
+            return
+
+        selecteur_mode: ui.radio | None = None
+        if smtp_actif and not compte.multi_hotels:
+            selecteur_mode = ui.radio(
+                {
+                    "email": "Envoyer le lien par e-mail",
+                    "lien": "Générer un lien temporaire à copier",
+                },
+                value="email",
+            ).classes("w-full")
+        elif smtp_actif:
+            ui.label(
+                "Ce compte appartient à plusieurs établissements : seul l'envoi d'un lien par e-mail est autorisé."
+            ).classes("text-sm text-ardoise")
+        else:
+            ui.label(
+                "Générez un lien temporaire (valable 60 minutes, à usage unique) à transmettre à cet utilisateur."
+            ).classes("text-sm text-ardoise")
+
+        def executer(secret: str) -> ResultatEmissionReinitialisation:
+            envoyer_par_email = smtp_actif if selecteur_mode is None else selecteur_mode.value == "email"
+            return reinitialiser_mot_de_passe_par_admin(
+                compte.id,
+                envoyer_email=envoyer_par_email,
+                mot_de_passe_admin=secret,
+            )
+
+        def sur_succes(resultat: ResultatEmissionReinitialisation | None) -> None:
+            if resultat is None:
+                return
+            if resultat.email_envoye:
+                ui.notify(f"E-mail de réinitialisation envoyé à {resultat.email}.", type="positive")
+            elif resultat.lien:
+                afficher_lien_reinitialisation(resultat)
+            else:
+                ui.notify("Demande enregistrée.", type="positive")
+
+        if not smtp_actif:
+            libelle = "Générer le lien"
+        elif compte.multi_hotels:
+            libelle = "Envoyer"
+        else:
+            libelle = "Confirmer"
+
+        _confirmer(dialogue, libelle, executer, actualiser, "", apres_succes=sur_succes)
     dialogue.open()

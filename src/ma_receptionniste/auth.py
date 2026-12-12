@@ -20,7 +20,16 @@ from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
 CHEMIN_VERROUILLAGE = "/session/verrouillee"
 CHEMIN_CHOIX_HOTEL = "/choisir-hotel"
 CHEMIN_ADMIN_HOTELS = "/admin/hotels"
-PUBLIC_ROUTES = {"/login", CHEMIN_VERROUILLAGE, "/healthz", "/readyz"}
+CHEMIN_MOT_DE_PASSE_OUBLIE = "/mot-de-passe-oublie"
+CHEMIN_REINITIALISER_MOT_DE_PASSE = "/reinitialiser-mot-de-passe"
+PUBLIC_ROUTES = {
+    "/login",
+    CHEMIN_VERROUILLAGE,
+    CHEMIN_MOT_DE_PASSE_OUBLIE,
+    CHEMIN_REINITIALISER_MOT_DE_PASSE,
+    "/healthz",
+    "/readyz",
+}
 MIN_PASSWORD_LENGTH = 8
 DUREE_SESSION = 30 * 60
 
@@ -37,6 +46,7 @@ class SessionReception:
     hotel_id: int | None
     generation: str
     echeance: float
+    version_session: int = 0
 
     @property
     def verrouillee(self) -> bool:
@@ -195,6 +205,7 @@ def _ouvrir_session(user: User, hotel: Hotel | None, generation: str) -> None:
         hotel_nom=hotel.nom if hotel is not None else None,
         generation_session=generation,
         echeance_session=time() + DUREE_SESSION,
+        version_session=user.version_session,
     )
 
 
@@ -204,6 +215,7 @@ def lire_session() -> SessionReception | None:
     hotel_id = stockage.get("hotel_id")
     generation = stockage.get("generation_session")
     echeance = stockage.get("echeance_session")
+    version_session = stockage.get("version_session", 0)
     hotel_valide = hotel_id is None or (isinstance(hotel_id, int) and not isinstance(hotel_id, bool))
     if (
         isinstance(user_id, int)
@@ -211,8 +223,10 @@ def lire_session() -> SessionReception | None:
         and hotel_valide
         and isinstance(generation, str)
         and isinstance(echeance, int | float)
+        and isinstance(version_session, int)
+        and not isinstance(version_session, bool)
     ):
-        return SessionReception(user_id, hotel_id, generation, echeance)
+        return SessionReception(user_id, hotel_id, generation, echeance, version_session)
     return None
 
 
@@ -247,7 +261,7 @@ def current_user(*, ignorer_echeance: bool = False) -> User | None:
         return None
     with get_session_globale() as session:
         user = session.get(User, etat.user_id)
-        if user is None or not user.actif:
+        if user is None or not user.actif or user.version_session != etat.version_session:
             return None
         session.expunge(user)
         return user
@@ -318,6 +332,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         reponse = await self._dispatch_interne(request, call_next)
         if not est_production():
             reponse.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+        if request.url.path in {CHEMIN_MOT_DE_PASSE_OUBLIE, CHEMIN_REINITIALISER_MOT_DE_PASSE}:
+            reponse.headers["Cache-Control"] = "no-store"
+            reponse.headers["Referrer-Policy"] = "no-referrer"
+            reponse.headers["X-Robots-Tag"] = "noindex, nofollow"
         return reponse
 
     async def _dispatch_interne(self, request: Request, call_next):

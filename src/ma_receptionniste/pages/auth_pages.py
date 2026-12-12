@@ -6,7 +6,10 @@ from nicegui import ui
 from ma_receptionniste.auth import (
     CHEMIN_ADMIN_HOTELS,
     CHEMIN_CHOIX_HOTEL,
+    CHEMIN_MOT_DE_PASSE_OUBLIE,
+    CHEMIN_REINITIALISER_MOT_DE_PASSE,
     CHEMIN_VERROUILLAGE,
+    MIN_PASSWORD_LENGTH,
     adresse_auth,
     authenticate,
     current_user,
@@ -19,6 +22,7 @@ from ma_receptionniste.auth import (
     safe_redirect,
     selectionner_hotel,
 )
+from ma_receptionniste.chiffrement import est_deploiement_serveur
 from ma_receptionniste.comptes import (
     TentativesBloquees,
     enregistrer_echec_login,
@@ -26,10 +30,27 @@ from ma_receptionniste.comptes import (
     verifier_blocage_login,
 )
 from ma_receptionniste.db import get_session_globale
+from ma_receptionniste.envoi_email import smtp_est_configure
 from ma_receptionniste.models import Hotel, User
 from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.layout import bandeau_staging, prefixe_titre_staging
+from ma_receptionniste.reinitialisation_mdp import (
+    ErreurReinitialisation,
+    JetonReinitialisationInvalide,
+    MotDePasseInvalide,
+    consommer_reinitialisation_mot_de_passe,
+    demander_reinitialisation_mot_de_passe,
+    verifier_jeton_reinitialisation,
+)
 from ma_receptionniste.tenant import contexte_hotel, run_io
+
+_CHEMINS_AUTH_EXCLUS_REDIRECT = {
+    "/login",
+    CHEMIN_VERROUILLAGE,
+    CHEMIN_CHOIX_HOTEL,
+    CHEMIN_MOT_DE_PASSE_OUBLIE,
+    CHEMIN_REINITIALISER_MOT_DE_PASSE,
+}
 
 
 def _connecter(email: str, password: str) -> User | None:
@@ -69,10 +90,20 @@ def _carte(titre: str, page: str) -> Iterator[None]:
                 yield
 
 
-def _destination_apres_login(user: User, hotels: list[Hotel], redirect_to: str) -> str:
+def _cible_apres_auth(redirect_to: str, *, exclure_choix_hotel: bool = True) -> str:
     cible = safe_redirect(redirect_to)
-    if cible.split("?", 1)[0] in {"/login", CHEMIN_VERROUILLAGE, CHEMIN_CHOIX_HOTEL}:
-        cible = "/"
+    exclus = (
+        _CHEMINS_AUTH_EXCLUS_REDIRECT
+        if exclure_choix_hotel
+        else _CHEMINS_AUTH_EXCLUS_REDIRECT - {CHEMIN_CHOIX_HOTEL}
+    )
+    if cible.split("?", 1)[0] in exclus:
+        return "/"
+    return cible
+
+
+def _destination_apres_login(user: User, hotels: list[Hotel], redirect_to: str) -> str:
+    cible = _cible_apres_auth(redirect_to)
     if user.est_super_admin and (cible.startswith("/admin") or not hotels):
         return cible if cible.startswith("/admin") else CHEMIN_ADMIN_HOTELS
     if len(hotels) > 1:
@@ -140,13 +171,205 @@ async def login(redirect_to: str = "/") -> None:
             .on("keydown.enter", connexion)
         )
         ui.button("Se connecter", on_click=connexion).classes("w-full")
+        with ui.row().classes("w-full justify-end"):
+            ui.link("J'ai oublié mon mot de passe", CHEMIN_MOT_DE_PASSE_OUBLIE).classes(
+                "text-xs text-primary no-underline hover:underline"
+            ).mark("lien-mot-de-passe-oublie")
+
+
+@ui.page(CHEMIN_MOT_DE_PASSE_OUBLIE)
+async def mot_de_passe_oublie() -> None:
+    etat = lire_session()
+    user_courant = current_user(ignorer_echeance=True) if etat is not None else None
+    if etat is not None and user_courant is not None:
+        if etat.verrouillee:
+            ui.navigate.to(adresse_auth(CHEMIN_VERROUILLAGE, "/"))
+        else:
+            hotels = await run_io(hotels_actifs_utilisateur, user_courant.id) if user_courant.id is not None else []
+            ui.navigate.to(_destination_apres_login(user_courant, hotels or [], "/"))
+        return
+    if etat is not None:
+        logout_user()
+
+    with _carte("Mot de passe oublié", "Mot de passe oublié"):
+        if est_deploiement_serveur() and not smtp_est_configure():
+            ui.label(
+                "L'envoi automatique d'e-mails n'est pas activé sur ce serveur. "
+                "Contactez un administrateur de votre établissement pour réinitialiser votre mot de passe."
+            ).classes("text-sm text-ardoise")
+            ui.button("Retour à la connexion", on_click=lambda: ui.navigate.to("/login")).props(
+                "outline no-caps"
+            ).classes("w-full")
+            return
+
+        en_cours = False
+        conteneur = ui.column().classes("w-full gap-4")
+
+        def afficher_confirmation() -> None:
+            conteneur.clear()
+            with conteneur:
+                ui.label(
+                    "Si un compte actif correspond à cette adresse, un e-mail contenant un lien "
+                    "de réinitialisation vient d'être envoyé."
+                ).classes("text-sm text-slate-700")
+                if not smtp_est_configure():
+                    ui.label(
+                        "Mode développement : sans serveur SMTP configuré, "
+                        "le lien figure dans les journaux du serveur."
+                    ).classes("text-xs text-ardoise")
+                ui.button("Retour à la connexion", on_click=lambda: ui.navigate.to("/login")).props(
+                    "outline no-caps"
+                ).classes("w-full")
+
+        async def envoyer() -> None:
+            nonlocal en_cours
+            if en_cours or lire_session() is not None:
+                return
+            adresse = email.value or ""
+            en_cours = True
+            bouton.disable()
+            try:
+                await run_io(demander_reinitialisation_mot_de_passe, adresse, _client_ip())
+            except TentativesBloquees as erreur:
+                ui.notify(str(erreur), type="negative")
+                return
+            except ErreurReinitialisation as erreur:
+                ui.notify(str(erreur), type="warning")
+                return
+            else:
+                afficher_confirmation()
+            finally:
+                en_cours = False
+                if not bouton.is_deleted:
+                    bouton.enable()
+
+        with conteneur:
+            ui.label(
+                "Saisissez votre adresse email. Si un compte actif y est associé, vous recevrez "
+                "un lien temporaire pour définir un nouveau mot de passe."
+            ).classes("text-sm text-ardoise")
+            email = (
+                ui.input("Email")
+                .props("type=email autofocus autocomplete=email")
+                .classes("w-full")
+                .on("keydown.enter", envoyer)
+            )
+            bouton = (
+                ui.button("Envoyer le lien de réinitialisation", on_click=envoyer)
+                .props("no-caps")
+                .classes("w-full")
+                .mark("btn-envoyer-reinitialisation")
+            )
+            ui.link("Retour à la connexion", "/login").classes(
+                "text-xs text-primary no-underline hover:underline self-center"
+            )
+
+
+@ui.page(CHEMIN_REINITIALISER_MOT_DE_PASSE)
+async def reinitialiser_mot_de_passe(token: str = "") -> None:
+    ui.run_javascript(f"window.history.replaceState(null, '', '{CHEMIN_REINITIALISER_MOT_DE_PASSE}')")
+    client_ip = _client_ip()
+
+    def afficher_lien_invalide(conteneur: ui.column, message: str) -> None:
+        conteneur.clear()
+        with conteneur:
+            ui.label(message).classes("text-sm text-negative")
+            ui.button(
+                "Demander un nouveau lien",
+                on_click=lambda: ui.navigate.to(CHEMIN_MOT_DE_PASSE_OUBLIE),
+            ).props("no-caps").classes("w-full")
+            ui.link("Retour à la connexion", "/login").classes(
+                "text-xs text-primary no-underline hover:underline self-center"
+            )
+
+    with _carte("Définir un nouveau mot de passe", "Réinitialisation du mot de passe"):
+        conteneur = ui.column().classes("w-full gap-4")
+        try:
+            info = await run_io(verifier_jeton_reinitialisation, token, client_ip)
+        except TentativesBloquees as erreur:
+            with conteneur:
+                ui.label(str(erreur)).classes("text-sm text-negative")
+                ui.link("Retour à la connexion", "/login").classes(
+                    "text-xs text-primary no-underline hover:underline self-center"
+                )
+            return
+        except JetonReinitialisationInvalide as erreur:
+            afficher_lien_invalide(conteneur, str(erreur))
+            return
+
+        if info is None:
+            afficher_lien_invalide(conteneur, "Ce lien de réinitialisation est invalide ou a expiré.")
+            return
+
+        en_cours = False
+
+        async def valider() -> None:
+            nonlocal en_cours
+            if en_cours:
+                return
+            en_cours = True
+            bouton.disable()
+            try:
+                utilisateur = await run_io(
+                    consommer_reinitialisation_mot_de_passe,
+                    token,
+                    nouveau_mdp.value or "",
+                    confirmation.value or "",
+                    client_ip,
+                )
+            except TentativesBloquees as erreur:
+                ui.notify(str(erreur), type="negative")
+                return
+            except MotDePasseInvalide as erreur:
+                ui.notify(str(erreur), type="warning")
+                return
+            except JetonReinitialisationInvalide as erreur:
+                afficher_lien_invalide(conteneur, str(erreur))
+                return
+            finally:
+                en_cours = False
+                if not bouton.is_deleted:
+                    bouton.enable()
+
+            etat_courant = lire_session()
+            if etat_courant is not None and utilisateur is not None and etat_courant.user_id == utilisateur.id:
+                logout_user()
+
+            conteneur.clear()
+            with conteneur:
+                ui.label(
+                    "Votre mot de passe a été enregistré. Toutes vos sessions précédentes ont été fermées."
+                ).classes("text-sm text-positive")
+                ui.button("Se connecter", on_click=lambda: ui.navigate.to("/login")).props("no-caps").classes(
+                    "w-full"
+                ).mark("btn-retour-connexion")
+
+        with conteneur:
+            ui.label(f"Compte : {info.email}").classes("text-sm text-ardoise break-all")
+            nouveau_mdp = (
+                ui.input("Nouveau mot de passe", password=True, password_toggle_button=True)
+                .props("autofocus autocomplete=new-password")
+                .classes("w-full")
+                .on("keydown.enter", valider)
+            )
+            confirmation = (
+                ui.input("Confirmer le mot de passe", password=True, password_toggle_button=True)
+                .props("autocomplete=new-password")
+                .classes("w-full")
+                .on("keydown.enter", valider)
+            )
+            ui.label(f"Au moins {MIN_PASSWORD_LENGTH} caractères.").classes("text-xs text-ardoise")
+            bouton = (
+                ui.button("Enregistrer le nouveau mot de passe", on_click=valider)
+                .props("no-caps")
+                .classes("w-full")
+                .mark("btn-valider-reinitialisation")
+            )
 
 
 @ui.page(CHEMIN_CHOIX_HOTEL)
 async def choisir_hotel(redirect_to: str = "/") -> None:
-    cible = safe_redirect(redirect_to)
-    if cible.split("?", 1)[0] in {"/login", CHEMIN_VERROUILLAGE, CHEMIN_CHOIX_HOTEL}:
-        cible = "/"
+    cible = _cible_apres_auth(redirect_to)
     etat = lire_session()
     user = current_user() if etat is not None else None
     if etat is None or user is None or user.id is None:
@@ -193,9 +416,7 @@ async def choisir_hotel(redirect_to: str = "/") -> None:
 
 @ui.page(CHEMIN_VERROUILLAGE)
 def page_verrouillee(redirect_to: str = "/") -> None:
-    cible = safe_redirect(redirect_to)
-    if cible.split("?", 1)[0] in {"/login", CHEMIN_VERROUILLAGE}:
-        cible = "/"
+    cible = _cible_apres_auth(redirect_to, exclure_choix_hotel=False)
     etat = lire_session()
     if etat is None or current_user(ignorer_echeance=True) is None or etat.hotel_id is None:
         logout_user()

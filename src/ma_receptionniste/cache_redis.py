@@ -19,6 +19,14 @@ import redis.asyncio as redis_async
 _LOGGER = logging.getLogger(__name__)
 _INSTANCE_ID = uuid4().hex
 
+
+class TentativesBloquees(ValueError):
+    def __init__(
+        self,
+        message: str = "Trop de tentatives. Patientez jusqu’à cinq minutes avant de réessayer.",
+    ) -> None:
+        super().__init__(message)
+
 _LUA_LIBERER_VERROU = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     return redis.call('del', KEYS[1])

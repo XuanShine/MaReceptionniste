@@ -5,12 +5,12 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from getpass import getpass
 from time import time
 
 from nicegui import Event
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -23,6 +23,7 @@ from ma_receptionniste.auth import (
     verify_password,
 )
 from ma_receptionniste.cache_redis import (
+    TentativesBloquees,
     enregistrer_echec_tentatives,
     enregistrer_ecoute_desactivation,
     est_bloque_tentatives,
@@ -31,8 +32,16 @@ from ma_receptionniste.cache_redis import (
     verrou_distribue,
 )
 from ma_receptionniste.db import get_session_globale
+from ma_receptionniste.envoi_email import ErreurConfigurationEmail, ErreurEnvoiEmail
 from ma_receptionniste.erreurs_pg import est_violation_unicite
 from ma_receptionniste.models import Hotel, User, UtilisateurHotel
+from ma_receptionniste.reinitialisation_mdp import (
+    ErreurReinitialisation,
+    ResultatEmissionReinitialisation,
+    creer_reinitialisation_utilisateur,
+    forcer_mot_de_passe_utilisateur,
+    revoquer_jetons_reinitialisation,
+)
 from ma_receptionniste.tenant import exiger_hotel_id
 
 _FORMAT_PIN = re.compile(r"[0-9]{4}")
@@ -46,11 +55,6 @@ enregistrer_ecoute_desactivation(lambda hotel_id, user_id: compte_desactive.emit
 class IdentifiantsInvalides(ValueError):
     def __init__(self) -> None:
         super().__init__("Code PIN ou mot de passe incorrect.")
-
-
-class TentativesBloquees(ValueError):
-    def __init__(self) -> None:
-        super().__init__("Trop de tentatives. Patientez jusqu’à cinq minutes avant de réessayer.")
 
 
 class ErreurCompte(ValueError):
@@ -71,6 +75,8 @@ class CompteUtilisateur:
     est_admin: bool
     pin_configure: bool
     email_modifiable: bool = True
+    est_super_admin: bool = False
+    multi_hotels: bool = False
 
 
 @contextmanager
@@ -281,6 +287,16 @@ def lister_comptes() -> list[CompteUtilisateur]:
             autres = autres_hotels_par_user.get(compte.id)
             return not autres or autres.issubset(hotels_administres)
 
+        user_ids = [compte.id for compte, _ in lignes if compte.id is not None]
+        nb_hotels_par_user: dict[int, int] = {}
+        if user_ids:
+            nb_hotels_par_user = dict(
+                session.exec(
+                    select(UtilisateurHotel.user_id, func.count(UtilisateurHotel.hotel_id))
+                    .where(UtilisateurHotel.user_id.in_(user_ids))
+                    .group_by(UtilisateurHotel.user_id)
+                ).all()
+            )
         return [
             CompteUtilisateur(
                 compte.id,
@@ -290,6 +306,8 @@ def lister_comptes() -> list[CompteUtilisateur]:
                 bool(adhesion.est_admin),
                 adhesion.code_pin_hash is not None,
                 email_modifiable=_peut_modifier_email(compte),
+                est_super_admin=bool(compte.est_super_admin),
+                multi_hotels=nb_hotels_par_user.get(compte.id, 0) > 1,
             )
             for compte, adhesion in lignes
         ]
@@ -364,6 +382,8 @@ def modifier_email(user_id: int, nouvel_email: str, *, mot_de_passe_admin: str) 
             if est_violation_unicite(erreur):
                 raise ErreurCompte("Un compte existe déjà avec cet email.") from erreur
             raise
+        if compte.id is not None:
+            revoquer_jetons_reinitialisation(session, compte.id)
 
 
 def modifier_pin(user_id: int, code_pin: str | None, *, mot_de_passe_admin: str) -> None:
@@ -392,6 +412,41 @@ def definir_compte_actif(user_id: int, actif: bool, *, mot_de_passe_admin: str) 
         adhesion.actif = actif
     if not actif:
         publier_desactivation_compte(hotel_id, user_id)
+
+
+def reinitialiser_mot_de_passe_par_admin(
+    user_id: int,
+    *,
+    envoyer_email: bool,
+    mot_de_passe_admin: str,
+) -> ResultatEmissionReinitialisation:
+    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id, admin):
+        compte, adhesion = _adhesion_existante(session, user_id, hotel_id)
+        if not compte.actif or not adhesion.actif:
+            raise ErreurCompte("Ce compte est inactif.")
+        if compte.est_super_admin and not admin.est_super_admin:
+            raise ErreurCompte("Seul un super-administrateur peut réinitialiser ce compte.")
+        nb_hotels = session.exec(
+            select(func.count(UtilisateurHotel.hotel_id)).where(UtilisateurHotel.user_id == user_id)
+        ).one()
+        multi_hotels = nb_hotels > 1
+        if multi_hotels and not envoyer_email:
+            raise ErreurCompte("Ce compte appartient à plusieurs hôtels : seul l'envoi par e-mail est autorisé.")
+        admin_id = admin.id
+
+    try:
+        resultat = creer_reinitialisation_utilisateur(
+            user_id,
+            initie_par_user_id=admin_id,
+            origine="admin_hotel",
+            envoyer_email=envoyer_email,
+        )
+    except (ErreurReinitialisation, ErreurEnvoiEmail, ErreurConfigurationEmail) as erreur:
+        raise ErreurCompte(str(erreur)) from erreur
+
+    if multi_hotels:
+        return replace(resultat, lien="")
+    return resultat
 
 
 def _promouvoir_administrateur(email: str, hotel_slug: str | None = None) -> None:
@@ -514,6 +569,23 @@ def main() -> None:
 
     commandes.add_parser("bootstrap-env", help="Initialisation idempotente depuis les variables d'environnement.")
 
+    p_reset = commandes.add_parser(
+        "reinitialiser-mot-de-passe",
+        help="Réinitialiser le mot de passe d'un compte ou générer un lien temporaire.",
+    )
+    p_reset.add_argument("email")
+    groupe_reset = p_reset.add_mutually_exclusive_group()
+    groupe_reset.add_argument(
+        "--lien",
+        action="store_true",
+        help="Générer un lien temporaire à usage unique sans modifier le mot de passe immédiatement.",
+    )
+    groupe_reset.add_argument(
+        "--envoyer-email",
+        action="store_true",
+        help="Envoyer un lien temporaire de réinitialisation par e-mail via SMTP.",
+    )
+
     arguments = parser.parse_args()
     try:
         if arguments.commande == "creer-super-admin":
@@ -554,7 +626,42 @@ def main() -> None:
             print("Compte administrateur enregistré.")
         elif arguments.commande == "bootstrap-env":
             _bootstrap_env()
-    except (ErreurCompte, ErreurAdministration) as erreur:
+        elif arguments.commande == "reinitialiser-mot-de-passe":
+            email_cible = normalize_email(arguments.email)
+            with get_session_globale() as session:
+                compte = session.exec(
+                    select(User).where(User.email == email_cible, User.actif.is_(True))
+                ).first()
+                if compte is None or compte.id is None:
+                    raise ErreurCompte("Aucun compte actif ne correspond à cet email.")
+                compte_id = compte.id
+            if arguments.lien or arguments.envoyer_email:
+                resultat = creer_reinitialisation_utilisateur(
+                    compte_id,
+                    initie_par_user_id=None,
+                    origine="cli",
+                    envoyer_email=bool(arguments.envoyer_email),
+                )
+                if arguments.lien:
+                    print(f"Lien temporaire (valable {resultat.duree_minutes} minutes) :\n{resultat.lien}")
+                elif resultat.email_envoye:
+                    print(f"E-mail de réinitialisation envoyé à {resultat.email}.")
+                else:
+                    print(
+                        f"SMTP non configuré ; lien temporaire (valable {resultat.duree_minutes} minutes) :\n"
+                        f"{resultat.lien}"
+                    )
+            else:
+                mot_de_passe = _demander_mot_de_passe("Nouveau mot de passe")
+                forcer_mot_de_passe_utilisateur(email_cible, mot_de_passe)
+                print(f"Mot de passe mis à jour pour {email_cible}.")
+    except (
+        ErreurCompte,
+        ErreurAdministration,
+        ErreurReinitialisation,
+        ErreurEnvoiEmail,
+        ErreurConfigurationEmail,
+    ) as erreur:
         parser.exit(1, f"{erreur}\n")
 
 

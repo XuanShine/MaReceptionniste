@@ -23,7 +23,6 @@ from ma_receptionniste.tenant import run_io
 
 RESERVATION_OUVERTE = "reservation_ouverte"
 ACTIF_DETAIL = "detail"
-ACTIF_DETAIL_V2 = "detail_v2"
 CHEMIN_EVENEMENTS = "/evenements"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
@@ -168,12 +167,6 @@ def _entrees_principales() -> tuple[_Entree, ...]:
             "Détails Réservation",
             "description",
             ACTIF_DETAIL,
-        ),
-        (
-            f"/reservations-v2/{ouverte}" if ouverte else None,
-            "Détails Réservation 2",
-            "space_dashboard",
-            ACTIF_DETAIL_V2,
         ),
         (CHEMIN_DEVIS_FACTURES, "Devis/Facture", "receipt_long", CHEMIN_DEVIS_FACTURES),
         (

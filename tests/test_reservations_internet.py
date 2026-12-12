@@ -689,6 +689,7 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     assert "Montant WuBook (hors taxe de séjour)" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "Discount" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "board=bb,nb" in brouillon_direct["reservation"]["notes_informatiques"]
+    assert "Chambre #1 : Double Éco (room_id=329039)" in brouillon_direct["reservation"]["notes_informatiques"]
 
     assert [
         (ligne["chambre_nom"], ligne["nuits"], ligne["montant_total_centimes"]) for ligne in brouillon_direct["lignes"]
@@ -768,6 +769,8 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     assert "Booking.com : 5052128670" in brouillon_booking["reservation"]["notes"]
     assert "Double Petit-déjeuner inclus" in brouillon_booking["reservation"]["notes"].splitlines()
     assert brouillon_booking["reservation"]["notes_informatiques"].count("board=") == 1
+    assert "Chambre #1 : Double Éco (room_id=329039)" in brouillon_booking["reservation"]["notes_informatiques"]
+    assert "Chambre #2 : Double Éco (room_id=329039)" in brouillon_booking["reservation"]["notes_informatiques"]
 
     def confirmer_booking() -> int:
         return enregistrer_reservation_internet(
@@ -1836,3 +1839,107 @@ def test_import_produit_lie_recurrent_sans_chambre_attribuee(base) -> None:
     assert conso_bdd["quantite_par_jour"] == 2
     assert conso_bdd["dates"] == [debut]
     assert (conso_bdd["quantite"], conso_bdd["montant"]) == (2, 2000)
+
+
+def test_notes_informatiques_affichent_nom_chambre_pour_room_id(base, monkeypatch) -> None:
+    debut = date(2026, 12, 15)
+    fin = debut + timedelta(days=2)
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double Éco", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        chambre_101 = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        chambre_102 = Chambre(nom="102", position=2, type_chambre_id=double.id)
+        virtuelle = ChambreVirtuelle(
+            type_chambre_id=double.id,
+            nom_raccourci="SGL",
+            prix_defaut=70,
+            prix_mini=50,
+            wubook_id=405127,
+        )
+        session.add_all([chambre_101, chambre_102, virtuelle])
+        session.flush()
+        session.add(ChambreChambreVirtuelle(chambre_id=chambre_102.id, chambre_virtuelle_id=virtuelle.id))
+        session.commit()
+
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(
+        HandlingRooms,
+        "fetch_rooms",
+        lambda self: [_room_wubook(555001, "Triple Supérieure", "3S")],
+    )
+
+    def _roomdays(prix: float) -> list[dict]:
+        jours = [debut + timedelta(days=i) for i in range(2)]
+        return [{"day": jour.strftime("%d/%m/%Y"), "price": prix, "rate_id": 0} for jour in jours]
+
+    ecrire_cache_reservations_internet(
+        {
+            9901: _resa_wubook(
+                code=9901,
+                arrival=debut,
+                departure=fin,
+                id_channel=0,
+                amount=260.0,
+                extra={
+                    "booked_rooms": [
+                        {"room_id": 329039, "roomdays": _roomdays(70.0)},
+                        {"room_id": 405127, "roomdays": _roomdays(60.0)},
+                    ]
+                },
+            ),
+            9902: _resa_wubook(
+                code=9902,
+                arrival=debut,
+                departure=fin,
+                id_channel=0,
+                amount=160.0,
+                room_id=555001,
+            ),
+            9903: _resa_wubook(
+                code=9903,
+                arrival=debut,
+                departure=fin,
+                id_channel=2,
+                amount=240.0,
+                extra={
+                    "booked_rooms": [
+                        {
+                            "room_id": 999001,
+                            "ancillary": {"channel_room_name": "Suite OTA"},
+                            "roomdays": _roomdays(60.0),
+                        },
+                        {
+                            "room_id": 999002,
+                            "roomdays": _roomdays(60.0),
+                        },
+                    ]
+                },
+            ),
+        }
+    )
+
+    brouillon_local = preparer_brouillon_internet(9901)
+    notes_locales = brouillon_local["reservation"]["notes_informatiques"]
+    assert "Chambre #1 : Double Éco (room_id=329039)" in notes_locales
+    assert "Chambre #2 : SGL (room_id=405127)" in notes_locales
+
+    resultat = enregistrer_reservation_internet(
+        9901,
+        None,
+        {"notes_informatiques": notes_locales},
+        None,
+        brouillon_local["lignes"],
+        brouillon_local["consommations"],
+    )
+    notes_enregistrees = fiche_sejour(resultat.reservation_id)["reservation"]["notes_informatiques"]
+    assert "Chambre #1 : Double Éco (room_id=329039)" in notes_enregistrees
+    assert "Chambre #2 : SGL (room_id=405127)" in notes_enregistrees
+
+    notes_distantes = preparer_brouillon_internet(9902)["reservation"]["notes_informatiques"]
+    assert "Chambre #1 : Triple Supérieure (room_id=555001)" in notes_distantes
+
+    notes_secours = preparer_brouillon_internet(9903)["reservation"]["notes_informatiques"]
+    assert "Chambre #1 : Suite OTA (room_id=999001)" in notes_secours
+    assert "Chambre #2 (room_id=999002)" in notes_secours
+    assert "Chambre #2 : " not in notes_secours

@@ -752,13 +752,15 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
             reservation, total_sejours, lignes, produits_par_nom, produits_par_addon
         )
         consommations = actualiser_petits_dejeuners_inclus(lignes, consommations)
+        noms_locaux = _noms_chambres_wubook(session)
 
+    noms_chambres = _resoudre_noms_chambres_distants((reservation,), noms_locaux)
     partenaire = _nom_canal(reservation.id_channel)
     nom_occupant = _nom_client_wubook(reservation)
     heure_check_in = _heure_check_in_wubook(reservation)
     notes = _construire_notes(reservation, partenaire)
     notes_informatiques = _construire_notes_informatiques(
-        reservation, ecart_centimes, alerte_repartition=alerte_repartition
+        reservation, ecart_centimes, alerte_repartition=alerte_repartition, noms_chambres=noms_chambres
     )
     debut = min((ligne["date_debut"] for ligne in lignes), default=None)
     fin = max((ligne["date_fin"] for ligne in lignes), default=None)
@@ -1920,6 +1922,7 @@ def _construire_notes_informatiques(
     ecart_centimes: int,
     *,
     alerte_repartition: bool,
+    noms_chambres: dict[int, str] | None = None,
 ) -> str | None:
     lignes: list[str] = []
     if reservation.received_at is not None:
@@ -1945,8 +1948,18 @@ def _construire_notes_informatiques(
     if alerte_repartition:
         lignes.append("Multi-chambres avec enfants : vérifier la répartition adultes/enfants par séjour")
 
+    noms_par_id = noms_chambres or {}
     for index, booked_room in enumerate(reservation.booked_rooms, start=1):
-        morceaux = [f"Chambre #{index} (room_id={booked_room.room_id})"]
+        nom_chambre = (
+            noms_par_id.get(booked_room.room_id)
+            or str(booked_room.ancillary.get("channel_room_name") or "").strip()
+        )
+        entete_chambre = (
+            f"Chambre #{index} : {nom_chambre} (room_id={booked_room.room_id})"
+            if nom_chambre
+            else f"Chambre #{index} (room_id={booked_room.room_id})"
+        )
+        morceaux = [entete_chambre]
         rate_ids = sorted({day.rate_id for day in booked_room.days})
         if rate_ids:
             morceaux.append(f"rate_id={','.join(map(str, rate_ids))}")

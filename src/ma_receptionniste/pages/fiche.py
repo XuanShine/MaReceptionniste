@@ -3291,60 +3291,62 @@ def _onglets_contacts(
             .classes("w-full bg-slate-50 text-ardoise border-b border-slate-200")
             .mark("onglets-contacts") as onglets
         ):
-            ui.tab("info", "Info").mark("onglet-info")
+            onglet_info = ui.tab("info", "Info").mark("onglet-info")
             with ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes") as onglet_notes:
                 _pastille_checkin(aide_checkin, 3, classes="ml-1.5")
             ui.tab("echanges", "Échanges").mark("onglet-echanges")
             onglet_reservations_client = ui.tab("reservations_client", "Anciennes Réservations").mark(
                 "onglet-reservations-client"
             )
-            onglet_archives = ui.tab("archives", "Archives").mark("onglet-archives")
         onglets.on_value_change(sur_changement_onglet)
         with ui.tab_panels(onglets, value=ouvert, animated=False).classes("w-full"):
             with ui.tab_panel("info").classes("p-4"):
-                with ui.element("div").classes("w-full fiche-grille-info"):
-                    _libelle(CHAMPS_FICHE["partenaire"][1])
-                    partenaire = (
-                        ui.input(autocomplete=PARTENAIRES)
-                        .bind_value(valeurs, "partenaire")
-                        .on("blur", lambda: sauver_champ("partenaire"))
-                        .on("keydown.enter", lambda: sauver_champ("partenaire"))
-                        .mark("partenaire-reservation")
-                    )
-                    _libelle(CHAMPS_FICHE["numero_reservation_partenaire"][1])
-                    numero_partenaire = (
-                        ui.input()
-                        .bind_value(valeurs, "numero_reservation_partenaire")
-                        .on("blur", lambda: sauver_champ("numero_reservation_partenaire"))
-                        .on("keydown.enter", lambda: sauver_champ("numero_reservation_partenaire"))
-                        .mark("numero-partenaire-reservation")
-                    )
-                    _libelle("Rcode")
-                    _lecture(str(rcode) if rcode is not None else "—").mark("rcode-reservation")
+                with ui.column().classes("w-full gap-3"):
+                    with ui.element("div").classes("w-full fiche-grille-info"):
+                        _libelle(CHAMPS_FICHE["partenaire"][1])
+                        partenaire = (
+                            ui.input(autocomplete=PARTENAIRES)
+                            .bind_value(valeurs, "partenaire")
+                            .on("blur", lambda: sauver_champ("partenaire"))
+                            .on("keydown.enter", lambda: sauver_champ("partenaire"))
+                            .mark("partenaire-reservation")
+                        )
+                        _libelle(CHAMPS_FICHE["numero_reservation_partenaire"][1])
+                        numero_partenaire = (
+                            ui.input()
+                            .bind_value(valeurs, "numero_reservation_partenaire")
+                            .on("blur", lambda: sauver_champ("numero_reservation_partenaire"))
+                            .on("keydown.enter", lambda: sauver_champ("numero_reservation_partenaire"))
+                            .mark("numero-partenaire-reservation")
+                        )
+                        _libelle("Rcode")
+                        _lecture(str(rcode) if rcode is not None else "—").mark("rcode-reservation")
+                    ui.separator()
+                    with ui.column().classes("w-full gap-1.5"):
+                        ui.label(CHAMPS_FICHE["notes_informatiques"][1]).classes(
+                            "text-xs font-semibold text-ardoise"
+                        )
+                        notes_informatiques = (
+                            ui.textarea(value=valeurs.get("notes_informatiques") or "")
+                            .props("rows=5 readonly bg-color=grey-1")
+                            .classes("w-full font-mono")
+                            .mark("notes-informatiques")
+                        )
+                    with ui.column().classes("w-full gap-1.5"):
+                        ui.label("Notes internes").classes("text-xs font-semibold text-ardoise")
+                        notes_internes_zone = (
+                            ui.textarea(value=notes_internes or "")
+                            .props("rows=5 readonly bg-color=grey-1")
+                            .classes("w-full font-mono")
+                            .mark("notes-internes")
+                        )
+                _pastille(
+                    onglet_info,
+                    None,
+                    force=bool((valeurs.get("notes_informatiques") or "").strip() or (notes_internes or "").strip()),
+                )
             with ui.tab_panel("notes").classes("p-3"):
                 with ui.element("div").classes("w-full fiche-grille-notes").mark("grille-notes"):
-                    with ui.column().classes("w-full gap-1.5").mark("colonne-notes-client"):
-                        with ui.row().classes("w-full items-center gap-1.5 min-h-[1.25rem]"):
-                            ui.label(CHAMPS_FICHE["notes_client"][1]).classes(
-                                "text-xs font-semibold text-ardoise whitespace-nowrap"
-                            )
-                            (
-                                ui.icon("info", size="0.95rem")
-                                .classes("text-primary cursor-help shrink-0")
-                                .tooltip("Conservées sur la fiche client pour ses futures réservations.")
-                                .mark("info-notes-client")
-                            )
-                            ui.label("Gardées pour le futur").classes("text-[11px] text-ardoise").mark(
-                                "texte-info-notes-client"
-                            )
-                        notes_client = (
-                            ui.textarea()
-                            .bind_value(valeurs, "notes_client")
-                            .on("blur", lambda: sauver_champ("notes_client"))
-                            .props("rows=11")
-                            .classes("w-full")
-                            .mark("notes-client")
-                        )
                     with ui.column().classes("w-full gap-1.5").mark("colonne-notes-reservation"):
                         with ui.row().classes("w-full items-center gap-1.5 min-h-[1.25rem]"):
                             ui.label("Notes Réservation").classes(
@@ -3358,6 +3360,28 @@ def _onglets_contacts(
                             .classes("w-full")
                             .mark("notes-reservation")
                         )
+                    with ui.column().classes("w-full gap-1.5").mark("colonne-notes-client"):
+                        with ui.row().classes("w-full items-center gap-1.5 min-h-[1.25rem]"):
+                            ui.label(CHAMPS_FICHE["notes_client"][1]).classes(
+                                "text-xs font-semibold text-ardoise whitespace-nowrap"
+                            )
+                            (
+                                ui.icon("info", size="0.95rem")
+                                .classes("text-primary cursor-help shrink-0")
+                                .tooltip("Conservées sur la fiche client pour ses futures réservations.")
+                                .mark("info-notes-client")
+                            )
+                            ui.label("Encore besoin dans 1 mois").classes("text-[11px] text-ardoise").mark(
+                                "texte-info-notes-client"
+                            )
+                        notes_client = (
+                            ui.textarea()
+                            .bind_value(valeurs, "notes_client")
+                            .on("blur", lambda: sauver_champ("notes_client"))
+                            .props("rows=11")
+                            .classes("w-full")
+                            .mark("notes-client")
+                        )
 
                 def _actualiser_pastille_notes(_evenement=None) -> None:
                     rempli = bool((notes_client.value or "").strip() or (notes.value or "").strip())
@@ -3370,27 +3394,6 @@ def _onglets_contacts(
                 ui.label("Aucun échange pour l'instant.").classes("text-sm text-ardoise").mark("echanges-vide")
             with ui.tab_panel("reservations_client").classes("p-3"):
                 reservations_client_vue()
-            with ui.tab_panel("archives").classes("p-3"):
-                with ui.column().classes("w-full gap-3"):
-                    ui.label(CHAMPS_FICHE["notes_informatiques"][1]).classes("text-xs font-semibold text-ardoise")
-                    notes_informatiques = (
-                        ui.textarea(value=valeurs.get("notes_informatiques") or "")
-                        .props("rows=5 readonly bg-color=grey-1")
-                        .classes("w-full font-mono")
-                        .mark("notes-informatiques")
-                    )
-                    ui.label("Notes internes").classes("text-xs font-semibold text-ardoise")
-                    notes_internes_zone = (
-                        ui.textarea(value=notes_internes or "")
-                        .props("rows=5 readonly bg-color=grey-1")
-                        .classes("w-full font-mono")
-                        .mark("notes-internes")
-                    )
-                _pastille(
-                    onglet_archives,
-                    None,
-                    force=bool((valeurs.get("notes_informatiques") or "").strip() or (notes_internes or "").strip()),
-                )
     return {
         "partenaire": partenaire,
         "numero_reservation_partenaire": numero_partenaire,

@@ -971,3 +971,110 @@ async def test_page_reservations_internet_affiche_nom_chambre_wubook_sans_type_l
     tableau = next(iter(user.find(ui.table).elements))
     assert tableau.rows[0]["chambres"] == "Double Classique"
 
+
+async def test_import_produit_lie_recurrent_sans_chambre_conserve_premiere_nuitee_en_ui(
+    user: User, base_import, monkeypatch
+) -> None:
+    aujourd_hui = date.today()
+    fin = aujourd_hui + timedelta(days=3)
+    with Session(base_import) as session:
+        register_user(session, "produit-wubook-ui@hotel-panorama.fr", "Réception", "panorama-wubook-ui")
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        suite = TypeChambre(libelle="Suite", wubook_id=469743)
+        session.add_all([double, suite])
+        session.flush()
+        chambre_suite = Chambre(nom="301", position=1, type_chambre_id=suite.id)
+        session.add(chambre_suite)
+        session.add(
+            Produit(
+                nom="Petit-déjeuner",
+                prix_unitaire_centimes=1200,
+                taux_tva_pour_mille=55,
+                recurrent=True,
+                wubook_addon_id=25344,
+                wubook_quantite_par_jour=False,
+            )
+        )
+        session.commit()
+        chambre_id = chambre_suite.id
+
+    payload = _payload(
+        code=9807,
+        status=1,
+        arrival=aujourd_hui,
+        customer_name="Claire",
+        customer_surname="Martin",
+        id_channel=0,
+        amount=200.0,
+    )
+    payload["date_departure"] = fin.strftime("%d/%m/%Y")
+    payload["booked_rooms"] = [
+        {
+            "room_id": 329039,
+            "roomdays": [
+                {"day": (aujourd_hui + timedelta(days=i)).strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0}
+                for i in range(3)
+            ],
+        }
+    ]
+    payload["addons_list"] = [
+        {
+            "id": 25344,
+            "name": "Petit-Déjeuner Continental (total)",
+            "number": 2,
+            "perday": 0,
+            "price": 20.0,
+        }
+    ]
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
+
+    await user.open("/login")
+    user.find("Email").type("produit-wubook-ui@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-wubook-ui")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet")
+    user.find(marker="telecharger-reservations").click()
+    await user.should_see("1 réservation en attente", retries=20)
+
+    await user.open("/reservations-internet/ajouter/9807")
+    await user.should_see("Ligne de séjour · chambre à choisir", retries=30)
+    await user.should_see("Aucune chambre libre du même type")
+
+    chambre_select = next(iter(user.find(marker="chambre-dialogue-ligne").elements))
+    chambre_select.set_value(chambre_id)
+    user.find(marker="enregistrer-ligne").click()
+    await user.should_see("Ligne modifiée", retries=20)
+
+    user.find("Consommations (1)").click()
+    await user.should_see("Petit-déjeuner", retries=20)
+    qte_jour = next(iter(user.find(marker="quantite-par-jour-ligne--1").elements))
+    assert qte_jour.value == 2
+    assert qte_jour.enabled
+
+    user.find(marker="ouvrir-suivi--1").click()
+    case_j0 = f"case-suivi--1|301|{aujourd_hui.isoformat()}"
+    case_j1 = f"case-suivi--1|301|{(aujourd_hui + timedelta(days=1)).isoformat()}"
+    case_j2 = f"case-suivi--1|301|{(aujourd_hui + timedelta(days=2)).isoformat()}"
+    await user.should_see(marker=case_j0, retries=20)
+    assert next(iter(user.find(marker=case_j0).elements)).value is True
+    assert next(iter(user.find(marker=case_j1).elements)).value is False
+    assert next(iter(user.find(marker=case_j2).elements)).value is False
+
+    user.find("Confirmer").click()
+    await user.should_see("Réservation enregistrée", retries=20)
+    await user.should_see("Réservation n° 1", retries=20)
+
+    with Session(base_import) as session:
+        creee = session.exec(select(Reservation).where(Reservation.rcode == 9807)).one()
+        fiche = fiche_sejour(creee.id)
+        conso_bdd = session.exec(select(Consommation).where(Consommation.reservation_id == creee.id)).one()
+        assert conso_bdd.taux_tva_pour_mille == 55
+    [conso] = fiche["consommations"]
+    assert conso["libelle"] == "Petit-déjeuner"
+    assert conso["chambre_id"] == chambre_id
+    assert conso["quantite_par_jour"] == 2
+    assert conso["dates"] == [aujourd_hui]
+    assert (conso["quantite"], conso["montant"]) == (2, 2000)

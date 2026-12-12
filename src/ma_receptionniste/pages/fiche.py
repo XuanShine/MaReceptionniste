@@ -709,7 +709,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if ligne.get("chambre_id") not in chambres:
                 ligne["chambre_id"] = premiere
             if ligne.get("quantite_par_jour") is not None:
-                disponibles = jours.get(ligne["chambre_id"], set())
+                disponibles = (
+                    jours.get(ligne["chambre_id"], set())
+                    if ligne["chambre_id"] is not None
+                    else {jour for sejour in lignes_sejour for jour in jours_du_sejour(sejour)}
+                )
                 ligne["dates"] = sorted(disponibles.intersection(ligne.get("dates", disponibles)))
                 ligne["quantite"] = ligne["quantite_par_jour"] * len(ligne["dates"])
                 ligne["montant"] = ligne["quantite"] * ligne["prix_unitaire_centimes"]

@@ -313,7 +313,7 @@ async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(
     ligne = next(ligne for ligne in next(iter(tableau.elements)).rows if ligne["rcode"] == rcode_fiche)
     tableau.trigger("actionReservation", args=ligne)
     await user.should_see("Fiche séjour", retries=20)
-    user.find("Archives").click()
+    user.find(marker="onglet-info").click()
     await user.should_see("Notes informatiques")
     await user.should_see(marker="notes-informatiques")
     notes = "Note WuBook existante\n\n29/10/2026 09:00: annulé"

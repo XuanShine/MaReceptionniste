@@ -64,23 +64,26 @@ async def test_la_fiche_montre_la_ligne_les_actions_et_le_total(user: User) -> N
     await user.should_see("Séjours (1)")
     await user.should_see("Facturer")
     await user.should_see("Notes Client")
-    await user.should_see("Archives")
+    await user.should_see("Info")
+    await user.should_not_see("Archives")
     # 2 nuits à 68,82 € et 2 nuits de taxe à 2,00 € pour un adulte.
     await user.should_see("141,64\u00a0€")
 
 
-async def test_archives_affichent_notes_informatiques_et_internes_en_lecture_seule(user: User) -> None:
+async def test_info_affiche_notes_informatiques_et_internes_en_lecture_seule(user: User) -> None:
     await _ouvrir_session(user, "notes-info@hotel-panorama.fr")
     reservation_id = _reservation_de_la_capture()
 
     await user.open(url_reservation(reservation_id))
-    await user.should_see("Archives")
+    await user.should_see("Info")
+    await user.should_not_see("Archives")
+    await user.should_not_see(marker="onglet-archives")
     await user.should_not_see("Confirmer")
     await user.should_not_see("Abandon")
-    onglet_archives = _champ(user, "onglet-archives")
-    assert "alert" not in onglet_archives._props
+    onglet_info = _champ(user, "onglet-info")
+    assert "alert" not in onglet_info._props
 
-    user.find("Archives").click()
+    user.find(marker="onglet-info").click()
     await user.should_see("Notes informatiques")
     await user.should_see("Notes internes")
     champ_info = _champ(user, "notes-informatiques")
@@ -94,7 +97,7 @@ async def test_archives_affichent_notes_informatiques_et_internes_en_lecture_seu
     await asyncio.sleep(0.1)
     assert fiche_sejour(reservation_id)["reservation"]["notes_informatiques"] is None
 
-    # Quand au moins une des deux notes est renseignée, elles s'affichent avec la pastille sur Archives.
+    # Quand au moins une des deux notes est renseignée, elles s'affichent avec la pastille sur Info.
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)
         reservation.notes_informatiques = "Info WuBook #42"
@@ -103,9 +106,9 @@ async def test_archives_affichent_notes_informatiques_et_internes_en_lecture_seu
         session.commit()
 
     await user.open(url_reservation(reservation_id))
-    onglet_archives = _champ(user, "onglet-archives")
-    assert onglet_archives._props.get("alert") == "accent"
-    user.find("Archives").click()
+    onglet_info = _champ(user, "onglet-info")
+    assert onglet_info._props.get("alert") == "accent"
+    user.find(marker="onglet-info").click()
     assert _champ(user, "notes-informatiques").value == "Info WuBook #42"
     assert _champ(user, "notes-internes").value == "Note interne archivée"
     assert _champ(user, "notes-informatiques")._props.get("readonly") is True
@@ -189,19 +192,19 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     )
     assert heure_out.parent_slot.parent is bloc_horaires_resa
 
-    # Onglet Notes scindé en deux colonnes : Notes Client (gauche) et Notes Réservation (droite)
+    # Onglet Notes scindé en deux colonnes : Notes Réservation (gauche) et Notes Client (droite)
     await user.should_not_see(marker="onglet-notes-client")
     user.find(marker="onglet-notes").click()
     assert onglets_contacts.value == "notes"
     grille_notes = _champ(user, "grille-notes")
     colonne_notes_client = _champ(user, "colonne-notes-client")
     colonne_notes_resa = _champ(user, "colonne-notes-reservation")
-    assert list(grille_notes.default_slot.children) == [colonne_notes_client, colonne_notes_resa]
+    assert list(grille_notes.default_slot.children) == [colonne_notes_resa, colonne_notes_client]
     notes_client = _champ(user, "notes-client")
     notes_resa = _champ(user, "notes-reservation")
     assert colonne_notes_client in list(notes_client.ancestors())
     assert colonne_notes_client in list(_champ(user, "info-notes-client").ancestors())
-    assert _champ(user, "texte-info-notes-client").text == "Gardées pour le futur"
+    assert _champ(user, "texte-info-notes-client").text == "Encore besoin dans 1 mois"
     assert colonne_notes_client in list(_champ(user, "texte-info-notes-client").ancestors())
     assert colonne_notes_resa in list(notes_resa.ancestors())
 
@@ -1665,7 +1668,6 @@ async def test_onglets_contacts_ordre_et_onglet_echanges_vide(user: User) -> Non
         ("notes", "Notes"),
         ("echanges", "Échanges"),
         ("reservations_client", "Anciennes Réservations"),
-        ("archives", "Archives"),
     ]
 
     user.find(marker="onglet-echanges").click()

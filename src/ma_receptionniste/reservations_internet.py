@@ -804,6 +804,7 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
         "consommations": consommations,
         "reglements": [],
         "historique": [],
+        "reservations_client": [],
         "compteurs": {
             "reservations": len(lignes),
             "consommations": len(consommations),
@@ -827,6 +828,8 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
             client=fiche["client"],
             reglements=fiche["reglements"],
             historique=fiche["historique"],
+            factures=fiche.get("factures", []),
+            reservations_client=fiche.get("reservations_client", []),
             consommations_conservees=consommations_conservees,
             notes_wubook=donnees["reservation"]["notes_informatiques"],
         )

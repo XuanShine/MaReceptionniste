@@ -58,7 +58,7 @@ async def _ouvrir(user: User, email: str, reservation_id: int) -> None:
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
     await user.open(url_reservation(reservation_id))
-    await user.should_see("Notes internes")
+    await user.should_see("Archives")
     await user.should_not_see("Consommation récurrente")
     _champ(user, "onglets-fiche").set_value("consommations")
 
@@ -93,7 +93,8 @@ async def test_le_suivi_depuis_les_consommations_deplace_la_ligne_dans_la_chambr
     _poser(reservation_id, "Arrivée tardive")
 
     await _ouvrir(user, EMAIL, reservation_id)
-    user.find("Notes internes").click()
+    user.find("Archives").click()
+    await user.should_see("Notes internes")
     await user.should_see(marker="notes-internes")
     notes_internes = _champ(user, "notes-internes")
     assert notes_internes.props["readonly"]
@@ -177,7 +178,8 @@ async def test_les_lignes_se_cumulent_et_le_total_suit_la_quantite_et_la_suppres
         return cumul
 
     await _ouvrir(user, EMAIL, reservation_id)
-    user.find("Notes internes").click()
+    user.find("Archives").click()
+    await user.should_see("Notes internes")
     await user.should_see(marker="notes-internes")
     notes = _champ(user, "notes-internes")
     await user.should_see("Qté par jour")
@@ -266,7 +268,8 @@ async def test_une_note_illisible_reste_visible_sans_ecraser_son_contenu(user: U
     await _ouvrir(user, "recurrente-illisible@hotel-panorama.fr", reservation_id)
     user.find(marker=f"ouvrir-suivi-{ligne}").click()
     await user.should_see(marker=f"case-suivi-{ligne}|{chambre}|{ARRIVEE.isoformat()}")
-    user.find("Notes internes").click()
+    user.find("Archives").click()
+    await user.should_see("Notes internes")
     await user.should_see(marker="notes-internes")
     assert _champ(user, "notes-internes").value == "["
     assert _champ(user, "notes-internes").props["readonly"]

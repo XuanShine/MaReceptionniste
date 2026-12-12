@@ -16,6 +16,7 @@ from ma_receptionniste.consultations import (
     lire_client,
     lister_chambres,
     lister_produits,
+    lister_reservations_client,
     options_chambres,
     options_types_chambre,
     rechercher_clients,
@@ -120,13 +121,23 @@ logger = logging.getLogger(__name__)
 
 PARTENAIRES = ["Booking.com", "Expedia", "Airbnb", "Direct", "Téléphone", "Site web", "Agence de voyage"]
 _CLE_AVERTISSEMENT_IMPORT = "avertissement_import_internet"
-ONGLETS_TEXTE = ("notes", "notes_client", "facturation", "notes_informatiques")
-ONGLETS_COMPTES = {
-    "reservations": "Réservations",
-    "consommations": "Consommations",
-    "reglements": "Règlements",
-    "modifications": "Modifications",
+CHAMPS_EDITABLES_FICHE = tuple(cle for cle in CHAMPS_FICHE if cle != "notes_informatiques")
+ONGLETS_COMPTES: dict[str, tuple[str, str]] = {
+    "reservations": ("Séjours", "bed"),
+    "consommations": ("Consommations", "room_service"),
+    "reglements": ("Règlements", "payments"),
 }
+ETAPES_CHECKIN: tuple[tuple[int, str, bool], ...] = (
+    (1, "Changer le statut", False),
+    (2, "Vérifier l'occupant", False),
+    (3, "Vérifier les notes", False),
+    (4, "Vérifier le séjour", False),
+    (5, "Vérifier les consommations", False),
+    (6, "Vérifier les règlements", False),
+    (7, "Faire la facturation (optionnel)", True),
+)
+_ETAPES_CHECKIN_PAR_NUMERO: dict[int, tuple[int, str, bool]] = {etape[0]: etape for etape in ETAPES_CHECKIN}
+_ETAPE_ONGLET_COMPTES: dict[str, int] = {"reservations": 4, "consommations": 5, "reglements": 6}
 OPTIONS_STATUT = {
     statut.value: STATUT_SEJOUR[statut].libelle
     for statut in (
@@ -163,6 +174,19 @@ COLONNES_LIGNES: tuple[tuple[str, Callable[[dict], str], str], ...] = (
     ("", lambda _: "", A_DROITE),
 )
 GROUPES_LIGNES = ((None, 3), ("Période / Prix", 5), ("Occupation / Taxe", 3), (None, 1))
+CLASSES_CELLULES_SEJOUR = {
+    "Arrivé": "fiche-sej-arrive",
+    "Type": "fiche-sej-type",
+    "Chambre": "fiche-sej-chambre",
+    "Nb nuits": "fiche-sej-nuits",
+    "Début": "fiche-sej-debut",
+    "Fin": "fiche-sej-fin",
+    "Prix TTC/nuit": "fiche-sej-prix",
+    "Montant": "fiche-sej-montant",
+    "Adultes": "fiche-sej-adultes",
+    "Enfants": "fiche-sej-enfants",
+    "Taxe de séjour": "fiche-sej-taxe",
+}
 COLONNES_CONSOMMATIONS = (
     ("Date", A_GAUCHE),
     ("Libellé", f"{A_GAUCHE} w-full"),
@@ -172,6 +196,16 @@ COLONNES_CONSOMMATIONS = (
     ("PU TTC", A_DROITE),
     ("Montant", f"{A_DROITE} font-semibold"),
     ("", A_DROITE),
+)
+CLASSES_CELLULES_CONSOMMATIONS = (
+    ("fiche-conso-date", "Date"),
+    ("fiche-conso-libelle", None),
+    ("fiche-conso-chambre", "Chambre"),
+    ("fiche-conso-qte-jour", "Qté / jour"),
+    ("fiche-conso-qte-totale", "Qté totale"),
+    ("fiche-conso-pu", "PU TTC"),
+    ("fiche-conso-montant", "Montant"),
+    ("fiche-conso-actions", None),
 )
 COLONNES_REGLEMENTS = (
     ("Date", A_GAUCHE),
@@ -183,6 +217,15 @@ COLONNES_HISTORIQUE = (
     ("Date", A_GAUCHE),
     ("Auteur", A_GAUCHE),
     ("Description", f"{A_GAUCHE} w-full whitespace-pre-line!"),
+)
+COLONNES_RESERVATIONS_CLIENT = (
+    ("Arrivée", A_GAUCHE),
+    ("Départ", A_GAUCHE),
+    ("Chambres", A_GAUCHE),
+    ("Canal", A_GAUCHE),
+    ("Statut", A_GAUCHE),
+    ("Total TTC", f"{A_DROITE} font-semibold"),
+    ("", A_DROITE),
 )
 TH = "px-3 py-1.5 text-xs font-semibold text-ardoise bg-slate-50 border-b border-slate-200 whitespace-nowrap"
 TD = "px-3 h-9 border-b border-slate-100 whitespace-nowrap tabular-nums"
@@ -230,11 +273,32 @@ class EntreeCtrlZ:
     detail: str | None = None
 
 
+class _AideCheckIn:
+    """État local de l'aide guidée pour le parcours check-in sur la fiche."""
+
+    def __init__(self) -> None:
+        self.actif: bool = False
+        self._pastilles: list[ui.element] = []
+
+    def enregistrer(self, pastille: ui.element) -> ui.element:
+        self._pastilles = [element for element in self._pastilles if not element.is_deleted]
+        pastille.set_visibility(self.actif)
+        self._pastilles.append(pastille)
+        return pastille
+
+    def basculer(self) -> bool:
+        self.actif = not self.actif
+        self._pastilles = [element for element in self._pastilles if not element.is_deleted]
+        for pastille in self._pastilles:
+            pastille.set_visibility(self.actif)
+        return self.actif
+
+
 @dataclass
 class EnteteFiche:
     titre: ui.label
-    badge_statut: ui.badge
     sous_titre: ui.label
+    badge_modifications: ui.badge | None = None
     badge_ctrl_z: ui.badge | None = None
     conteneur_ctrl_z: ui.column | None = None
     conteneur_etiquettes: ui.row | None = None
@@ -335,6 +399,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     entete_refs: list[EnteteFiche] = []
     historique_ctrl_z: list[EntreeCtrlZ] = []
     ouvrir_clients: list[Callable[..., None]] = []
+    aide_checkin = None if est_brouillon else _AideCheckIn()
     brouillon: BrouillonLigne | None = None
     ajout_en_cours = False
     enregistrement_en_cours = False
@@ -399,8 +464,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             occupant = (str(valeurs.get("nom_occupant") or "")).strip()
             nom_affiche = occupant or (str(valeurs.get("nom") or "")).strip() or client_nom or "Aucun client"
             vue.titre.set_text(nom_affiche)
-        if not vue.badge_statut.is_deleted:
-            _styliser_badge_statut(vue.badge_statut, statut_courant())
+        select_statut = champs.get("statut")
+        if isinstance(select_statut, ui.select) and not select_statut.is_deleted:
+            _styliser_select_statut(select_statut, valeurs.get("statut"))
         if not vue.sous_titre.is_deleted:
             partenaire = (str(valeurs.get("partenaire") or "")).strip() or None
             vue.sous_titre.set_text(_texte_details_entete(donnees, partenaire_saisi=partenaire))
@@ -419,9 +485,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             champ = champs.get(cle)
             if champ is not None and not champ.is_deleted:
                 champ.set_enabled(modifiable)
-        bouton_delier = champs.get("delier_client")
-        if bouton_delier is not None and not bouton_delier.is_deleted:
-            bouton_delier.set_enabled(modifiable)
+        for cle in ("delier_client", "copier_coordonnees_client"):
+            bouton = champs.get(cle)
+            if bouton is not None and not bouton.is_deleted:
+                bouton.set_enabled(modifiable)
+        for cle in ("rechercher_client", "lier_client"):
+            bouton = champs.get(cle)
+            if bouton is not None and not bouton.is_deleted:
+                bouton.set_enabled(not modifie_dossier)
 
     def synchroniser_valeurs_depuis_champs(cles: Iterable[str]) -> None:
         for cle in cles:
@@ -447,7 +518,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             actualiser_entete()
             return False
         async with verrou_fiche:
-            cibles = list(CHAMPS_FICHE) if cles is None else [cle for cle in cles if cle in CHAMPS_FICHE]
+            cibles = (
+                list(CHAMPS_EDITABLES_FICHE)
+                if cles is None
+                else [cle for cle in cles if cle in CHAMPS_EDITABLES_FICHE]
+            )
             synchroniser_valeurs_depuis_champs(cibles)
             modifies = champs_modifies(enregistre, {cle: valeurs[cle] for cle in cibles})
             if not modifies:
@@ -503,9 +578,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 champ = champs.get(cle)
                 if champ is None or champ.is_deleted or champ.value == envoyes[cle]:
                     _synchroniser_champ_heure(cle, nouveaux[cle])
-            identite = champs.get("identite")
-            if identite is not None and not identite.is_deleted:
-                identite.set_text(_texte_client(client_nom, client_id))
             actualiser_entete()
             if (
                 "statut" in modifies
@@ -514,6 +586,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ):
                 dessiner_sejours()
             if not silencieux:
+                if any(cle in modifies for cle in ("statut", "partenaire", "nom_occupant")):
+                    await rafraichir_reservations_client()
                 await historique.refresh()
                 compter()
             return True
@@ -543,11 +617,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 champ = champs.get(cle)
                 if champ is not None and not champ.is_deleted:
                     champ.set_value(aff)
-            identite = champs.get("identite")
-            if identite is not None and not identite.is_deleted:
-                identite.set_text(_texte_client(client_nom, client_id))
+            await section_client.refresh()
             verrouiller_client()
             if est_brouillon:
+                donnees["reservations_client"] = await run_io(lister_reservations_client, client_id)
+                await rafraichir_reservations_client()
                 actualiser_entete()
                 return
             if client_id == enregistre_client_id:
@@ -570,6 +644,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 transition = f"{ancien_nom or 'Aucun client'} -> {client_nom}"
             tracer("Client", "Fiche", transition)
             actualiser_entete()
+            await rafraichir_reservations_client()
             await historique.refresh()
             compter()
 
@@ -591,11 +666,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 champ = champs.get(cle)
                 if champ is not None and not champ.is_deleted:
                     champ.set_value("")
-            identite = champs.get("identite")
-            if identite is not None and not identite.is_deleted:
-                identite.set_text(_texte_client(client_nom, client_id))
+            await section_client.refresh()
             verrouiller_client()
             if est_brouillon:
+                donnees["reservations_client"] = []
+                await rafraichir_reservations_client()
                 actualiser_entete()
                 return
             await run_io(delier_client, reservation_id, user_id)
@@ -604,6 +679,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             enregistre_client_id = None
             tracer("Client", "Fiche", f"{ancien_nom} -> Aucun client")
             actualiser_entete()
+            await rafraichir_reservations_client()
             await historique.refresh()
             compter()
             ui.notify("Client délié", type="positive")
@@ -669,6 +745,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         dessiner_persiste()
         await consommations.refresh()
         await totaux.refresh()
+        await rafraichir_reservations_client()
         await historique.refresh()
         compter()
         actualiser_solde_reglement()
@@ -678,6 +755,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if reconstruire_lignes:
             await consommations.refresh()
         await totaux.refresh()
+        await rafraichir_reservations_client()
         await historique.refresh()
         compter()
         actualiser_solde_reglement()
@@ -705,7 +783,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         if await ouvrir_prochaine_chambre_manquante(alerte=True):
             return None
         try:
-            synchroniser_valeurs_depuis_champs(CHAMPS_FICHE)
+            synchroniser_valeurs_depuis_champs(CHAMPS_EDITABLES_FICHE)
             lignes = list(donnees["lignes"])
             if brouillon is not None:
                 lignes.append(_lire_brouillon(brouillon))
@@ -787,8 +865,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await reglements.refresh()
         await totaux.refresh()
         actualiser_pastille_facturation()
-        await infos.refresh()
         await infos_facture.refresh()
+        await rafraichir_reservations_client()
         verrouiller_client()
         await actions.refresh()
         await historique.refresh()
@@ -812,8 +890,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         enregistre["statut"] = nouveaux["statut"]
         valeurs["statut"] = _valeur_affichee(nouveaux["statut"])
         actualiser_entete()
-        await infos.refresh()
+        await statut_entete.refresh()
         await infos_facture.refresh()
+        await rafraichir_reservations_client()
         verrouiller_client()
         await actions.refresh()
         await historique.refresh()
@@ -1016,23 +1095,87 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             email=(str(valeurs.get("email_occupant") or "")).strip() or None,
         )
 
+    async def copier_coordonnees_vers_client() -> None:
+        if client_id is None or modifie_dossier:
+            return
+        synchroniser_valeurs_depuis_champs(("telephone_occupant", "email_occupant"))
+        a_copier: dict[str, str] = {}
+        tel_resa = str(valeurs.get("telephone_occupant") or "").strip()
+        email_resa = str(valeurs.get("email_occupant") or "").strip()
+        if tel_resa:
+            a_copier["telephone"] = tel_resa
+        if email_resa:
+            a_copier["email"] = email_resa
+        if not a_copier:
+            ui.notify("Aucun téléphone ni email de réservation à copier", type="info")
+            return
+        deja_identiques = all(str(valeurs.get(cle) or "").strip() == valeur for cle, valeur in a_copier.items())
+        for cle, valeur in a_copier.items():
+            valeurs[cle] = valeur
+            champ = champs.get(cle)
+            if champ is not None and not champ.is_deleted:
+                champ.set_value(valeur)
+        if est_brouillon:
+            ui.notify("Coordonnées copiées dans la fiche client", type="positive")
+            return
+        if deja_identiques:
+            ui.notify("Les coordonnées client sont déjà à jour", type="info")
+            return
+        if await sauver_champs_modifies(tuple(a_copier)):
+            ui.notify("Coordonnées copiées dans la fiche client", type="positive")
+
     @ui.refreshable
-    def infos() -> None:
-        champs.update(
-            _infos(
-                donnees,
-                valeurs,
-                ouvrir_recherche_client,
-                confirmation_delier_client.open,
-                client_nom,
-                client_id,
-                sauver_champ,
-                quand_statut_change,
-            )
+    def statut_entete() -> None:
+        statut = statut_courant()
+        with ui.row().classes("items-center gap-1.5 no-wrap"):
+            if statut == StatutReservation.annulee:
+                champs.pop("statut", None)
+                etiquette = (
+                    ui.badge(STATUT_SEJOUR[StatutReservation.annulee].libelle)
+                    .props("color=negative-soft text-color=negative")
+                    .classes("px-2 py-1 font-medium")
+                    .mark("badge-statut")
+                )
+                champs["badge_statut"] = etiquette
+            else:
+                champs.pop("badge_statut", None)
+                select_statut = ui.select(OPTIONS_STATUT).bind_value(valeurs, "statut").mark("statut-reservation")
+                _styliser_select_statut(select_statut, valeurs.get("statut"))
+                champs["statut"] = select_statut
+
+                def _quand_statut_change(evenement) -> None:
+                    _styliser_select_statut(select_statut, evenement.value)
+                    quand_statut_change(evenement.value)
+
+                select_statut.on_value_change(_quand_statut_change)
+            _pastille_checkin(aide_checkin, 1)
+
+    async def ouvrir_reservation_client(cible_uuid: str) -> None:
+        if est_brouillon:
+            ui.navigate.to(f"/reservations/{cible_uuid}", new_tab=True)
+            return
+        await purger_tout()
+        ui.navigate.to(f"/reservations/{cible_uuid}")
+
+    @ui.refreshable
+    def reservations_client_vue() -> None:
+        _liste_reservations_client(
+            donnees.get("reservations_client", []),
+            client_id,
+            reservation_id,
+            ouvrir_reservation_client,
         )
-        if modifie_dossier:
-            champs["rechercher_client"].disable()
-            verrouiller_client()
+
+    def actualiser_onglet_reservations_client() -> None:
+        onglet = champs.get("onglet_reservations_client")
+        if onglet is None or onglet.is_deleted:
+            return
+        nb = len(donnees.get("reservations_client", []))
+        onglet.set_label(f"Anciennes Réservations ({nb})" if nb else "Anciennes Réservations")
+
+    async def rafraichir_reservations_client() -> None:
+        await reservations_client_vue.refresh()
+        actualiser_onglet_reservations_client()
 
     @ui.refreshable
     def infos_facture() -> None:
@@ -1129,6 +1272,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         else:
                             ligne.update(nouvelle)
                         await totaux.refresh()
+                        await rafraichir_reservations_client()
                         await historique.refresh()
                         compter()
                         actualiser_solde_reglement()
@@ -1201,7 +1345,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         purgeurs_consommations.clear()
         lignes = donnees["consommations"]
         chambres = chambres_du_sejour(donnees["lignes"])
-        with ui.element("table").classes("w-full text-sm border-collapse"):
+        with (
+            ui.element("table")
+            .classes("w-full text-sm border-collapse fiche-table-responsive fiche-table-consommations")
+        ):
             with ui.element("thead"), ui.element("tr"):
                 for titre, classes in COLONNES_CONSOMMATIONS:
                     _th(titre, classes)
@@ -1267,6 +1414,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     actualiser_ligne()
                 await calendrier.refresh()
                 await totaux.refresh()
+                await rafraichir_reservations_client()
                 await historique.refresh()
                 compter()
                 actualiser_solde_reglement()
@@ -1319,7 +1467,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 suivis_ouverts.discard(identifiant)
             await calendrier.refresh()
 
-        with ui.element("tr").mark(f"suivi-consommation-{identifiant}") as volet:
+        with ui.element("tr").classes("fiche-conso-suivi").mark(f"suivi-consommation-{identifiant}") as volet:
             with (
                 ui.element("td")
                 .props(f"colspan={len(COLONNES_CONSOMMATIONS)}")
@@ -1457,6 +1605,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     for ligne in donnees["reglements"]
                 ],
                 "Aucun règlement enregistré.",
+                classe_table="fiche-table-responsive fiche-table-reglements-ro",
+                classe_ligne="fiche-regl-ligne-ro",
+                classes_cellules=(
+                    ("fiche-regl-date", "Date"),
+                    ("fiche-regl-mode", "Mode"),
+                    ("fiche-regl-montant", "Montant"),
+                ),
             )
             return
         _tableau_reglements(
@@ -1486,9 +1641,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     def actions() -> None:
         annulee = donnees["reservation"]["statut"] == StatutReservation.annulee
         facturation_active = not est_brouillon and not annulee
-        ui.button("Facturer", icon="receipt_long", on_click=consulter_facture).props("outline").set_enabled(
-            facturation_active
-        )
+        with (
+            ui.button("Facturer", icon="receipt_long", on_click=consulter_facture)
+            .props("outline")
+            .mark("bouton-facturer") as bouton_facturer
+        ):
+            _pastille_checkin(aide_checkin, 7, marque="etape-checkin-7-bouton", classes="ml-1.5")
+        bouton_facturer.set_enabled(facturation_active)
         bouton_devis(reservation_id, actif=facturation_active, avant=purger_tout)
         ui.button("Annuler la réservation", icon="event_busy", on_click=confirmation_annulation.open).props(
             "outline color=negative"
@@ -1498,8 +1657,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         )
 
     def compter() -> None:
-        for cle, onglet in onglets_comptes.items():
-            onglet.props["label"] = f"{ONGLETS_COMPTES[cle]} ({donnees['compteurs'][cle]})"
+        for cle, (libelle, _) in ONGLETS_COMPTES.items():
+            onglets_comptes[cle].set_label(f"{libelle} ({donnees['compteurs'][cle]})")
+        if entete_refs:
+            badge_modifs = entete_refs[0].badge_modifications
+            if badge_modifs is not None and not badge_modifs.is_deleted:
+                nb_modifs = donnees["compteurs"]["modifications"]
+                badge_modifs.set_text(str(nb_modifs))
+                badge_modifs.visible = nb_modifs > 0
 
     if est_brouillon:
         ui.add_body_html(RACCOURCIS_BROUILLON)
@@ -2046,7 +2211,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     if modifie_dossier:
         _recalculer_brouillon()
 
-    with page(CHEMIN_RESERVATIONS_INTERNET if est_brouillon else ACTIF_DETAIL, "Fiche séjour"):
+    with page(CHEMIN_RESERVATIONS_INTERNET if est_brouillon else ACTIF_DETAIL, "Fiche séjour", responsive=True):
         ouvrir_ligne = _dialogue_ligne(
             user_id,
             apres_dialogue_ligne,
@@ -2102,16 +2267,50 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         with ui.dialog().mark("dialogue-taxes-sejour") as dialogue_taxes_sejour:
             with ui.card().classes("w-[42rem] max-w-full gap-3 p-5"):
                 contenu_dialogue_taxes_sejour()
+        with ui.dialog().mark("dialogue-modifications") as dialogue_modifications:
+            with ui.card().classes("w-[56rem] max-w-[95vw] p-0 gap-0 overflow-hidden") as carte_modifications:
+                with ui.row().classes(
+                    "w-full items-center justify-between gap-2 px-5 py-3 border-b border-slate-200 bg-slate-50"
+                ):
+                    ui.label("Journal des modifications").classes("text-base font-semibold")
+                    (
+                        ui.button(icon="close", on_click=dialogue_modifications.close)
+                        .props('flat round dense color=ardoise aria-label="Fermer"')
+                        .mark("fermer-modifications")
+                    )
+                with _barre_saisie(haut=True):
+                    note = (
+                        ui.input("Ajouter une note au journal")
+                        .classes("w-full sm:flex-1")
+                        .on("keydown.enter", noter)
+                    )
+                    bouton_note = ui.button("Ajouter la note", icon="edit_note", on_click=noter).classes(
+                        "w-full sm:w-auto"
+                    )
+                    bouton_note.set_enabled(not est_brouillon)
+                with ui.element("div").classes("w-full max-h-[65vh] overflow-y-auto"):
+                    historique()
+                with ui.row().classes("w-full justify-end px-5 py-3 border-t border-slate-200 bg-slate-50"):
+                    ui.button("Fermer", on_click=dialogue_modifications.close).props("flat color=ardoise")
+        carte_modifications.set_visibility(False)
+        dialogue_modifications.on_value_change(lambda e: carte_modifications.set_visibility(bool(e.value)))
+
+        async def ouvrir_modifications() -> None:
+            if not est_brouillon:
+                await purger_tout()
+            dialogue_modifications.open()
+
         ouvrir_clients.append(_dialogue_clients(appliquer_client))
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0"):
+        with ui.card().props("flat bordered").classes("w-full rounded-lg p-0 gap-0 fiche-conteneur min-w-0"):
             vue_entete = _entete(
                 donnees,
                 abandonner if est_brouillon else partir,
-                statut_courant(),
+                ouvrir_modifications,
+                statut_entete,
                 afficher_ctrl_z=not est_brouillon,
+                aide_checkin=aide_checkin,
             )
             entete_refs.append(vue_entete)
-            champs["badge_statut"] = vue_entete.badge_statut
             rafraichir_ctrl_z()
             if modifie_dossier:
                 ancien_rcode = modification_internet.dossier[1]
@@ -2119,35 +2318,230 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     ui.label(f"Modification WuBook · {ancien_rcode} → {rcode_brouillon}").classes("font-medium")
                     if any(ligne["origine_inconnue"] for ligne in consommations_conservees):
                         ui.label("Vérifiez les lignes à reprendre dans l’onglet Consommations.").classes("text-sm")
-            with ui.element("div").classes("w-full grid grid-cols-12 gap-6 px-6 py-5"):
-                with ui.column().classes("col-span-5 gap-0"):
-                    infos()
-                with ui.column().classes("col-span-7 gap-0"):
+            with ui.element("div").classes("w-full fiche-grille-haute"):
+                with ui.column().classes("gap-3 fiche-col-client"):
+                    with (
+                        ui.card()
+                        .props("flat bordered")
+                        .classes("w-full rounded-lg p-4 gap-3")
+                        .mark("carte-client-reservation")
+                    ):
+                        ui.label("OCCUPANT (RÉSERVATION)").classes(
+                            "text-[11px] font-semibold tracking-wider text-ardoise uppercase"
+                        )
+                        with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                            occupant = (
+                                ui.input("Occupant (planning)", placeholder="Nom sur le planning")
+                                .bind_value(valeurs, "nom_occupant")
+                                .on("blur", lambda: sauver_champ("nom_occupant"))
+                                .on("keydown.enter", lambda: sauver_champ("nom_occupant"))
+                                .classes("flex-1")
+                                .mark("occupant-reservation")
+                            )
+                            loupe = (
+                                ui.button(icon="search", on_click=ouvrir_recherche_client)
+                                .props("flat round dense color=primary")
+                                .mark("loupe-occupant")
+                            )
+                            loupe.tooltip("Rechercher ce nom dans le répertoire client")
+                            _pastille_checkin(aide_checkin, 2, classes="ml-1")
+                        with ui.element("div").classes("w-full fiche-grille-duo"):
+                            telephone_occupant = (
+                                ui.input("Tél. résa")
+                                .bind_value(valeurs, "telephone_occupant")
+                                .on("blur", lambda: sauver_champ("telephone_occupant"))
+                                .on("keydown.enter", lambda: sauver_champ("telephone_occupant"))
+                                .mark("telephone-reservation")
+                            )
+                            email_occupant = (
+                                ui.input("Email résa")
+                                .bind_value(valeurs, "email_occupant")
+                                .on("blur", lambda: sauver_champ("email_occupant"))
+                                .on("keydown.enter", lambda: sauver_champ("email_occupant"))
+                                .mark("email-reservation")
+                            )
+                        with ui.element("div").classes("w-full fiche-grille-duo"):
+                            heure_check_in = (
+                                _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
+                                .props(f'label="{CHAMPS_FICHE["heure_check_in"][1]}"')
+                                .classes(replace="w-full")
+                            )
+                            heure_check_out = (
+                                _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
+                                .props(f'label="{CHAMPS_FICHE["heure_check_out"][1]}"')
+                                .classes(replace="w-full")
+                            )
+                        champs.update(
+                            {
+                                "nom_occupant": occupant,
+                                "rechercher_client": loupe,
+                                "telephone_occupant": telephone_occupant,
+                                "email_occupant": email_occupant,
+                                "heure_check_in": heure_check_in,
+                                "heure_check_out": heure_check_out,
+                            }
+                        )
+
+                        ui.separator()
+
+                        @ui.refreshable
+                        def section_client() -> None:
+                            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.label("FICHE CLIENT").classes(
+                                        "text-[11px] font-semibold tracking-wider text-ardoise uppercase"
+                                    )
+                                    if client_id is not None:
+                                        (
+                                            ui.badge(f"n° {client_id}")
+                                            .props("color=primary-soft text-color=primary")
+                                            .classes("px-2 py-0.5 text-xs font-semibold")
+                                            .mark("client-sejour-id")
+                                        )
+                                if client_id is not None:
+                                    bouton_copier = (
+                                        ui.button(
+                                            "Copier tél/email",
+                                            icon="content_copy",
+                                            on_click=copier_coordonnees_vers_client,
+                                        )
+                                        .props(
+                                            "outline dense no-caps size=sm color=primary "
+                                            'aria-label="Copier tél et email résa vers le client"'
+                                        )
+                                        .tooltip("Copier Tél. résa et Email résa vers la fiche client")
+                                        .mark("copier-coordonnees-client")
+                                    )
+                                    champs["copier_coordonnees_client"] = bouton_copier
+                                    with ui.row().classes("items-center gap-0.5"):
+                                        bouton_delier = (
+                                            ui.button(icon="link_off", on_click=confirmation_delier_client.open)
+                                            .props('flat dense round color=negative aria-label="Délier le client"')
+                                            .tooltip("Délier le client")
+                                            .mark("delier-client")
+                                        )
+                                        champs["delier_client"] = bouton_delier
+
+                            if client_id is None:
+                                for cle in (
+                                    "nom",
+                                    "pays",
+                                    "telephone",
+                                    "email",
+                                    "adresse",
+                                    "delier_client",
+                                    "copier_coordonnees_client",
+                                ):
+                                    champs.pop(cle, None)
+                                with (
+                                    ui.column()
+                                    .classes(
+                                        "w-full items-center gap-2 p-3 rounded-lg border border-dashed "
+                                        "border-slate-300 bg-slate-50 text-center"
+                                    )
+                                    .mark("client-vide")
+                                ):
+                                    ui.label("Aucune fiche client rattachée.").classes("text-xs text-ardoise")
+                                    champs["lier_client"] = (
+                                        ui.button(
+                                            "Choisir ou créer un client",
+                                            icon="person_search",
+                                            on_click=ouvrir_recherche_client,
+                                        )
+                                        .props("outline dense color=primary")
+                                        .mark("lier-client")
+                                    )
+                                verrouiller_client()
+                                return
+
+                            champs.pop("lier_client", None)
+                            nom_cli = (
+                                ui.input("Nom", placeholder="Nom du client")
+                                .bind_value(valeurs, "nom")
+                                .on("blur", lambda: sauver_champ("nom"))
+                                .on("keydown.enter", lambda: sauver_champ("nom"))
+                                .classes("w-full")
+                                .mark("nom-client")
+                            )
+                            pays_cli = (
+                                ui.input("Pays de nat.", autocomplete=PAYS_COURANTS)
+                                .bind_value(valeurs, "pays")
+                                .on("blur", lambda: sauver_champ("pays"))
+                                .on("keydown.enter", lambda: sauver_champ("pays"))
+                                .classes("w-full")
+                                .mark("pays-client")
+                            )
+                            with ui.element("div").classes("w-full fiche-grille-duo"):
+                                tel_cli = (
+                                    ui.input("Téléphone")
+                                    .bind_value(valeurs, "telephone")
+                                    .on("blur", lambda: sauver_champ("telephone"))
+                                    .on("keydown.enter", lambda: sauver_champ("telephone"))
+                                    .mark("telephone-client")
+                                )
+                                email_cli = (
+                                    ui.input("Email")
+                                    .bind_value(valeurs, "email")
+                                    .on("blur", lambda: sauver_champ("email"))
+                                    .on("keydown.enter", lambda: sauver_champ("email"))
+                                    .mark("email-client")
+                                )
+                            adresse_cli = (
+                                ui.textarea("Adresse")
+                                .bind_value(valeurs, "adresse")
+                                .on("blur", lambda: sauver_champ("adresse"))
+                                .props("rows=3")
+                                .classes("w-full")
+                                .mark("adresse-client")
+                            )
+                            champs.update(
+                                {
+                                    "nom": nom_cli,
+                                    "pays": pays_cli,
+                                    "telephone": tel_cli,
+                                    "email": email_cli,
+                                    "adresse": adresse_cli,
+                                }
+                            )
+                            verrouiller_client()
+
+                        section_client()
+                with ui.column().classes("gap-0 fiche-col-onglets"):
                     champs.update(
                         _onglets_contacts(
                             valeurs,
-                            infos_facture,
                             sauver_champ,
                             lambda _: sauver_champs_modifies(),
+                            rcode=donnees["reservation"]["rcode"],
                             notes_internes=donnees["reservation"]["notes_internes"],
-                            a_factures=lambda: (
-                                bool(donnees.get("factures")) or bool(donnees["reservation"].get("numero_facture"))
-                            ),
+                            reservations_client_vue=reservations_client_vue,
+                            aide_checkin=aide_checkin,
                         )
                     )
+            actualiser_onglet_reservations_client()
             verrouiller_client()
-            if modifie_dossier:
-                champs["notes_informatiques"].props("readonly")
-                champs["facturation"].props("readonly")
 
             with ui.column().classes("w-full gap-0 border-t border-slate-200"):
                 with (
                     ui.tabs(value="reservations")
-                    .props("dense align=left no-caps inline-label active-color=primary indicator-color=primary")
+                    .props(
+                        "dense align=left no-caps inline-label outside-arrows mobile-arrows "
+                        "active-color=primary indicator-color=primary"
+                    )
                     .classes("w-full px-3 text-ardoise border-b border-slate-200")
                     .mark("onglets-fiche") as onglets
                 ):
-                    onglets_comptes = {cle: ui.tab(cle) for cle in ONGLETS_COMPTES}
+                    onglets_comptes: dict[str, ui.tab] = {}
+                    for cle, (libelle, icone) in ONGLETS_COMPTES.items():
+                        with ui.tab(cle, libelle, icon=icone).mark(f"onglet-{cle}") as onglet_compte:
+                            _pastille_checkin(aide_checkin, _ETAPE_ONGLET_COMPTES[cle], classes="ml-1.5")
+                        onglets_comptes[cle] = onglet_compte
+                    with ui.tab("facturation", "Facturation", icon="receipt_long").mark(
+                        "onglet-facturation"
+                    ) as onglet_facturation:
+                        _pastille_checkin(aide_checkin, 7, marque="etape-checkin-7-onglet", classes="ml-1.5")
+                champs["onglet_facturation"] = onglet_facturation
+                actualiser_pastille_facturation()
                 compter()
                 with ui.tab_panels(onglets, value="reservations", animated=False).classes("w-full"):
                     with ui.tab_panel("reservations").classes("p-0 relative"):
@@ -2289,8 +2683,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         dessiner_persiste()
                         dessiner_pied()
-                    with ui.tab_panel("consommations").classes("p-0 overflow-x-auto"):
-                        consommations()
+                    with ui.tab_panel("consommations").classes("p-0"):
+                        with ui.element("div").classes("w-full overflow-x-auto"):
+                            consommations()
                         if consommations_conservees:
                             with ui.column().classes("w-full gap-1 px-5 py-3 border-t border-slate-200"):
                                 ui.label("Consommations du dossier existant").classes("font-medium")
@@ -2317,18 +2712,25 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     label="Produit",
                                     with_input=True,
                                 )
-                                .classes("w-64")
+                                .classes("w-full sm:w-64 fiche-saisie-champ")
                                 .mark("produit-consommation")
                             )
-                            bouton_consommation = ui.button(
-                                "Ajouter", icon="add", on_click=ajouter_une_consommation
-                            ).mark("ajouter-consommation")
+                            bouton_consommation = (
+                                ui.button("Ajouter", icon="add", on_click=ajouter_une_consommation)
+                                .classes("w-full sm:w-auto fiche-saisie-bouton")
+                                .mark("ajouter-consommation")
+                            )
                         onglets.on_value_change(sur_changement_onglet)
                     with ui.tab_panel("reglements").classes("p-0"):
                         totaux()
-                        reglements()
+                        with ui.element("div").classes("w-full overflow-x-auto"):
+                            reglements()
                         with _barre_saisie():
-                            mode = ui.select({}, label="Mode").classes("w-56").mark("mode-reglement")
+                            mode = (
+                                ui.select({}, label="Mode")
+                                .classes("w-full sm:w-56 fiche-saisie-champ")
+                                .mark("mode-reglement")
+                            )
                             montant_reglement = (
                                 _champ_euros(
                                     "Montant",
@@ -2336,28 +2738,39 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                     fleches=False,
                                     autoriser_negatif=True,
                                 )
-                                .classes("w-36")
+                                .classes("w-full sm:w-36 fiche-saisie-champ")
                                 .mark("montant-reglement")
                             )
-                            bouton_reglement = ui.button(
-                                "Enregistrer le règlement", icon="add", on_click=ajouter_un_reglement
-                            ).mark("ajouter-reglement")
+                            bouton_reglement = (
+                                ui.button(
+                                    "Enregistrer le règlement", icon="add", on_click=ajouter_un_reglement
+                                )
+                                .classes("w-full sm:w-auto fiche-saisie-bouton")
+                                .mark("ajouter-reglement")
+                            )
                             aucun_mode_reglement = ui.label("Aucun mode de paiement actif.").classes(
                                 "text-sm text-ardoise"
                             )
                             synchroniser_modes_reglement()
-                    with ui.tab_panel("modifications").classes("p-0"):
-                        with _barre_saisie(haut=True):
-                            note = ui.input("Ajouter une note au journal").classes("flex-1").on("keydown.enter", noter)
-                            bouton_note = ui.button("Ajouter la note", icon="edit_note", on_click=noter)
-                            bouton_note.set_enabled(not est_brouillon)
-                        historique()
+                    with ui.tab_panel("facturation").classes("p-4"):
+                        infos_facture()
+                        zone_facturation = (
+                            ui.textarea(label="Notes de facturation")
+                            .bind_value(valeurs, "facturation")
+                            .on("blur", lambda: sauver_champ("facturation"))
+                            .props("rows=4")
+                            .classes("w-full")
+                            .on_value_change(lambda _: actualiser_pastille_facturation())
+                            .mark("facturation-reservation")
+                        )
+                        if modifie_dossier:
+                            zone_facturation.props("readonly")
+                        champs["facturation"] = zone_facturation
             with ui.row().classes(
-                "w-full items-center gap-2 px-6 py-3 bg-white border-t border-slate-200 rounded-b-lg "
-                "sticky bottom-0 z-10"
+                "w-full items-center gap-2 bg-white border-t border-slate-200 rounded-b-lg fiche-pied-actions"
             ):
                 actions()
-                ui.space()
+                ui.space().classes("fiche-pied-espace")
                 if est_brouillon:
                     ui.label("Ctrl+S confirme · Échap abandonne").classes("text-xs text-slate-400 mr-2")
                     ui.button("Confirmer", icon="check", on_click=confirmer)
@@ -2474,33 +2887,16 @@ def _champs(fiche: dict) -> dict:
     return {cle: sources[modele][cle] for cle, (modele, _) in CHAMPS_FICHE.items()}
 
 
-def _styliser_badge_statut(etiquette: ui.badge, statut: StatutReservation | str) -> None:
-    valeur = StatutReservation(str(statut))
-    etiquette.set_text(STATUT_SEJOUR[valeur].libelle)
-    if valeur == StatutReservation.confirmee:
-        etiquette.props("color=warning text-color=white")
-        etiquette.classes(replace="px-3 py-1.5 text-sm font-bold shadow-sm")
-    elif valeur == StatutReservation.en_cours:
-        etiquette.props("color=positive-soft text-color=positive")
-        etiquette.classes(replace="px-2 py-1 font-medium")
-    elif valeur == StatutReservation.annulee:
-        etiquette.props("color=negative-soft text-color=negative")
-        etiquette.classes(replace="px-2 py-1 font-medium")
-    else:
-        etiquette.props("color=ardoise-soft text-color=ardoise")
-        etiquette.classes(replace="px-2 py-1 font-medium")
-
-
 def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation | str | None) -> None:
     if statut is None:
         return
     valeur = StatutReservation(str(statut))
     select_statut.props(remove="bg-color color")
     if valeur == StatutReservation.confirmee:
-        select_statut.props("bg-color=warning color=warning")
+        select_statut.props("bg-color=negative color=negative")
         select_statut.classes(
             replace=(
-                "w-48 rounded font-semibold shadow-sm ring-2 ring-warning/40 "
+                "w-44 rounded font-semibold shadow-sm ring-2 ring-negative/40 "
                 "[&_.q-field__native]:text-white [&_.q-field__native]:font-semibold "
                 "[&_.q-field__append]:text-white"
             )
@@ -2508,10 +2904,10 @@ def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation 
     elif valeur == StatutReservation.en_cours:
         select_statut.props("bg-color=positive-soft color=positive")
         select_statut.classes(
-            replace="w-48 rounded [&_.q-field__native]:text-positive [&_.q-field__native]:font-semibold"
+            replace="w-44 rounded [&_.q-field__native]:text-positive [&_.q-field__native]:font-semibold"
         )
     else:
-        select_statut.classes(replace="w-48")
+        select_statut.classes(replace="w-44")
 
 
 def _texte_details_entete(fiche: dict, *, partenaire_saisi: str | None = None) -> str:
@@ -2582,163 +2978,101 @@ def _remplir_etiquettes_entete(
 def _entete(
     fiche: dict,
     retour: Callable[[], Awaitable[None]],
-    statut_affiche: StatutReservation | None = None,
+    ouvrir_modifications: Callable[[], Awaitable[None]],
+    statut_entete: Callable[[], None],
     *,
     afficher_ctrl_z: bool = False,
+    aide_checkin: _AideCheckIn | None = None,
 ) -> EnteteFiche:
-    statut = statut_affiche or fiche["reservation"]["statut"]
     badge_ctrl_z: ui.badge | None = None
     conteneur_ctrl_z: ui.column | None = None
-    with ui.row().classes("w-full items-center gap-4 px-6 py-4 border-b border-slate-200 no-wrap"):
+    with ui.row().classes("w-full border-b border-slate-200 fiche-entete"):
         with ui.column().classes("gap-1 min-w-0"):
             with ui.row().classes("items-center gap-3 flex-wrap"):
-                titre = ui.label(
-                    fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"] or "Aucun client"
-                ).classes("text-2xl font-semibold leading-tight")
-                etiquette = ui.badge().mark("badge-statut")
-                _styliser_badge_statut(etiquette, statut)
+                titre = (
+                    ui.label(fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"] or "Aucun client")
+                    .classes("text-xl sm:text-2xl font-semibold leading-tight")
+                    .mark("titre-reservation")
+                )
+                statut_entete()
                 conteneur_etiquettes = (
                     ui.row().classes("items-center gap-1.5 flex-wrap").mark("etiquettes-entete-reservation")
                 )
                 signature_etiquettes = _remplir_etiquettes_entete(conteneur_etiquettes, fiche["lignes"])
             sous_titre = ui.label(_texte_details_entete(fiche)).classes("text-sm text-ardoise")
-        ui.space()
-        if afficher_ctrl_z:
+        ui.space().classes("fiche-entete-espace")
+        with ui.row().classes("fiche-entete-actions"):
+            if aide_checkin is not None:
+                bouton_aide = (
+                    ui.button("Aide", icon="help_outline")
+                    .props('outline dense color=ardoise aria-pressed="false"')
+                    .classes("font-medium")
+                    .mark("bouton-aide-checkin")
+                )
+                info_aide = ui.tooltip("Afficher le parcours check-in")
+                info_aide.props["target"] = f"#{bouton_aide.html_id}"
+
+                def basculer_aide() -> None:
+                    actif = aide_checkin.basculer()
+                    if actif:
+                        bouton_aide.props(remove="outline")
+                        bouton_aide.props("color=secondary")
+                        bouton_aide.props["aria-pressed"] = "true"
+                        info_aide.set_text("Masquer le parcours check-in")
+                    else:
+                        bouton_aide.props("outline color=ardoise")
+                        bouton_aide.props["aria-pressed"] = "false"
+                        info_aide.set_text("Afficher le parcours check-in")
+
+                bouton_aide.on_click(basculer_aide)
             with (
-                ui.button("CTRL Z", icon="history")
+                ui.button("Modifications", icon="list_alt", on_click=ouvrir_modifications)
                 .props("outline dense color=ardoise")
                 .classes("font-medium")
-                .mark("bouton-ctrl-z") as bouton_ctrl_z
+                .mark("bouton-modifications")
             ):
-                badge_ctrl_z = ui.badge("0").props("color=primary text-color=white floating").mark("compteur-ctrl-z")
-                badge_ctrl_z.visible = False
+                badge_modifications = (
+                    ui.badge("0").props("color=ardoise text-color=white floating").mark("compteur-modifications")
+                )
+                badge_modifications.visible = False
+            if afficher_ctrl_z:
                 with (
-                    ui.menu()
-                    .props("no-parent-event anchor='bottom right' self='top right'")
-                    .classes("p-0 min-w-80 max-w-[40rem]")
-                    .mark("menu-ctrl-z") as menu_ctrl_z
+                    ui.button("Modifications Rapides", icon="history")
+                    .props("outline dense color=ardoise")
+                    .classes("font-medium")
+                    .mark("bouton-ctrl-z") as bouton_ctrl_z
                 ):
-                    with ui.row().classes(
-                        "w-full items-center justify-between gap-4 px-3 py-2 bg-slate-50 border-b border-slate-200"
-                    ):
-                        ui.label("Modifications de la session").classes("text-xs font-semibold text-slate-700")
-                        ui.label("Lecture seule").classes("text-[11px] text-ardoise")
-                    conteneur_ctrl_z = ui.column().classes(
-                        "w-full gap-0 max-h-80 overflow-x-auto overflow-y-auto divide-y divide-slate-100"
+                    badge_ctrl_z = (
+                        ui.badge("0").props("color=primary text-color=white floating").mark("compteur-ctrl-z")
                     )
-            bouton_ctrl_z.on("click", lambda: menu_ctrl_z.close() if menu_ctrl_z.value else menu_ctrl_z.open())
-        ui.button("Planning", icon="arrow_back", on_click=retour).props("flat color=ardoise").mark("retour-planning")
+                    badge_ctrl_z.visible = False
+                    with (
+                        ui.menu()
+                        .props("no-parent-event anchor='bottom right' self='top right'")
+                        .classes("p-0 min-w-64 max-w-[min(40rem,92vw)]")
+                        .mark("menu-ctrl-z") as menu_ctrl_z
+                    ):
+                        with ui.row().classes(
+                            "w-full items-center justify-between gap-4 px-3 py-2 bg-slate-50 border-b border-slate-200"
+                        ):
+                            ui.label("Modifications de la session").classes("text-xs font-semibold text-slate-700")
+                            ui.label("Lecture seule").classes("text-[11px] text-ardoise")
+                        conteneur_ctrl_z = ui.column().classes(
+                            "w-full gap-0 max-h-80 overflow-x-auto overflow-y-auto divide-y divide-slate-100"
+                        )
+                bouton_ctrl_z.on("click", lambda: menu_ctrl_z.close() if menu_ctrl_z.value else menu_ctrl_z.open())
+            ui.button("Planning", icon="arrow_back", on_click=retour).props("flat color=ardoise").mark(
+                "retour-planning"
+            )
     return EnteteFiche(
         titre=titre,
-        badge_statut=etiquette,
         sous_titre=sous_titre,
+        badge_modifications=badge_modifications,
         badge_ctrl_z=badge_ctrl_z,
         conteneur_ctrl_z=conteneur_ctrl_z,
         conteneur_etiquettes=conteneur_etiquettes,
         signature_etiquettes=signature_etiquettes,
     )
-
-
-def _texte_client(nom: str, identifiant: int | None) -> str:
-    return (nom or "Aucun client") if identifiant is None else f"{nom} · n° {identifiant}"
-
-
-def _infos(
-    fiche: dict,
-    valeurs: dict,
-    ouvrir_client: Callable[[], None],
-    demander_delier_client: Callable[[], None],
-    nom_client: str,
-    identifiant: int | None,
-    sauver_champ: Callable[[str], Awaitable[None]],
-    on_statut_change: Callable[[object], None] | None = None,
-) -> dict[str, ui.element]:
-    reservation = fiche["reservation"]
-    resultat: dict[str, ui.element] = {}
-    with ui.grid().classes("w-full gap-x-4 gap-y-2 items-center").style("grid-template-columns: 8.5rem 1fr"):
-        _libelle(CHAMPS_FICHE["nom_occupant"][1])
-        with ui.row().classes("w-full no-wrap items-center gap-1"):
-            occupant = (
-                ui.input(placeholder="Nom sur le planning")
-                .bind_value(valeurs, "nom_occupant")
-                .on("blur", lambda: sauver_champ("nom_occupant"))
-                .on("keydown.enter", lambda: sauver_champ("nom_occupant"))
-                .classes("flex-1")
-                .mark("occupant-reservation")
-            )
-            loupe = (
-                ui.button(
-                    icon="search",
-                    on_click=ouvrir_client,
-                )
-                .props("flat round dense")
-                .mark("loupe-occupant")
-            )
-            loupe.tooltip("Rechercher ce nom")
-        _libelle("Client")
-        with ui.row().classes("w-full no-wrap items-center gap-1"):
-            with (
-                ui.row()
-                .classes("h-10 flex-1 min-w-0 items-center px-3 rounded bg-slate-50 no-wrap")
-                .mark("client-sejour")
-            ):
-                identite = ui.label(_texte_client(nom_client, identifiant)).classes("text-sm text-slate-700 truncate")
-            bouton_delier = (
-                ui.button(icon="close", on_click=demander_delier_client)
-                .props('flat round dense color=negative aria-label="Délier le client"')
-                .mark("delier-client")
-            )
-            bouton_delier.tooltip("Délier le client")
-            bouton_delier.set_enabled(identifiant is not None)
-        _libelle(CHAMPS_FICHE["partenaire"][1])
-        partenaire = (
-            ui.input(autocomplete=PARTENAIRES)
-            .bind_value(valeurs, "partenaire")
-            .on("blur", lambda: sauver_champ("partenaire"))
-            .on("keydown.enter", lambda: sauver_champ("partenaire"))
-            .mark("partenaire-reservation")
-        )
-        _libelle(CHAMPS_FICHE["numero_reservation_partenaire"][1])
-        numero_partenaire = (
-            ui.input()
-            .bind_value(valeurs, "numero_reservation_partenaire")
-            .on("blur", lambda: sauver_champ("numero_reservation_partenaire"))
-            .on("keydown.enter", lambda: sauver_champ("numero_reservation_partenaire"))
-            .mark("numero-partenaire-reservation")
-        )
-        _libelle("Rcode")
-        _lecture(str(reservation["rcode"]) if reservation["rcode"] is not None else "—").mark("rcode-reservation")
-        _libelle("Statut")
-        if reservation["statut"] == StatutReservation.annulee:
-            badge(STATUT_SEJOUR[StatutReservation.annulee].libelle, "negative")
-        else:
-            select_statut = ui.select(OPTIONS_STATUT).bind_value(valeurs, "statut").mark("statut-reservation")
-            _styliser_select_statut(select_statut, valeurs.get("statut"))
-            resultat["statut"] = select_statut
-
-            def _quand_statut_change(evenement) -> None:
-                _styliser_select_statut(select_statut, evenement.value)
-                if on_statut_change is not None:
-                    on_statut_change(evenement.value)
-
-            select_statut.on_value_change(_quand_statut_change)
-        _libelle(CHAMPS_FICHE["heure_check_in"][1])
-        heure_check_in = _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
-        _libelle(CHAMPS_FICHE["heure_check_out"][1])
-        heure_check_out = _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
-    resultat.update(
-        {
-            "nom_occupant": occupant,
-            "rechercher_client": loupe,
-            "partenaire": partenaire,
-            "numero_reservation_partenaire": numero_partenaire,
-            "heure_check_in": heure_check_in,
-            "heure_check_out": heure_check_out,
-            "identite": identite,
-            "delier_client": bouton_delier,
-        }
-    )
-    return resultat
 
 
 def _champ_heure(
@@ -2774,7 +3108,11 @@ def _infos_facture(
         )
         return
 
-    with ui.element("table").classes("w-full text-sm border-collapse mb-3").mark("liste-factures-reservation"):
+    with (
+        ui.element("table")
+        .classes("w-full text-sm border-collapse mb-3 fiche-table-responsive fiche-table-factures")
+        .mark("liste-factures-reservation")
+    ):
         with ui.element("thead"), ui.element("tr"):
             _th("Date", A_GAUCHE)
             _th("Numéro de facture", A_GAUCHE)
@@ -2788,10 +3126,18 @@ def _infos_facture(
                     est_annulee = bool(facture.get("est_annulee"))
                     courante = bool(facture.get("courante", True))
                     grisee = est_annulee or est_avoir or not courante
-                    classe_ligne = "border-b border-slate-200 bg-slate-100 text-slate-400" if grisee else ""
+                    classe_ligne = (
+                        "fiche-fact-ligne border-b border-slate-200 bg-slate-100 text-slate-400"
+                        if grisee
+                        else "fiche-fact-ligne"
+                    )
                     with ui.element("tr").classes(classe_ligne).mark(f"ligne-facture-{facture_id}"):
-                        _td(date_courte(facture["date_emission"]) or "—", A_GAUCHE)
-                        with ui.element("td").classes(f"{TD} {A_GAUCHE}"):
+                        _td(date_courte(facture["date_emission"]) or "—", f"{A_GAUCHE} fiche-fact-date", libelle="Date")
+                        with (
+                            ui.element("td")
+                            .classes(f"{TD} {A_GAUCHE} fiche-fact-numero")
+                            .props('data-label="Facture"')
+                        ):
                             with ui.row().classes("items-center gap-2 no-wrap"):
                                 ui.label(f"n° {facture['numero']}")
                                 if est_avoir:
@@ -2800,8 +3146,12 @@ def _infos_facture(
                                     ui.badge("Annulée", color="negative")
                                 elif not courante:
                                     ui.badge("Remplacée", color="ardoise-soft", text_color="ardoise")
-                        _td(format_euros(facture["total_a_payer_centimes"]), f"{A_DROITE} font-semibold")
-                        with ui.element("td").classes(f"{TD} {A_DROITE}"):
+                        _td(
+                            format_euros(facture["total_a_payer_centimes"]),
+                            f"{A_DROITE} font-semibold fiche-fact-total",
+                            libelle="Prix total",
+                        )
+                        with ui.element("td").classes(f"{TD} {A_DROITE} fiche-fact-actions"):
                             with ui.row().classes("items-center justify-end gap-1 no-wrap"):
                                 (
                                     ui.button(
@@ -2824,152 +3174,231 @@ def _infos_facture(
                                 if grisee:
                                     bouton_annuler.disable()
             else:
-                with ui.element("tr"):
-                    _td(date_courte(reservation["date_facture"]) or "—", A_GAUCHE)
-                    with ui.element("td").classes(f"{TD} {A_GAUCHE}"):
+                with ui.element("tr").classes("fiche-fact-ligne"):
+                    _td(date_courte(reservation["date_facture"]) or "—", f"{A_GAUCHE} fiche-fact-date", libelle="Date")
+                    with ui.element("td").classes(f"{TD} {A_GAUCHE} fiche-fact-numero").props('data-label="Facture"'):
                         with ui.row().classes("items-center gap-2 no-wrap"):
                             ui.label(f"n° {reservation['numero_facture']}")
                             ui.badge("Sans archive", color="ardoise-soft", text_color="ardoise")
-                    _td("—", A_DROITE)
-                    with ui.element("td").classes(f"{TD} {A_DROITE}"):
+                    _td("—", f"{A_DROITE} fiche-fact-total", libelle="Prix total")
+                    with ui.element("td").classes(f"{TD} {A_DROITE} fiche-fact-actions"):
                         ui.button("Voir", icon="visibility", on_click=consulter_facture).props(
                             "flat dense no-caps color=primary"
                         ).mark("numero-facture")
 
 
+def _liste_reservations_client(
+    reservations: list[dict],
+    client_id: int | None,
+    reservation_id: int | None,
+    ouvrir_reservation_client: Callable[[str], Awaitable[None]],
+) -> None:
+    if client_id is None:
+        ui.label("Aucun client associé à cette réservation.").classes("text-sm text-ardoise").mark(
+            "reservations-client-vide"
+        )
+        return
+    if not reservations:
+        ui.label("Aucune réservation associée à ce client.").classes("text-sm text-ardoise").mark(
+            "reservations-client-vide"
+        )
+        return
+    with ui.element("div").classes("w-full max-h-72 overflow-y-auto overflow-x-auto"):
+        with (
+            ui.element("table")
+            .classes("w-full text-sm border-collapse fiche-table-responsive fiche-table-reservations-client")
+            .mark("liste-reservations-client")
+        ):
+            with ui.element("thead"), ui.element("tr"):
+                for titre, classes in COLONNES_RESERVATIONS_CLIENT:
+                    _th(titre, classes)
+            with ui.element("tbody"):
+                for ligne in reservations:
+                    est_courante = reservation_id is not None and ligne["id"] == reservation_id
+                    statut = STATUT_SEJOUR[ligne["statut"]]
+                    classes_ligne = (
+                        "fiche-hist-ligne bg-primary-pale"
+                        if est_courante
+                        else "fiche-hist-ligne cursor-pointer hover:bg-primary-pale"
+                    )
+                    rangee = ui.element("tr").classes(classes_ligne).mark(f"reservation-client-{ligne['id']}")
+                    if not est_courante:
+                        rangee.on("click", partial(ouvrir_reservation_client, ligne["uuid"]))
+                    with rangee:
+                        _td(
+                            date_courte(ligne["date_debut"]) or "—",
+                            f"{A_GAUCHE} fiche-hist-arrivee",
+                            libelle="Arrivée",
+                        )
+                        _td(
+                            date_courte(ligne["date_fin"]) or "—",
+                            f"{A_GAUCHE} fiche-hist-depart",
+                            libelle="Départ",
+                        )
+                        _td(
+                            ligne["chambres"] or "—",
+                            f"{A_GAUCHE} fiche-hist-chambres",
+                            libelle="Chambres",
+                        )
+                        _td(
+                            ligne["partenaire"] or "—",
+                            f"{A_GAUCHE} fiche-hist-canal",
+                            libelle="Canal",
+                        )
+                        with ui.element("td").classes(f"{TD} {A_GAUCHE} fiche-hist-statut"):
+                            with ui.row().classes("items-center gap-1.5 no-wrap"):
+                                badge(statut.libelle, statut.couleur)
+                                if est_courante:
+                                    badge("Actuelle", "primary")
+                        _td(
+                            format_euros(ligne["total"]),
+                            f"{A_DROITE} font-semibold fiche-hist-total",
+                            libelle="Total TTC",
+                        )
+                        with (
+                            ui.element("td")
+                            .classes(f"{TD} {A_DROITE} align-middle fiche-hist-actions")
+                            .on("click.stop", js_handler="() => {}")
+                        ):
+                            cible = None if est_courante else partial(ouvrir_reservation_client, ligne["uuid"])
+                            bouton_voir = (
+                                ui.button("Voir", icon="visibility", on_click=cible)
+                                .props(f"flat dense no-caps color={'grey-5' if est_courante else 'primary'}")
+                                .mark(f"voir-reservation-client-{ligne['id']}")
+                            )
+                            if est_courante:
+                                bouton_voir.disable()
+
+
 def _onglets_contacts(
     valeurs: dict,
-    infos_facture: Callable[[], None],
     sauver_champ: Callable[[str], Awaitable[None]],
     sur_changement_onglet: Callable[[object], Awaitable[bool]],
     *,
+    rcode: int | None,
     notes_internes: str | None,
-    a_factures: Callable[[], bool] = lambda: False,
+    reservations_client_vue: Callable[[], None],
+    aide_checkin: _AideCheckIn | None = None,
 ) -> dict[str, ui.element]:
-    ouvert = "notes" if valeurs["notes"] else "contacts"
+    ouvert = "notes"
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
         with (
             ui.tabs(value=ouvert)
-            .props("dense align=left no-caps inline-label active-color=primary indicator-color=primary")
-            .classes("w-full bg-slate-50 text-ardoise border-b border-slate-200") as onglets
+            .props(
+                "dense align=left no-caps inline-label outside-arrows mobile-arrows "
+                "active-color=primary indicator-color=primary"
+            )
+            .classes("w-full bg-slate-50 text-ardoise border-b border-slate-200")
+            .mark("onglets-contacts") as onglets
         ):
-            ui.tab("contacts", "Contacts")
-            pastilles = {cle: ui.tab(cle, CHAMPS_FICHE[cle][1]) for cle in ONGLETS_TEXTE}
-            onglet_notes_internes = ui.tab("notes_internes", "Notes internes")
+            ui.tab("info", "Info").mark("onglet-info")
+            with ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes") as onglet_notes:
+                _pastille_checkin(aide_checkin, 3, classes="ml-1.5")
+            ui.tab("echanges", "Échanges").mark("onglet-echanges")
+            onglet_reservations_client = ui.tab("reservations_client", "Anciennes Réservations").mark(
+                "onglet-reservations-client"
+            )
+            onglet_archives = ui.tab("archives", "Archives").mark("onglet-archives")
         onglets.on_value_change(sur_changement_onglet)
         with ui.tab_panels(onglets, value=ouvert, animated=False).classes("w-full"):
-            with ui.tab_panel("contacts").classes("p-4"):
-                with (
-                    ui.grid()
-                    .classes("w-full gap-x-4 gap-y-2 items-start")
-                    .style("grid-template-columns: 7rem 1fr 1fr auto")
-                ):
-                    _libelle("Nom")
-                    nom = (
-                        ui.input(placeholder="Nom")
-                        .bind_value(valeurs, "nom")
-                        .on("blur", lambda: sauver_champ("nom"))
-                        .on("keydown.enter", lambda: sauver_champ("nom"))
-                        .classes("col-span-3")
-                        .mark("nom-client")
+            with ui.tab_panel("info").classes("p-4"):
+                with ui.element("div").classes("w-full fiche-grille-info"):
+                    _libelle(CHAMPS_FICHE["partenaire"][1])
+                    partenaire = (
+                        ui.input(autocomplete=PARTENAIRES)
+                        .bind_value(valeurs, "partenaire")
+                        .on("blur", lambda: sauver_champ("partenaire"))
+                        .on("keydown.enter", lambda: sauver_champ("partenaire"))
+                        .mark("partenaire-reservation")
                     )
-                    _libelle(CHAMPS_FICHE["pays"][1])
-                    pays = (
-                        ui.input(autocomplete=PAYS_COURANTS)
-                        .bind_value(valeurs, "pays")
-                        .on("blur", lambda: sauver_champ("pays"))
-                        .on("keydown.enter", lambda: sauver_champ("pays"))
-                        .classes("col-span-3")
-                        .mark("pays-client")
-                    )
-                    _libelle(CHAMPS_FICHE["telephone"][1])
-                    telephone = (
+                    _libelle(CHAMPS_FICHE["numero_reservation_partenaire"][1])
+                    numero_partenaire = (
                         ui.input()
-                        .bind_value(valeurs, "telephone")
-                        .on("blur", lambda: sauver_champ("telephone"))
-                        .on("keydown.enter", lambda: sauver_champ("telephone"))
-                        .mark("telephone-client")
+                        .bind_value(valeurs, "numero_reservation_partenaire")
+                        .on("blur", lambda: sauver_champ("numero_reservation_partenaire"))
+                        .on("keydown.enter", lambda: sauver_champ("numero_reservation_partenaire"))
+                        .mark("numero-partenaire-reservation")
                     )
-                    telephone_occupant = (
-                        ui.input()
-                        .bind_value(valeurs, "telephone_occupant")
-                        .on("blur", lambda: sauver_champ("telephone_occupant"))
-                        .on("keydown.enter", lambda: sauver_champ("telephone_occupant"))
-                        .mark("telephone-reservation")
-                    )
-                    _libelle(CHAMPS_FICHE["telephone_occupant"][1])
-                    _libelle(CHAMPS_FICHE["email"][1])
-                    email = (
-                        ui.input()
-                        .bind_value(valeurs, "email")
-                        .on("blur", lambda: sauver_champ("email"))
-                        .on("keydown.enter", lambda: sauver_champ("email"))
-                        .mark("email-client")
-                    )
-                    email_occupant = (
-                        ui.input()
-                        .bind_value(valeurs, "email_occupant")
-                        .on("blur", lambda: sauver_champ("email_occupant"))
-                        .on("keydown.enter", lambda: sauver_champ("email_occupant"))
-                        .mark("email-reservation")
-                    )
-                    _libelle(CHAMPS_FICHE["email_occupant"][1])
-                    _libelle(CHAMPS_FICHE["adresse"][1])
-                    adresse = (
-                        ui.textarea()
-                        .bind_value(valeurs, "adresse")
-                        .on("blur", lambda: sauver_champ("adresse"))
-                        .props("rows=4")
-                        .classes("col-span-3")
-                        .mark("adresse-client")
-                    )
-            zones: dict[str, ui.textarea] = {}
-            for cle in ONGLETS_TEXTE:
-                with ui.tab_panel(cle).classes("p-3"):
-                    if cle == "facturation":
-                        infos_facture()
-                    zones[cle] = (
-                        ui.textarea(label="Notes de facturation" if cle == "facturation" else None)
-                        .bind_value(valeurs, cle)
-                        .on("blur", lambda cle=cle: sauver_champ(cle))
-                        .props("rows=4" if cle == "facturation" else "rows=12")
-                        .classes("w-full")
-                        .on_value_change(
-                            lambda evenement, onglet=pastilles[cle], est_facturation=(cle == "facturation"): _pastille(
-                                onglet,
-                                evenement.value,
-                                force=a_factures() if est_facturation else False,
+                    _libelle("Rcode")
+                    _lecture(str(rcode) if rcode is not None else "—").mark("rcode-reservation")
+            with ui.tab_panel("notes").classes("p-3"):
+                with ui.element("div").classes("w-full fiche-grille-notes").mark("grille-notes"):
+                    with ui.column().classes("w-full gap-1.5").mark("colonne-notes-client"):
+                        with ui.row().classes("w-full items-center gap-1.5 min-h-[1.25rem]"):
+                            ui.label(CHAMPS_FICHE["notes_client"][1]).classes(
+                                "text-xs font-semibold text-ardoise whitespace-nowrap"
                             )
+                            (
+                                ui.icon("info", size="0.95rem")
+                                .classes("text-primary cursor-help shrink-0")
+                                .tooltip("Conservées sur la fiche client pour ses futures réservations.")
+                                .mark("info-notes-client")
+                            )
+                            ui.label("Gardées pour le futur").classes("text-[11px] text-ardoise").mark(
+                                "texte-info-notes-client"
+                            )
+                        notes_client = (
+                            ui.textarea()
+                            .bind_value(valeurs, "notes_client")
+                            .on("blur", lambda: sauver_champ("notes_client"))
+                            .props("rows=11")
+                            .classes("w-full")
+                            .mark("notes-client")
                         )
+                    with ui.column().classes("w-full gap-1.5").mark("colonne-notes-reservation"):
+                        with ui.row().classes("w-full items-center gap-1.5 min-h-[1.25rem]"):
+                            ui.label("Notes Réservation").classes(
+                                "text-xs font-semibold text-ardoise whitespace-nowrap"
+                            )
+                        notes = (
+                            ui.textarea()
+                            .bind_value(valeurs, "notes")
+                            .on("blur", lambda: sauver_champ("notes"))
+                            .props("rows=11")
+                            .classes("w-full")
+                            .mark("notes-reservation")
+                        )
+
+                def _actualiser_pastille_notes(_evenement=None) -> None:
+                    rempli = bool((notes_client.value or "").strip() or (notes.value or "").strip())
+                    _pastille(onglet_notes, None, force=rempli)
+
+                notes_client.on_value_change(_actualiser_pastille_notes)
+                notes.on_value_change(_actualiser_pastille_notes)
+                _actualiser_pastille_notes()
+            with ui.tab_panel("echanges").classes("p-4"):
+                ui.label("Aucun échange pour l'instant.").classes("text-sm text-ardoise").mark("echanges-vide")
+            with ui.tab_panel("reservations_client").classes("p-3"):
+                reservations_client_vue()
+            with ui.tab_panel("archives").classes("p-3"):
+                with ui.column().classes("w-full gap-3"):
+                    ui.label(CHAMPS_FICHE["notes_informatiques"][1]).classes("text-xs font-semibold text-ardoise")
+                    notes_informatiques = (
+                        ui.textarea(value=valeurs.get("notes_informatiques") or "")
+                        .props("rows=5 readonly bg-color=grey-1")
+                        .classes("w-full font-mono")
+                        .mark("notes-informatiques")
+                    )
+                    ui.label("Notes internes").classes("text-xs font-semibold text-ardoise")
+                    notes_internes_zone = (
+                        ui.textarea(value=notes_internes or "")
+                        .props("rows=5 readonly bg-color=grey-1")
+                        .classes("w-full font-mono")
+                        .mark("notes-internes")
                     )
                 _pastille(
-                    pastilles[cle],
-                    valeurs[cle],
-                    force=a_factures() if cle == "facturation" else False,
+                    onglet_archives,
+                    None,
+                    force=bool((valeurs.get("notes_informatiques") or "").strip() or (notes_internes or "").strip()),
                 )
-            with ui.tab_panel("notes_internes").classes("p-3"):
-                zones["notes_internes"] = (
-                    ui.textarea(value=notes_internes or "")
-                    .props("rows=12 readonly")
-                    .classes("w-full font-mono")
-                    .on_value_change(lambda evenement: _pastille(onglet_notes_internes, evenement.value))
-                    .mark("notes-internes")
-                )
-            _pastille(onglet_notes_internes, notes_internes)
-            zones["notes"].mark("notes-reservation")
-            zones["notes_client"].mark("notes-client")
-            zones["facturation"].mark("facturation-reservation")
-            zones["notes_informatiques"].mark("notes-informatiques")
     return {
-        "nom": nom,
-        "pays": pays,
-        "telephone": telephone,
-        "telephone_occupant": telephone_occupant,
-        "email": email,
-        "email_occupant": email_occupant,
-        "adresse": adresse,
-        "onglet_facturation": pastilles["facturation"],
-        **zones,
+        "partenaire": partenaire,
+        "numero_reservation_partenaire": numero_partenaire,
+        "notes_client": notes_client,
+        "notes": notes,
+        "notes_informatiques": notes_informatiques,
+        "notes_internes": notes_internes_zone,
+        "onglet_reservations_client": onglet_reservations_client,
     }
 
 
@@ -2977,8 +3406,37 @@ def _pastille(onglet: ui.tab, texte: str | None, *, force: bool = False) -> None
     onglet.props.set_optional("alert", "accent" if (force or bool((texte or "").strip())) else None)
 
 
+def _pastille_checkin(
+    aide: _AideCheckIn | None,
+    etape: int,
+    *,
+    marque: str | None = None,
+    classes: str = "",
+) -> ui.badge | None:
+    if aide is None:
+        return None
+    numero, libelle, optionnel = _ETAPES_CHECKIN_PAR_NUMERO[etape]
+    props = (
+        "rounded color=secondary-soft text-color=secondary"
+        if optionnel
+        else "rounded color=secondary text-color=white"
+    )
+    classes_base = (
+        "inline-flex items-center justify-center min-w-5 h-5 px-1.5 "
+        "text-[11px] font-bold leading-none shrink-0"
+    )
+    if optionnel:
+        classes_base += " border border-dashed border-current"
+    if classes:
+        classes_base += f" {classes}"
+    pastille = ui.badge(str(numero)).props(props).classes(classes_base).mark(marque or f"etape-checkin-{numero}")
+    with pastille:
+        ui.tooltip(f"{numero}. {libelle}")
+    return aide.enregistrer(pastille)
+
+
 def _libelle(texte: str) -> None:
-    ui.label(texte).classes("text-sm text-ardoise leading-10 whitespace-nowrap")
+    ui.label(texte).classes("text-sm text-ardoise whitespace-nowrap fiche-libelle-info")
 
 
 def _lecture(texte: str) -> ui.label:
@@ -2993,18 +3451,23 @@ def _th(texte: str, classes: str, **fusion: int) -> None:
     cellule.props.update(fusion)
 
 
-def _td(texte: str, classes: str) -> None:
-    with ui.element("td").classes(f"{TD} {classes}"):
+def _td(texte: str, classes: str, *, libelle: str | None = None) -> None:
+    with ui.element("td").classes(f"{TD} {classes}") as cellule:
         ui.label(texte)
+    if libelle:
+        cellule.props["data-label"] = libelle
 
 
 def _rangee_vide(texte: str, largeur: int) -> None:
-    with ui.element("tr"), ui.element("td").classes(f"{TD} text-center text-ardoise").props(f"colspan={largeur}"):
+    with (
+        ui.element("tr").classes("fiche-rangee-vide"),
+        ui.element("td").classes(f"{TD} text-center text-ardoise").props(f"colspan={largeur}"),
+    ):
         ui.label(texte)
 
 
 def _tableau_lignes() -> tuple[ui.element, ui.element, ui.element]:
-    with ui.element("table").classes("w-full text-sm border-collapse"):
+    with ui.element("table").classes("w-full text-sm border-collapse fiche-table-responsive fiche-table-sejours"):
         with ui.element("thead"):
             haut = ui.element("tr")
             bas = ui.element("tr")
@@ -3042,7 +3505,12 @@ def _entete_date_recurrente(jour: date, aujourd_hui: date, *, marque: str) -> No
 
 
 def _case_arrivee(ligne: dict, basculer: Callable[[dict, bool], Awaitable[None]]) -> None:
-    with ui.element("td").classes(f"{TD} {A_GAUCHE} align-middle").on("click.stop", js_handler="() => {}"):
+    with (
+        ui.element("td")
+        .classes(f"{TD} {A_GAUCHE} align-middle fiche-sej-arrive")
+        .on("click.stop", js_handler="() => {}") as cellule
+    ):
+        cellule.props["data-label"] = "Arrivé"
         (
             ui.checkbox(value=bool(ligne.get("arrive")))
             .props('dense aria-label="Arrivé"')
@@ -3083,7 +3551,8 @@ def _estimer_taxe_depuis_catalogue(
 
 def _cellule_taxe_sejour(ligne: dict) -> None:
     taxes = ligne.get("taxes_sejour", [])
-    with ui.element("td").classes(f"{TD} {A_DROITE} align-middle") as cellule:
+    with ui.element("td").classes(f"{TD} {A_DROITE} align-middle fiche-sej-taxe") as cellule:
+        cellule.props["data-label"] = "Taxe de séjour"
         with ui.row().classes("items-center justify-end gap-1 no-wrap"):
             ui.label(format_euros(ligne["taxe"]))
             if any(item["statut_collecte"] is StatutCollecteTaxe.collectee_ota for item in taxes):
@@ -3119,7 +3588,7 @@ def _remplir_persiste(
             style_manquante = " bg-warning-soft text-warning font-medium" if ligne.get("chambre_id") is None else ""
             with (
                 ui.element("tr")
-                .classes(f"cursor-pointer hover:bg-primary-pale{style_manquante}")
+                .classes(f"fiche-sejour-ligne cursor-pointer hover:bg-primary-pale{style_manquante}")
                 .on("click", lambda ligne=ligne: modifier(ligne))
                 .mark(f"ligne-sejour-{ligne['id']}")
             ):
@@ -3129,8 +3598,12 @@ def _remplir_persiste(
                     elif libelle == "Taxe de séjour":
                         _cellule_taxe_sejour(ligne)
                     else:
-                        _td(rendu(ligne), classes)
-                with ui.element("td").classes(f"{TD} {A_DROITE} align-middle").on("click.stop", js_handler="() => {}"):
+                        _td(rendu(ligne), f"{classes} {CLASSES_CELLULES_SEJOUR[libelle]}", libelle=libelle)
+                with (
+                    ui.element("td")
+                    .classes(f"{TD} {A_DROITE} align-middle fiche-sej-actions")
+                    .on("click.stop", js_handler="() => {}")
+                ):
                     if gerer_taxes is not None:
                         taxes = ligne.get("taxes_sejour", [])
                         particulier = any(
@@ -3173,7 +3646,7 @@ def _remplir_persiste(
 
 
 def _lien_ajout(ajouter: Callable[[], Awaitable[None]]) -> None:
-    with ui.element("tr").classes("cursor-pointer hover:bg-primary-pale").on("click", ajouter):
+    with ui.element("tr").classes("fiche-ligne-ajout cursor-pointer hover:bg-primary-pale").on("click", ajouter):
         with ui.element("td").classes(f"{TD} text-primary font-medium").props(f"colspan={len(COLONNES_LIGNES)}"):
             with ui.row().classes("items-center gap-1"):
                 ui.icon("add", size="1.1rem")
@@ -3191,10 +3664,12 @@ def _rangee_petit_dejeuner_inclus(ligne: dict, chambres: dict[int, str]) -> None
         format_euros(ligne["montant"]),
         "",
     )
-    with ui.element("tr").mark("petit-dejeuner-inclus") as rangee:
+    with ui.element("tr").classes("fiche-conso-ligne fiche-conso-inclus").mark("petit-dejeuner-inclus") as rangee:
         rangee.props["title"] = "Nuits avec petit-déjeuner inclus : " + ", ".join(map(date_courte, ligne["dates"]))
-        for (_, classes), texte in zip(COLONNES_CONSOMMATIONS, valeurs, strict=True):
-            _td(texte, classes)
+        for (_, classes), (classe_cell, libelle), texte in zip(
+            COLONNES_CONSOMMATIONS, CLASSES_CELLULES_CONSOMMATIONS, valeurs, strict=True
+        ):
+            _td(texte, f"{classes} {classe_cell}", libelle=libelle)
 
 
 def _rangee_consommation(
@@ -3214,10 +3689,10 @@ def _rangee_consommation(
         valeur = ligne.get("quantite_par_jour")
         return valeur if valeur is not None else ligne["quantite"]
 
-    with ui.element("tr").mark(f"ligne-consommation-{identifiant}"):
-        with _cellule_saisie():
+    with ui.element("tr").classes("fiche-conso-ligne").mark(f"ligne-consommation-{identifiant}"):
+        with _cellule_saisie("fiche-conso-date fiche-champ-card", libelle="Date"):
             date_ligne = _champ_date_sans_icone(date_courte(heure_locale(ligne["date"])), "ligne", identifiant)
-        with ui.element("td").classes(f"{TD} {A_GAUCHE} align-middle"):
+        with ui.element("td").classes(f"{TD} {A_GAUCHE} align-middle fiche-conso-libelle"):
             with ui.row().classes("items-center gap-1 no-wrap"):
                 if afficher_suivi is not None:
                     bouton_suivi = (
@@ -3227,7 +3702,7 @@ def _rangee_consommation(
                         .mark(f"ouvrir-suivi-{identifiant}")
                     )
                 ui.label(ligne["libelle"]).mark(f"libelle-ligne-{identifiant}")
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-conso-chambre fiche-champ-card", libelle="Chambre"):
             chambre = (
                 ui.select(chambres, value=ligne.get("chambre_id", next(iter(chambres), None)))
                 .props(f'{PROPS_SAISIE} aria-label="Chambre"')
@@ -3235,7 +3710,7 @@ def _rangee_consommation(
                 .mark(f"chambre-consommation-{identifiant}")
                 .set_enabled(bool(chambres))
             )
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-conso-qte-jour fiche-champ-card", libelle="Qté / jour"):
             quantite_par_jour = (
                 ui.number(value=quantite_par_jour_actuelle() if recurrent else None, min=1, precision=0, format="%d")
                 .props(f'{PROPS_SAISIE} input-class=text-right aria-label="Qté par jour"')
@@ -3243,7 +3718,7 @@ def _rangee_consommation(
                 .mark(f"quantite-par-jour-ligne-{identifiant}")
                 .set_enabled(recurrent)
             )
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-conso-qte-totale fiche-champ-card", libelle="Qté totale"):
             quantite_totale = (
                 ui.number(value=ligne["quantite"], min=0 if recurrent else 1, precision=0, format="%d")
                 .props(f"{PROPS_SAISIE} input-class=text-right")
@@ -3252,7 +3727,7 @@ def _rangee_consommation(
             )
             if recurrent:
                 quantite_totale.props("readonly")
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-conso-pu fiche-champ-card", libelle="PU TTC"):
             prix = (
                 _champ_euros(
                     "",
@@ -3264,9 +3739,13 @@ def _rangee_consommation(
                 .classes("w-28")
                 .mark(f"prix-ligne-{identifiant}")
             )
-        with ui.element("td").classes(f"{TD} {A_DROITE} align-middle font-semibold"):
+        with (
+            ui.element("td")
+            .classes(f"{TD} {A_DROITE} align-middle font-semibold fiche-conso-montant")
+            .props('data-label="Montant"')
+        ):
             montant = ui.label(format_euros(ligne["montant"])).mark(f"montant-ligne-{identifiant}")
-        with ui.element("td").classes(f"{TD} {A_DROITE} align-middle"):
+        with ui.element("td").classes(f"{TD} {A_DROITE} align-middle fiche-conso-actions"):
             (
                 ui.button(icon="delete", on_click=lambda: demander_suppression(ligne))
                 .props('flat dense round color=negative aria-label="Supprimer la consommation"')
@@ -3395,7 +3874,7 @@ def _tableau_reglements(
     demander_suppression: Callable[[dict], None],
     purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
-    with ui.element("table").classes("w-full text-sm border-collapse"):
+    with ui.element("table").classes("w-full text-sm border-collapse fiche-table-responsive fiche-table-reglements"):
         with ui.element("thead"), ui.element("tr"):
             for titre, classes in COLONNES_REGLEMENTS:
                 _th(titre, classes)
@@ -3416,24 +3895,24 @@ def _rangee_reglement(
     identifiant = ligne["id"]
     verrou_ligne = asyncio.Lock()
     options = {**modes, ligne["mode"]: ligne["libelle_mode"]}
-    with ui.element("tr").mark(f"ligne-reglement-{identifiant}"):
-        with _cellule_saisie():
+    with ui.element("tr").classes("fiche-regl-ligne").mark(f"ligne-reglement-{identifiant}"):
+        with _cellule_saisie("fiche-regl-date fiche-champ-card", libelle="Date"):
             date_ligne = _champ_date_sans_icone(date_courte(heure_locale(ligne["date"])), "reglement", identifiant)
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-regl-mode fiche-champ-card", libelle="Mode"):
             mode_ligne = (
                 ui.select(options, value=ligne["mode"])
                 .props(PROPS_SAISIE)
                 .classes("w-48")
                 .mark(f"mode-reglement-{identifiant}")
             )
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-regl-montant fiche-champ-card", libelle="Montant"):
             montant = (
                 _champ_euros("", _euros(ligne["montant_centimes"]), fleches=False, autoriser_negatif=True)
                 .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
                 .classes("w-28")
                 .mark(f"montant-reglement-{identifiant}")
             )
-        with ui.element("td").classes(f"{TD} {A_DROITE} align-middle"):
+        with ui.element("td").classes(f"{TD} {A_DROITE} align-middle fiche-regl-actions"):
             (
                 ui.button(icon="delete", on_click=lambda: demander_suppression(ligne))
                 .props('flat dense round color=negative aria-label="Supprimer le règlement"')
@@ -3497,43 +3976,54 @@ def _rangee_reglement(
     date_ligne.on("blur", sortir).on("keydown.enter", sortir).on_value_change(saisir_direct)
 
 
-def _tableau(colonnes: tuple[tuple[str, str], ...], rangees: list[list[str]], vide: str) -> None:
-    with ui.element("table").classes("w-full text-sm border-collapse"):
+def _tableau(
+    colonnes: tuple[tuple[str, str], ...],
+    rangees: list[list[str]],
+    vide: str,
+    *,
+    classe_table: str = "",
+    classe_ligne: str = "",
+    classes_cellules: tuple[tuple[str, str | None], ...] | None = None,
+) -> None:
+    classes_tab = f"w-full text-sm border-collapse {classe_table}".strip()
+    classes_tr = f"hover:bg-slate-50 {classe_ligne}".strip()
+    with ui.element("table").classes(classes_tab):
         with ui.element("thead"), ui.element("tr"):
             for titre, classes in colonnes:
                 _th(titre, classes)
         with ui.element("tbody"):
             for rangee in rangees:
-                with ui.element("tr").classes("hover:bg-slate-50"):
-                    for (_, classes), texte in zip(colonnes, rangee, strict=True):
-                        _td(texte, classes)
+                with ui.element("tr").classes(classes_tr):
+                    for indice, ((_, classes), texte) in enumerate(zip(colonnes, rangee, strict=True)):
+                        classe_cell, libelle = (
+                            classes_cellules[indice] if classes_cellules is not None else ("", None)
+                        )
+                        _td(texte, f"{classes} {classe_cell}".strip(), libelle=libelle)
             if not rangees:
                 _rangee_vide(vide, len(colonnes))
 
 
-def _barre_saisie(haut: bool = False) -> ui.row:
+def _barre_saisie(haut: bool = False) -> ui.element:
     bordure = "border-b" if haut else ""
-    return ui.row().classes(f"w-full items-start gap-2 px-4 py-3 bg-slate-50 border-slate-200 no-wrap {bordure}")
+    return ui.element("div").classes(f"w-full bg-slate-50 border-slate-200 fiche-barre-saisie {bordure}".strip())
 
 
 def _totaux(totaux: Totaux) -> None:
     couleur = "negative" if totaux.solde > 0 else "positive" if totaux.solde == 0 else "warning"
-    with ui.row().classes(
-        "w-full justify-end items-center gap-8 px-6 py-3 border-b border-slate-200 bg-slate-50 no-wrap"
-    ):
+    with ui.element("div").classes("w-full border-b border-slate-200 bg-slate-50 fiche-totaux"):
         _montant("Hébergement", totaux.hebergement)
         _montant("Taxe de séjour", totaux.taxe_sejour)
         _montant("Consommations", totaux.consommations)
-        ui.element("div").classes("w-px self-stretch bg-slate-200")
+        ui.element("div").classes("w-px self-stretch bg-slate-200 fiche-totaux-sep")
         _montant("Total TTC", totaux.total, "text-lg font-semibold")
         _montant("Réglé", totaux.regle)
-        with ui.column().classes(f"items-end gap-0 rounded-md px-3 py-1 bg-{couleur}-soft text-{couleur}"):
+        with ui.element("div").classes(f"rounded-md bg-{couleur}-soft text-{couleur} fiche-totaux-solde"):
             ui.label("Solde").classes("text-xs")
             ui.label(format_euros(totaux.solde)).classes("text-lg font-semibold tabular-nums")
 
 
 def _montant(libelle: str, montant: int, classes: str = "text-base") -> None:
-    with ui.column().classes("items-end gap-0"):
+    with ui.column().classes("gap-0 fiche-totaux-item"):
         ui.label(libelle).classes("text-xs text-ardoise")
         ui.label(format_euros(montant)).classes(f"{classes} tabular-nums")
 
@@ -3543,7 +4033,7 @@ def _confirmation(titre: str, texte: str, action: str, sur_action: Callable[[], 
         dialogue.close()
         await sur_action()
 
-    with ui.dialog() as dialogue, ui.card().classes("w-[28rem] gap-3 p-5"):
+    with ui.dialog() as dialogue, ui.card().classes("w-[28rem] max-w-[95vw] gap-3 p-5"):
         ui.label(titre).classes("text-base font-semibold")
         ui.label(texte).classes("text-sm text-ardoise")
         with ui.row().classes("w-full justify-end gap-2 pt-2"):
@@ -3756,12 +4246,18 @@ def _mettre_a_jour_brouillon(
     ligne.libelle_taxe.set_text(format_euros(taxe))
 
 
-def _cellule_saisie() -> ui.element:
-    return ui.element("td").classes("px-1 py-0.5 border-b border-slate-100 align-middle")
+def _cellule_saisie(classes: str = "", *, libelle: str | None = None) -> ui.element:
+    extra = f" {classes}" if classes else ""
+    cellule = ui.element("td").classes(f"px-1 py-0.5 border-b border-slate-100 align-middle{extra}")
+    if libelle:
+        cellule.props["data-label"] = libelle
+    return cellule
 
 
-def _etiquette_colonne(classes: str) -> ui.label:
-    with ui.element("td").classes(f"{TD} {classes} align-middle"):
+def _etiquette_colonne(classes: str, *, libelle: str | None = None) -> ui.label:
+    with ui.element("td").classes(f"{TD} {classes} align-middle") as cellule:
+        if libelle:
+            cellule.props["data-label"] = libelle
         return ui.label("—")
 
 
@@ -3778,54 +4274,54 @@ def _monter_brouillon(
     estimer_taxe: Callable[[date, date, int, int], int] | None = None,
 ) -> BrouillonLigne:
     corps.clear()
-    with corps, ui.element("tr").classes("ligne-ouverte") as rangee:
-        with _cellule_saisie():
+    with corps, ui.element("tr").classes("ligne-ouverte fiche-sejour-ligne fiche-sejour-brouillon") as rangee:
+        with _cellule_saisie("fiche-sej-arrive", libelle="Arrivé"):
             arrive = ui.checkbox(value=False).props('dense aria-label="Arrivé"').mark("arrive-ajout-sejour")
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-sej-type fiche-champ-card", libelle="Type"):
             type_chambre = (
                 ui.select(types, with_input=True, clearable=True)
                 .props(f'{PROPS_SAISIE} aria-label="Type de chambre"')
                 .classes("w-40")
                 .mark("type-sejour-ajout")
             )
-        with _cellule_saisie():
-            with ui.row().classes("no-wrap items-center gap-1"):
+        with _cellule_saisie("fiche-sej-chambre fiche-champ-card", libelle="Chambre"):
+            with ui.row().classes("no-wrap items-center gap-1 fiche-sej-chambre-ligne"):
                 chambre = ui.select(options, with_input=True).props(PROPS_SAISIE).classes("w-40").mark("chambre-ajout")
                 nom = ui.input(placeholder="Nom").props(PROPS_SAISIE).classes("w-32")
-        libelle_nuits = _etiquette_colonne(A_DROITE)
-        with _cellule_saisie():
+        libelle_nuits = _etiquette_colonne(f"{A_DROITE} fiche-sej-nuits", libelle="Nb nuits")
+        with _cellule_saisie("fiche-sej-debut fiche-champ-card", libelle="Début"):
             arrivee = _champ_date("").props(PROPS_SAISIE).classes("w-28").mark("arrivee-ajout-sejour")
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-sej-fin fiche-champ-card", libelle="Fin"):
             depart = _champ_date("").props(PROPS_SAISIE).classes("w-28").mark("depart-ajout-sejour")
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-sej-prix fiche-champ-card", libelle="Prix TTC/nuit"):
             prix = (
                 _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
                 .props(PROPS_SAISIE)
                 .classes("w-24")
                 .mark("prix-nuit-ajout-sejour")
             )
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-sej-montant fiche-champ-card", libelle="Montant"):
             montant = (
                 _champ_euros("", _euros(DEFAUTS_LIGNE["prix_nuit_centimes"]))
                 .props(f'{PROPS_SAISIE} input-class="text-right font-semibold"')
                 .classes("w-28")
                 .mark("prix-total-ajout-sejour")
             )
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-sej-adultes fiche-champ-card", libelle="Adultes"):
             adultes = (
                 ui.number(value=DEFAUTS_LIGNE["adultes"], min=0, precision=0, format="%d")
                 .props(PROPS_SAISIE)
                 .classes("w-14")
             )
-        with _cellule_saisie():
+        with _cellule_saisie("fiche-sej-enfants fiche-champ-card", libelle="Enfants"):
             enfants = (
                 ui.number(value=DEFAUTS_LIGNE["enfants"], min=0, precision=0, format="%d")
                 .props(PROPS_SAISIE)
                 .classes("w-14")
             )
-        libelle_taxe = _etiquette_colonne(A_DROITE)
-        with ui.element("td").classes(f"{TD} align-middle"):
-            with ui.row().classes("no-wrap items-center justify-end gap-2") as actions:
+        libelle_taxe = _etiquette_colonne(f"{A_DROITE} fiche-sej-taxe", libelle="Taxe de séjour")
+        with ui.element("td").classes(f"{TD} align-middle fiche-sej-actions"):
+            with ui.row().classes("no-wrap items-center justify-end gap-2 fiche-sej-actions-ligne") as actions:
                 (
                     ui.button(icon="delete", on_click=annuler)
                     .props('flat dense round color=negative aria-label="Supprimer la ligne en cours"')
@@ -3847,6 +4343,10 @@ def _monter_brouillon(
                 if (!defilement.clientWidth) return;
                 // Mesurer le tableau avec les boutons dans leur cellule.
                 actions.classList.remove('absolute', 'right-3', 'bottom-1');
+                if (getComputedStyle(tableau).display !== 'table') {{
+                    panneau.style.paddingBottom = '';
+                    return;
+                }}
                 const deborde = tableau.scrollWidth > defilement.clientWidth;
                 actions.classList.toggle('absolute', deborde);
                 actions.classList.toggle('right-3', deborde);
@@ -4093,7 +4593,7 @@ def _dialogue_ligne(
         await apres()
         ui.notify("Ligne supprimée", type="positive")
 
-    with ui.dialog() as dialogue, ui.card().classes("w-[34rem] gap-4 p-5"):
+    with ui.dialog() as dialogue, ui.card().classes("w-[34rem] max-w-[95vw] gap-4 p-4 sm:p-5"):
         titre = ui.label().classes("text-base font-semibold")
         type_chambre = (
             ui.select({}, label="Type de chambre", with_input=True, clearable=True)
@@ -4101,7 +4601,7 @@ def _dialogue_ligne(
             .mark("type-sejour-modification")
         )
         chambre = ui.select({}, label="Chambre", with_input=True).classes("w-full").mark("chambre-dialogue-ligne")
-        with ui.grid(columns=2).classes("w-full gap-3"):
+        with ui.element("div").classes("w-full fiche-dialogue-grille"):
             arrivee = _champ_date("Arrivée").mark("arrivee-ligne")
             depart = _champ_date("Départ").mark("depart-ligne")
             adultes = ui.number("Adultes", min=0, precision=0, format="%d").on_value_change(apercu_a_jour)
@@ -4110,7 +4610,7 @@ def _dialogue_ligne(
             montant = _champ_euros("Prix total TTC").mark("prix-total-ligne")
         nom = ui.input("Nom sur le séjour, si différent du client").classes("w-full")
         apercu = ui.label().classes("text-sm text-ardoise tabular-nums")
-        with ui.row().classes("w-full items-center gap-2 pt-1"):
+        with ui.row().classes("w-full items-center gap-2 pt-1 flex-wrap"):
             bouton_supprimer = ui.button("Supprimer la ligne", icon="delete", on_click=supprimer).props(
                 "flat color=negative"
             )

@@ -732,6 +732,24 @@ def lister_reservations() -> list[dict]:
         return [_ligne_liste(reservation) for reservation in reservations]
 
 
+def _reservations_du_client(session: Session, client_id: int | None) -> list[dict]:
+    if client_id is None:
+        return []
+    reservations = session.exec(
+        _avec_tout(select(Reservation))
+        .where(Reservation.client_id == client_id)
+        .order_by(Reservation.date_creation.desc(), Reservation.id.desc())
+    ).all()
+    lignes = [_ligne_liste(reservation) for reservation in reservations]
+    lignes.sort(key=lambda ligne: (ligne["date_debut"] or date.max, ligne["id"]), reverse=True)
+    return lignes
+
+
+def lister_reservations_client(client_id: int | None) -> list[dict]:
+    with get_session() as session:
+        return _reservations_du_client(session, client_id)
+
+
 def lister_reservations_du_jour(jour: date | None = None) -> list[dict]:
     """Réservations non annulées dont un séjour touche ce jour : arrivée, nuitée ou départ."""
     with get_session() as session:
@@ -1032,5 +1050,6 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 "reglements": len(reglements),
                 "modifications": len(historique),
             },
+            "reservations_client": _reservations_du_client(session, client.id if client else None),
             "totaux": totaux(sejours, consommations, reglements),
         }

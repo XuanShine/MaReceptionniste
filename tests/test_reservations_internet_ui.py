@@ -313,10 +313,13 @@ async def test_traiter_une_annulation_internet_avec_ou_sans_fiche(
     ligne = next(ligne for ligne in next(iter(tableau.elements)).rows if ligne["rcode"] == rcode_fiche)
     tableau.trigger("actionReservation", args=ligne)
     await user.should_see("Fiche séjour", retries=20)
-    user.find("Notes informatiques").click()
+    user.find("Archives").click()
+    await user.should_see("Notes informatiques")
     await user.should_see(marker="notes-informatiques")
     notes = "Note WuBook existante\n\n29/10/2026 09:00: annulé"
-    assert next(iter(user.find(marker="notes-informatiques").elements)).value == notes
+    champ_notes_info = next(iter(user.find(marker="notes-informatiques").elements))
+    assert champ_notes_info.value == notes
+    assert champ_notes_info._props.get("readonly") is True
     assert traiter_annulation_internet(rcode_fiche) == reservation_id
 
     vider_cache_reservations_internet()

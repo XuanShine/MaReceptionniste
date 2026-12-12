@@ -908,6 +908,572 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
     border-color: transparent;
   }
 }
+.fiche-conteneur { container-type: inline-size; container-name: fiche; }
+.fiche-entete {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+  padding: 1rem;
+}
+.fiche-entete-espace { display: none; }
+.fiche-entete-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.fiche-grille-haute {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1rem;
+}
+.fiche-col-client,
+.fiche-col-onglets { min-width: 0; width: 100%; }
+.fiche-grille-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+.fiche-grille-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.375rem;
+  align-items: center;
+}
+.fiche-libelle-info { line-height: 1.4; }
+.fiche-grille-notes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+.fiche-totaux {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 1rem;
+  align-items: center;
+}
+.fiche-totaux-item { align-items: flex-start; min-width: 0; }
+.fiche-totaux-sep { display: none; }
+.fiche-totaux-solde {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 0.75rem;
+}
+.fiche-barre-saisie {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.625rem;
+  padding: 0.75rem 1rem;
+}
+@media (min-width: 640px) {
+  .fiche-barre-saisie {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+}
+.fiche-pied-actions {
+  padding: 0.75rem 1rem;
+  flex-wrap: wrap;
+}
+.fiche-pied-espace { display: none; }
+.fiche-dialogue-grille {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+@media (min-width: 480px) {
+  .fiche-dialogue-grille { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container fiche (min-width: 420px) {
+  .fiche-grille-duo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container fiche (min-width: 480px) {
+  .fiche-grille-info {
+    grid-template-columns: 9.5rem minmax(0, 1fr);
+    gap: 0.75rem 1rem;
+  }
+  .fiche-libelle-info { line-height: 2.5rem; }
+}
+@container fiche (min-width: 520px) {
+  .fiche-totaux { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container fiche (min-width: 600px) {
+  .fiche-grille-notes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container fiche (min-width: 640px) {
+  .fiche-pied-actions {
+    padding: 0.75rem 1.5rem;
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+  }
+  .fiche-pied-espace { display: block; }
+}
+@container fiche (min-width: 820px) {
+  .fiche-entete {
+    flex-direction: row;
+    align-items: center;
+    gap: 1rem;
+    padding: 1rem 1.5rem;
+  }
+  .fiche-entete-espace { display: block; }
+  .fiche-entete-actions { flex-shrink: 0; }
+}
+@container fiche (min-width: 860px) {
+  .fiche-totaux {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2rem;
+    padding: 0.75rem 1.5rem;
+  }
+  .fiche-totaux-item { align-items: flex-end; }
+  .fiche-totaux-sep { display: block; }
+  .fiche-totaux-solde {
+    grid-column: auto;
+    flex-direction: column;
+    align-items: flex-end;
+    padding: 0.25rem 0.75rem;
+  }
+}
+@container fiche (min-width: 960px) {
+  .fiche-grille-haute {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 1.5rem;
+    padding: 1.25rem 1.5rem;
+  }
+  .fiche-col-client { grid-column: span 5 / span 5; }
+  .fiche-col-onglets { grid-column: span 7 / span 7; }
+}
+.fiche-table-responsive > tbody > tr > td[data-label]::before {
+  content: none;
+}
+@container fiche (max-width: 1059px) {
+  .fiche-table-sejours,
+  .fiche-table-sejours > tbody { display: block; width: 100%; }
+  .fiche-table-sejours > thead { display: none; }
+  .fiche-table-sejours > tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+  .fiche-table-sejours > tbody:empty { display: none; }
+  .fiche-table-sejours > tbody > tr.fiche-rangee-vide,
+  .fiche-table-sejours > tbody > tr.fiche-ligne-ajout { display: block; }
+  .fiche-table-sejours > tbody > tr.fiche-rangee-vide > td,
+  .fiche-table-sejours > tbody > tr.fiche-ligne-ajout > td {
+    display: block;
+    width: 100%;
+    height: auto;
+    padding: 0.5rem 0.25rem;
+    border-bottom: 0;
+    white-space: normal;
+  }
+  .fiche-table-sejours > tbody > tr.fiche-sejour-ligne {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "chambre arrive"
+      "type type"
+      "debut fin"
+      "nuits prix"
+      "adultes enfants"
+      "montant taxe"
+      "actions actions";
+    gap: 0.625rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.5rem;
+    background: #ffffff;
+    align-items: start;
+  }
+  .fiche-table-sejours > tbody > tr.fiche-sejour-ligne.bg-warning-soft {
+    background: #f8f0e0;
+    border-color: #f59e0b;
+  }
+  .fiche-table-sejours > tbody > tr.fiche-sejour-brouillon {
+    grid-template-areas:
+      "arrive type"
+      "chambre chambre"
+      "debut fin"
+      "nuits prix"
+      "adultes enfants"
+      "montant taxe"
+      "actions actions";
+    border-color: #93c5fd;
+    background: #f8fafc;
+  }
+  .fiche-table-sejours > tbody > tr.fiche-sejour-ligne > td {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    height: auto;
+    padding: 0;
+    border-bottom: 0;
+    white-space: normal;
+    text-align: left;
+    min-width: 0;
+  }
+  .fiche-table-sejours > tbody > tr.fiche-sejour-ligne > td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #64748b;
+    line-height: 1.2;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+  .fiche-sej-arrive {
+    grid-area: arrive;
+    flex-direction: row-reverse !important;
+    align-items: center;
+    gap: 0.375rem !important;
+    justify-self: end;
+  }
+  .fiche-sej-type { grid-area: type; }
+  .fiche-sej-chambre { grid-area: chambre; }
+  .fiche-sej-nuits { grid-area: nuits; }
+  .fiche-sej-debut { grid-area: debut; }
+  .fiche-sej-fin { grid-area: fin; }
+  .fiche-sej-prix { grid-area: prix; }
+  .fiche-sej-montant { grid-area: montant; }
+  .fiche-sej-adultes { grid-area: adultes; }
+  .fiche-sej-enfants { grid-area: enfants; }
+  .fiche-sej-taxe { grid-area: taxe; }
+  .fiche-sej-taxe > .nicegui-row { justify-content: flex-start; flex-wrap: wrap; }
+  .fiche-sej-actions {
+    grid-area: actions;
+    flex-direction: row !important;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.25rem !important;
+    padding-top: 0.5rem !important;
+    border-top: 1px dashed #e2e8f0 !important;
+  }
+  .fiche-sej-chambre-ligne {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+    width: 100%;
+  }
+  .fiche-sej-actions-ligne {
+    flex-wrap: wrap !important;
+    justify-content: flex-end;
+    width: 100%;
+  }
+  .fiche-table-sejours .fiche-champ-card .q-field {
+    width: 100% !important;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .fiche-table-sejours .fiche-champ-card .q-field--borderless {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.375rem;
+    padding: 0 0.5rem;
+  }
+  .fiche-table-sejours .fiche-champ-card .q-field__native { text-align: left !important; }
+}
+@container fiche (min-width: 420px) and (max-width: 1059px) {
+  .fiche-sej-chambre-ligne { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container fiche (min-width: 600px) and (max-width: 1059px) {
+  .fiche-table-sejours > tbody > tr.fiche-sejour-ligne {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-areas:
+      "chambre chambre type arrive"
+      "debut fin nuits prix"
+      "adultes enfants taxe montant"
+      "actions actions actions actions";
+  }
+  .fiche-table-sejours > tbody > tr.fiche-sejour-brouillon {
+    grid-template-areas:
+      "type chambre chambre arrive"
+      "debut fin nuits prix"
+      "adultes enfants taxe montant"
+      "actions actions actions actions";
+  }
+}
+@container fiche (max-width: 899px) {
+  .fiche-table-consommations,
+  .fiche-table-consommations > tbody { display: block; width: 100%; }
+  .fiche-table-consommations > thead { display: none; }
+  .fiche-table-consommations > tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+  .fiche-table-consommations > tbody > tr.fiche-rangee-vide { display: block; }
+  .fiche-table-consommations > tbody > tr.fiche-rangee-vide > td {
+    display: block;
+    width: 100%;
+    height: auto;
+    padding: 0.5rem 0.25rem;
+    border-bottom: 0;
+    white-space: normal;
+  }
+  .fiche-table-consommations > tbody > tr.fiche-conso-ligne {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-areas:
+      "libelle libelle libelle libelle libelle actions"
+      "date date date chambre chambre chambre"
+      "qtejour qtejour qtejour qtetotale qtetotale qtetotale"
+      "pu pu pu montant montant montant";
+    gap: 0.625rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.5rem;
+    background: #ffffff;
+    align-items: center;
+  }
+  .fiche-table-consommations > tbody > tr.fiche-conso-ligne > td {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    height: auto;
+    padding: 0;
+    border-bottom: 0;
+    white-space: normal;
+    text-align: left;
+    min-width: 0;
+  }
+  .fiche-table-consommations > tbody > tr.fiche-conso-ligne > td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #64748b;
+    line-height: 1.2;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+  .fiche-conso-date { grid-area: date; }
+  .fiche-conso-libelle {
+    grid-area: libelle;
+    font-weight: 600;
+    color: #1e293b;
+  }
+  .fiche-conso-libelle > .nicegui-row { flex-wrap: wrap; }
+  .fiche-conso-chambre { grid-area: chambre; }
+  .fiche-conso-qte-jour { grid-area: qtejour; }
+  .fiche-conso-qte-totale { grid-area: qtetotale; }
+  .fiche-conso-pu { grid-area: pu; }
+  .fiche-conso-montant { grid-area: montant; }
+  .fiche-conso-actions {
+    grid-area: actions;
+    align-items: flex-end !important;
+    justify-self: end;
+  }
+  .fiche-table-consommations > tbody > tr.fiche-conso-suivi.hidden { display: none; }
+  .fiche-table-consommations > tbody > tr.fiche-conso-suivi:not(.hidden) {
+    display: block;
+    margin-top: -0.375rem;
+  }
+  .fiche-table-consommations > tbody > tr.fiche-conso-suivi > td {
+    display: block;
+    width: 100%;
+    height: auto;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.5rem;
+    background: #f8fafc;
+  }
+  .fiche-table-consommations .fiche-champ-card .q-field {
+    width: 100% !important;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .fiche-table-consommations .fiche-champ-card .q-field--borderless {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.375rem;
+    padding: 0 0.5rem;
+  }
+  .fiche-table-consommations .fiche-champ-card .q-field__native { text-align: left !important; }
+}
+@container fiche (min-width: 600px) and (max-width: 899px) {
+  .fiche-table-consommations > tbody > tr.fiche-conso-ligne {
+    grid-template-areas:
+      "libelle libelle libelle libelle libelle actions"
+      "date chambre qtejour qtetotale pu montant";
+  }
+}
+@container fiche (max-width: 679px) {
+  .fiche-table-reglements,
+  .fiche-table-reglements > tbody,
+  .fiche-table-reglements-ro,
+  .fiche-table-reglements-ro > tbody,
+  .fiche-table-factures,
+  .fiche-table-factures > tbody,
+  .fiche-table-reservations-client,
+  .fiche-table-reservations-client > tbody { display: block; width: 100%; }
+  .fiche-table-reglements > thead,
+  .fiche-table-reglements-ro > thead,
+  .fiche-table-factures > thead,
+  .fiche-table-reservations-client > thead { display: none; }
+  .fiche-table-reglements > tbody,
+  .fiche-table-reglements-ro > tbody,
+  .fiche-table-reservations-client > tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+  .fiche-table-factures > tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .fiche-table-reglements > tbody > tr.fiche-rangee-vide,
+  .fiche-table-reglements-ro > tbody > tr.fiche-rangee-vide { display: block; }
+  .fiche-table-reglements > tbody > tr.fiche-rangee-vide > td,
+  .fiche-table-reglements-ro > tbody > tr.fiche-rangee-vide > td {
+    display: block;
+    width: 100%;
+    height: auto;
+    padding: 0.5rem 0.25rem;
+    border-bottom: 0;
+    white-space: normal;
+  }
+  .fiche-table-reglements > tbody > tr.fiche-regl-ligne {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-areas:
+      "mode mode mode mode mode actions"
+      "date date date montant montant montant";
+    gap: 0.625rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.5rem;
+    background: #ffffff;
+    align-items: center;
+  }
+  .fiche-table-reglements-ro > tbody > tr.fiche-regl-ligne-ro {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "mode mode"
+      "date montant";
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.5rem;
+    background: #ffffff;
+  }
+  .fiche-table-factures > tbody > tr.fiche-fact-ligne {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "numero total"
+      "date actions";
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.5rem;
+    background: #ffffff;
+    align-items: center;
+  }
+  .fiche-table-reservations-client > tbody > tr.fiche-hist-ligne {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "statut actions"
+      "arrivee depart"
+      "chambres canal"
+      "total total";
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.5rem;
+    align-items: center;
+  }
+  .fiche-table-reglements > tbody > tr.fiche-regl-ligne > td,
+  .fiche-table-reglements-ro > tbody > tr.fiche-regl-ligne-ro > td,
+  .fiche-table-factures > tbody > tr.fiche-fact-ligne > td,
+  .fiche-table-reservations-client > tbody > tr.fiche-hist-ligne > td {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    height: auto;
+    padding: 0;
+    border-bottom: 0;
+    white-space: normal;
+    text-align: left;
+    min-width: 0;
+  }
+  .fiche-table-reglements > tbody > tr.fiche-regl-ligne > td[data-label]::before,
+  .fiche-table-reglements-ro > tbody > tr.fiche-regl-ligne-ro > td[data-label]::before,
+  .fiche-table-factures > tbody > tr.fiche-fact-ligne > td[data-label]::before,
+  .fiche-table-reservations-client > tbody > tr.fiche-hist-ligne > td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #64748b;
+    line-height: 1.2;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+  .fiche-regl-date { grid-area: date; }
+  .fiche-regl-mode { grid-area: mode; }
+  .fiche-regl-montant { grid-area: montant; }
+  .fiche-regl-actions {
+    grid-area: actions;
+    align-items: flex-end !important;
+    justify-self: end;
+  }
+  .fiche-fact-date { grid-area: date; }
+  .fiche-fact-numero { grid-area: numero; font-weight: 600; }
+  .fiche-fact-numero > .nicegui-row { flex-wrap: wrap; }
+  .fiche-fact-total {
+    grid-area: total;
+    align-items: flex-end !important;
+    text-align: right !important;
+  }
+  .fiche-fact-actions {
+    grid-area: actions;
+    flex-direction: row !important;
+    justify-content: flex-end;
+    justify-self: end;
+  }
+  .fiche-hist-arrivee { grid-area: arrivee; }
+  .fiche-hist-depart { grid-area: depart; }
+  .fiche-hist-chambres { grid-area: chambres; }
+  .fiche-hist-canal { grid-area: canal; }
+  .fiche-hist-statut { grid-area: statut; }
+  .fiche-hist-statut > .nicegui-row { flex-wrap: wrap; }
+  .fiche-hist-total { grid-area: total; }
+  .fiche-hist-actions {
+    grid-area: actions;
+    align-items: flex-end !important;
+    justify-self: end;
+  }
+  .fiche-table-reglements .fiche-champ-card .q-field {
+    width: 100% !important;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .fiche-table-reglements .fiche-champ-card .q-field--borderless {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.375rem;
+    padding: 0 0.5rem;
+  }
+  .fiche-table-reglements .fiche-champ-card .q-field__native { text-align: left !important; }
+}
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

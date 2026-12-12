@@ -139,6 +139,11 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     await user.should_see("Numéro Partenaire")
     await user.should_not_see("Type voiture")
 
+    # Onglet Info : Partenaire -> Numéro Partenaire -> Rcode
+    onglets_contacts = _champ(user, "onglets-contacts")
+    assert onglets_contacts.value == "info"
+    assert all(onglet._props.get("label") != "Contacts" for onglet in onglets_contacts.default_slot.children)
+
     # Saisie et persistance de Numéro Partenaire
     _champ(user, "numero-partenaire-reservation").set_value("BK-123456")
     user.find(marker="numero-partenaire-reservation").trigger("blur")
@@ -148,34 +153,38 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
         await asyncio.sleep(0.05)
     assert fiche_sejour(reservation_id)["reservation"]["numero_reservation_partenaire"] == "BK-123456"
 
-    # Ordre dans la grille de gauche : Partenaire -> Numéro Partenaire -> Rcode
     partenaire = _champ(user, "partenaire-reservation")
     numero_partenaire = _champ(user, "numero-partenaire-reservation")
     rcode = _champ(user, "rcode-reservation")
-    grille_gauche = partenaire.parent_slot.parent
-    enfants_gauche = list(grille_gauche.default_slot.children)
-    assert enfants_gauche.index(partenaire) < enfants_gauche.index(numero_partenaire) < enfants_gauche.index(rcode)
+    grille_info = partenaire.parent_slot.parent
+    enfants_info = list(grille_info.default_slot.children)
+    assert enfants_info.index(partenaire) < enfants_info.index(numero_partenaire) < enfants_info.index(rcode)
 
-    # Nom, Pays de nat., Tel. Résa, Email Résa et Notes Client dans l'onglet Contacts
+    # Carte Occupant (Réservation) / Fiche Client + Horaires dans la colonne de gauche
+    carte_client = _champ(user, "carte-client-reservation")
+    carte_horaires = _champ(user, "carte-horaires")
+    colonne_gauche = carte_client.parent_slot.parent
+    assert carte_horaires.parent_slot.parent is colonne_gauche
+    enfants_gauche = list(colonne_gauche.default_slot.children)
+    assert enfants_gauche.index(carte_horaires) == enfants_gauche.index(carte_client) + 1
+
+    occupant = _champ(user, "occupant-reservation")
+    telephone_resa = _champ(user, "telephone-reservation")
+    email_resa = _champ(user, "email-reservation")
     nom = _champ(user, "nom-client")
     pays = _champ(user, "pays-client")
     telephone = _champ(user, "telephone-client")
-    telephone_resa = _champ(user, "telephone-reservation")
     email = _champ(user, "email-client")
-    email_resa = _champ(user, "email-reservation")
-    notes_client = _champ(user, "notes-client")
-    grille_contacts = telephone.parent_slot.parent
-    enfants_contacts = list(grille_contacts.default_slot.children)
-    assert nom.parent_slot.parent is grille_contacts
-    assert pays.parent_slot.parent is grille_contacts
-    assert notes_client.parent_slot.parent is grille_contacts
-    assert enfants_contacts.index(telephone_resa) == enfants_contacts.index(telephone) + 1
-    assert enfants_contacts[enfants_contacts.index(telephone_resa) + 1].text == "Tel. Résa"
-    assert enfants_contacts.index(email_resa) == enfants_contacts.index(email) + 1
-    assert enfants_contacts[enfants_contacts.index(email_resa) + 1].text == "Email Résa"
+    adresse = _champ(user, "adresse-client")
+    for champ in (occupant, telephone_resa, email_resa, nom, pays, telephone, email, adresse):
+        assert carte_client in list(champ.ancestors())
+    assert carte_horaires in list(_champ(user, "heure-check-in").ancestors())
+    assert carte_horaires in list(_champ(user, "heure-check-out").ancestors())
 
-    onglets_contacts = _champ(user, "onglets-contacts")
-    assert all(onglet._props.get("label") != "Notes Client" for onglet in onglets_contacts.default_slot.children)
+    # Onglet dédié Notes Client
+    user.find(marker="onglet-notes-client").click()
+    assert onglets_contacts.value == "notes_client"
+    notes_client = _champ(user, "notes-client")
 
     telephone_resa.set_value("06 11 22 33 44")
     user.find(marker="telephone-reservation").trigger("blur")
@@ -198,6 +207,7 @@ async def test_details_reservation_champs_reorganises(user: User) -> None:
     assert resa["telephone_occupant"] == "06 11 22 33 44"
     assert resa["email_occupant"] == "resa@example.com"
     assert fiche["client"]["notes_client"] == "Préfère étage calme"
+    assert _champ(user, "onglet-notes-client")._props.get("alert") == "accent"
 
     # Onglets du bas : Séjours, Consommations, Règlements, Facturation avec icônes
     onglets_bas = _champ(user, "onglets-fiche")
@@ -232,35 +242,44 @@ async def test_style_du_statut_selon_sa_valeur(user: User) -> None:
     reservation_id = _reservation_de_la_capture()
 
     await user.open(url_reservation(reservation_id))
+    titre = _champ(user, "titre-reservation")
     select_statut = _champ(user, "statut-reservation")
-    badge_statut = _champ(user, "badge-statut")
+    ligne_entete = titre.parent_slot.parent
+    assert ligne_entete in list(select_statut.ancestors())
+    await user.should_not_see(marker="badge-statut")
 
     # Confirmé : bien visible (important)
     assert select_statut._props.get("bg-color") == "warning"
     assert select_statut._props.get("color") == "warning"
-    assert badge_statut.text == "Confirmé"
-    assert badge_statut._props.get("color") == "warning"
-    assert badge_statut._props.get("text-color") == "white"
 
     # En cours : vert
     select_statut.set_value(StatutReservation.en_cours.value)
     assert select_statut._props.get("bg-color") == "positive-soft"
     assert select_statut._props.get("color") == "positive"
-    assert badge_statut.text == "En cours"
-    assert badge_statut._props.get("color") == "positive-soft"
-    assert badge_statut._props.get("text-color") == "positive"
 
     # Parti / Option Devis : normal
-    for statut, libelle in (
-        (StatutReservation.parti.value, "Parti"),
-        (StatutReservation.option_devis.value, "Option Devis"),
-    ):
+    for statut in (StatutReservation.parti.value, StatutReservation.option_devis.value):
         select_statut.set_value(statut)
         assert "bg-color" not in select_statut._props
         assert "color" not in select_statut._props
-        assert badge_statut.text == libelle
-        assert badge_statut._props.get("color") == "ardoise-soft"
-        assert badge_statut._props.get("text-color") == "ardoise"
+
+    # Annulation -> le sélecteur laisse place au badge Annulée dans l'en-tête
+    user.find("Annuler la réservation").click()
+    user.find(kind=ui.button, content="Annuler la réservation").click()
+    await user.should_see("Réservation annulée", retries=20)
+    await user.should_not_see(marker="statut-reservation")
+    badge_statut = _champ(user, "badge-statut")
+    assert badge_statut.text == "Annulée"
+    assert badge_statut._props.get("color") == "negative-soft"
+    assert ligne_entete in list(badge_statut.ancestors())
+
+    # Reprise -> le sélecteur Confirmé réapparaît
+    user.find("Reprendre").click()
+    await user.should_see("Réservation reprise", retries=20)
+    await user.should_not_see(marker="badge-statut")
+    select_reprise = _champ(user, "statut-reservation")
+    assert select_reprise.value == StatutReservation.confirmee.value
+    assert select_reprise._props.get("bg-color") == "warning"
 
 
 async def test_ajouter_une_ligne_s_inscrit_dans_le_tableau(user: User) -> None:
@@ -518,13 +537,11 @@ async def test_nouvelle_reservation_sans_client_desactive_les_champs_contacts(us
     user.find("Nouvelle réservation").click()
     await user.should_see("Fiche séjour", retries=30)
     await user.should_see("Aucun client")
-    assert _champ(user, "nom-client").value == ""
-    assert _champ(user, "nom-client").enabled is False
-    assert _champ(user, "pays-client").enabled is False
-    assert _champ(user, "telephone-client").enabled is False
-    assert _champ(user, "email-client").enabled is False
-    assert _champ(user, "adresse-client").enabled is False
-    assert _champ(user, "delier-client").enabled is False
+    await user.should_see("Aucune fiche client rattachée.")
+    await user.should_see(marker="client-vide")
+    await user.should_see(marker="lier-client")
+    for marque in ("nom-client", "pays-client", "telephone-client", "email-client", "adresse-client", "delier-client"):
+        await user.should_not_see(marker=marque)
     assert _champ(user, "notes-client").enabled is False
     assert _champ(user, "telephone-reservation").enabled is True
     assert _champ(user, "email-reservation").enabled is True
@@ -533,13 +550,10 @@ async def test_nouvelle_reservation_sans_client_desactive_les_champs_contacts(us
     await user.should_not_see("Ajoutez un client avant de créer une réservation.")
     user.find(marker="creer-reservation").click()
     await user.should_see("Fiche séjour", retries=30)
-    assert _champ(user, "nom-client").value == ""
-    assert _champ(user, "nom-client").enabled is False
-    assert _champ(user, "pays-client").enabled is False
-    assert _champ(user, "telephone-client").enabled is False
-    assert _champ(user, "email-client").enabled is False
-    assert _champ(user, "adresse-client").enabled is False
-    assert _champ(user, "delier-client").enabled is False
+    await user.should_see(marker="client-vide")
+    await user.should_see(marker="lier-client")
+    await user.should_not_see(marker="nom-client")
+    assert _champ(user, "notes-client").enabled is False
 
 
 async def test_delier_client_avec_confirmation(user: User) -> None:
@@ -549,6 +563,7 @@ async def test_delier_client_avec_confirmation(user: User) -> None:
 
     await user.open(url_reservation(reservation_id))
     assert _champ(user, "delier-client").enabled is True
+    assert _champ(user, "changer-client").enabled is True
     assert _champ(user, "nom-client").value == "MOREAU DELIER"
 
     # Annulation dans la fenêtre de confirmation -> rien ne change
@@ -559,7 +574,7 @@ async def test_delier_client_avec_confirmation(user: User) -> None:
         user.find(kind=ui.button, content="Retour").click()
     assert fiche_sejour(reservation_id)["client"]["id"] == client_id
 
-    # Confirmation -> client délié, champs client vidés et désactivés, fiche client conservée
+    # Confirmation -> client délié, bloc client vide affiché, notes client désactivées, fiche client conservée
     user.find(marker="delier-client").click()
     await user.should_see("Délier le client ?", retries=10)
     with user.scope(kind=ui.dialog, marker="confirmation-delier-client") as dialogue:
@@ -568,13 +583,12 @@ async def test_delier_client_avec_confirmation(user: User) -> None:
     await user.should_see("Client délié", retries=20)
 
     assert fiche_sejour(reservation_id)["client"]["id"] is None
-    assert _champ(user, "nom-client").value == ""
-    assert _champ(user, "nom-client").enabled is False
-    assert _champ(user, "pays-client").enabled is False
-    assert _champ(user, "telephone-client").enabled is False
-    assert _champ(user, "email-client").enabled is False
-    assert _champ(user, "adresse-client").enabled is False
-    assert _champ(user, "delier-client").enabled is False
+    await user.should_see(marker="client-vide")
+    await user.should_see(marker="lier-client")
+    await user.should_not_see(marker="nom-client")
+    await user.should_not_see(marker="delier-client")
+    assert _champ(user, "notes-client").value == ""
+    assert _champ(user, "notes-client").enabled is False
     assert any(client["id"] == client_id for client in lister_clients())
 
 
@@ -717,8 +731,10 @@ async def test_la_loupe_pre_remplit_la_recherche_avec_l_occupant(user: User) -> 
     assert _champ(user, "recherche-client").value == "ZÉPHYRIN LOUPE"
     await user.should_see(f"resultat-client-{connu}", retries=20)
 
-    # Le champ Client n'est pas cliquable : un clic ne modifie ni ne rouvre la recherche.
-    user.find(marker="client-sejour").click()
+    # Le badge identifiant du client n'est pas cliquable et le bouton changer-client est présent.
+    assert _champ(user, "client-sejour-id").text == f"n° {ancien}"
+    await user.should_see(marker="changer-client")
+    user.find(marker="client-sejour-id").click()
     assert _champ(user, "recherche-client").value == "ZÉPHYRIN LOUPE"
 
 
@@ -1073,10 +1089,10 @@ async def test_auto_save_des_champs_et_retablissement_sur_erreur_de_validation(u
         await asyncio.sleep(0.05)
     assert fiche_sejour(reservation_id)["reservation"]["statut"] == StatutReservation.en_cours
 
-    # Saisie dans Notes puis bascule vers Contacts -> enregistre automatiquement au changement d'onglet.
+    # Saisie dans Notes puis bascule vers Info -> enregistre automatiquement au changement d'onglet.
     user.find("Notes").click()
     _champ(user, "notes-reservation").set_value("Arrivée tardive 23h")
-    user.find("Contacts").click()
+    user.find("Info").click()
     for _ in range(40):
         if fiche_sejour(reservation_id)["reservation"]["notes"] == "Arrivée tardive 23h":
             break
@@ -1121,10 +1137,11 @@ async def test_bouton_ctrl_z_trace_tous_les_cas_en_lecture_seule_et_vit_le_temps
     await user.open(url_reservation(reservation_id))
     assert "historyUndo" in page_fiche.RACCOURCIS_FICHE
 
-    # Les boutons Modifications et CTRL Z sont placés juste à côté de Planning en haut de la fiche.
+    # Les boutons Modifications et Modifications Rapides sont placés juste à côté de Planning en haut de la fiche.
     bouton_modifications = _champ(user, "bouton-modifications")
     bouton_ctrl_z = _champ(user, "bouton-ctrl-z")
     bouton_planning = _champ(user, "retour-planning")
+    assert bouton_ctrl_z.text == "Modifications Rapides"
     assert bouton_modifications.parent_slot is bouton_ctrl_z.parent_slot
     assert bouton_ctrl_z.parent_slot is bouton_planning.parent_slot
     enfants_entete = list(bouton_ctrl_z.parent_slot.children)
@@ -1608,10 +1625,12 @@ async def test_onglets_contacts_ordre_et_onglet_echanges_vide(user: User) -> Non
 
     await user.open(url_reservation(reservation_id))
     onglets_contacts = _champ(user, "onglets-contacts")
+    assert onglets_contacts.value == "info"
     tabs = list(onglets_contacts.default_slot.children)
     assert [(tab._props["name"], tab._props["label"]) for tab in tabs] == [
-        ("contacts", "Contacts"),
+        ("info", "Info"),
         ("notes", "Notes"),
+        ("notes_client", "Notes Client"),
         ("echanges", "Échanges"),
         ("reservations_client", "Réservations"),
         ("archives", "Archives"),

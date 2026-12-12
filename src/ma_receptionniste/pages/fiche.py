@@ -241,7 +241,6 @@ class EntreeCtrlZ:
 @dataclass
 class EnteteFiche:
     titre: ui.label
-    badge_statut: ui.badge
     sous_titre: ui.label
     badge_modifications: ui.badge | None = None
     badge_ctrl_z: ui.badge | None = None
@@ -408,8 +407,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             occupant = (str(valeurs.get("nom_occupant") or "")).strip()
             nom_affiche = occupant or (str(valeurs.get("nom") or "")).strip() or client_nom or "Aucun client"
             vue.titre.set_text(nom_affiche)
-        if not vue.badge_statut.is_deleted:
-            _styliser_badge_statut(vue.badge_statut, statut_courant())
+        select_statut = champs.get("statut")
+        if isinstance(select_statut, ui.select) and not select_statut.is_deleted:
+            _styliser_select_statut(select_statut, valeurs.get("statut"))
         if not vue.sous_titre.is_deleted:
             partenaire = (str(valeurs.get("partenaire") or "")).strip() or None
             vue.sous_titre.set_text(_texte_details_entete(donnees, partenaire_saisi=partenaire))
@@ -428,9 +428,14 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             champ = champs.get(cle)
             if champ is not None and not champ.is_deleted:
                 champ.set_enabled(modifiable)
-        bouton_delier = champs.get("delier_client")
-        if bouton_delier is not None and not bouton_delier.is_deleted:
-            bouton_delier.set_enabled(modifiable)
+        for cle in ("delier_client", "changer_client"):
+            bouton = champs.get(cle)
+            if bouton is not None and not bouton.is_deleted:
+                bouton.set_enabled(modifiable)
+        for cle in ("rechercher_client", "lier_client"):
+            bouton = champs.get(cle)
+            if bouton is not None and not bouton.is_deleted:
+                bouton.set_enabled(not modifie_dossier)
 
     def synchroniser_valeurs_depuis_champs(cles: Iterable[str]) -> None:
         for cle in cles:
@@ -516,9 +521,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 champ = champs.get(cle)
                 if champ is None or champ.is_deleted or champ.value == envoyes[cle]:
                     _synchroniser_champ_heure(cle, nouveaux[cle])
-            identite = champs.get("identite")
-            if identite is not None and not identite.is_deleted:
-                identite.set_text(_texte_client(client_nom, client_id))
             actualiser_entete()
             if (
                 "statut" in modifies
@@ -558,9 +560,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 champ = champs.get(cle)
                 if champ is not None and not champ.is_deleted:
                     champ.set_value(aff)
-            identite = champs.get("identite")
-            if identite is not None and not identite.is_deleted:
-                identite.set_text(_texte_client(client_nom, client_id))
+            await section_client.refresh()
             verrouiller_client()
             if est_brouillon:
                 donnees["reservations_client"] = await run_io(lister_reservations_client, client_id)
@@ -609,9 +609,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 champ = champs.get(cle)
                 if champ is not None and not champ.is_deleted:
                     champ.set_value("")
-            identite = champs.get("identite")
-            if identite is not None and not identite.is_deleted:
-                identite.set_text(_texte_client(client_nom, client_id))
+            await section_client.refresh()
             verrouiller_client()
             if est_brouillon:
                 donnees["reservations_client"] = []
@@ -810,7 +808,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await reglements.refresh()
         await totaux.refresh()
         actualiser_pastille_facturation()
-        await infos.refresh()
         await infos_facture.refresh()
         await rafraichir_reservations_client()
         verrouiller_client()
@@ -836,7 +833,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         enregistre["statut"] = nouveaux["statut"]
         valeurs["statut"] = _valeur_affichee(nouveaux["statut"])
         actualiser_entete()
-        await infos.refresh()
+        await statut_entete.refresh()
         await infos_facture.refresh()
         await rafraichir_reservations_client()
         verrouiller_client()
@@ -1042,22 +1039,28 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         )
 
     @ui.refreshable
-    def infos() -> None:
-        champs.update(
-            _infos(
-                donnees,
-                valeurs,
-                ouvrir_recherche_client,
-                confirmation_delier_client.open,
-                client_nom,
-                client_id,
-                sauver_champ,
-                quand_statut_change,
+    def statut_entete() -> None:
+        statut = statut_courant()
+        if statut == StatutReservation.annulee:
+            champs.pop("statut", None)
+            etiquette = (
+                ui.badge(STATUT_SEJOUR[StatutReservation.annulee].libelle)
+                .props("color=negative-soft text-color=negative")
+                .classes("px-2 py-1 font-medium")
+                .mark("badge-statut")
             )
-        )
-        if modifie_dossier:
-            champs["rechercher_client"].disable()
-            verrouiller_client()
+            champs["badge_statut"] = etiquette
+            return
+        champs.pop("badge_statut", None)
+        select_statut = ui.select(OPTIONS_STATUT).bind_value(valeurs, "statut").mark("statut-reservation")
+        _styliser_select_statut(select_statut, valeurs.get("statut"))
+        champs["statut"] = select_statut
+
+        def _quand_statut_change(evenement) -> None:
+            _styliser_select_statut(select_statut, evenement.value)
+            quand_statut_change(evenement.value)
+
+        select_statut.on_value_change(_quand_statut_change)
 
     async def ouvrir_reservation_client(cible_uuid: str) -> None:
         if est_brouillon:
@@ -2195,11 +2198,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 donnees,
                 abandonner if est_brouillon else partir,
                 ouvrir_modifications,
-                statut_courant(),
+                statut_entete,
                 afficher_ctrl_z=not est_brouillon,
             )
             entete_refs.append(vue_entete)
-            champs["badge_statut"] = vue_entete.badge_statut
             rafraichir_ctrl_z()
             if modifie_dossier:
                 ancien_rcode = modification_internet.dossier[1]
@@ -2208,14 +2210,201 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     if any(ligne["origine_inconnue"] for ligne in consommations_conservees):
                         ui.label("Vérifiez les lignes à reprendre dans l’onglet Consommations.").classes("text-sm")
             with ui.element("div").classes("w-full grid grid-cols-12 gap-6 px-6 py-5"):
-                with ui.column().classes("col-span-5 gap-0"):
-                    infos()
+                with ui.column().classes("col-span-5 gap-3"):
+                    with (
+                        ui.card()
+                        .props("flat bordered")
+                        .classes("w-full rounded-lg p-4 gap-3")
+                        .mark("carte-client-reservation")
+                    ):
+                        ui.label("OCCUPANT (RÉSERVATION)").classes(
+                            "text-[11px] font-semibold tracking-wider text-ardoise uppercase"
+                        )
+                        with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                            occupant = (
+                                ui.input("Occupant (planning)", placeholder="Nom sur le planning")
+                                .bind_value(valeurs, "nom_occupant")
+                                .on("blur", lambda: sauver_champ("nom_occupant"))
+                                .on("keydown.enter", lambda: sauver_champ("nom_occupant"))
+                                .classes("flex-1")
+                                .mark("occupant-reservation")
+                            )
+                            loupe = (
+                                ui.button(icon="search", on_click=ouvrir_recherche_client)
+                                .props("flat round dense color=primary")
+                                .mark("loupe-occupant")
+                            )
+                            loupe.tooltip("Rechercher ce nom dans le répertoire client")
+                        with ui.grid(columns=2).classes("w-full gap-3"):
+                            telephone_occupant = (
+                                ui.input("Tél. résa")
+                                .bind_value(valeurs, "telephone_occupant")
+                                .on("blur", lambda: sauver_champ("telephone_occupant"))
+                                .on("keydown.enter", lambda: sauver_champ("telephone_occupant"))
+                                .mark("telephone-reservation")
+                            )
+                            email_occupant = (
+                                ui.input("Email résa")
+                                .bind_value(valeurs, "email_occupant")
+                                .on("blur", lambda: sauver_champ("email_occupant"))
+                                .on("keydown.enter", lambda: sauver_champ("email_occupant"))
+                                .mark("email-reservation")
+                            )
+                        champs.update(
+                            {
+                                "nom_occupant": occupant,
+                                "rechercher_client": loupe,
+                                "telephone_occupant": telephone_occupant,
+                                "email_occupant": email_occupant,
+                            }
+                        )
+
+                        ui.separator()
+
+                        @ui.refreshable
+                        def section_client() -> None:
+                            with ui.row().classes("w-full items-center justify-between gap-2"):
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.label("FICHE CLIENT").classes(
+                                        "text-[11px] font-semibold tracking-wider text-ardoise uppercase"
+                                    )
+                                    if client_id is not None:
+                                        (
+                                            ui.badge(f"n° {client_id}")
+                                            .props("color=primary-soft text-color=primary")
+                                            .classes("px-2 py-0.5 text-xs font-semibold")
+                                            .mark("client-sejour-id")
+                                        )
+                                if client_id is not None:
+                                    with ui.row().classes("items-center gap-0.5"):
+                                        bouton_changer = (
+                                            ui.button(icon="swap_horiz", on_click=ouvrir_recherche_client)
+                                            .props('flat dense round color=primary aria-label="Changer de client"')
+                                            .tooltip("Changer de client")
+                                            .mark("changer-client")
+                                        )
+                                        bouton_delier = (
+                                            ui.button(icon="link_off", on_click=confirmation_delier_client.open)
+                                            .props('flat dense round color=negative aria-label="Délier le client"')
+                                            .tooltip("Délier le client")
+                                            .mark("delier-client")
+                                        )
+                                        champs["changer_client"] = bouton_changer
+                                        champs["delier_client"] = bouton_delier
+
+                            if client_id is None:
+                                for cle in (
+                                    "nom",
+                                    "pays",
+                                    "telephone",
+                                    "email",
+                                    "adresse",
+                                    "changer_client",
+                                    "delier_client",
+                                ):
+                                    champs.pop(cle, None)
+                                with (
+                                    ui.column()
+                                    .classes(
+                                        "w-full items-center gap-2 p-3 rounded-lg border border-dashed "
+                                        "border-slate-300 bg-slate-50 text-center"
+                                    )
+                                    .mark("client-vide")
+                                ):
+                                    ui.label("Aucune fiche client rattachée.").classes("text-xs text-ardoise")
+                                    champs["lier_client"] = (
+                                        ui.button(
+                                            "Choisir ou créer un client",
+                                            icon="person_search",
+                                            on_click=ouvrir_recherche_client,
+                                        )
+                                        .props("outline dense color=primary")
+                                        .mark("lier-client")
+                                    )
+                                verrouiller_client()
+                                return
+
+                            champs.pop("lier_client", None)
+                            nom_cli = (
+                                ui.input("Nom", placeholder="Nom du client")
+                                .bind_value(valeurs, "nom")
+                                .on("blur", lambda: sauver_champ("nom"))
+                                .on("keydown.enter", lambda: sauver_champ("nom"))
+                                .classes("w-full")
+                                .mark("nom-client")
+                            )
+                            pays_cli = (
+                                ui.input("Pays de nat.", autocomplete=PAYS_COURANTS)
+                                .bind_value(valeurs, "pays")
+                                .on("blur", lambda: sauver_champ("pays"))
+                                .on("keydown.enter", lambda: sauver_champ("pays"))
+                                .classes("w-full")
+                                .mark("pays-client")
+                            )
+                            with ui.grid(columns=2).classes("w-full gap-3"):
+                                tel_cli = (
+                                    ui.input("Téléphone")
+                                    .bind_value(valeurs, "telephone")
+                                    .on("blur", lambda: sauver_champ("telephone"))
+                                    .on("keydown.enter", lambda: sauver_champ("telephone"))
+                                    .mark("telephone-client")
+                                )
+                                email_cli = (
+                                    ui.input("Email")
+                                    .bind_value(valeurs, "email")
+                                    .on("blur", lambda: sauver_champ("email"))
+                                    .on("keydown.enter", lambda: sauver_champ("email"))
+                                    .mark("email-client")
+                                )
+                            adresse_cli = (
+                                ui.textarea("Adresse")
+                                .bind_value(valeurs, "adresse")
+                                .on("blur", lambda: sauver_champ("adresse"))
+                                .props("rows=3")
+                                .classes("w-full")
+                                .mark("adresse-client")
+                            )
+                            champs.update(
+                                {
+                                    "nom": nom_cli,
+                                    "pays": pays_cli,
+                                    "telephone": tel_cli,
+                                    "email": email_cli,
+                                    "adresse": adresse_cli,
+                                }
+                            )
+                            verrouiller_client()
+
+                        section_client()
+
+                    with (
+                        ui.card()
+                        .props("flat bordered")
+                        .classes("w-full rounded-lg px-4 py-3 gap-2")
+                        .mark("carte-horaires")
+                    ):
+                        ui.label("HORAIRES").classes(
+                            "text-[11px] font-semibold tracking-wider text-ardoise uppercase"
+                        )
+                        with ui.grid(columns=2).classes("w-full gap-3"):
+                            heure_check_in = (
+                                _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
+                                .props(f'label="{CHAMPS_FICHE["heure_check_in"][1]}"')
+                                .classes(replace="w-full")
+                            )
+                            heure_check_out = (
+                                _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
+                                .props(f'label="{CHAMPS_FICHE["heure_check_out"][1]}"')
+                                .classes(replace="w-full")
+                            )
+                        champs.update({"heure_check_in": heure_check_in, "heure_check_out": heure_check_out})
                 with ui.column().classes("col-span-7 gap-0"):
                     champs.update(
                         _onglets_contacts(
                             valeurs,
                             sauver_champ,
                             lambda _: sauver_champs_modifies(),
+                            rcode=donnees["reservation"]["rcode"],
                             notes_internes=donnees["reservation"]["notes_internes"],
                             reservations_client_vue=reservations_client_vue,
                         )
@@ -2573,23 +2762,6 @@ def _champs(fiche: dict) -> dict:
     return {cle: sources[modele][cle] for cle, (modele, _) in CHAMPS_FICHE.items()}
 
 
-def _styliser_badge_statut(etiquette: ui.badge, statut: StatutReservation | str) -> None:
-    valeur = StatutReservation(str(statut))
-    etiquette.set_text(STATUT_SEJOUR[valeur].libelle)
-    if valeur == StatutReservation.confirmee:
-        etiquette.props("color=warning text-color=white")
-        etiquette.classes(replace="px-3 py-1.5 text-sm font-bold shadow-sm")
-    elif valeur == StatutReservation.en_cours:
-        etiquette.props("color=positive-soft text-color=positive")
-        etiquette.classes(replace="px-2 py-1 font-medium")
-    elif valeur == StatutReservation.annulee:
-        etiquette.props("color=negative-soft text-color=negative")
-        etiquette.classes(replace="px-2 py-1 font-medium")
-    else:
-        etiquette.props("color=ardoise-soft text-color=ardoise")
-        etiquette.classes(replace="px-2 py-1 font-medium")
-
-
 def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation | str | None) -> None:
     if statut is None:
         return
@@ -2599,7 +2771,7 @@ def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation 
         select_statut.props("bg-color=warning color=warning")
         select_statut.classes(
             replace=(
-                "w-48 rounded font-semibold shadow-sm ring-2 ring-warning/40 "
+                "w-44 rounded font-semibold shadow-sm ring-2 ring-warning/40 "
                 "[&_.q-field__native]:text-white [&_.q-field__native]:font-semibold "
                 "[&_.q-field__append]:text-white"
             )
@@ -2607,10 +2779,10 @@ def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation 
     elif valeur == StatutReservation.en_cours:
         select_statut.props("bg-color=positive-soft color=positive")
         select_statut.classes(
-            replace="w-48 rounded [&_.q-field__native]:text-positive [&_.q-field__native]:font-semibold"
+            replace="w-44 rounded [&_.q-field__native]:text-positive [&_.q-field__native]:font-semibold"
         )
     else:
-        select_statut.classes(replace="w-48")
+        select_statut.classes(replace="w-44")
 
 
 def _texte_details_entete(fiche: dict, *, partenaire_saisi: str | None = None) -> str:
@@ -2682,65 +2854,69 @@ def _entete(
     fiche: dict,
     retour: Callable[[], Awaitable[None]],
     ouvrir_modifications: Callable[[], Awaitable[None]],
-    statut_affiche: StatutReservation | None = None,
+    statut_entete: Callable[[], None],
     *,
     afficher_ctrl_z: bool = False,
 ) -> EnteteFiche:
-    statut = statut_affiche or fiche["reservation"]["statut"]
     badge_ctrl_z: ui.badge | None = None
     conteneur_ctrl_z: ui.column | None = None
     with ui.row().classes("w-full items-center gap-4 px-6 py-4 border-b border-slate-200 no-wrap"):
         with ui.column().classes("gap-1 min-w-0"):
             with ui.row().classes("items-center gap-3 flex-wrap"):
-                titre = ui.label(
-                    fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"] or "Aucun client"
-                ).classes("text-2xl font-semibold leading-tight")
-                etiquette = ui.badge().mark("badge-statut")
-                _styliser_badge_statut(etiquette, statut)
+                titre = (
+                    ui.label(fiche["reservation"]["nom_occupant"] or fiche["client"]["nom_complet"] or "Aucun client")
+                    .classes("text-2xl font-semibold leading-tight")
+                    .mark("titre-reservation")
+                )
+                statut_entete()
                 conteneur_etiquettes = (
                     ui.row().classes("items-center gap-1.5 flex-wrap").mark("etiquettes-entete-reservation")
                 )
                 signature_etiquettes = _remplir_etiquettes_entete(conteneur_etiquettes, fiche["lignes"])
             sous_titre = ui.label(_texte_details_entete(fiche)).classes("text-sm text-ardoise")
         ui.space()
-        with (
-            ui.button("Modifications", icon="list_alt", on_click=ouvrir_modifications)
-            .props("outline dense color=ardoise")
-            .classes("font-medium")
-            .mark("bouton-modifications")
-        ):
-            badge_modifications = (
-                ui.badge("0").props("color=ardoise text-color=white floating").mark("compteur-modifications")
-            )
-            badge_modifications.visible = False
-        if afficher_ctrl_z:
+        with ui.row().classes("items-center gap-2 shrink-0 flex-wrap"):
             with (
-                ui.button("CTRL Z", icon="history")
+                ui.button("Modifications", icon="list_alt", on_click=ouvrir_modifications)
                 .props("outline dense color=ardoise")
                 .classes("font-medium")
-                .mark("bouton-ctrl-z") as bouton_ctrl_z
+                .mark("bouton-modifications")
             ):
-                badge_ctrl_z = ui.badge("0").props("color=primary text-color=white floating").mark("compteur-ctrl-z")
-                badge_ctrl_z.visible = False
+                badge_modifications = (
+                    ui.badge("0").props("color=ardoise text-color=white floating").mark("compteur-modifications")
+                )
+                badge_modifications.visible = False
+            if afficher_ctrl_z:
                 with (
-                    ui.menu()
-                    .props("no-parent-event anchor='bottom right' self='top right'")
-                    .classes("p-0 min-w-80 max-w-[40rem]")
-                    .mark("menu-ctrl-z") as menu_ctrl_z
+                    ui.button("Modifications Rapides", icon="history")
+                    .props("outline dense color=ardoise")
+                    .classes("font-medium")
+                    .mark("bouton-ctrl-z") as bouton_ctrl_z
                 ):
-                    with ui.row().classes(
-                        "w-full items-center justify-between gap-4 px-3 py-2 bg-slate-50 border-b border-slate-200"
-                    ):
-                        ui.label("Modifications de la session").classes("text-xs font-semibold text-slate-700")
-                        ui.label("Lecture seule").classes("text-[11px] text-ardoise")
-                    conteneur_ctrl_z = ui.column().classes(
-                        "w-full gap-0 max-h-80 overflow-x-auto overflow-y-auto divide-y divide-slate-100"
+                    badge_ctrl_z = (
+                        ui.badge("0").props("color=primary text-color=white floating").mark("compteur-ctrl-z")
                     )
-            bouton_ctrl_z.on("click", lambda: menu_ctrl_z.close() if menu_ctrl_z.value else menu_ctrl_z.open())
-        ui.button("Planning", icon="arrow_back", on_click=retour).props("flat color=ardoise").mark("retour-planning")
+                    badge_ctrl_z.visible = False
+                    with (
+                        ui.menu()
+                        .props("no-parent-event anchor='bottom right' self='top right'")
+                        .classes("p-0 min-w-80 max-w-[40rem]")
+                        .mark("menu-ctrl-z") as menu_ctrl_z
+                    ):
+                        with ui.row().classes(
+                            "w-full items-center justify-between gap-4 px-3 py-2 bg-slate-50 border-b border-slate-200"
+                        ):
+                            ui.label("Modifications de la session").classes("text-xs font-semibold text-slate-700")
+                            ui.label("Lecture seule").classes("text-[11px] text-ardoise")
+                        conteneur_ctrl_z = ui.column().classes(
+                            "w-full gap-0 max-h-80 overflow-x-auto overflow-y-auto divide-y divide-slate-100"
+                        )
+                bouton_ctrl_z.on("click", lambda: menu_ctrl_z.close() if menu_ctrl_z.value else menu_ctrl_z.open())
+            ui.button("Planning", icon="arrow_back", on_click=retour).props("flat color=ardoise").mark(
+                "retour-planning"
+            )
     return EnteteFiche(
         titre=titre,
-        badge_statut=etiquette,
         sous_titre=sous_titre,
         badge_modifications=badge_modifications,
         badge_ctrl_z=badge_ctrl_z,
@@ -2748,108 +2924,6 @@ def _entete(
         conteneur_etiquettes=conteneur_etiquettes,
         signature_etiquettes=signature_etiquettes,
     )
-
-
-def _texte_client(nom: str, identifiant: int | None) -> str:
-    return (nom or "Aucun client") if identifiant is None else f"{nom} · n° {identifiant}"
-
-
-def _infos(
-    fiche: dict,
-    valeurs: dict,
-    ouvrir_client: Callable[[], None],
-    demander_delier_client: Callable[[], None],
-    nom_client: str,
-    identifiant: int | None,
-    sauver_champ: Callable[[str], Awaitable[None]],
-    on_statut_change: Callable[[object], None] | None = None,
-) -> dict[str, ui.element]:
-    reservation = fiche["reservation"]
-    resultat: dict[str, ui.element] = {}
-    with ui.grid().classes("w-full gap-x-4 gap-y-2 items-center").style("grid-template-columns: 8.5rem 1fr"):
-        _libelle(CHAMPS_FICHE["nom_occupant"][1])
-        with ui.row().classes("w-full no-wrap items-center gap-1"):
-            occupant = (
-                ui.input(placeholder="Nom sur le planning")
-                .bind_value(valeurs, "nom_occupant")
-                .on("blur", lambda: sauver_champ("nom_occupant"))
-                .on("keydown.enter", lambda: sauver_champ("nom_occupant"))
-                .classes("flex-1")
-                .mark("occupant-reservation")
-            )
-            loupe = (
-                ui.button(
-                    icon="search",
-                    on_click=ouvrir_client,
-                )
-                .props("flat round dense")
-                .mark("loupe-occupant")
-            )
-            loupe.tooltip("Rechercher ce nom")
-        _libelle("Client")
-        with ui.row().classes("w-full no-wrap items-center gap-1"):
-            with (
-                ui.row()
-                .classes("h-10 flex-1 min-w-0 items-center px-3 rounded bg-slate-50 no-wrap")
-                .mark("client-sejour")
-            ):
-                identite = ui.label(_texte_client(nom_client, identifiant)).classes("text-sm text-slate-700 truncate")
-            bouton_delier = (
-                ui.button(icon="close", on_click=demander_delier_client)
-                .props('flat round dense color=negative aria-label="Délier le client"')
-                .mark("delier-client")
-            )
-            bouton_delier.tooltip("Délier le client")
-            bouton_delier.set_enabled(identifiant is not None)
-        _libelle(CHAMPS_FICHE["partenaire"][1])
-        partenaire = (
-            ui.input(autocomplete=PARTENAIRES)
-            .bind_value(valeurs, "partenaire")
-            .on("blur", lambda: sauver_champ("partenaire"))
-            .on("keydown.enter", lambda: sauver_champ("partenaire"))
-            .mark("partenaire-reservation")
-        )
-        _libelle(CHAMPS_FICHE["numero_reservation_partenaire"][1])
-        numero_partenaire = (
-            ui.input()
-            .bind_value(valeurs, "numero_reservation_partenaire")
-            .on("blur", lambda: sauver_champ("numero_reservation_partenaire"))
-            .on("keydown.enter", lambda: sauver_champ("numero_reservation_partenaire"))
-            .mark("numero-partenaire-reservation")
-        )
-        _libelle("Rcode")
-        _lecture(str(reservation["rcode"]) if reservation["rcode"] is not None else "—").mark("rcode-reservation")
-        _libelle("Statut")
-        if reservation["statut"] == StatutReservation.annulee:
-            badge(STATUT_SEJOUR[StatutReservation.annulee].libelle, "negative")
-        else:
-            select_statut = ui.select(OPTIONS_STATUT).bind_value(valeurs, "statut").mark("statut-reservation")
-            _styliser_select_statut(select_statut, valeurs.get("statut"))
-            resultat["statut"] = select_statut
-
-            def _quand_statut_change(evenement) -> None:
-                _styliser_select_statut(select_statut, evenement.value)
-                if on_statut_change is not None:
-                    on_statut_change(evenement.value)
-
-            select_statut.on_value_change(_quand_statut_change)
-        _libelle(CHAMPS_FICHE["heure_check_in"][1])
-        heure_check_in = _champ_heure(valeurs, "heure_check_in", "heure-check-in", sauver_champ)
-        _libelle(CHAMPS_FICHE["heure_check_out"][1])
-        heure_check_out = _champ_heure(valeurs, "heure_check_out", "heure-check-out", sauver_champ)
-    resultat.update(
-        {
-            "nom_occupant": occupant,
-            "rechercher_client": loupe,
-            "partenaire": partenaire,
-            "numero_reservation_partenaire": numero_partenaire,
-            "heure_check_in": heure_check_in,
-            "heure_check_out": heure_check_out,
-            "identite": identite,
-            "delier_client": bouton_delier,
-        }
-    )
-    return resultat
 
 
 def _champ_heure(
@@ -2995,19 +3069,26 @@ def _onglets_contacts(
     sauver_champ: Callable[[str], Awaitable[None]],
     sur_changement_onglet: Callable[[object], Awaitable[bool]],
     *,
+    rcode: int | None,
     notes_internes: str | None,
     reservations_client_vue: Callable[[], None],
 ) -> dict[str, ui.element]:
-    ouvert = "notes" if valeurs["notes"] else "contacts"
+    ouvert = "notes" if valeurs["notes"] else "info"
     with ui.column().classes("w-full gap-0 border border-slate-200 rounded-lg overflow-hidden"):
         with (
             ui.tabs(value=ouvert)
-            .props("dense align=left no-caps inline-label active-color=primary indicator-color=primary")
+            .props(
+                "dense align=left no-caps inline-label outside-arrows mobile-arrows "
+                "active-color=primary indicator-color=primary"
+            )
             .classes("w-full bg-slate-50 text-ardoise border-b border-slate-200")
             .mark("onglets-contacts") as onglets
         ):
-            ui.tab("contacts", "Contacts").mark("onglet-contacts")
+            ui.tab("info", "Info").mark("onglet-info")
             onglet_notes = ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes")
+            onglet_notes_client = ui.tab("notes_client", CHAMPS_FICHE["notes_client"][1]).mark(
+                "onglet-notes-client"
+            )
             ui.tab("echanges", "Échanges").mark("onglet-echanges")
             onglet_reservations_client = ui.tab("reservations_client", "Réservations").mark(
                 "onglet-reservations-client"
@@ -3015,80 +3096,30 @@ def _onglets_contacts(
             onglet_archives = ui.tab("archives", "Archives").mark("onglet-archives")
         onglets.on_value_change(sur_changement_onglet)
         with ui.tab_panels(onglets, value=ouvert, animated=False).classes("w-full"):
-            with ui.tab_panel("contacts").classes("p-4"):
+            with ui.tab_panel("info").classes("p-4"):
                 with (
                     ui.grid()
-                    .classes("w-full gap-x-4 gap-y-2 items-start")
-                    .style("grid-template-columns: 7rem 1fr 1fr auto")
+                    .classes("w-full gap-x-4 gap-y-3 items-center")
+                    .style("grid-template-columns: 9.5rem 1fr")
                 ):
-                    _libelle("Nom")
-                    nom = (
-                        ui.input(placeholder="Nom")
-                        .bind_value(valeurs, "nom")
-                        .on("blur", lambda: sauver_champ("nom"))
-                        .on("keydown.enter", lambda: sauver_champ("nom"))
-                        .classes("col-span-3")
-                        .mark("nom-client")
+                    _libelle(CHAMPS_FICHE["partenaire"][1])
+                    partenaire = (
+                        ui.input(autocomplete=PARTENAIRES)
+                        .bind_value(valeurs, "partenaire")
+                        .on("blur", lambda: sauver_champ("partenaire"))
+                        .on("keydown.enter", lambda: sauver_champ("partenaire"))
+                        .mark("partenaire-reservation")
                     )
-                    _libelle(CHAMPS_FICHE["pays"][1])
-                    pays = (
-                        ui.input(autocomplete=PAYS_COURANTS)
-                        .bind_value(valeurs, "pays")
-                        .on("blur", lambda: sauver_champ("pays"))
-                        .on("keydown.enter", lambda: sauver_champ("pays"))
-                        .classes("col-span-3")
-                        .mark("pays-client")
-                    )
-                    _libelle(CHAMPS_FICHE["telephone"][1])
-                    telephone = (
+                    _libelle(CHAMPS_FICHE["numero_reservation_partenaire"][1])
+                    numero_partenaire = (
                         ui.input()
-                        .bind_value(valeurs, "telephone")
-                        .on("blur", lambda: sauver_champ("telephone"))
-                        .on("keydown.enter", lambda: sauver_champ("telephone"))
-                        .mark("telephone-client")
+                        .bind_value(valeurs, "numero_reservation_partenaire")
+                        .on("blur", lambda: sauver_champ("numero_reservation_partenaire"))
+                        .on("keydown.enter", lambda: sauver_champ("numero_reservation_partenaire"))
+                        .mark("numero-partenaire-reservation")
                     )
-                    telephone_occupant = (
-                        ui.input()
-                        .bind_value(valeurs, "telephone_occupant")
-                        .on("blur", lambda: sauver_champ("telephone_occupant"))
-                        .on("keydown.enter", lambda: sauver_champ("telephone_occupant"))
-                        .mark("telephone-reservation")
-                    )
-                    _libelle(CHAMPS_FICHE["telephone_occupant"][1])
-                    _libelle(CHAMPS_FICHE["email"][1])
-                    email = (
-                        ui.input()
-                        .bind_value(valeurs, "email")
-                        .on("blur", lambda: sauver_champ("email"))
-                        .on("keydown.enter", lambda: sauver_champ("email"))
-                        .mark("email-client")
-                    )
-                    email_occupant = (
-                        ui.input()
-                        .bind_value(valeurs, "email_occupant")
-                        .on("blur", lambda: sauver_champ("email_occupant"))
-                        .on("keydown.enter", lambda: sauver_champ("email_occupant"))
-                        .mark("email-reservation")
-                    )
-                    _libelle(CHAMPS_FICHE["email_occupant"][1])
-                    _libelle(CHAMPS_FICHE["adresse"][1])
-                    adresse = (
-                        ui.textarea()
-                        .bind_value(valeurs, "adresse")
-                        .on("blur", lambda: sauver_champ("adresse"))
-                        .props("rows=3")
-                        .classes("col-span-3")
-                        .mark("adresse-client")
-                    )
-                    _libelle(CHAMPS_FICHE["notes_client"][1])
-                    notes_client = (
-                        ui.textarea()
-                        .bind_value(valeurs, "notes_client")
-                        .on("blur", lambda: sauver_champ("notes_client"))
-                        .props("rows=3")
-                        .classes("col-span-3")
-                        .mark("notes-client")
-                    )
+                    _libelle("Rcode")
+                    _lecture(str(rcode) if rcode is not None else "—").mark("rcode-reservation")
             with ui.tab_panel("notes").classes("p-3"):
                 notes = (
                     ui.textarea()
@@ -3100,6 +3131,17 @@ def _onglets_contacts(
                     .mark("notes-reservation")
                 )
                 _pastille(onglet_notes, valeurs["notes"])
+            with ui.tab_panel("notes_client").classes("p-3"):
+                notes_client = (
+                    ui.textarea()
+                    .bind_value(valeurs, "notes_client")
+                    .on("blur", lambda: sauver_champ("notes_client"))
+                    .props("rows=12")
+                    .classes("w-full")
+                    .on_value_change(lambda evenement: _pastille(onglet_notes_client, evenement.value))
+                    .mark("notes-client")
+                )
+                _pastille(onglet_notes_client, valeurs["notes_client"])
             with ui.tab_panel("echanges").classes("p-4"):
                 ui.label("Aucun échange pour l'instant.").classes("text-sm text-ardoise").mark("echanges-vide")
             with ui.tab_panel("reservations_client").classes("p-3"):
@@ -3126,13 +3168,8 @@ def _onglets_contacts(
                     force=bool((valeurs.get("notes_informatiques") or "").strip() or (notes_internes or "").strip()),
                 )
     return {
-        "nom": nom,
-        "pays": pays,
-        "telephone": telephone,
-        "telephone_occupant": telephone_occupant,
-        "email": email,
-        "email_occupant": email_occupant,
-        "adresse": adresse,
+        "partenaire": partenaire,
+        "numero_reservation_partenaire": numero_partenaire,
         "notes_client": notes_client,
         "notes": notes,
         "notes_informatiques": notes_informatiques,

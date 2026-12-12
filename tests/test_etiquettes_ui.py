@@ -137,8 +137,8 @@ async def test_fiche_reservation_gere_les_etiquettes_du_sejour(user: User, base)
     user.find(marker=f"etiquettes-sejour-{sejour_1}").click()
     with user.scope(kind=ui.dialog, marker="dialogue-etiquettes-sejour"):
         user.find(marker=f"retirer-etiquette-sejour-{tag_vip}").click()
-        await user.should_not_see(marker=f"retirer-etiquette-sejour-{tag_vip}")
-        await user.should_see(marker=f"ajouter-etiquette-sejour-{tag_vip}")
+        await user.should_not_see(marker=f"retirer-etiquette-sejour-{tag_vip}", retries=20)
+        await user.should_see(marker=f"ajouter-etiquette-sejour-{tag_vip}", retries=20)
         user.find("Fermer").click()
 
     await user.open(url_reservation(reservation_id))
@@ -273,8 +273,11 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
         user.find("Fermer").click()
 
     conteneur = _champ(user, "etiquettes-entete-reservation")
-    badge_statut = _champ(user, "badge-statut")
-    assert conteneur.parent_slot.parent is badge_statut.parent_slot.parent
+    titre = _champ(user, "titre-reservation")
+    select_statut = _champ(user, "statut-reservation")
+    ligne_entete = titre.parent_slot.parent
+    assert conteneur.parent_slot.parent is ligne_entete
+    assert ligne_entete in list(select_statut.ancestors())
     assert conteneur.visible is True
     pastilles = [el for el in conteneur.default_slot.children if isinstance(el, ui.label)]
     assert [el.text for el in pastilles] == ["Chambre calme", "VIP"]
@@ -292,7 +295,7 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
     await user.should_see("Étiquettes · chambre 301", retries=20)
     with user.scope(kind=ui.dialog, marker="dialogue-etiquettes-sejour"):
         user.find(marker=f"retirer-etiquette-sejour-{tag_calme}").click()
-        await user.should_not_see(marker=f"retirer-etiquette-sejour-{tag_calme}")
+        await user.should_not_see(marker=f"retirer-etiquette-sejour-{tag_calme}", retries=20)
         user.find("Fermer").click()
 
     await user.should_not_see(marker=f"etiquette-entete-{tag_calme}")
@@ -318,7 +321,7 @@ async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(us
     await user.should_see("Étiquettes · chambre 301", retries=20)
     with user.scope(kind=ui.dialog, marker="dialogue-etiquettes-sejour"):
         user.find(marker=f"retirer-etiquette-sejour-{tag_vip}").click()
-        await user.should_not_see(marker=f"retirer-etiquette-sejour-{tag_vip}")
+        await user.should_not_see(marker=f"retirer-etiquette-sejour-{tag_vip}", retries=20)
         user.find("Fermer").click()
 
     await user.should_not_see(marker=f"etiquette-entete-{tag_vip}")

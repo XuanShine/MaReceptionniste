@@ -1081,3 +1081,141 @@ async def test_infobulle_chambre_affiche_details_et_suit_le_basculement_d_etat(u
         await user.should_see("Prête")
         await user.should_not_see("Non prête")
     assert user.find(marker="conteneur-planning").elements == {conteneur}
+
+
+async def test_reduire_colonne_chambre_laisse_seulement_le_numero_et_memorise_l_etat(user: User, base) -> None:
+    from ma_receptionniste.pages.planning import _CSS_PLANNING, _JS_PLANNING
+    from ma_receptionniste.pages.theme import MOIS
+
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    type_double = creer_type_chambre("Double")
+    c101 = creer_chambre("101", 1, type_chambre_id=type_double)
+    creer_chambre("102", 2)
+    ajouter_sejour(
+        creer_reservation(creer_client("Dupont")),
+        c101,
+        aujourd_hui,
+        aujourd_hui + timedelta(days=2),
+    )
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning", retries=20)
+    await user.should_see("📁 Dupont")
+
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    nb_jours = int(conteneur.props["data-nb-jours"])
+    assert conteneur.props["data-largeur-chambre"] == "208"
+    assert conteneur.props["data-chambre-reduite"] == "0"
+    assert grille.style["grid-template-columns"].startswith("208px ")
+    assert grille.style["--planning-largeur-chambre"] == "208px"
+    assert grille.style["width"] == f"{208 + nb_jours * 88}px"
+
+    entete_colonne = next(iter(user.find(marker="entete-colonne-chambre").elements))
+    bouton_reduire = next(iter(user.find(marker="reduire-colonne-chambre").elements))
+    assert bouton_reduire.parent_slot.parent is entete_colonne
+    assert bouton_reduire.props.get("icon") == "keyboard_double_arrow_left"
+    assert bouton_reduire.props.get("aria-label") == "Réduire la colonne Chambre"
+    await user.should_see(kind=ui.tooltip, content="Réduire la colonne Chambre")
+
+    with user.scope(marker="grille-planning"):
+        await user.should_see(kind=ui.label, content="Chambre")
+        await user.should_see("101")
+        await user.should_see("102")
+        await user.should_see("Double")
+        await user.should_see(marker="pastille-etat-chambre")
+        mois_courant = f"{MOIS[aujourd_hui.month - 1].capitalize()} {aujourd_hui.year}"
+        label_mois = next(iter(user.find(kind=ui.label, content=mois_courant).elements))
+        assert "planning-sticky-apres-chambre" in label_mois.classes
+        assert "left-[208px]" not in label_mois.classes
+        label_sejour = next(iter(user.find(kind=ui.label, content="📁 Dupont").elements))
+        colonne_texte = label_sejour.parent_slot.parent.parent_slot.parent
+        assert "planning-sticky-apres-chambre" in colonne_texte.classes
+        assert "left-[208px]" not in colonne_texte.classes
+
+    assert ".planning-sticky-apres-chambre" in _CSS_PLANNING
+    assert "var(--planning-largeur-chambre" in _CSS_PLANNING
+    assert "dataset.largeurChambre" in _JS_PLANNING
+
+    user.find(marker="reduire-colonne-chambre").click()
+    await user.should_see(kind=ui.tooltip, content="Agrandir la colonne Chambre")
+
+    assert user.find(marker="conteneur-planning").elements == {conteneur}
+    assert conteneur.props["data-largeur-chambre"] == "48"
+    assert conteneur.props["data-chambre-reduite"] == "1"
+    assert grille.style["grid-template-columns"].startswith("48px ")
+    assert grille.style["--planning-largeur-chambre"] == "48px"
+    assert grille.style["width"] == f"{48 + nb_jours * 88}px"
+    assert bouton_reduire.props.get("icon") == "keyboard_double_arrow_right"
+    assert bouton_reduire.props.get("aria-label") == "Agrandir la colonne Chambre"
+
+    with user.scope(marker="grille-planning"):
+        await user.should_not_see(kind=ui.label, content="Chambre")
+        await user.should_not_see("Double")
+        await user.should_not_see(marker="pastille-etat-chambre")
+        await user.should_see("101")
+        await user.should_see("102")
+        for numero in ("101", "102"):
+            label_chambre = next(iter(user.find(kind=ui.label, content=numero).elements))
+            assert "text-center" in label_chambre.classes
+            assert "truncate" in label_chambre.classes
+
+    with user.scope(marker=f"infobulle-chambre-{c101}"):
+        await user.should_see("Chambre 101")
+        await user.should_see("Double")
+
+    next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
+    for _ in range(30):
+        conteneur_zoom = next(iter(user.find(marker="conteneur-planning").elements))
+        if conteneur_zoom.props.get("data-col-px") == "48":
+            break
+        await asyncio.sleep(0.05)
+    assert conteneur_zoom.props["data-col-px"] == "48"
+    assert conteneur_zoom.props["data-largeur-chambre"] == "48"
+    assert conteneur_zoom.props["data-chambre-reduite"] == "1"
+    grille_zoom = next(iter(user.find(marker="grille-planning").elements))
+    assert grille_zoom.style["grid-template-columns"].startswith("48px ")
+    assert grille_zoom.style["--planning-largeur-chambre"] == "48px"
+    with user.scope(marker="grille-planning"):
+        await user.should_not_see(kind=ui.label, content="Chambre")
+        await user.should_not_see("Double")
+        await user.should_not_see(marker="pastille-etat-chambre")
+
+    await user.open("/clients")
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning", retries=20)
+    conteneur_reouvert = next(iter(user.find(marker="conteneur-planning").elements))
+    grille_reouverte = next(iter(user.find(marker="grille-planning").elements))
+    bouton_reouvert = next(iter(user.find(marker="reduire-colonne-chambre").elements))
+    assert conteneur_reouvert.props["data-largeur-chambre"] == "48"
+    assert conteneur_reouvert.props["data-chambre-reduite"] == "1"
+    assert grille_reouverte.style["grid-template-columns"].startswith("48px ")
+    assert grille_reouverte.style["--planning-largeur-chambre"] == "48px"
+    assert bouton_reouvert.props.get("icon") == "keyboard_double_arrow_right"
+    assert bouton_reouvert.props.get("aria-label") == "Agrandir la colonne Chambre"
+    with user.scope(marker="grille-planning"):
+        await user.should_not_see(kind=ui.label, content="Chambre")
+        await user.should_not_see("Double")
+        await user.should_not_see(marker="pastille-etat-chambre")
+        await user.should_see("101")
+        await user.should_see("102")
+
+    user.find(marker="reduire-colonne-chambre").click()
+    await user.should_see(kind=ui.tooltip, content="Réduire la colonne Chambre")
+
+    assert user.find(marker="conteneur-planning").elements == {conteneur_reouvert}
+    assert conteneur_reouvert.props["data-largeur-chambre"] == "208"
+    assert conteneur_reouvert.props["data-chambre-reduite"] == "0"
+    assert grille_reouverte.style["grid-template-columns"].startswith("208px ")
+    assert grille_reouverte.style["--planning-largeur-chambre"] == "208px"
+    assert grille_reouverte.style["width"] == f"{208 + nb_jours * 88}px"
+    assert bouton_reouvert.props.get("icon") == "keyboard_double_arrow_left"
+    assert bouton_reouvert.props.get("aria-label") == "Réduire la colonne Chambre"
+    with user.scope(marker="grille-planning"):
+        await user.should_see(kind=ui.label, content="Chambre")
+        await user.should_see("Double")
+        await user.should_see(marker="pastille-etat-chambre")
+        for numero in ("101", "102"):
+            label_chambre = next(iter(user.find(kind=ui.label, content=numero).elements))
+            assert "text-center" not in label_chambre.classes

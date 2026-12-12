@@ -33,6 +33,21 @@ from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
 from ma_receptionniste.tenant import run_io
 
 _LARGEUR_CHAMBRE_PX = 208
+_LARGEUR_CHAMBRE_REDUITE_PX = 48
+_CLE_COLONNE_CHAMBRE_REDUITE = "planning_colonne_chambre_reduite"
+_EnteteChambre = tuple[ui.row, ui.element, ui.label, ui.label | None]
+
+
+def _colonne_chambre_reduite() -> bool:
+    return bool(app.storage.user.get(_CLE_COLONNE_CHAMBRE_REDUITE, False))
+
+
+def _largeur_colonne_chambre(reduite: bool) -> int:
+    return _LARGEUR_CHAMBRE_REDUITE_PX if reduite else _LARGEUR_CHAMBRE_PX
+
+
+def _texte_reduction_chambre(reduite: bool) -> str:
+    return "Agrandir la colonne Chambre" if reduite else "Réduire la colonne Chambre"
 
 _PALETTE_TYPES = (
     ("#dbeafe", "#1d4ed8"),
@@ -160,6 +175,9 @@ _CSS_PLANNING = """
   max-width: 22rem;
   white-space: normal;
 }
+.planning-sticky-apres-chambre {
+  left: var(--planning-largeur-chambre, 208px);
+}
 """
 
 _JS_DRAGSTART = """(e) => {
@@ -223,11 +241,15 @@ _JS_DROP = """(e) => {
 
 _JS_PLANNING = """
 (() => {
-  const LARGEUR_CHAMBRE = 208;
+  const LARGEUR_CHAMBRE_DEFAUT = 208;
   const SEUIL_BORD_JOURS = 4;
   const CLE_POSITION = 'ma-receptionniste.planning.position';
   let grilleInitialisee = null;
   let positionCourante = null;
+
+  function largeurChambre(el) {
+    return Number(el.dataset.largeurChambre) || LARGEUR_CHAMBRE_DEFAUT;
+  }
 
   function ajouterJours(isoDebut, delta) {
     const [a, m, j] = isoDebut.split('-').map(Number);
@@ -272,7 +294,7 @@ _JS_PLANNING = """
     const nbJours = Number(el.dataset.nbJours) || 1;
     const ancreIndex = Math.max(0, Math.min(nbJours - 1, Math.floor(el.scrollLeft / colPx)));
     const offsetPx = Math.max(0, Math.round(el.scrollLeft - ancreIndex * colPx));
-    const largeurGrille = Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE);
+    const largeurGrille = Math.max(colPx, el.clientWidth - largeurChambre(el));
     const nbVisibles = Math.max(1, Math.round(largeurGrille / colPx));
     el.dispatchEvent(new CustomEvent('planningposition', {
       detail: { ancre_index: ancreIndex, offset_px: offsetPx, nb_visibles: nbVisibles },
@@ -293,7 +315,7 @@ _JS_PLANNING = """
       const colPx = Number(el.dataset.colPx) || 88;
       const nbJours = Number(el.dataset.nbJours) || 1;
       const debutIdx = Math.floor(el.scrollLeft / colPx);
-      const nbVisibles = Math.max(1, Math.round(Math.max(colPx, el.clientWidth - LARGEUR_CHAMBRE) / colPx));
+      const nbVisibles = Math.max(1, Math.round(Math.max(colPx, el.clientWidth - largeurChambre(el)) / colPx));
       const presDuBord = debutIdx < SEUIL_BORD_JOURS || (debutIdx + nbVisibles) > (nbJours - SEUIL_BORD_JOURS);
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -405,11 +427,17 @@ def _groupes_mois(jours: list[date]) -> list[tuple[str, int]]:
     return groupes
 
 
-def _style_grille(jours: list[date], aujourd_hui: date, col_px: int) -> str:
+def _style_grille(
+    jours: list[date],
+    aujourd_hui: date,
+    col_px: int,
+    largeur_chambre: int = _LARGEUR_CHAMBRE_PX,
+) -> str:
     nb_jours = len(jours)
-    largeur = _LARGEUR_CHAMBRE_PX + nb_jours * col_px
+    largeur = largeur_chambre + nb_jours * col_px
     return (
-        f"grid-template-columns: {_LARGEUR_CHAMBRE_PX}px repeat({nb_jours}, {col_px}px); width: {largeur}px; "
+        f"grid-template-columns: {largeur_chambre}px repeat({nb_jours}, {col_px}px); width: {largeur}px; "
+        f"--planning-largeur-chambre: {largeur_chambre}px; "
         f"--planning-largeur-jour: {col_px}px; "
         f"--planning-aujourdhui: {(aujourd_hui - jours[0]).days * col_px}px; "
         f"--planning-samedi: {(5 - jours[0].weekday()) * col_px}px;"
@@ -654,6 +682,9 @@ async def planning() -> None:
         brouillon = candidat
         await contenu.refresh()
 
+    def definir_colonne_chambre_reduite(reduite: bool) -> None:
+        app.storage.user[_CLE_COLONNE_CHAMBRE_REDUITE] = reduite
+
     @ui.refreshable
     async def contenu() -> None:
         nonlocal origines_visibles, chambres_visibles, scroll_zone, produit_recurrent
@@ -842,6 +873,8 @@ async def planning() -> None:
                 palette=palette,
                 produit_recurrent=produit_affiche,
                 couleur_produit=couleur_produit_actif,
+                colonne_chambre_reduite=_colonne_chambre_reduite(),
+                sur_colonne_chambre_reduite=definir_colonne_chambre_reduite,
             )
             ui.run_javascript("requestAnimationFrame(() => window.__planning?.syncAll())")
 
@@ -1351,7 +1384,11 @@ def _grille(
     palette: Mapping[int, tuple[str, str]],
     produit_recurrent: str | None = None,
     couleur_produit: tuple[str, str] | None = None,
+    colonne_chambre_reduite: bool = False,
+    sur_colonne_chambre_reduite: Callable[[bool], None] | None = None,
 ) -> ui.element:
+    etat_colonne_reduite = colonne_chambre_reduite
+    largeur_chambre = _largeur_colonne_chambre(etat_colonne_reduite)
     sejours_par_chambre: dict[int, list[dict]] = defaultdict(list)
     for sejour in sejours:
         if sejour["nuits"]:
@@ -1376,6 +1413,8 @@ def _grille(
             f'data-debut="{jours[0].isoformat()}" '
             f'data-nb-jours="{len(jours)}" '
             f'data-col-px="{col_px}" '
+            f'data-largeur-chambre="{largeur_chambre}" '
+            f'data-chambre-reduite="{"1" if etat_colonne_reduite else "0"}" '
             f'data-ancre-index="{ancre_index}" '
             f'data-ancre-offset="{offset_px}" '
             f'data-scroll-top="{scroll_top}" '
@@ -1393,7 +1432,7 @@ def _grille(
         grille = (
             ui.element("div")
             .classes("grid text-sm")
-            .style(_style_grille(jours, aujourd_hui, col_px))
+            .style(_style_grille(jours, aujourd_hui, col_px, largeur_chambre))
             .mark("grille-planning")
         )
         conteneur_infobulles = ui.element("div").mark("infobulles-planning")
@@ -1409,14 +1448,30 @@ def _grille(
             grille.on("dragend", handler=None, js_handler=_JS_DRAGEND)
             grille.on("drop", handler=sur_depot, args=["sejour_id", "chambre_id"], js_handler=_JS_DROP)
         with grille:
-            with (
+            entete_colonne = (
                 ui.element("div")
                 .classes(
-                    "sticky top-0 left-0 z-30 bg-white border-b border-r border-slate-200 px-3 flex items-end pb-1.5"
+                    "sticky top-0 left-0 z-30 bg-white border-b border-r border-slate-200 flex items-center "
+                    "overflow-hidden"
                 )
                 .style("grid-column: 1; grid-row: 1 / span 2;")
-            ):
-                ui.label("Chambre").classes("text-xs font-semibold text-ardoise")
+                .mark("entete-colonne-chambre")
+            )
+            with entete_colonne:
+                label_entete = ui.label("Chambre").classes("text-xs font-semibold text-ardoise truncate")
+                texte_reduction = _texte_reduction_chambre(etat_colonne_reduite)
+                bouton_reduire = (
+                    ui.button(
+                        icon="keyboard_double_arrow_right" if etat_colonne_reduite else "keyboard_double_arrow_left",
+                        on_click=lambda: basculer_colonne_chambre(),
+                    )
+                    .props("flat round dense color=ardoise")
+                    .classes("shrink-0")
+                    .mark("reduire-colonne-chambre")
+                )
+                bouton_reduire.props["aria-label"] = texte_reduction
+                with bouton_reduire:
+                    info_reduire = ui.tooltip(texte_reduction)
             for mois_libelle, nb_jours_mois in _groupes_mois(jours):
                 with (
                     ui.element("div")
@@ -1424,28 +1479,69 @@ def _grille(
                     .style(f"grid-column: span {nb_jours_mois} / span {nb_jours_mois}; grid-row: 1;")
                 ):
                     ui.label(mois_libelle).classes(
-                        "sticky left-[208px] px-2 text-xs font-semibold text-ardoise whitespace-nowrap"
+                        "sticky planning-sticky-apres-chambre px-2 text-xs font-semibold "
+                        "text-ardoise whitespace-nowrap"
                     )
             for jour in jours:
                 _entete_jour(jour, aujourd_hui, reglages.surligner_week_ends)
+            entetes_chambres: list[_EnteteChambre] = []
             ligne_grille = 3
             for chambre in chambres:
                 sous_lignes = repartir_sous_lignes(sejours_par_chambre[chambre["id"]])
                 ev_chambre = [*evenements_toutes, *evenements_par_chambre[chambre["id"]]]
-                _ligne(
-                    chambre,
-                    jours,
-                    sous_lignes,
-                    ev_chambre,
-                    ligne_grille=ligne_grille,
-                    reglages=reglages,
-                    mode_delogement=mode_delogement,
-                    palette=palette,
-                    conteneur_infobulles=conteneur_infobulles,
-                    produit_recurrent=produit_recurrent,
-                    couleur_produit=couleur_produit,
+                entetes_chambres.append(
+                    _ligne(
+                        chambre,
+                        jours,
+                        sous_lignes,
+                        ev_chambre,
+                        ligne_grille=ligne_grille,
+                        reglages=reglages,
+                        mode_delogement=mode_delogement,
+                        palette=palette,
+                        conteneur_infobulles=conteneur_infobulles,
+                        produit_recurrent=produit_recurrent,
+                        couleur_produit=couleur_produit,
+                    )
                 )
                 ligne_grille += len(sous_lignes)
+
+            def appliquer_colonne_chambre(reduite: bool) -> None:
+                largeur = _largeur_colonne_chambre(reduite)
+                scroll_zone.props(
+                    f'data-largeur-chambre="{largeur}" data-chambre-reduite="{"1" if reduite else "0"}"'
+                )
+                grille.style(_style_grille(jours, aujourd_hui, col_px, largeur))
+                if reduite:
+                    entete_colonne.classes(add="px-1 justify-center gap-0", remove="px-3 justify-between gap-1")
+                else:
+                    entete_colonne.classes(add="px-3 justify-between gap-1", remove="px-1 justify-center gap-0")
+                label_entete.set_visibility(not reduite)
+                texte = _texte_reduction_chambre(reduite)
+                bouton_reduire.set_icon("keyboard_double_arrow_right" if reduite else "keyboard_double_arrow_left")
+                bouton_reduire.props["aria-label"] = texte
+                info_reduire.set_text(texte)
+                for entete_chambre, bouton_pastille, label_nom, label_type in entetes_chambres:
+                    if reduite:
+                        entete_chambre.classes(add="px-1 gap-0 justify-center", remove="px-3 gap-2")
+                        label_nom.classes(add="w-full text-center truncate")
+                    else:
+                        entete_chambre.classes(add="px-3 gap-2", remove="px-1 gap-0 justify-center")
+                        label_nom.classes(remove="w-full text-center truncate")
+                    bouton_pastille.set_visibility(not reduite)
+                    if label_type is not None:
+                        label_type.set_visibility(not reduite)
+
+            def basculer_colonne_chambre() -> None:
+                nonlocal etat_colonne_reduite
+                if scroll_zone.is_deleted or grille.is_deleted:
+                    return
+                etat_colonne_reduite = not etat_colonne_reduite
+                if sur_colonne_chambre_reduite is not None:
+                    sur_colonne_chambre_reduite(etat_colonne_reduite)
+                appliquer_colonne_chambre(etat_colonne_reduite)
+
+            appliquer_colonne_chambre(etat_colonne_reduite)
     return scroll_zone
 
 
@@ -1475,7 +1571,7 @@ def _pastille_etat(
     etat_initial: EtatChambre,
     *,
     sur_changement_etat: Callable[[EtatChambre], None] | None = None,
-) -> None:
+) -> ui.element:
     with (
         ui.element("button")
         .props("type=button")
@@ -1502,6 +1598,7 @@ def _pastille_etat(
 
     afficher(etat_initial)
     bouton.on("click", basculer)
+    return bouton
 
 
 def _ligne(
@@ -1517,12 +1614,12 @@ def _ligne(
     conteneur_infobulles: ui.element,
     produit_recurrent: str | None = None,
     couleur_produit: tuple[str, str] | None = None,
-) -> None:
+) -> _EnteteChambre:
     segments_ev, ev_par_jour = _segments_evenements_chambre(jours, list(evenements_chambre))
     couleurs_chambre = palette.get(chambre["type_chambre_id"])
     entete = (
         ui.row()
-        .classes("sticky left-0 z-10 border-b border-r border-slate-200 px-3 items-center gap-2 no-wrap")
+        .classes("sticky left-0 z-10 border-b border-r border-slate-200 items-center no-wrap overflow-hidden")
         .style(f"grid-column: 1; grid-row: {ligne_grille} / span {len(sous_lignes)};")
         .props(f'data-chambre-id="{chambre["id"]}"')
     )
@@ -1536,10 +1633,15 @@ def _ligne(
         with conteneur_infobulles:
             maj_infobulle = _infobulle_chambre(entete, chambre, reglages)
     with entete:
-        _pastille_etat(chambre["id"], EtatChambre(chambre["etat"]), sur_changement_etat=maj_infobulle)
-        ui.label(chambre["nom"]).classes("font-semibold tabular-nums")
-        if chambre["type_chambre"]:
+        bouton_pastille = _pastille_etat(
+            chambre["id"], EtatChambre(chambre["etat"]), sur_changement_etat=maj_infobulle
+        )
+        label_nom = ui.label(chambre["nom"]).classes("font-semibold tabular-nums")
+        label_type = (
             ui.label(chambre["type_chambre"]).classes("text-xs text-ardoise truncate")
+            if chambre["type_chambre"]
+            else None
+        )
     for rang, sejours in enumerate(sous_lignes, start=ligne_grille):
         fond_ligne = (
             ui.element("div")
@@ -1601,6 +1703,7 @@ def _ligne(
                 joint_a_gauche=sejour["date_debut"] in jonctions,
                 joint_a_droite=sejour["date_fin"] in jonctions,
             )
+    return entete, bouton_pastille, label_nom, label_type
 
 
 def _bloc_produit_recurrent(
@@ -1815,7 +1918,7 @@ def _bloc(
             if mode_delogement:
                 ui.icon("drag_indicator", size="14px").classes("self-center opacity-50 ml-1 shrink-0")
             colonne_texte = ui.column().classes(
-                "gap-0 px-1 justify-center min-w-0 max-w-full overflow-hidden sticky left-[208px]"
+                "gap-0 px-1 justify-center min-w-0 max-w-full overflow-hidden sticky planning-sticky-apres-chambre"
             )
             if fond_texte_mixte:
                 colonne_texte.classes("rounded px-1.5 my-0.5 self-center").style(

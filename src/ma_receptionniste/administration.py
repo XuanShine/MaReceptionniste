@@ -19,6 +19,7 @@ from ma_receptionniste.auth import (
     verify_password,
 )
 from ma_receptionniste.db import get_session, get_session_globale, initialiser_donnees_hotel
+from ma_receptionniste.envoi_email import ErreurConfigurationEmail, ErreurEnvoiEmail
 from ma_receptionniste.models import (
     Chambre,
     ChambreChambreVirtuelle,
@@ -56,6 +57,11 @@ from ma_receptionniste.models import (
     TypeDocument,
     User,
     UtilisateurHotel,
+)
+from ma_receptionniste.reinitialisation_mdp import (
+    ErreurReinitialisation,
+    ResultatEmissionReinitialisation,
+    creer_reinitialisation_utilisateur,
 )
 from ma_receptionniste.stockage import ErreurStockage, obtenir_stockage
 from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
@@ -201,6 +207,28 @@ def lister_membres_hotel_admin(hotel_id: int, *, verifier_droits: bool = True) -
             )
             for user, adhesion in lignes
         ]
+
+
+def reinitialiser_mot_de_passe_par_super_admin(
+    user_id: int,
+    *,
+    envoyer_email: bool,
+    mot_de_passe_super_admin: str,
+) -> ResultatEmissionReinitialisation:
+    super_admin = _exiger_super_admin(mot_de_passe=mot_de_passe_super_admin)
+    with get_session_globale() as session:
+        cible = session.get(User, user_id)
+        if cible is None or not cible.actif:
+            raise ErreurAdministration("Ce compte est introuvable ou inactif.")
+    try:
+        return creer_reinitialisation_utilisateur(
+            user_id,
+            initie_par_user_id=super_admin.id,
+            origine="super_admin",
+            envoyer_email=envoyer_email,
+        )
+    except (ErreurReinitialisation, ErreurEnvoiEmail, ErreurConfigurationEmail) as erreur:
+        raise ErreurAdministration(str(erreur)) from erreur
 
 
 def definir_hotel_actif(

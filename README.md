@@ -52,8 +52,16 @@ dans le conteneur. La commande demande le mot de passe. Pour une installation lo
 `uv run` et le même `DATABASE_URL` que l'application.
 
 Connectez-vous avec l'e-mail et le mot de passe, puis ouvrez **Paramètres → Utilisateurs** pour gérer les comptes
-et leurs codes à quatre chiffres. La configuration des codes utilise `STORAGE_SECRET`. Conservez cette valeur pour
+et leurs codes à quatre chiffres. La configuration des codes utilise `PIN_SECRET`. Conservez cette valeur pour
 que les codes continuent de fonctionner après un redémarrage. Après un remplacement de cette valeur, redéfinissez les codes.
+
+Pour réinitialiser un mot de passe en ligne de commande (secours) :
+
+```bash
+uv run python -m ma_receptionniste.comptes reinitialiser-mot-de-passe EMAIL          # invite mot de passe
+uv run python -m ma_receptionniste.comptes reinitialiser-mot-de-passe EMAIL --lien   # lien temporaire 60 min
+uv run python -m ma_receptionniste.comptes reinitialiser-mot-de-passe EMAIL --envoyer-email
+```
 
 ## Développement
 
@@ -96,6 +104,8 @@ Variables d'environnement :
 | `WUBOOK_SYNC_DELAI_SECONDES` | `600` : délai d'attente après la dernière modification |
 | `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `600` : délai maximal entre la première modification et l'envoi automatique |
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
+| `APP_PUBLIC_URL` | Optionnel : URL publique utilisée dans les liens d'e-mail (sinon `https://${APP_DOMAIN}` ou `http://127.0.0.1:${PORT}`) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT` | Optionnel : configuration SMTP pour l'envoi des e-mails de réinitialisation de mot de passe (en dev/test sans `SMTP_HOST`, le lien est journalisé) |
 
 ## Structure
 
@@ -115,7 +125,7 @@ src/ma_receptionniste/
   pages/                      paquet des pages NiceGUI
     theme.py                  palette, police, props par défaut, formats de date
     layout.py                 page(actif, titre) : menu latéral et barre de titre
-    auth_pages.py             /login et /register
+    auth_pages.py             /login, /mot-de-passe-oublie et /reinitialiser-mot-de-passe
     planning.py               /  (grille de la semaine)
     reservations.py           /reservations
     fiche.py                  /reservations/{id} (fiche séjour)
@@ -124,7 +134,7 @@ src/ma_receptionniste/
 tests/
 ```
 
-Toutes les pages sauf `/login` et `/register` exigent d'être connecté (voir `PUBLIC_ROUTES` dans `auth.py`).
+Toutes les pages sauf `/login`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe` et `/session/verrouillee` exigent d'être connecté (voir `PUBLIC_ROUTES` dans `auth.py`).
 
 Les montants sont stockés en centimes entiers et affichés par `format_euros` (`13764` donne `137,64 €`).
 

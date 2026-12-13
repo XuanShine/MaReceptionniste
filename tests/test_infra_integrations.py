@@ -243,12 +243,30 @@ def test_valider_configuration_production(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(RuntimeError, match="STORAGE_SECRET et PIN_SECRET doivent être différents"):
         ma_receptionniste.valider_configuration_production()
 
-    # En prod et staging avec toutes les variables conformes -> OK.
+    # En prod et staging avec toutes les variables conformes -> OK (SMTP optionnel).
     monkeypatch.setenv("STORAGE_SECRET", "a" * 48)
     monkeypatch.setenv("PIN_SECRET", "b" * 48)
     for env in ("prod", "staging"):
         monkeypatch.setenv("APP_ENV", env)
         ma_receptionniste.valider_configuration_production()
+
+    # Si SMTP_HOST est défini en prod/staging, la configuration SMTP doit être valide et sécurisée.
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.delenv("SMTP_FROM", raising=False)
+    with pytest.raises(RuntimeError, match="SMTP_FROM"):
+        ma_receptionniste.valider_configuration_production()
+
+    monkeypatch.setenv("SMTP_FROM", "ne-pas-repondre@example.com")
+    monkeypatch.setenv("APP_DOMAIN", "hotelbonjour.hotelgrasse.fr")
+    monkeypatch.setenv("SMTP_SECURITY", "none")
+    with pytest.raises(RuntimeError, match="SMTP_SECURITY=none est interdit"):
+        ma_receptionniste.valider_configuration_production()
+
+    monkeypatch.setenv("SMTP_SECURITY", "starttls")
+    monkeypatch.setenv("SMTP_USER", "user@example.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret-smtp")
+    ma_receptionniste.valider_configuration_production()
 
     # En staging, S3 est obligatoire (pas de repli sur disque local).
     monkeypatch.setenv("APP_ENV", "staging")

@@ -37,7 +37,7 @@ def champ_hotel_id(*, primary_key: bool = False) -> Any:
     return Field(**kwargs)
 
 
-TABLES_GLOBALES = frozenset({"hotel", "utilisateur", "utilisateur_hotel"})
+TABLES_GLOBALES = frozenset({"hotel", "utilisateur", "utilisateur_hotel", "reinitialisation_mot_de_passe"})
 
 TABLES_MULTI_TENANT: tuple[str, ...] = (
     "client",
@@ -247,12 +247,35 @@ class User(SQLModel, table=True):
     )
     actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
     est_super_admin: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    version_session: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
 
     adhesions: list["UtilisateurHotel"] = Relationship(back_populates="user", sa_relationship_kwargs=_LA_BASE_DECIDE)
     historiques: list["Historique"] = Relationship(back_populates="user", sa_relationship_kwargs=_LA_BASE_DECIDE)
 
 
 Utilisateur = User
+
+
+class ReinitialisationMotDePasse(SQLModel, table=True):
+    __tablename__ = "reinitialisation_mot_de_passe"
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="utilisateur.id", ondelete="CASCADE", index=True)
+    token_hash: str = Field(max_length=64, unique=True, index=True)
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    expire_le: datetime = Field(sa_type=DateTime(timezone=True), index=True)
+    utilise_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    revoque_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    initie_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    origine: str = Field(
+        default="demande_utilisateur",
+        max_length=32,
+        sa_column_kwargs={"server_default": sa.text("'demande_utilisateur'")},
+    )
 
 
 class UtilisateurHotel(SQLModel, table=True):

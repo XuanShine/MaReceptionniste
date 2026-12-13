@@ -68,6 +68,7 @@ Vérifiez en particulier :
 - `DATA_ENCRYPTION_KEY` (clé Fernet valide)
 - `GARAGE_RPC_SECRET` (exactement 64 caractères hexadécimaux)
 - `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` (8+ caractères), `INIT_TEMPLATE_HOTEL=1`
+- *(Optionnel — réinitialisation autonome de mot de passe)* `SMTP_HOST`, `SMTP_PORT` (`587` en `starttls` ou `465` en `ssl`), `SMTP_SECURITY` (`starttls` ou `ssl`, `none` interdit en `prod`/`staging`), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` et éventuellement `APP_PUBLIC_URL` (par défaut `https://${APP_DOMAIN}`). Sans `SMTP_HOST`, l'envoi d'e-mails est désactivé et les administrateurs peuvent générer un lien temporaire depuis l'interface ou la CLI.
 
 *(Laissez `S3_ACCESS_KEY_ID` et `S3_SECRET_ACCESS_KEY` vides ou temporaires le temps de l’étape 4 ci-dessous, ou générez-les avec `echo "GK$(openssl rand -hex 12)"` et `openssl rand -hex 32` pour que `init-garage.sh` les importe directement.)*
 
@@ -117,6 +118,17 @@ curl -fsS https://hotelbonjour.hotelgrasse.fr/readyz
    - L’**Hôtel Modèle** (`template`) est déjà prêt avec chambres, produits, étiquettes, événements, réservations d’exemple et employés modèles ; vous pouvez l’ouvrir et l’ajuster directement depuis l’interface.
    - Cliquez sur **Créer un hôtel** pour créer un nouvel hôtelier (compte `est_admin=True` cloisonné à son établissement), en partant du template ou à vide.
    - Chaque hôtelier peut ensuite créer et gérer ses propres employés dans **Paramètres → Utilisateurs**.
+
+### Réinitialiser un mot de passe en secours (CLI)
+
+Si aucun serveur SMTP n’est configuré ou si le super-administrateur n’a plus accès :
+```bash
+# Définir un nouveau mot de passe immédiatement (invite interactive)
+docker compose exec app python -m ma_receptionniste.comptes reinitialiser-mot-de-passe EMAIL
+
+# Ou générer un lien temporaire à usage unique (60 minutes)
+docker compose exec app python -m ma_receptionniste.comptes reinitialiser-mot-de-passe EMAIL --lien
+```
 
 ---
 

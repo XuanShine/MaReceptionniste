@@ -7,6 +7,8 @@ from sqlmodel import select
 from ma_receptionniste.auth import (
     CHEMIN_ADMIN_HOTELS,
     CHEMIN_CHOIX_HOTEL,
+    CHEMIN_MOT_DE_PASSE_OUBLIE,
+    CHEMIN_REINITIALISER_MOT_DE_PASSE,
     SessionReception,
     adresse_auth,
     autoriser_page,
@@ -240,9 +242,12 @@ def enregistrer_controle_evenements() -> None:
             releve = client.storage.get(_CLE_RELEVE)
             if releve is None:
                 chemin = client.request.url.path
-                if chemin == "/login":
+                if chemin in {"/login", CHEMIN_MOT_DE_PASSE_OUBLIE}:
                     if lire_session() is not None:
                         return
+                    client.handle_event(message)
+                    return
+                if chemin == CHEMIN_REINITIALISER_MOT_DE_PASSE:
                     client.handle_event(message)
                     return
                 if chemin == CHEMIN_CHOIX_HOTEL:

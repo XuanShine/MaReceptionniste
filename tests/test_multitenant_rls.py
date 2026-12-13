@@ -24,9 +24,11 @@ from ma_receptionniste.auth import (
 )
 from ma_receptionniste.cache_redis import stocker_apercu_pdf
 from ma_receptionniste.comptes import (
+    ErreurCompte,
     IdentifiantsInvalides,
     definir_compte_actif,
     lister_comptes,
+    modifier_email,
     modifier_pin,
     verifier_releve,
 )
@@ -403,6 +405,148 @@ async def test_releve_revocation_par_hotel_et_selecteur_choisir_hotel(
     assert [h.id for h in hotels_restants] == [hotel_b]
     with contexte_hotel(hotel_b):
         assert verifier_releve("nav-b-actif", multi_id, "2222").id == multi_id
+
+
+async def test_modifier_email_est_isole_par_etablissement(
+    user: NiceguiUser,
+    hotel_defaut_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    creation_b = creer_hotel_avec_admin(
+        nom="Hôtel Brume",
+        slug="hotel-brume",
+        admin_email="admin@hotel-brume.fr",
+        admin_nom="Admin Brume",
+        admin_mot_de_passe=_MOT_DE_PASSE,
+        verifier_droits=False,
+    )
+    hotel_a = hotel_defaut_id
+    hotel_b = creation_b.hotel.id
+    assert hotel_b is not None
+
+    with db.get_session(hotel_a) as session_a:
+        admin_a = register_user(
+            session_a,
+            "admin.a@hotel-panorama.fr",
+            "Admin A",
+            _MOT_DE_PASSE,
+            hotel_id=hotel_a,
+            est_admin=True,
+        )
+        employe_a = register_user(
+            session_a,
+            "employe.a@hotel-panorama.fr",
+            "Employé A",
+            _MOT_DE_PASSE,
+            hotel_id=hotel_a,
+            est_admin=False,
+        )
+        multi = register_user(
+            session_a,
+            "polyvalent.email@example.com",
+            "Paul Multi",
+            _MOT_DE_PASSE,
+            hotel_id=hotel_a,
+            est_admin=False,
+        )
+        super_admin = register_user(
+            session_a,
+            "super@plateforme.test",
+            "Super Plateforme",
+            _MOT_DE_PASSE,
+            hotel_id=hotel_a,
+            est_admin=False,
+            est_super_admin=True,
+        )
+        admin_a_id = admin_a.id
+        employe_a_id = employe_a.id
+        multi_id = multi.id
+        super_admin_id = super_admin.id
+        session_a.commit()
+
+    with db.get_session_globale() as session_g:
+        session_g.add(UtilisateurHotel(user_id=multi_id, hotel_id=hotel_b, est_admin=False, actif=True))
+        session_g.commit()
+    with db.get_session(hotel_b) as session_b:
+        employe_b = register_user(
+            session_b,
+            "employe.b@hotel-brume.fr",
+            "Employé B",
+            _MOT_DE_PASSE,
+            hotel_id=hotel_b,
+            est_admin=False,
+        )
+        employe_b_id = employe_b.id
+        session_b.commit()
+
+    with db.get_session_globale() as session_g:
+        admin_a_obj = session_g.get(type(admin_a), admin_a_id)
+        multi_obj = session_g.get(type(multi), multi_id)
+        super_admin_obj = session_g.get(type(super_admin), super_admin_id)
+        session_g.expunge_all()
+
+    with monkeypatch.context() as mp, contexte_hotel(hotel_a):
+        mp.setattr(comptes, "current_user", lambda: admin_a_obj)
+        with pytest.raises(ErreurCompte, match="n'existe plus"):
+            modifier_email(employe_b_id, "libre@example.com", mot_de_passe_admin=_MOT_DE_PASSE)
+        with pytest.raises(ErreurCompte, match="existe déjà"):
+            modifier_email(employe_a_id, "employe.b@hotel-brume.fr", mot_de_passe_admin=_MOT_DE_PASSE)
+
+        modifiables = {c.id: c.email_modifiable for c in lister_comptes()}
+        assert modifiables == {
+            admin_a_id: True,
+            employe_a_id: True,
+            multi_id: False,
+            super_admin_id: False,
+        }
+        with pytest.raises(ErreurCompte, match="autre établissement"):
+            modifier_email(multi_id, "autre@example.com", mot_de_passe_admin=_MOT_DE_PASSE)
+        with pytest.raises(ErreurCompte, match="super-administrateur"):
+            modifier_email(super_admin_id, "autre-super@example.com", mot_de_passe_admin=_MOT_DE_PASSE)
+
+    await user.open("/login?redirect_to=/parametres/utilisateurs")
+    user.find("Email").type("admin.a@hotel-panorama.fr")
+    user.find("Mot de passe").type(_MOT_DE_PASSE)
+    user.find("Se connecter").click()
+    await user.should_see("employe.a@hotel-panorama.fr", retries=30)
+
+    with user.scope(marker=f"utilisateur-{employe_a_id}"):
+        await user.should_see("Modifier l'email")
+    with user.scope(marker=f"utilisateur-{admin_a_id}"):
+        await user.should_see("Modifier l'email")
+    with user.scope(marker=f"utilisateur-{multi_id}"):
+        await user.should_not_see("Modifier l'email")
+    with user.scope(marker=f"utilisateur-{super_admin_id}"):
+        await user.should_not_see("Modifier l'email")
+
+    # Si admin_a est aussi administrateur actif de hotel_b, l'email du compte multi-établissement est modifiable.
+    with db.get_session_globale() as session_g:
+        session_g.add(UtilisateurHotel(user_id=admin_a_id, hotel_id=hotel_b, est_admin=True, actif=True))
+        adh_multi_a = session_g.get(UtilisateurHotel, (multi_id, hotel_a))
+        adh_multi_a.est_admin = True
+        adh_super_a = session_g.get(UtilisateurHotel, (super_admin_id, hotel_a))
+        adh_super_a.est_admin = True
+        session_g.commit()
+
+    with monkeypatch.context() as mp, contexte_hotel(hotel_a):
+        mp.setattr(comptes, "current_user", lambda: admin_a_obj)
+        assert next(c for c in lister_comptes() if c.id == multi_id).email_modifiable is True
+        modifier_email(multi_id, "polyvalent.maj@example.com", mot_de_passe_admin=_MOT_DE_PASSE)
+
+        # Le compte multi-établissement admin de hotel_a peut modifier son propre email.
+        mp.setattr(comptes, "current_user", lambda: multi_obj)
+        modifier_email(multi_id, "polyvalent.self@example.com", mot_de_passe_admin=_MOT_DE_PASSE)
+
+        # Le super-admin agissant en admin dans hotel_a peut modifier les comptes rattachés à hotel_a,
+        # mais pas un compte absent de hotel_a.
+        mp.setattr(comptes, "current_user", lambda: super_admin_obj)
+        assert all(c.email_modifiable for c in lister_comptes())
+        modifier_email(multi_id, "polyvalent.super@example.com", mot_de_passe_admin=_MOT_DE_PASSE)
+        with pytest.raises(ErreurCompte, match="n'existe plus"):
+            modifier_email(employe_b_id, "brume.interdit@example.com", mot_de_passe_admin=_MOT_DE_PASSE)
+
+    with db.get_session_globale() as session_g:
+        assert authenticate(session_g, "polyvalent.super@example.com", _MOT_DE_PASSE).id == multi_id
 
 
 def test_wubook_cache_et_sync_disponibilites_isoles_par_hotel(hotel_defaut_id: int) -> None:

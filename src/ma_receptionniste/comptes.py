@@ -11,6 +11,7 @@ from time import time
 
 from nicegui import Event
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ma_receptionniste.auth import (
@@ -30,10 +31,12 @@ from ma_receptionniste.cache_redis import (
     verrou_distribue,
 )
 from ma_receptionniste.db import get_session_globale
+from ma_receptionniste.erreurs_pg import est_violation_unicite
 from ma_receptionniste.models import Hotel, User, UtilisateurHotel
 from ma_receptionniste.tenant import exiger_hotel_id
 
 _FORMAT_PIN = re.compile(r"[0-9]{4}")
+_FORMAT_EMAIL = re.compile(r"[^\s@]+@[^\s@]+")
 _LIMITE_ECHECS = 5
 _DUREE_BLOCAGE = 5 * 60
 compte_desactive = Event[[tuple[int | None, int]]]()
@@ -67,6 +70,7 @@ class CompteUtilisateur:
     actif: bool
     est_admin: bool
     pin_configure: bool
+    email_modifiable: bool = True
 
 
 @contextmanager
@@ -173,8 +177,15 @@ def _administrateur_courant() -> tuple[int, int]:
     return compte.id, hotel_id
 
 
+def _valider_email(email: str) -> str:
+    propre = normalize_email(email or "")
+    if not _FORMAT_EMAIL.fullmatch(propre):
+        raise ErreurCompte("L'adresse email est invalide.")
+    return propre
+
+
 @contextmanager
-def _operation_administrateur(mot_de_passe_admin: str) -> Iterator[tuple[Session, int]]:
+def _operation_administrateur(mot_de_passe_admin: str) -> Iterator[tuple[Session, int, User]]:
     administrateur_id, hotel_id = _administrateur_courant()
     with _ecriture_hotel(hotel_id) as session:
         admin = session.get(User, administrateur_id)
@@ -183,18 +194,93 @@ def _operation_administrateur(mot_de_passe_admin: str) -> Iterator[tuple[Session
             raise AccesUtilisateursRefuse()
         if not verify_password(mot_de_passe_admin, admin.password_hash):
             raise ErreurCompte("Votre mot de passe est incorrect.")
-        yield session, hotel_id
+        yield session, hotel_id, admin
+
+
+def _verifier_modification_email_autorisee(
+    session: Session,
+    admin: User,
+    compte: User,
+    hotel_id: int,
+) -> None:
+    if compte.id == admin.id or admin.est_super_admin:
+        return
+    if compte.est_super_admin:
+        raise ErreurCompte("Impossible de modifier l'email d'un compte super-administrateur.")
+    autres_hotels = set(
+        session.exec(
+            select(UtilisateurHotel.hotel_id).where(
+                UtilisateurHotel.user_id == compte.id,
+                UtilisateurHotel.hotel_id != hotel_id,
+            )
+        ).all()
+    )
+    if not autres_hotels:
+        return
+    hotels_administres = set(
+        session.exec(
+            select(UtilisateurHotel.hotel_id).where(
+                UtilisateurHotel.user_id == admin.id,
+                UtilisateurHotel.hotel_id.in_(autres_hotels),
+                UtilisateurHotel.actif.is_(True),
+                UtilisateurHotel.est_admin.is_(True),
+            )
+        ).all()
+    )
+    if not autres_hotels.issubset(hotels_administres):
+        raise ErreurCompte("Impossible de modifier l'email d'un compte rattaché à un autre établissement.")
 
 
 def lister_comptes() -> list[CompteUtilisateur]:
-    _, hotel_id = _administrateur_courant()
+    administrateur_id, hotel_id = _administrateur_courant()
     with get_session_globale() as session:
+        admin = session.get(User, administrateur_id)
+        if admin is None:
+            raise AccesUtilisateursRefuse()
         lignes = session.exec(
             select(User, UtilisateurHotel)
             .join(UtilisateurHotel, UtilisateurHotel.user_id == User.id)
             .where(UtilisateurHotel.hotel_id == hotel_id)
             .order_by(User.nom, User.email)
         ).all()
+        autres_hotels_par_user: dict[int, set[int]] = {}
+        hotels_administres: set[int] = set()
+        if not admin.est_super_admin:
+            cibles_ids = [
+                compte.id
+                for compte, _ in lignes
+                if compte.id is not None and compte.id != administrateur_id and not compte.est_super_admin
+            ]
+            if cibles_ids:
+                tous_autres_hotels: set[int] = set()
+                for uid, autre_hid in session.exec(
+                    select(UtilisateurHotel.user_id, UtilisateurHotel.hotel_id).where(
+                        UtilisateurHotel.user_id.in_(cibles_ids),
+                        UtilisateurHotel.hotel_id != hotel_id,
+                    )
+                ).all():
+                    autres_hotels_par_user.setdefault(uid, set()).add(autre_hid)
+                    tous_autres_hotels.add(autre_hid)
+                if tous_autres_hotels:
+                    hotels_administres = set(
+                        session.exec(
+                            select(UtilisateurHotel.hotel_id).where(
+                                UtilisateurHotel.user_id == administrateur_id,
+                                UtilisateurHotel.hotel_id.in_(tous_autres_hotels),
+                                UtilisateurHotel.actif.is_(True),
+                                UtilisateurHotel.est_admin.is_(True),
+                            )
+                        ).all()
+                    )
+
+        def _peut_modifier_email(compte: User) -> bool:
+            if compte.id == administrateur_id or admin.est_super_admin:
+                return True
+            if compte.est_super_admin:
+                return False
+            autres = autres_hotels_par_user.get(compte.id)
+            return not autres or autres.issubset(hotels_administres)
+
         return [
             CompteUtilisateur(
                 compte.id,
@@ -203,6 +289,7 @@ def lister_comptes() -> list[CompteUtilisateur]:
                 bool(compte.actif and adhesion.actif),
                 bool(adhesion.est_admin),
                 adhesion.code_pin_hash is not None,
+                email_modifiable=_peut_modifier_email(compte),
             )
             for compte, adhesion in lignes
         ]
@@ -218,12 +305,10 @@ def ajouter_compte_dans_hotel(
     *,
     est_admin: bool = False,
 ) -> User:
-    email = normalize_email(email)
     nom = nom.strip()
     if not nom:
         raise ErreurCompte("Le nom est obligatoire.")
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+", email):
-        raise ErreurCompte("L'adresse email est invalide.")
+    email = _valider_email(email)
     if len(mot_de_passe) < MIN_PASSWORD_LENGTH:
         raise ErreurCompte(f"Le mot de passe doit contenir au moins {MIN_PASSWORD_LENGTH} caractères.")
     if session.exec(select(User.id).where(User.email == email)).first() is not None:
@@ -249,7 +334,7 @@ def ajouter_compte_dans_hotel(
 
 
 def creer_compte(email: str, nom: str, mot_de_passe: str, code_pin: str, *, mot_de_passe_admin: str) -> None:
-    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id):
+    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id, _):
         ajouter_compte_dans_hotel(session, hotel_id, email, nom, mot_de_passe, code_pin)
 
 
@@ -261,14 +346,34 @@ def _adhesion_existante(session: Session, user_id: int, hotel_id: int) -> tuple[
     return compte, adhesion
 
 
+def modifier_email(user_id: int, nouvel_email: str, *, mot_de_passe_admin: str) -> None:
+    """Modifie l'email d'un utilisateur rattaché à l'établissement courant."""
+    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id, admin):
+        compte, _ = _adhesion_existante(session, user_id, hotel_id)
+        _verifier_modification_email_autorisee(session, admin, compte, hotel_id)
+        email = _valider_email(nouvel_email)
+        if compte.email == email:
+            return
+        if session.exec(select(User.id).where(User.email == email, User.id != user_id)).first() is not None:
+            raise ErreurCompte("Un compte existe déjà avec cet email.")
+        compte.email = email
+        try:
+            session.flush()
+        except IntegrityError as erreur:
+            session.rollback()
+            if est_violation_unicite(erreur):
+                raise ErreurCompte("Un compte existe déjà avec cet email.") from erreur
+            raise
+
+
 def modifier_pin(user_id: int, code_pin: str | None, *, mot_de_passe_admin: str) -> None:
-    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id):
+    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id, _):
         _, adhesion = _adhesion_existante(session, user_id, hotel_id)
         adhesion.code_pin_hash = None if code_pin is None else _hacher_pin(code_pin)
 
 
 def definir_compte_actif(user_id: int, actif: bool, *, mot_de_passe_admin: str) -> None:
-    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id):
+    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id, _):
         _, adhesion = _adhesion_existante(session, user_id, hotel_id)
         if not actif and adhesion.actif and adhesion.est_admin:
             autre_admin = (
@@ -315,12 +420,10 @@ def _promouvoir_administrateur(email: str, hotel_slug: str | None = None) -> Non
 
 
 def _creer_super_admin_cli(email: str, nom: str, mot_de_passe: str) -> User:
-    email = normalize_email(email)
     nom = nom.strip()
     if not nom:
         raise ErreurCompte("Le nom est obligatoire.")
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+", email):
-        raise ErreurCompte("L'adresse email est invalide.")
+    email = _valider_email(email)
     if len(mot_de_passe) < MIN_PASSWORD_LENGTH:
         raise ErreurCompte(f"Le mot de passe doit contenir au moins {MIN_PASSWORD_LENGTH} caractères.")
     with get_session_globale() as session:

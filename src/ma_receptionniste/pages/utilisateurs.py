@@ -10,6 +10,7 @@ from ma_receptionniste.comptes import (
     creer_compte,
     definir_compte_actif,
     lister_comptes,
+    modifier_email,
     modifier_pin,
 )
 from ma_receptionniste.pages.layout import CHEMIN_UTILISATEURS, badge, page
@@ -53,6 +54,11 @@ async def utilisateurs() -> PlainTextResponse | None:
                             badge("Actif" if compte.actif else "Inactif", "positive" if compte.actif else "ardoise")
                             badge("PIN configuré" if compte.pin_configure else "Sans PIN", "ardoise")
                     with ui.row().classes("items-center gap-1 flex-wrap ml-auto"):
+                        if compte.email_modifiable:
+                            ui.button(
+                                "Modifier l'email",
+                                on_click=lambda compte=compte: _modifier_email(compte, actualiser),
+                            ).props("flat dense")
                         ui.button(
                             "Modifier le PIN" if compte.pin_configure else "Définir un PIN",
                             on_click=lambda compte=compte: _modifier_pin(compte, actualiser),
@@ -116,6 +122,22 @@ def _creer(actualiser: Callable[[], Awaitable[None]]) -> None:
             creer_compte(email.value, nom.value, mot_de_passe.value, pin.value, mot_de_passe_admin=secret)
 
         _confirmer(dialogue, "Créer", creer, actualiser, "Compte créé.")
+    dialogue.open()
+
+
+def _modifier_email(compte: CompteUtilisateur, actualiser: Callable[[], Awaitable[None]]) -> None:
+    with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(f"Email de {compte.nom}").classes("text-base font-semibold [overflow-wrap:anywhere]")
+        email = (
+            ui.input("Nouvel email", value=compte.email)
+            .props("type=email autofocus autocomplete=email")
+            .classes("w-full")
+        )
+
+        def modifier(secret: str) -> None:
+            modifier_email(compte.id, email.value or "", mot_de_passe_admin=secret)
+
+        _confirmer(dialogue, "Enregistrer", modifier, actualiser, "Email mis à jour.")
     dialogue.open()
 
 

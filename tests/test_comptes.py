@@ -22,6 +22,7 @@ from ma_receptionniste.comptes import (
     creer_compte,
     definir_compte_actif,
     lister_comptes,
+    modifier_email,
     modifier_pin,
     verifier_releve,
 )
@@ -173,15 +174,16 @@ def test_les_mutations_exigent_le_role_actif_et_le_mot_de_passe_complet(
     modifier_pin(administrateur.id, "0042", mot_de_passe_admin=_MOT_DE_PASSE)
     operations = (
         partial(creer_compte, "caisse@example.test", "Caisse", _MOT_DE_PASSE, ""),
+        partial(modifier_email, compte.id, "nouvel.accueil@example.test"),
         partial(modifier_pin, compte.id, "0012"),
         partial(definir_compte_actif, compte.id, False),
     )
     for operation in operations:
         with pytest.raises(ErreurCompte, match="mot de passe"):
             operation(mot_de_passe_admin="0042")
-    assert {(c.nom, c.actif, c.pin_configure) for c in lister_comptes()} == {
-        ("Admin", True, True),
-        ("Accueil", True, False),
+    assert {(c.nom, c.email, c.actif, c.pin_configure) for c in lister_comptes()} == {
+        ("Admin", "admin@example.test", True, True),
+        ("Accueil", "accueil@example.test", True, False),
     }
 
     monkeypatch.setattr(comptes, "current_user", lambda: compte)
@@ -221,6 +223,59 @@ def test_desactiver_preserve_l_auteur_et_le_dernier_admin(base, administrateur: 
     assert verifier_releve("navigateur", compte.id, _MOT_DE_PASSE).id == compte.id
 
 
+def test_admin_peut_changer_l_email_d_un_utilisateur_et_son_propre_email(
+    base, administrateur: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PIN_SECRET", "cle-de-test")
+    compte = _ajouter(base, "Accueil")
+    modifier_pin(compte.id, "0042", mot_de_passe_admin=_MOT_DE_PASSE)
+    with Session(base) as session:
+        session.add(Historique(user_id=compte.id, description="Action conservée", date=datetime.now(UTC)))
+        session.commit()
+
+    modifier_email(compte.id, "  Nouvel.Accueil@Example.Test ", mot_de_passe_admin=_MOT_DE_PASSE)
+    assert next(c for c in lister_comptes() if c.id == compte.id).email == "nouvel.accueil@example.test"
+    with Session(base) as session:
+        assert authenticate(session, "accueil@example.test", _MOT_DE_PASSE) is None
+        assert authenticate(session, "nouvel.accueil@example.test", _MOT_DE_PASSE).id == compte.id
+        historique = session.exec(select(Historique)).one()
+        assert historique.user_id == compte.id
+        assert historique.user.email == "nouvel.accueil@example.test"
+    assert verifier_releve("navigateur", compte.id, "0042").id == compte.id
+
+    # Resoumettre le même email normalisé ne lève pas d'erreur de doublon.
+    modifier_email(compte.id, "  NOUVEL.ACCUEIL@example.test  ", mot_de_passe_admin=_MOT_DE_PASSE)
+
+    # Un compte désactivé dans l'établissement garde un email modifiable.
+    definir_compte_actif(compte.id, False, mot_de_passe_admin=_MOT_DE_PASSE)
+    modifier_email(compte.id, "accueil.inactif@example.test", mot_de_passe_admin=_MOT_DE_PASSE)
+    assert next(c for c in lister_comptes() if c.id == compte.id).email == "accueil.inactif@example.test"
+
+    # L'administrateur peut aussi modifier son propre email.
+    modifier_email(administrateur.id, "  Patron@Example.Test ", mot_de_passe_admin=_MOT_DE_PASSE)
+    assert next(c for c in lister_comptes() if c.id == administrateur.id).email == "patron@example.test"
+    with Session(base) as session:
+        assert authenticate(session, "patron@example.test", _MOT_DE_PASSE).id == administrateur.id
+
+
+def test_modifier_email_valide_format_unicite_et_existence(base, administrateur: User) -> None:
+    compte = _ajouter(base, "Accueil")
+    autre = _ajouter(base, "Caisse")
+
+    for email_invalide in ("", "   ", "sans-arobase", "@example.test", "nom@", "a b@example.test", "a@@example.test"):
+        with pytest.raises(ErreurCompte, match="invalide"):
+            modifier_email(compte.id, email_invalide, mot_de_passe_admin=_MOT_DE_PASSE)
+
+    with pytest.raises(ErreurCompte, match="existe déjà"):
+        modifier_email(compte.id, f"  {autre.email.upper()} ", mot_de_passe_admin=_MOT_DE_PASSE)
+
+    with Session(base) as session:
+        assert session.get(User, compte.id).email == "accueil@example.test"
+
+    with pytest.raises(ErreurCompte, match="n'existe plus"):
+        modifier_email(999_999, "libre@example.test", mot_de_passe_admin=_MOT_DE_PASSE)
+
+
 async def test_page_admin_cree_et_desactive_un_compte(
     user: UtilisateurNiceGUI, base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -252,6 +307,35 @@ async def test_page_admin_cree_et_desactive_un_compte(
     await user.should_see("Réactiver")
     with user.scope(marker=f"utilisateur-{accueil.id}"):
         await user.should_see("Réactiver")
+
+
+async def test_page_admin_modifie_l_email_d_un_compte(user: UtilisateurNiceGUI, base) -> None:
+    admin = _ajouter(base, "Admin", administrateur=True)
+    accueil = _ajouter(base, "Accueil")
+    await user.open(f"/login?redirect_to={_CHEMIN}")
+    user.find("Email").type(admin.email)
+    user.find("Mot de passe").type(_MOT_DE_PASSE)
+    user.find("Se connecter").click()
+    await user.should_see(accueil.email)
+
+    with user.scope(marker=f"utilisateur-{accueil.id}"):
+        user.find("Modifier l'email").click()
+    user.find("Nouvel email").clear().type(admin.email)
+    user.find("Votre mot de passe complet").type(_MOT_DE_PASSE)
+    user.find(marker="confirmer-operation-compte").click()
+    await user.should_see("Un compte existe déjà avec cet email.")
+
+    user.find("Nouvel email").clear().type("nouvel.accueil@example.test")
+    user.find("Votre mot de passe complet").type(_MOT_DE_PASSE)
+    user.find(marker="confirmer-operation-compte").click()
+    await user.should_see("Email mis à jour.")
+    with user.scope(marker=f"utilisateur-{accueil.id}"):
+        await user.should_see("nouvel.accueil@example.test")
+
+    with Session(base) as session:
+        assert session.get(User, accueil.id).email == "nouvel.accueil@example.test"
+        assert authenticate(session, accueil.email, _MOT_DE_PASSE) is None
+        assert authenticate(session, "nouvel.accueil@example.test", _MOT_DE_PASSE).id == accueil.id
 
 
 async def test_page_utilisateurs_est_interdite_au_personnel(user: UtilisateurNiceGUI, base) -> None:

@@ -3,7 +3,7 @@ from nicegui import ui
 from nicegui.testing import User
 from sqlmodel import Session
 
-from ma_receptionniste.auth import register_user
+from ma_receptionniste.auth import logout_user, register_user
 
 EMAIL = "menu@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-menu"
@@ -24,11 +24,18 @@ def _labels_visibles(user: User, texte: str) -> list[ui.label]:
     ]
 
 
-async def _ouvrir(user: User, base) -> None:
+async def _ouvrir(
+    user: User,
+    base,
+    *,
+    email: str = EMAIL,
+    nom: str = "Réception",
+    est_admin: bool = False,
+) -> None:
     with Session(base) as session:
-        register_user(session, EMAIL, "Réception", MOT_DE_PASSE)
+        register_user(session, email, nom, MOT_DE_PASSE, est_admin=est_admin)
     await user.open("/login")
-    user.find("Email").type(EMAIL)
+    user.find("Email").type(email)
     user.find("Mot de passe").type(MOT_DE_PASSE)
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
@@ -119,3 +126,65 @@ async def test_bandeau_staging_visible_en_preproduction(user: User, base, monkey
     user.find(marker="reduire-menu").click()
     await user.should_see(marker="bandeau-staging-menu")
     assert not _labels_visibles(user, "ENVIRONNEMENT DE TEST")
+
+
+async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user: User, base) -> None:
+    await _ouvrir(user, base)
+    await user.should_not_see(marker="menu-bas")
+    assert "/parametres/utilisateurs" not in {lien.props.get("href") for lien in user.find(ui.link).elements}
+
+    with user.client:
+        logout_user()
+    await _ouvrir(user, base, email="admin-menu@hotel-panorama.fr", nom="Jean Admin", est_admin=True)
+
+    menu_bas = next(iter(user.find(marker="menu-bas").elements))
+    assert menu_bas.visible
+    lien_utilisateurs = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.link) and el.props.get("href") == "/parametres/utilisateurs"
+    )
+    assert any(isinstance(el, ui.label) and el.text == "Utilisateurs" for el in lien_utilisateurs.descendants())
+    assert _labels_visibles(user, "Utilisateurs")
+
+    groupe_parametres = next(el for el in user.find(ui.expansion).elements if el.props.get("label") == "Paramètres")
+    hrefs_parametres = {el.props.get("href") for el in groupe_parametres.descendants() if isinstance(el, ui.link)}
+    assert "/parametres/chambres" in hrefs_parametres
+    assert "/parametres/utilisateurs" not in hrefs_parametres
+
+    enfants_tiroir = list(_tiroir(user).default_slot.children)
+    idx_bas = enfants_tiroir.index(menu_bas)
+    utilisateur_actif = next(iter(user.find(marker="utilisateur-actif").elements))
+    idx_pied = next(i for i, enfant in enumerate(enfants_tiroir) if utilisateur_actif in enfant.descendants())
+    assert idx_pied == idx_bas + 1
+
+    user.find(marker="reduire-menu").click()
+    menu_bas = next(iter(user.find(marker="menu-bas").elements))
+    assert menu_bas.visible
+    lien_reduit = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.link) and el.props.get("href") == "/parametres/utilisateurs"
+    )
+    assert not _labels_visibles(user, "Utilisateurs")
+    await user.should_see("Utilisateurs")
+    assert any(
+        isinstance(el, ui.tooltip)
+        and el.text == "Utilisateurs"
+        and el.props.get("target") == f"#{lien_reduit.html_id}"
+        for el in menu_bas.descendants()
+    )
+
+    user.find(marker="reduire-menu").click()
+    await user.open("/parametres/utilisateurs")
+    await user.should_see("Créer un compte", retries=20)
+    menu_bas = next(iter(user.find(marker="menu-bas").elements))
+    lien_actif = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.link) and el.props.get("href") == "/parametres/utilisateurs"
+    )
+    assert "bg-primary-soft" in lien_actif.classes
+    assert "text-primary" in lien_actif.classes
+    groupe_parametres = next(el for el in user.find(ui.expansion).elements if el.props.get("label") == "Paramètres")
+    assert "menu-groupe-actif" not in groupe_parametres.classes

@@ -187,7 +187,7 @@ def _entrees_donnees() -> tuple[_Entree, ...]:
 
 
 def _entrees_parametres() -> tuple[_Entree, ...]:
-    entrees = (
+    return (
         ("/produits", "Produits", "inventory_2", "/produits"),
         (CHEMIN_INFORMATIONS_HOTEL, "Informations de l'hôtel", "apartment", CHEMIN_INFORMATIONS_HOTEL),
         (CHEMIN_FACTURATION, "Facturation", "receipt_long", CHEMIN_FACTURATION),
@@ -197,9 +197,6 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
         (CHEMIN_REGLAGES_PLANNING, "Réglages Planning", "calendar_month", CHEMIN_REGLAGES_PLANNING),
         (CHEMIN_ETIQUETTES, "Étiquettes", "label", CHEMIN_ETIQUETTES),
     )
-    if est_admin_hotel_courant():
-        entrees += ((CHEMIN_UTILISATEURS, "Utilisateurs", "manage_accounts", CHEMIN_UTILISATEURS),)
-    return entrees
 
 
 @contextmanager
@@ -279,6 +276,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
     utilisateur = current_user()
     nb_hotels = len(hotels_actifs_utilisateur(utilisateur.id)) if utilisateur is not None and utilisateur.id else 0
     super_admin = est_super_admin_courant()
+    admin_hotel = est_admin_hotel_courant()
     if toujours_visible and _menu_cache():
         _definir_etat_menu(_largeur_menu())
 
@@ -326,17 +324,17 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             info_reduire = _infobulle(bouton_reduire, texte_reduction)
         conteneur_entrees = ui.column().classes("w-full gap-1 px-3 min-h-0 overflow-y-auto")
         ui.space()
-        barre_multi = ui.column().classes("w-full gap-1 px-3 pb-2")
+        barre_bas = ui.column().classes("w-full gap-1 px-3 py-2 shrink-0").mark("menu-bas")
         pied = ui.row().classes("w-full items-center gap-2 px-4 py-3 border-t border-slate-200 no-wrap")
 
-        def remplir_multi() -> None:
-            if barre_multi.is_deleted:
+        def remplir_bas() -> None:
+            if barre_bas.is_deleted:
                 return
             est_reduit = _menu_reduit()
-            barre_multi.set_visibility(nb_hotels > 1 or super_admin)
-            barre_multi.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
-            barre_multi.clear()
-            with barre_multi:
+            barre_bas.set_visibility(admin_hotel or nb_hotels > 1 or super_admin)
+            barre_bas.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
+            barre_bas.clear()
+            with barre_bas:
                 if nb_hotels > 1:
                     _entree_menu(
                         CHEMIN_CHOIX_HOTEL,
@@ -351,6 +349,14 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                         "Plateforme (Admin)",
                         "admin_panel_settings",
                         courant=actif == CHEMIN_ADMIN_HOTELS,
+                        reduit=est_reduit,
+                    )
+                if admin_hotel:
+                    _entree_menu(
+                        CHEMIN_UTILISATEURS,
+                        "Utilisateurs",
+                        "manage_accounts",
+                        courant=actif == CHEMIN_UTILISATEURS,
                         reduit=est_reduit,
                     )
 
@@ -423,7 +429,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             bouton_reduire.props["aria-label"] = texte
             info_reduire.set_text(texte)
             remplir_entrees()
-            remplir_multi()
+            remplir_bas()
             remplir_pied()
             _ajuster_affichage_menu()
 

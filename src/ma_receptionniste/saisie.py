@@ -6,9 +6,15 @@ from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 from sqlmodel import Session, func, select
 
-from ma_receptionniste.consommation_recurrente import chambres_du_sejour, definir_dates, jours_par_chambre
+from ma_receptionniste.consommation_recurrente import (
+    chambres_du_sejour,
+    definir_dates,
+    jours_du_sejour,
+    jours_par_chambre,
+)
 from ma_receptionniste.db import get_session
 from ma_receptionniste.disponibilites_wubook import (
     signaler_modification_catalogue_disponibilites,
@@ -23,9 +29,11 @@ from ma_receptionniste.facturation import (
     emettre_facture,
     format_euros,
     fuseau_hotel,
+    nuits,
     numero_sans_archive,
     obtenir_facture_courante,
     preparer_apercu,
+    prix_nuit_depuis_montant,
 )
 from ma_receptionniste.models import (
     LIBELLES_MODES_PAR_DEFAUT,
@@ -35,12 +43,17 @@ from ma_receptionniste.models import (
     Consommation,
     EtatChambre,
     Historique,
+    ModeCalculTaxeSejour,
     ModePaiement,
     OccupationChambre,
     Produit,
     Reglement,
     Reservation,
     Sejour,
+    SejourEtiquette,
+    SejourTaxeSejour,
+    SejourTaxeSejourDate,
+    StatutCollecteTaxe,
     StatutReservation,
     TypeChambre,
 )
@@ -49,6 +62,7 @@ from ma_receptionniste.sejours import (
     SejourInvalide,
     appliquer_delogements,
     enregistrer_sejour,
+    verifier_dates_sejour,
     verifier_delogements_en_session,
 )
 from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
@@ -57,6 +71,7 @@ from ma_receptionniste.tenant import exiger_hotel_id
 NOM_PRODUIT_DISCOUNT = "Discount"
 CHAMPS_CLIENT = ("nom", "pays", "telephone", "email", "adresse", "notes_client")
 CHAMPS_HEURE = frozenset({"heure_check_in", "heure_check_out"})
+STATUTS_DUPLICATION = (StatutReservation.confirmee, StatutReservation.option_devis)
 _MOTIF_HEURE = re.compile(r"^(\d{1,2})(?:\s*[hH]\s*(\d{2})?|:(\d{2})(?::(\d{2}))?)$")
 
 # Champs du haut de la fiche séjour, dans l'ordre d'affichage et du journal.
@@ -619,6 +634,285 @@ def creer_reservation_complete(
         for debut, fin in plages_modifiees:
             signaler_modification_disponibilites(debut, fin)
     return reservation_id
+
+
+def _statut_duplication(source: Reservation, statut: StatutReservation | str | None) -> StatutReservation:
+    if statut is None:
+        return (
+            StatutReservation.option_devis
+            if _statut_egal(source.statut, StatutReservation.option_devis)
+            else StatutReservation.confirmee
+        )
+    statut_cible = _valeur_fiche("statut", statut)
+    if statut_cible not in STATUTS_DUPLICATION:
+        raise FicheInvalide("Le statut de la réservation dupliquée doit être Confirmé ou Option Devis")
+    assert isinstance(statut_cible, StatutReservation)
+    return statut_cible
+
+
+def _calculer_decalage_duplication(
+    sejours_source: Sequence[Sejour],
+    nouvelle_date_debut: date | None,
+    nouvelle_date_fin: date | None,
+) -> tuple[timedelta, tuple[date, date] | None]:
+    if not sejours_source:
+        return timedelta(0), None
+    debut_source = min(sejour.date_debut for sejour in sejours_source)
+    fin_source = max(sejour.date_fin for sejour in sejours_source)
+    meme_periode = len({(sejour.date_debut, sejour.date_fin) for sejour in sejours_source}) == 1
+    if nouvelle_date_debut is None and nouvelle_date_fin is not None:
+        raise SejourInvalide("Indiquez la date d'arrivée")
+    if nouvelle_date_debut is None:
+        return timedelta(0), None
+    if nouvelle_date_fin is None:
+        return nouvelle_date_debut - debut_source, None
+    verifier_dates_sejour(nouvelle_date_debut, nouvelle_date_fin)
+    delta = nouvelle_date_debut - debut_source
+    if meme_periode:
+        return delta, (nouvelle_date_debut, nouvelle_date_fin)
+    if nouvelle_date_fin != fin_source + delta:
+        raise SejourInvalide("Pour une réservation à séjours décalés, seule la date d'arrivée peut être modifiée")
+    return delta, None
+
+
+def _copier_taxes_sejour(
+    session: Session,
+    sejour_src: Sejour,
+    nouveau_sejour: Sejour,
+    delta: timedelta,
+) -> None:
+    taxes_source = list(sejour_src.taxes_sejour)
+    if any(taxe.synchronisee for taxe in taxes_source):
+        synchroniser_taxes_sejour_en_session(session, nouveau_sejour, nouveau=True)
+    jours_src = set(jours_du_sejour(sejour_src))
+    jours_cible = set(jours_du_sejour(nouveau_sejour))
+    for taxe_src in taxes_source:
+        if taxe_src.synchronisee:
+            continue
+        dates_src = {selection.date for selection in taxe_src.dates}
+        if not dates_src:
+            nouvelles_dates: set[date] = set()
+        elif jours_src and dates_src >= jours_src:
+            nouvelles_dates = set(jours_cible)
+        else:
+            nouvelles_dates = {jour + delta for jour in dates_src} & jours_cible
+        mode = ModeCalculTaxeSejour(str(taxe_src.mode_calcul))
+        if mode is ModeCalculTaxeSejour.forfait_sejour:
+            qte_nuit = 0
+            qte = taxe_src.quantite
+        else:
+            qte_nuit = taxe_src.quantite_par_nuit
+            qte = qte_nuit * len(nouvelles_dates)
+        ligne = SejourTaxeSejour(
+            sejour_id=nouveau_sejour.id,
+            taxe_sejour_id=taxe_src.taxe_sejour_id,
+            libelle=taxe_src.libelle,
+            prix_unitaire_centimes=taxe_src.prix_unitaire_centimes,
+            mode_calcul=mode,
+            quantite_par_nuit=qte_nuit,
+            quantite=qte,
+            statut_collecte=StatutCollecteTaxe(str(taxe_src.statut_collecte)),
+            motif_exoneration=taxe_src.motif_exoneration,
+            synchronisee=False,
+            facture_id=None,
+            dates=[SejourTaxeSejourDate(date=jour) for jour in sorted(nouvelles_dates)],
+        )
+        session.add(ligne)
+
+
+def _copier_consommation_dupliquee(
+    session: Session,
+    nouvelle_reservation_id: int,
+    conso_src: Consommation,
+    sejours_source: Sequence[Sejour],
+    nouveaux_sejours: Sequence[Sejour],
+    chambre_par_sejour_src: Mapping[int, int],
+    correspondance_chambres: Mapping[int, int],
+    jours_src_par_chambre: Mapping[int, set[date]],
+    jours_cible_par_chambre: Mapping[int, set[date]],
+    delta: timedelta,
+) -> None:
+    premiere_chambre_cible = nouveaux_sejours[0].chambre_id if nouveaux_sejours else None
+    if not nouveaux_sejours:
+        cible_chambre_id = None
+    elif conso_src.chambre_id is None:
+        cible_chambre_id = premiere_chambre_cible if conso_src.quantite_par_jour is not None else None
+    else:
+        cible_chambre_id = None
+        if conso_src.quantite_par_jour is not None and conso_src.dates:
+            dates_conso = {selection.date for selection in conso_src.dates}
+            for sejour_src in sejours_source:
+                if sejour_src.chambre_id == conso_src.chambre_id and dates_conso.intersection(
+                    jours_du_sejour(sejour_src)
+                ):
+                    cible_chambre_id = chambre_par_sejour_src[sejour_src.id]
+                    break
+        if cible_chambre_id is None:
+            cible_chambre_id = correspondance_chambres.get(conso_src.chambre_id, premiere_chambre_cible)
+
+    nouvelle_conso = Consommation(
+        reservation_id=nouvelle_reservation_id,
+        chambre_id=cible_chambre_id,
+        importee_wubook=False,
+        libelle=conso_src.libelle,
+        quantite=conso_src.quantite,
+        quantite_par_jour=conso_src.quantite_par_jour,
+        prix_unitaire_centimes=conso_src.prix_unitaire_centimes,
+        taux_tva_pour_mille=conso_src.taux_tva_pour_mille,
+        facture_id=None,
+    )
+    session.add(nouvelle_conso)
+    if conso_src.quantite_par_jour is not None:
+        if cible_chambre_id is None:
+            definir_dates(nouvelle_conso, set())
+        else:
+            jours_src_ch = jours_src_par_chambre.get(conso_src.chambre_id, set()) if conso_src.chambre_id else set()
+            dates_src = {selection.date for selection in conso_src.dates}
+            jours_cible_ch = jours_cible_par_chambre.get(cible_chambre_id, set())
+            if not dates_src:
+                nouvelles_dates: set[date] = set()
+            elif jours_src_ch and dates_src >= jours_src_ch:
+                nouvelles_dates = set(jours_cible_ch)
+            else:
+                nouvelles_dates = {jour + delta for jour in dates_src} & jours_cible_ch
+            definir_dates(nouvelle_conso, nouvelles_dates)
+
+
+def dupliquer_reservation(
+    reservation_id: int,
+    user_id: int | None = None,
+    *,
+    nouvelle_date_debut: date | None = None,
+    nouvelle_date_fin: date | None = None,
+    chambres_par_sejour: Mapping[int, int] | None = None,
+    statut: StatutReservation | str | None = None,
+    copier_sejours: bool = True,
+    copier_consommations: bool = True,
+    copier_notes: bool = True,
+) -> int:
+    """Crée une nouvelle réservation copiée depuis ``reservation_id`` avec dates/chambres/options ajustables."""
+    plages_modifiees: list[tuple[date, date]] = []
+    with get_session() as session:
+        source = session.exec(
+            select(Reservation)
+            .options(
+                selectinload(Reservation.sejours).selectinload(Sejour.etiquettes),
+                selectinload(Reservation.sejours)
+                .selectinload(Sejour.taxes_sejour)
+                .selectinload(SejourTaxeSejour.dates),
+                selectinload(Reservation.consommations).selectinload(Consommation.dates),
+            )
+            .where(Reservation.id == reservation_id)
+        ).first()
+        if source is None:
+            raise FicheInvalide("Cette réservation est introuvable")
+
+        statut_cible = _statut_duplication(source, statut)
+        nouvelle = Reservation(
+            client_id=source.client_id,
+            partenaire=source.partenaire,
+            nom_occupant=source.nom_occupant,
+            telephone_occupant=source.telephone_occupant,
+            email_occupant=source.email_occupant,
+            heure_check_in=source.heure_check_in,
+            heure_check_out=source.heure_check_out,
+            statut=statut_cible,
+            notes=source.notes if copier_notes else None,
+            facturation=source.facturation if copier_notes else None,
+        )
+        session.add(nouvelle)
+        session.flush()
+        assert nouvelle.id is not None
+
+        sejours_source = sorted(source.sejours, key=lambda s: (s.date_debut, s.id or 0))
+        nouveaux_sejours: list[Sejour] = []
+        chambre_par_sejour_src: dict[int, int] = {}
+        correspondance_chambres: dict[int, int] = {}
+        delta = timedelta(0)
+
+        if copier_sejours:
+            if chambres_par_sejour is not None:
+                ids_source = {sejour.id for sejour in sejours_source}
+                if any(sejour_id not in ids_source for sejour_id in chambres_par_sejour):
+                    raise SejourInvalide("Séjour introuvable")
+            delta, dates_fixes = _calculer_decalage_duplication(
+                sejours_source, nouvelle_date_debut, nouvelle_date_fin
+            )
+            for sejour_src in sejours_source:
+                assert sejour_src.id is not None
+                if dates_fixes is not None:
+                    cible_debut, cible_fin = dates_fixes
+                else:
+                    cible_debut, cible_fin = sejour_src.date_debut + delta, sejour_src.date_fin + delta
+                cible_chambre_id = (
+                    chambres_par_sejour[sejour_src.id]
+                    if chambres_par_sejour is not None and sejour_src.id in chambres_par_sejour
+                    else sejour_src.chambre_id
+                )
+                type_chambre_cible = (
+                    sejour_src.type_chambre_id if cible_chambre_id == sejour_src.chambre_id else INCHANGE
+                )
+                anciennes_nuits = nuits(sejour_src.date_debut, sejour_src.date_fin)
+                nouvelles_nuits = nuits(cible_debut, cible_fin)
+                if nouvelles_nuits == anciennes_nuits:
+                    prix_nuit = sejour_src.prix_nuit_centimes
+                    montant_total = sejour_src.montant_total_centimes
+                elif sejour_src.montant_total_centimes is not None:
+                    prix_nuit = sejour_src.prix_nuit_centimes or prix_nuit_depuis_montant(
+                        sejour_src.montant_total_centimes, anciennes_nuits
+                    )
+                    montant_total = None
+                else:
+                    prix_nuit = sejour_src.prix_nuit_centimes
+                    montant_total = None
+
+                nouveau_sejour = enregistrer_sejour(
+                    session,
+                    reservation_id=nouvelle.id,
+                    chambre_id=cible_chambre_id,
+                    date_debut=cible_debut,
+                    date_fin=cible_fin,
+                    nom_client=sejour_src.nom_client,
+                    adultes=sejour_src.adultes,
+                    enfants=sejour_src.enfants,
+                    prix_nuit_centimes=prix_nuit,
+                    montant_total_centimes=montant_total,
+                    type_chambre_id=type_chambre_cible,
+                )
+                session.flush()
+                assert nouveau_sejour.id is not None
+                for etiquette in sejour_src.etiquettes:
+                    session.add(SejourEtiquette(sejour_id=nouveau_sejour.id, etiquette_id=etiquette.id))
+                _copier_taxes_sejour(session, sejour_src, nouveau_sejour, delta)
+                nouveaux_sejours.append(nouveau_sejour)
+                plages_modifiees.append((cible_debut, cible_fin))
+                chambre_par_sejour_src[sejour_src.id] = cible_chambre_id
+                correspondance_chambres.setdefault(sejour_src.chambre_id, cible_chambre_id)
+
+        if copier_consommations and source.consommations:
+            jours_src_par_chambre = jours_par_chambre(sejours_source)
+            jours_cible_par_chambre = jours_par_chambre(nouveaux_sejours)
+            for conso_src in sorted(source.consommations, key=lambda c: (c.date, c.id or 0)):
+                _copier_consommation_dupliquee(
+                    session,
+                    nouvelle.id,
+                    conso_src,
+                    sejours_source,
+                    nouveaux_sejours,
+                    chambre_par_sejour_src,
+                    correspondance_chambres,
+                    jours_src_par_chambre,
+                    jours_cible_par_chambre,
+                    delta,
+                )
+
+        _journaliser(session, nouvelle.id, user_id, f"Réservation dupliquée depuis la réservation n° {source.id}")
+        session.commit()
+        nouvelle_id = nouvelle.id
+
+    for debut, fin in plages_modifiees:
+        signaler_modification_disponibilites(debut, fin)
+    return nouvelle_id
 
 
 def ajouter_sejour(

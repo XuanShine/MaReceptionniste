@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
@@ -42,6 +43,7 @@ from ma_receptionniste.models import (
     TypeFacture,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
+from ma_receptionniste.sejours import chambre_libre, periodes_se_chevauchent
 from ma_receptionniste.taxes_sejour import taxes_sejour_triees
 
 ETAT_LABEL = {
@@ -1057,3 +1059,29 @@ def fiche_sejour(reservation_id: int) -> dict | None:
             "reservations_client": _reservations_du_client(session, client.id if client else None),
             "totaux": totaux(sejours, consommations, reglements),
         }
+
+
+def conflits_sejours(periodes: Sequence[tuple[int, date, date]]) -> list[dict]:
+    """Retourne les périodes en conflit avec une occupation existante, un blocage ou entre elles."""
+    valides = [(chambre_id, debut, fin) for chambre_id, debut, fin in periodes if fin > debut]
+    if not valides:
+        return []
+    chambre_ids = {chambre_id for chambre_id, _, _ in valides}
+    conflits: list[dict] = []
+    vues_par_chambre: dict[int, list[tuple[date, date]]] = {}
+    with get_session() as session:
+        noms = dict(session.exec(select(Chambre.id, Chambre.nom).where(Chambre.id.in_(chambre_ids))).all())
+        for chambre_id, debut, fin in valides:
+            vues = vues_par_chambre.setdefault(chambre_id, [])
+            chevauche_interne = any(periodes_se_chevauchent(debut, fin, d, f) for d, f in vues)
+            if chevauche_interne or not chambre_libre(session, chambre_id, debut, fin):
+                conflits.append(
+                    {
+                        "chambre_id": chambre_id,
+                        "chambre_nom": noms.get(chambre_id, str(chambre_id)),
+                        "date_debut": debut,
+                        "date_fin": fin,
+                    }
+                )
+            vues.append((debut, fin))
+    return conflits

@@ -606,6 +606,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     assert next(iter(user.find(marker="heure-check-out").elements)).value == ""
     await user.should_see(kind=ui.button, content="Confirmer")
     await user.should_not_see(kind=ui.button, content="Ok")
+    assert next(iter(user.find(marker="bouton-dupliquer").elements)).enabled is False
 
     # Abandonner ne crée rien en base
     user.find("Abandon").click()

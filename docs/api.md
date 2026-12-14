@@ -119,7 +119,7 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 
 Principales valeurs d’énumérations :
 - `EtatChambre` : `pret`, `non_pret`
-- `StatutReservation` : `option_devis`, `confirmee`, `en_cours`, `parti`, `annulee`
+- `StatutReservation` : `option_devis`, `confirmee`, `en_cours`, `parti`, `annulee`, `no_show`
 - `ImportanceEvenement` : `bloquant`, `attention`, `informative`
 - `ModeCalculTaxeSejour` : `par_adulte_et_nuit`, `par_personne_et_nuit`, `forfait_sejour`
 - `StatutCollecteTaxe` : `a_collecter`, `collectee_ota`, `exoneree`
@@ -238,7 +238,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 ---
 
-## 7. Référence complète des endpoints (96 opérations)
+## 7. Référence complète des endpoints (97 opérations)
 
 ### Système & Hôtel
 
@@ -341,8 +341,9 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | `GET` | `/api/v1/reservations/{reservation_uuid}` | `reservations:read` | Fiche séjour complète (réservation, client, lignes, consommations, règlements, totaux, historique) |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}` | `reservations:write` | Modification partielle de la fiche réservation (et champs client liés si rattaché) |
 | `DELETE` | `/api/v1/reservations/{reservation_uuid}/client` | `reservations:write` | Délie le client rattaché à la réservation |
-| `POST` | `/api/v1/reservations/{reservation_uuid}/annuler` | `reservations:write` | Annule la réservation (`statut = annulee`) |
-| `POST` | `/api/v1/reservations/{reservation_uuid}/reprendre` | `reservations:write` | Réactive une réservation annulée |
+| `POST` | `/api/v1/reservations/{reservation_uuid}/annuler` | `reservations:write` | Annule la réservation (`statut = annulee`, `motif` optionnel) |
+| `POST` | `/api/v1/reservations/{reservation_uuid}/no-show` | `reservations:write` | Déclare la réservation en no-show (`statut = no_show`, `motif` optionnel) |
+| `POST` | `/api/v1/reservations/{reservation_uuid}/reprendre` | `reservations:write` | Réactive une réservation annulée ou en no-show |
 | `POST` | `/api/v1/reservations/{reservation_uuid}/notes` | `reservations:write` | Ajoute une note dans l’historique |
 | `POST` | `/api/v1/reservations/{reservation_uuid}/sejours` | `reservations:write` | Ajoute un séjour à la réservation |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}/sejours/{sejour_id}` | `reservations:write` | Modifie un séjour existant |

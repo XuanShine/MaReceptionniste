@@ -8,6 +8,7 @@ from sqlmodel import Session
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
 from ma_receptionniste.evenements import creer_evenement
 from ma_receptionniste.models import (
+    STATUTS_INACTIFS,
     Chambre,
     Client,
     EtatChambre,
@@ -92,7 +93,7 @@ def test_statuts_et_jour_du_depart(base, catalogue, statut) -> None:
 
     matrice = matrice_disponibilites(DEBUT, FIN)
 
-    assert matrice["valeurs"][0] == ([1, 1, 1] if statut == StatutReservation.annulee else [0, 0, 1])
+    assert matrice["valeurs"][0] == ([1, 1, 1] if statut in STATUTS_INACTIFS else [0, 0, 1])
     assert matrice["valeurs"][1:] == [[1, 1, 1]] * 3
 
 

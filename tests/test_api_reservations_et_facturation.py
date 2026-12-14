@@ -268,7 +268,32 @@ async def test_cycle_complet_reservation_facturation_tracabilite_et_isolation(
         )
     ).status_code == 404
 
-    # Annulation puis reprise sur autre_uuid (vérifie description exacte "Réservation annulée" + auteur_api)
+    # Annulation avec motif puis reprise + no-show puis reprise + facturation autorisée sur annulée/no-show
+    annul_resp = await user.http_client.post(
+        f"/api/v1/reservations/{autre_uuid}/annuler",
+        headers=headers,
+        json={"motif": "Annulation client"},
+    )
+    assert annul_resp.status_code == 200
+    assert annul_resp.json()["reservation"]["statut"] == "annulee"
+    assert annul_resp.json()["reservation"]["motif_annulation"] == "Annulation client"
+    assert (
+        await user.http_client.post(f"/api/v1/reservations/{autre_uuid}/reprendre", headers=headers)
+    ).status_code == 200
+    ns_resp = await user.http_client.post(
+        f"/api/v1/reservations/{autre_uuid}/no-show",
+        headers=headers,
+        json={"motif": "Absent 22h"},
+    )
+    assert ns_resp.status_code == 200
+    assert ns_resp.json()["reservation"]["statut"] == "no_show"
+    assert ns_resp.json()["reservation"]["motif_annulation"] == "Absent 22h"
+    assert (
+        await user.http_client.get(f"/api/v1/reservations/{autre_uuid}/elements-facturables", headers=headers)
+    ).status_code == 200
+    assert (
+        await user.http_client.post(f"/api/v1/reservations/{autre_uuid}/reprendre", headers=headers)
+    ).status_code == 200
     assert (
         await user.http_client.post(f"/api/v1/reservations/{autre_uuid}/annuler", headers=headers)
     ).status_code == 200

@@ -4,6 +4,7 @@ from nicegui import ui
 
 from ma_receptionniste.consultations import STATUT_SEJOUR, lister_reservations
 from ma_receptionniste.facturation import format_euros
+from ma_receptionniste.models import STATUTS_INACTIFS, StatutReservation
 from ma_receptionniste.pages.layout import etat_vide, nouvelle_reservation, page
 from ma_receptionniste.pages.theme import date_courte
 from ma_receptionniste.tenant import run_io
@@ -149,10 +150,36 @@ async def reservations() -> None:
         with ui.card().props("flat bordered").classes(
             "w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden reservations-carte"
         ):
+            def _libelle_compteur(nb: int) -> str:
+                return f"{nb} réservation{'s' if nb > 1 else ''}"
+
+            def _filtrer_par_statut(filtre: str) -> list[dict]:
+                if filtre == "actives":
+                    return [r for r in lignes if r["statut"] not in STATUTS_INACTIFS]
+                if filtre == "annulees":
+                    return [r for r in lignes if r["statut"] == StatutReservation.annulee]
+                if filtre == "no_show":
+                    return [r for r in lignes if r["statut"] == StatutReservation.no_show]
+                return lignes
+
             with ui.row().classes(
                 "w-full items-center justify-between gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
             ):
-                ui.label(f"{len(lignes)} réservation{'s' if len(lignes) > 1 else ''}").classes("text-sm text-ardoise")
+                with ui.row().classes("items-center gap-3 flex-wrap"):
+                    label_compteur = ui.label(_libelle_compteur(len(lignes))).classes("text-sm text-ardoise")
+                    filtre_statut = (
+                        ui.toggle(
+                            {
+                                "toutes": "Toutes",
+                                "actives": "Actives",
+                                "annulees": "Annulées",
+                                "no_show": "No-show",
+                            },
+                            value="toutes",
+                        )
+                        .props("dense outline no-caps toggle-color=primary color=white text-color=ardoise")
+                        .mark("filtre-statut-reservations")
+                    )
                 recherche = (
                     ui.input(placeholder="Rechercher un client, une chambre, un canal…")
                     .props("clearable")
@@ -161,6 +188,7 @@ async def reservations() -> None:
                 with recherche.add_slot("prepend"):
                     ui.icon("search", size="1.1rem")
             if not lignes:
+                filtre_statut.set_enabled(False)
                 etat_vide("book_online", "Aucune réservation pour l'instant.")
                 return
             tableau = (
@@ -174,3 +202,11 @@ async def reservations() -> None:
             tableau.add_slot("body", CORPS_TABLEAU)
             tableau.on("rowClick", lambda e: ui.navigate.to(f"/reservations/{e.args[1]['uuid']}"))
             recherche.bind_value_to(tableau, "filter")
+
+            def _appliquer_filtre(evenement) -> None:
+                filtrees = _filtrer_par_statut(str(evenement.value or "toutes"))
+                label_compteur.set_text(_libelle_compteur(len(filtrees)))
+                tableau.rows = [_ligne_tableau(ligne) for ligne in filtrees]
+                tableau.update()
+
+            filtre_statut.on_value_change(_appliquer_filtre)

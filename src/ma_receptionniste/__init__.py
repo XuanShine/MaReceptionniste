@@ -123,6 +123,7 @@ def main(reload: bool = False) -> None:
     # laisse la simulation de test de NiceGUI les réenregistrer après avoir vidé le routeur.
     from ma_receptionniste import pages  # noqa: F401
     from ma_receptionniste.pages.composants.facture import enregistrer_routes_pdf
+    from ma_receptionniste.pages.composants.logo import FAVICON_SVG
     from ma_receptionniste.pages.composants.releve import enregistrer_controle_evenements
     from ma_receptionniste.pages.parametres import enregistrer_routes_modeles
     from ma_receptionniste.pages.theme import appliquer_theme
@@ -144,6 +145,7 @@ def main(reload: bool = False) -> None:
     serveur = est_deploiement_serveur()
     ui.run(
         title="Ma Réceptionniste",
+        favicon=FAVICON_SVG,
         language="fr",
         host=os.environ.get("HOST", "0.0.0.0"),
         port=int(os.environ.get("PORT", "8080")),

@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from ma_receptionniste.api.dependances import ParametresPagination, exiger_scope, paginer
 from ma_receptionniste.api.erreurs import ErreurApi
 from ma_receptionniste.api.schemas import (
+    AnnulationIn,
     ArriveeIn,
     ConsommationChambreIn,
     ConsommationCreationIn,
@@ -46,6 +47,7 @@ from ma_receptionniste.saisie import (
     ajouter_sejour,
     annuler_reservation,
     creer_reservation_complete,
+    declarer_no_show,
     definir_arrivee_sejour,
     delier_client,
     deloger_sejours,
@@ -242,13 +244,31 @@ def delier_client_reservation_api(
 def annuler_reservation_api(
     reservation_uuid: str,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reservations_write))],
+    corps: AnnulationIn | None = None,
 ) -> dict:
     """Passe la réservation au statut `annulee` et libère ses chambres.
 
     Scope requis : `reservations:write`.
     """
     res_id = _exiger_reservation_id(reservation_uuid)
-    annuler_reservation(res_id, None)
+    annuler_reservation(res_id, None, motif=corps.motif if corps is not None else None)
+    fiche = fiche_sejour(res_id)
+    assert fiche is not None
+    return jsonable_encoder(fiche)
+
+
+@router.post("/reservations/{reservation_uuid}/no-show")
+def no_show_reservation_api(
+    reservation_uuid: str,
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reservations_write))],
+    corps: AnnulationIn | None = None,
+) -> dict:
+    """Passe la réservation au statut `no_show` et libère ses chambres.
+
+    Scope requis : `reservations:write`.
+    """
+    res_id = _exiger_reservation_id(reservation_uuid)
+    declarer_no_show(res_id, None, motif=corps.motif if corps is not None else None)
     fiche = fiche_sejour(res_id)
     assert fiche is not None
     return jsonable_encoder(fiche)
@@ -259,7 +279,7 @@ def reprendre_reservation_api(
     reservation_uuid: str,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reservations_write))],
 ) -> dict:
-    """Réactive une réservation annulée en vérifiant la disponibilité des chambres.
+    """Réactive une réservation annulée ou en no-show en repassant son statut à `confirmee`.
 
     Scope requis : `reservations:write`.
     """

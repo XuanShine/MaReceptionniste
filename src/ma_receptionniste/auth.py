@@ -27,6 +27,7 @@ PUBLIC_ROUTES = {
     CHEMIN_VERROUILLAGE,
     CHEMIN_MOT_DE_PASSE_OUBLIE,
     CHEMIN_REINITIALISER_MOT_DE_PASSE,
+    "/favicon.ico",
     "/healthz",
     "/readyz",
 }

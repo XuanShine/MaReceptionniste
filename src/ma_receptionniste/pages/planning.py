@@ -26,7 +26,7 @@ from ma_receptionniste.pages.layout import (
     nouvelle_reservation,
     page,
 )
-from ma_receptionniste.pages.theme import JOURS, MOIS, couleur_texte_lisible, date_courte
+from ma_receptionniste.pages.theme import JOURS, MOIS, couleur_texte_lisible, date_courte, date_heure
 from ma_receptionniste.reglages_planning import ZOOMS, lire_reglages_planning
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
@@ -511,6 +511,7 @@ async def planning() -> None:
     zoom: str = reglages.zoom
     brouillon: BrouillonDelogement | None = None
     produit_recurrent: str | None = None
+    afficher_inactifs: bool = False
     sauvegarde_en_cours = False
     extension_en_cours = False
     origines_visibles: dict[int, int] = {}
@@ -653,6 +654,11 @@ async def planning() -> None:
         produit_recurrent = nom
         await contenu.refresh()
 
+    async def basculer_inactifs() -> None:
+        nonlocal afficher_inactifs
+        afficher_inactifs = not afficher_inactifs
+        await contenu.refresh()
+
     async def sur_depot(evenement: events.GenericEventArguments) -> None:
         nonlocal brouillon
         if brouillon is None or sauvegarde_en_cours:
@@ -690,7 +696,7 @@ async def planning() -> None:
         nonlocal origines_visibles, chambres_visibles, scroll_zone, produit_recurrent
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
-        data = await run_io(charger_planning, debut_fenetre, fin_fenetre)
+        data = await run_io(charger_planning, debut_fenetre, fin_fenetre, inclure_inactifs=afficher_inactifs)
         if data is None or ui.context.client.is_deleted:
             return
         produits_recurrents: list[str] = data.get("produits_recurrents", [])
@@ -715,6 +721,8 @@ async def planning() -> None:
                 }
                 for sejour in data["sejours"]
             ]
+        if produit_affiche is not None:
+            sejours_affiches = [sejour for sejour in sejours_affiches if not sejour.get("inactif")]
 
         _, col_px = ZOOMS[zoom]
         ancre_index = max(0, min(nb_jours - 1, (jour_ancre - debut_fenetre).days))
@@ -830,6 +838,19 @@ async def planning() -> None:
                     .tooltip("Afficher le planning normal")
                     .mark("effacer-produit-recurrent")
                 )
+            (
+                ui.button(
+                    "Annulées / No-show",
+                    icon="visibility" if afficher_inactifs else "visibility_off",
+                    on_click=basculer_inactifs,
+                )
+                .props(
+                    f'{"color=secondary" if afficher_inactifs else "outline color=ardoise"} '
+                    f'aria-pressed="{"true" if afficher_inactifs else "false"}"'
+                )
+                .tooltip("Afficher les réservations annulées et no-show en mode fantôme")
+                .mark("toggle-annulees-planning")
+            )
             ui.space()
             ui.button("Nouvelle réservation", icon="add", on_click=nouvelle_reservation)
         palette = _couleurs_types(types_chambre)
@@ -1092,12 +1113,27 @@ def _html_entete_infobulle(sejour: dict, nom: str) -> str:
     )
     nb_nuits = sejour.get("nb_nuits") or (sejour["date_fin"] - sejour["date_debut"]).days
     periode = f"{date_courte(sejour['date_debut'])} → {date_courte(sejour['date_fin'])} ({_libelle_nuits(nb_nuits)})"
+    details_inactif = ""
+    if sejour.get("inactif"):
+        annulee_le = sejour.get("annulee_le")
+        motif = sejour.get("motif_annulation")
+        morceaux_inactif = []
+        if annulee_le is not None:
+            morceaux_inactif.append(f"{affichage_statut.libelle} le {date_heure(annulee_le)}")
+        if motif:
+            morceaux_inactif.append(f"Motif : {motif}")
+        if morceaux_inactif:
+            details_inactif = _ligne_html(
+                " · ".join(morceaux_inactif),
+                f"text-{affichage_statut.couleur} font-medium",
+            )
     return (
         '<div class="row w-full items-start justify-between gap-2 no-wrap">'
         '<div class="text-[13px] font-semibold text-slate-900 leading-snug min-w-0 break-words">'
         f"{_texte_html(nom)}</div>"
         f'<div class="row items-center gap-1 shrink-0 no-wrap">{badges}</div></div>'
         f"{_ligne_html(periode, 'text-ardoise')}"
+        f"{details_inactif}"
     )
 
 
@@ -1899,10 +1935,26 @@ def _bloc(
         with carte:
             largeur_barre = "w-px" if joint_a_gauche else "w-1"
             barre = ui.element("div").classes(f"{largeur_barre} shrink-0")
+            est_fantome = bool(sejour.get("inactif"))
+            statut_sejour = sejour["statut"]
+            couleur_statut = STATUT_SEJOUR[statut_sejour].couleur
             etiquettes = sejour.get("etiquettes", [])
-            style_etiquettes = _style_etiquettes(etiquettes) if (not mode_delogement and couleurs is None) else None
+            style_etiquettes = (
+                _style_etiquettes(etiquettes)
+                if (not est_fantome and not mode_delogement and couleurs is None)
+                else None
+            )
             fond_texte_mixte = False
-            if couleurs is not None:
+            if est_fantome:
+                classe_fantome = (
+                    "carte-sejour-fantome-annulee"
+                    if statut_sejour == StatutReservation.annulee
+                    else "carte-sejour-fantome-no-show"
+                )
+                carte.classes(f"carte-sejour-fantome {classe_fantome}")
+                carte.props(f'data-sejour-fantome="1" data-statut="{statut_sejour.value}"')
+                barre.classes(f"bg-{couleur_statut} opacity-60")
+            elif couleurs is not None:
                 fond, texte = couleurs
                 carte.style(f"background-color: {fond}; color: {texte};")
                 barre.style(f"background-color: {texte};")
@@ -1912,7 +1964,6 @@ def _bloc(
                 carte.props(f'data-etiquettes-count="{len(etiquettes)}"')
                 barre.style(style_barre)
             else:
-                couleur_statut = STATUT_SEJOUR[sejour["statut"]].couleur
                 carte.classes(f"bg-{couleur_statut}-soft text-{couleur_statut}")
                 barre.classes(f"bg-{couleur_statut}")
             if mode_delogement:
@@ -1933,7 +1984,13 @@ def _bloc(
                             .props(f'role="img" aria-label="{libelle_reglement}"')
                             .mark("pastille-reglement")
                         )
-                    ui.label(nom).classes("min-w-0 text-[13px] font-semibold leading-tight truncate")
+                    classe_nom = "carte-sejour-fantome-nom" if est_fantome else ""
+                    ui.label(nom).classes(f"min-w-0 text-[13px] font-semibold leading-tight truncate {classe_nom}")
+                    if est_fantome:
+                        ui.label(STATUT_SEJOUR[statut_sejour].libelle).classes(
+                            f"text-[10px] font-semibold px-1 rounded leading-tight shrink-0 "
+                            f"bg-{couleur_statut}-soft text-{couleur_statut}"
+                        )
                 partenaire = sejour["partenaire"] if reglages.afficher_partenaire else None
                 if partenaire:
                     ui.label(partenaire).classes("text-[11px] leading-tight opacity-75 truncate").mark(

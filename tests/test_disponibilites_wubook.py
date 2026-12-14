@@ -41,6 +41,7 @@ from ma_receptionniste.saisie import (
     attribuer_type_chambre,
     creer_chambre,
     creer_reservation,
+    declarer_no_show,
     deloger_sejours,
     enregistrer_fiche,
     modifier_sejour,
@@ -535,3 +536,24 @@ def test_instance_prod_autorise_envoi_et_sync_auto(env_wubook, monkeypatch, vale
     assert est_instance_production() is True
     assert upload_disponibilites_autorise() is True
     assert sync_auto_active() is True
+
+
+def test_sync_auto_no_show_reprise_et_delogement_inactif(base, catalogue_wubook, env_wubook, monkeypatch):
+    monkeypatch.setenv("WUBOOK_SYNC_AUTO", "1")
+    j1 = date.today() + timedelta(days=2)
+    j2 = j1 + timedelta(days=2)
+
+    res_id = creer_reservation()
+    sejour_id = ajouter_sejour(res_id, catalogue_wubook["chambres"]["101"], j1, j2)
+
+    reinitialiser_etat_sync_disponibilites()
+    declarer_no_show(res_id)
+    assert etat_sync_disponibilites().nb_jours_en_attente == 2
+
+    # Déloger un séjour no-show (même inter-types 101 -> 201) ne doit pas déclencher de sync WuBook
+    reinitialiser_etat_sync_disponibilites()
+    deloger_sejours({sejour_id: catalogue_wubook["chambres"]["201"]})
+    assert etat_sync_disponibilites().nb_jours_en_attente == 0
+
+    reprendre_reservation(res_id, None)
+    assert etat_sync_disponibilites().nb_jours_en_attente == 2

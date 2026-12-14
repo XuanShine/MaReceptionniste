@@ -33,6 +33,7 @@ from ma_receptionniste.saisie import (
     creer_produit,
     creer_reservation,
     creer_type_chambre,
+    declarer_no_show,
     definir_arrivee_sejour,
     definir_produit_actif,
     enregistrer_fiche,
@@ -337,7 +338,8 @@ async def test_planning_empile_trois_sejours_et_reutilise_la_premiere_sous_ligne
 
     await user.open("/")
     await user.should_see("Suivant")
-    await user.should_not_see("Annulé")
+    with user.scope(marker="grille-planning"):
+        await user.should_not_see("Annulé")
     cellules = [_cellule_sejour(user, sejour_id) for sejour_id in (long, court, troisieme, suivant)]
     assert [cellule.style["grid-row"] for cellule in cellules] == ["3", "4", "5", "3"]
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
@@ -1219,3 +1221,59 @@ async def test_reduire_colonne_chambre_laisse_seulement_le_numero_et_memorise_l_
         for numero in ("101", "102"):
             label_chambre = next(iter(user.find(kind=ui.label, content=numero).elements))
             assert "text-center" not in label_chambre.classes
+
+
+async def test_mode_fantome_affiche_et_permet_le_delogement_des_annulees_et_no_show(user: User, base) -> None:
+    user_id = await _connecter(user, base)
+    lundi = date.today() - timedelta(days=date.today().weekday())
+    fin = lundi + timedelta(days=3)
+    c101 = creer_chambre("101", 1)
+    c102 = creer_chambre("102", 2)
+
+    r_actif = creer_reservation(creer_client("Client Actif"))
+    s_actif = ajouter_sejour(r_actif, c101, lundi, fin, user_id=user_id)
+
+    r_annul = creer_reservation(creer_client("Client Annule"))
+    s_annul = ajouter_sejour(r_annul, c101, lundi, fin, user_id=user_id)
+    annuler_reservation(r_annul, user_id, motif="Annulation test")
+
+    r_ns = creer_reservation(creer_client("Client NoShow"))
+    s_ns = ajouter_sejour(r_ns, c102, lundi, fin, user_id=user_id)
+    declarer_no_show(r_ns, user_id, motif="Absent")
+
+    await user.open("/")
+    await user.should_see("Client Actif", retries=20)
+    await user.should_not_see("Client Annule")
+    await user.should_not_see("Client NoShow")
+
+    # Activation du mode fantôme via le toggle
+    user.find(marker="toggle-annulees-planning").click()
+    await user.should_see("Client Annule", retries=20)
+    await user.should_see("Client NoShow", retries=20)
+    # Le séjour actif reste au-dessus du fantôme en chevauchement
+    assert int(_cellule_sejour(user, s_actif).style["grid-row"]) < int(
+        _cellule_sejour(user, s_annul).style["grid-row"]
+    )
+    cartes_fantomes = [
+        el for el in user.client.elements.values() if el.props.get("data-sejour-fantome") == "1"
+    ]
+    assert {el.props.get("data-sejour-id") for el in cartes_fantomes} == {str(s_annul), str(s_ns)}
+    assert all(el.props.get("data-statut") in ("annulee", "no_show") for el in cartes_fantomes)
+
+    # Le délogement d'un séjour fantôme est autorisé et persiste en base
+    user.find("Délogement : OFF").click()
+    await user.should_see("Délogement : ON")
+    assert _chambre_affichee(user, s_actif) == c101
+    assert _chambre_affichee(user, s_annul) == c101
+    assert _chambre_affichee(user, s_ns) == c102
+    user.find(marker="grille-planning").trigger("drop", args={"sejour_id": s_annul, "chambre_id": c102})
+    await _attendre_chambre(user, s_annul, c102)
+    user.find("Délogement : ON").click()
+    await user.should_see("Délogement : OFF")
+    await user.should_see("1 séjour délogé", retries=20)
+    assert _sejour_en_base(s_annul).chambre_id == c102
+
+    # Désactivation du toggle -> les fantômes redisparaissent
+    user.find(marker="toggle-annulees-planning").click()
+    await user.should_not_see("Client Annule", retries=20)
+    await user.should_not_see("Client NoShow")

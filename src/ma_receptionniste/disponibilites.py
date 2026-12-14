@@ -4,12 +4,12 @@ from sqlmodel import select
 
 from ma_receptionniste.db import get_session
 from ma_receptionniste.models import (
+    STATUTS_INACTIFS,
     Chambre,
     Evenement,
     EvenementChambre,
     Reservation,
     Sejour,
-    StatutReservation,
     TypeChambre,
 )
 
@@ -44,7 +44,7 @@ def matrice_disponibilites(date_debut: date, date_fin: date) -> dict:
         sejours = session.exec(
             select(Sejour.chambre_id, Sejour.date_debut, Sejour.date_fin)
             .join(Reservation, Reservation.id == Sejour.reservation_id)
-            .where(Reservation.statut != StatutReservation.annulee)
+            .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < date_fin)
             .where(Sejour.date_fin > date_debut)
         ).all()

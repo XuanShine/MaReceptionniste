@@ -32,6 +32,7 @@ from ma_receptionniste.comptes import (
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.envoi_email import smtp_est_configure
 from ma_receptionniste.models import Hotel, User
+from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.layout import bandeau_staging, prefixe_titre_staging
 from ma_receptionniste.reinitialisation_mdp import (
@@ -82,9 +83,11 @@ def _carte(titre: str, page: str) -> Iterator[None]:
     with ui.column().classes("w-full min-h-[100dvh] items-center justify-center px-4 py-6"):
         with ui.column().classes("items-center gap-5 sm:gap-6 w-full max-w-[26rem]"):
             bandeau_staging()
-            with ui.column().classes("items-center gap-0 text-center"):
-                ui.label("Ma Réceptionniste").classes("text-2xl font-semibold text-primary")
-                ui.label("Gestion hôtelière").classes("text-sm text-ardoise tracking-wide")
+            with ui.column().classes("items-center gap-2 text-center"):
+                logo_marque(52).mark("logo-auth")
+                with ui.column().classes("items-center gap-0 text-center"):
+                    ui.label("Ma Réceptionniste").classes("text-2xl font-semibold text-primary")
+                    ui.label("Gestion hôtelière").classes("text-sm text-ardoise tracking-wide")
             with ui.card().props("flat bordered").classes("w-full p-4 sm:p-6 gap-4 rounded-xl"):
                 ui.label(titre).classes("text-base font-semibold")
                 yield

@@ -647,6 +647,8 @@ def _cloner_donnees_template(
             notes_informatiques=item["notes_informatiques"],
             notes_facturation=item["notes_facturation"],
             facturation=item["facturation"],
+            annulee_le=(item["annulee_le"] + delta) if item.get("annulee_le") else None,
+            motif_annulation=item.get("motif_annulation"),
         )
         session.add(obj)
         session.flush()

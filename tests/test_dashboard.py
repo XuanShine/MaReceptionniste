@@ -288,9 +288,12 @@ def test_dashboard_exploitation_alertes_et_anomalies_de_veille(base) -> None:
         # 5. Option devis dans 3 jours (et une hors délai à +12 jours)
         r_option_proche = Reservation(nom_occupant="OPT Proche", statut=StatutReservation.option_devis)
         r_option_loin = Reservation(nom_occupant="OPT Lointaine", statut=StatutReservation.option_devis)
-        # 6. Réservation annulée ne doit jamais générer d'alerte
+        # 6. Réservations annulée et no-show ne doivent jamais générer d'alerte
         r_annulee = Reservation(nom_occupant="RES Annulée", statut=StatutReservation.annulee)
-        session.add_all([r_arr_np, r_dep_impaye, r_dep_passe, r_arr_passee, r_option_proche, r_option_loin, r_annulee])
+        r_noshow = Reservation(nom_occupant="RES NoShow", statut=StatutReservation.no_show)
+        session.add_all(
+            [r_arr_np, r_dep_impaye, r_dep_passe, r_arr_passee, r_option_proche, r_option_loin, r_annulee, r_noshow]
+        )
         session.flush()
 
         sejours_alertes = [
@@ -337,6 +340,12 @@ def test_dashboard_exploitation_alertes_et_anomalies_de_veille(base) -> None:
                 reservation_id=r_annulee.id,
                 chambre_id=ch1.id,
                 date_debut=jour,
+                date_fin=jour + timedelta(days=1),
+            ),
+            Sejour(
+                reservation_id=r_noshow.id,
+                chambre_id=ch2.id,
+                date_debut=jour - timedelta(days=1),
                 date_fin=jour + timedelta(days=1),
             ),
         ]
@@ -760,6 +769,7 @@ def test_dashboard_pilotage_kpis_prorata_canaux_types_et_pickup(base) -> None:
         "nuits": 6,
         "ca_hebergement_centimes": 60000,
         "annulations": 1,
+        "no_shows": 0,
     }
 
     # Série mensuelle sur année en cours
@@ -912,3 +922,35 @@ def test_dashboard_avoir_et_factures_multiples(base) -> None:
 
     pil = charger_dashboard_pilotage("mois_en_cours", aujourd_hui=jour)
     assert pil["encaissements"]["factures_emises_centimes"] == 6500
+
+
+def test_dashboard_exclut_no_show_et_compte_no_shows_7j(base) -> None:
+    from ma_receptionniste.saisie import (
+        ajouter_sejour,
+        creer_chambre,
+        creer_client,
+        creer_reservation,
+        declarer_no_show,
+    )
+
+    aujourd_hui = date.today()
+    hier = aujourd_hui - timedelta(days=1)
+    ch1 = creer_chambre("601", 1)
+    ch2 = creer_chambre("602", 2)
+
+    r_active = creer_reservation(creer_client("Active"))
+    ajouter_sejour(r_active, ch1, aujourd_hui, aujourd_hui + timedelta(days=2), prix_nuit_centimes=10000)
+
+    r_ns = creer_reservation(creer_client("Client NoShow"))
+    ajouter_sejour(r_ns, ch2, hier, aujourd_hui + timedelta(days=1), prix_nuit_centimes=12000)
+    declarer_no_show(r_ns, motif="Non présenté")
+
+    exp = charger_dashboard_exploitation(aujourd_hui, aujourd_hui=aujourd_hui)
+    assert [m["client"] for m in exp["mouvements"]["tous"]] == ["Active"]
+    assert exp["alertes"]["arrivees_passees_non_cochees"] == []
+    assert exp["indicateurs"]["chambres_occupees"] == 1
+
+    pil = charger_dashboard_pilotage("7_derniers_jours", aujourd_hui=aujourd_hui)
+    assert pil["indicateurs"]["nuits_vendues"] == 1
+    assert pil["pickup"]["derniers_7j"]["no_shows"] == 1
+    assert pil["pickup"]["derniers_7j"]["annulations"] == 0

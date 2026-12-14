@@ -15,7 +15,7 @@ from ma_receptionniste.models import StatutReservation
 from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import CHEMIN_EVENEMENTS, CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
 from ma_receptionniste.pages.theme import JOURS, couleur_texte_lisible, date_courte, date_heure, date_longue
-from ma_receptionniste.saisie import basculer_etat, enregistrer_fiche
+from ma_receptionniste.saisie import basculer_etat, declarer_no_show, enregistrer_fiche
 from ma_receptionniste.tenant import run_io
 
 _COLONNES_PAR_ONGLET: dict[str, list[dict]] = {
@@ -761,6 +761,7 @@ async def dashboard() -> None:
     }
     verrou_action = asyncio.Lock()
     checkout_cible: dict = {"ligne": None}
+    no_show_cible: dict = {"item": None}
     maj_exploitation_menage: dict[str, Callable[[dict], Awaitable[None]] | None] = {"fn": None}
 
     with page("/dashboard", "Dashboard"):
@@ -792,6 +793,28 @@ async def dashboard() -> None:
 
                 ui.button("Confirmer le départ", color="primary", on_click=confirmer_checkout_impaye).mark(
                     "confirmer-checkout"
+                )
+
+        # Dialogue de confirmation de no-show depuis l'alerte Arrivées passées non cochées
+        with (
+            ui.dialog().mark("dialogue-confirmation-no-show") as dialogue_no_show,
+            ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"),
+        ):
+            titre_no_show = ui.label("Déclarer un no-show ?").classes("text-base font-semibold")
+            message_no_show = ui.label("").classes("text-sm text-slate-700")
+            motif_no_show_input = ui.input("Motif (optionnel)").classes("w-full").mark("motif-no-show-dashboard")
+            with ui.row().classes("w-full justify-end gap-2 mt-2 flex-wrap"):
+                ui.button("Annuler", on_click=dialogue_no_show.close).props("flat color=ardoise")
+
+                async def confirmer_no_show_alerte() -> None:
+                    item = no_show_cible["item"]
+                    motif = motif_no_show_input.value
+                    dialogue_no_show.close()
+                    if item is not None:
+                        await _executer_no_show(int(item["reservation_id"]), motif)
+
+                ui.button("Déclarer no-show", color="secondary", on_click=confirmer_no_show_alerte).mark(
+                    "confirmer-no-show-dashboard"
                 )
 
         conteneur_dashboard = ui.column().classes("w-full gap-4 min-w-0 dashboard-conteneur")
@@ -931,6 +954,22 @@ async def dashboard() -> None:
                 return
             await _executer_checkout(int(ligne["id"]))
 
+        async def _executer_no_show(reservation_id: int, motif: str | None) -> None:
+            async with verrou_action:
+                user_id = app.storage.user.get("user_id")
+                await run_io(declarer_no_show, reservation_id, user_id, motif=motif)
+            ui.notify("No-show déclaré", type="warning")
+            await vue_exploitation.refresh()
+
+        def _demander_no_show(item: dict) -> None:
+            no_show_cible["item"] = item
+            titre_no_show.set_text(f"Déclarer un no-show · {item['client']}")
+            message_no_show.set_text(
+                "La réservation passe au statut « No-show » et ses chambres sont libérées sur le planning."
+            )
+            motif_no_show_input.value = ""
+            dialogue_no_show.open()
+
         async def _basculer_menage(chambre_id: int) -> None:
             async with verrou_action:
                 nouvel_etat = await run_io(basculer_etat, chambre_id)
@@ -1027,7 +1066,7 @@ async def dashboard() -> None:
                     _section_activite(donnees["activite"])
 
                 with ui.element("div").classes("w-full grid gap-4 items-start min-w-0 dashboard-colonne-laterale"):
-                    maj_alertes = _section_alertes(donnees["alertes"])
+                    maj_alertes = _section_alertes(donnees["alertes"], _demander_no_show)
                     _section_wubook(donnees["wubook"])
                     _section_prestations(donnees["prestations"], donnees["jour"], etat)
                     _section_disponibilites(donnees["disponibilites"], changer_jour)
@@ -1477,7 +1516,7 @@ def _section_activite(activite: list[dict]) -> None:
                     ui.label(date_heure(entree["date"])).classes("text-xs text-ardoise whitespace-nowrap")
 
 
-def _bloc_alerte(titre: str, couleur: str, items: list[dict], formater) -> None:
+def _bloc_alerte(titre: str, couleur: str, items: list[dict], formater, *, action_item=None) -> None:
     if not items:
         return
     with ui.column().classes("w-full gap-1.5"):
@@ -1495,9 +1534,14 @@ def _bloc_alerte(titre: str, couleur: str, items: list[dict], formater) -> None:
                         "min-w-0 flex-1 truncate"
                     )
                     ui.label(detail).classes("text-ardoise whitespace-nowrap shrink-0")
+                    if action_item is not None:
+                        action_item(item)
 
 
-def _section_alertes(alertes: dict[str, list[dict]]) -> Callable[[dict[str, list[dict]]], Awaitable[None]]:
+def _section_alertes(
+    alertes: dict[str, list[dict]],
+    sur_no_show: Callable[[dict], None] | None = None,
+) -> Callable[[dict[str, list[dict]]], Awaitable[None]]:
     donnees_alertes = {"valeur": alertes}
     with (
         ui.card()
@@ -1559,6 +1603,14 @@ def _section_alertes(alertes: dict[str, list[dict]]) -> Callable[[dict[str, list
                     "warning",
                     courantes["arrivees_passees_non_cochees"],
                     lambda i: (f"{i['client']} ({i['chambres'] or '—'})", f"Arrivée {date_courte(i['date_debut'])}"),
+                    action_item=lambda item: (
+                        ui.button("No-show", icon="person_off", on_click=lambda i=item: sur_no_show(i))
+                        .props("flat dense no-caps size=xs color=secondary")
+                        .classes("shrink-0")
+                        .mark(f"alerte-no-show-{item['reservation_id']}")
+                        if sur_no_show is not None and item.get("statut") == StatutReservation.confirmee
+                        else None
+                    ),
                 )
                 _bloc_alerte(
                     "Options à confirmer (7 j)",
@@ -2143,3 +2195,10 @@ def _rendre_pilotage(donnees: dict) -> None:
                         f"color={'negative-soft' if nb_annul > 0 else 'ardoise-soft'} "
                         f"text-color={'negative' if nb_annul > 0 else 'ardoise'}"
                     ).classes("px-2 py-0.5 font-semibold")
+                with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
+                    ui.label("No-show (7 derniers jours)").classes("text-ardoise")
+                    nb_ns = pickup["derniers_7j"].get("no_shows", 0)
+                    ui.badge(str(nb_ns)).props(
+                        f"color={'secondary-soft' if nb_ns > 0 else 'ardoise-soft'} "
+                        f"text-color={'secondary' if nb_ns > 0 else 'ardoise'}"
+                    ).classes("px-2 py-0.5 font-semibold").mark("badge-no-shows-7j")

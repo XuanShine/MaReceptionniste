@@ -8,6 +8,7 @@ from sqlmodel import Session
 
 from ma_receptionniste.consultations import (
     charger_planning,
+    conflits_sejours,
     ecran_parametres,
     fiche_sejour,
     libelle_client,
@@ -16,6 +17,7 @@ from ma_receptionniste.consultations import (
     rechercher_clients,
 )
 from ma_receptionniste.db import get_session
+from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, creer_etiquette
 from ma_receptionniste.facturation import (
     IdentiteFacturation,
     destinataire_de_sejour,
@@ -29,6 +31,8 @@ from ma_receptionniste.models import (
     ModeReglement,
     RegimeTVA,
     Reservation,
+    Sejour,
+    StatutCollecteTaxe,
     StatutReservation,
     User,
 )
@@ -38,6 +42,7 @@ from ma_receptionniste.saisie import (
     FicheInvalide,
     ReglementInvalide,
     ajouter_consommation,
+    ajouter_consommation_produit,
     ajouter_reglement,
     ajouter_sejour,
     annuler_reservation,
@@ -47,13 +52,16 @@ from ma_receptionniste.saisie import (
     creer_chambre_virtuelle,
     creer_client,
     creer_occupation_chambre,
+    creer_produit,
     creer_reservation,
     creer_type_chambre,
     definir_arrivee_sejour,
+    dupliquer_reservation,
     enregistrer_chambre_virtuelle,
     enregistrer_fiche,
     enregistrer_type_chambre,
     facturer,
+    modifier_dates_consommation,
     modifier_etage_chambre,
     modifier_occupation_chambre,
     modifier_reglement,
@@ -65,6 +73,13 @@ from ma_receptionniste.saisie import (
     supprimer_reglement,
     supprimer_sejour,
     supprimer_type_chambre,
+)
+from ma_receptionniste.sejours import SejourInvalide
+from ma_receptionniste.taxes_sejour import (
+    creer_taxe_sejour,
+    lister_taxes_sejour,
+    modifier_taxe_sejour,
+    modifier_taxe_sejour_du_sejour,
 )
 
 ARRIVEE = date(2026, 10, 18)
@@ -941,3 +956,398 @@ def test_supprimer_un_reglement_recalcule_le_solde_et_journalise(reception: int)
     assert fiche["historique"][0]["description"] == (
         f"Règlement supprimé : Espèces (25,00\u00a0€) le {jour_second:%d/%m/%Y}"
     )
+
+
+def test_dupliquer_reservation_complete_copie_attendue_et_exclusions(
+    reception: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ma_receptionniste import saisie as module_saisie
+
+    enregistrer_identite(_identite())
+    client_id = creer_client(
+        "DUPONT",
+        pays="France",
+        telephone="0102030405",
+        email="dupont@example.com",
+        adresse="10 rue de Paris",
+        notes="Note client persistée",
+    )
+    type_id = creer_type_chambre("Double")
+    chambre1 = creer_chambre("201", 1, type_chambre_id=type_id)
+    chambre2 = creer_chambre("202", 2, type_chambre_id=type_id)
+    etiquette_id = creer_etiquette("Lit bébé", "#2563eb")
+    pdj_id = creer_produit("Petit-déjeuner", 1400, recurrent=True)
+    cafe_id = creer_produit("Café", 300)
+    discount_id = creer_produit("Discount", 0)
+
+    source_id = creer_reservation(client_id)
+    enregistrer_fiche(
+        source_id,
+        reception,
+        {
+            "nom_occupant": "Jean Dupont",
+            "telephone_occupant": "0607080910",
+            "email_occupant": "resa@example.com",
+            "partenaire": "Booking.com",
+            "numero_reservation_partenaire": "BK-999",
+            "heure_check_in": "15:30",
+            "heure_check_out": "11:00",
+            "notes": "Chambre calme",
+            "facturation": "Société Dupont SAS",
+            "notes_informatiques": "Raw WuBook payload",
+        },
+    )
+    with get_session() as session:
+        src = session.get(Reservation, source_id)
+        assert src is not None
+        src.rcode = 987654
+        src.notes_internes = "Note interne confidentielle"
+        src.notes_facturation = "Note facturation héritée"
+        session.add(src)
+        session.commit()
+
+    sejour1 = ajouter_sejour(
+        source_id,
+        chambre1,
+        ARRIVEE,
+        DEPART,
+        nom_client="Occupant 1",
+        adultes=2,
+        enfants=1,
+        prix_nuit_centimes=9000,
+        user_id=reception,
+    )
+    sejour2 = ajouter_sejour(
+        source_id,
+        chambre2,
+        ARRIVEE,
+        DEPART,
+        adultes=1,
+        prix_nuit_centimes=8000,
+        user_id=reception,
+    )
+    ajouter_etiquette_sejour(sejour1, etiquette_id, reception)
+    definir_arrivee_sejour(sejour1, True)
+    with get_session() as session:
+        ch2 = session.get(Chambre, chambre2)
+        assert ch2 is not None
+        ch2.etat = EtatChambre.pret
+        session.add(ch2)
+        session.commit()
+
+    fiche_avant_taxe = fiche_sejour(source_id)
+    ligne_sejour2 = next(ligne for ligne in fiche_avant_taxe["lignes"] if ligne["id"] == sejour2)
+    taxe_sejour2_id = ligne_sejour2["taxes_sejour"][0]["id"]
+    modifier_taxe_sejour_du_sejour(
+        taxe_sejour2_id,
+        statut_collecte=StatutCollecteTaxe.exoneree,
+        motif_exoneration="Exonération test",
+        user_id=reception,
+    )
+
+    ajouter_consommation_produit(source_id, pdj_id, 2, user_id=reception)
+    ajouter_consommation_produit(source_id, cafe_id, 3, user_id=reception)
+    ajouter_consommation_produit(source_id, discount_id, 1, prix_unitaire_centimes=-500, user_id=reception)
+    ajouter_reglement(source_id, ModeReglement.carte, 10000, reception)
+    facturer(source_id, reception)
+    enregistrer_fiche(source_id, reception, {"statut": StatutReservation.parti})
+
+    plages_signalees: list[tuple[date, date]] = []
+    monkeypatch.setattr(
+        module_saisie,
+        "signaler_modification_disponibilites",
+        lambda debut, fin: plages_signalees.append((debut, fin)),
+    )
+
+    copie_id = dupliquer_reservation(source_id, reception)
+    assert copie_id != source_id
+
+    copie = fiche_sejour(copie_id)
+    source_apres = fiche_sejour(source_id)
+    assert copie["uuid"] != source_apres["uuid"]
+    assert copie["reservation"]["statut"] == StatutReservation.confirmee
+    assert copie["client"]["id"] == client_id
+    assert copie["reservation"]["nom_occupant"] == "Jean Dupont"
+    assert copie["reservation"]["telephone_occupant"] == "0607080910"
+    assert copie["reservation"]["email_occupant"] == "resa@example.com"
+    assert copie["reservation"]["partenaire"] == "Booking.com"
+    assert copie["reservation"]["heure_check_in"] == "15:30"
+    assert copie["reservation"]["heure_check_out"] == "11:00"
+    assert copie["reservation"]["notes"] == "Chambre calme"
+    assert copie["reservation"]["facturation"] == "Société Dupont SAS"
+
+    assert copie["reservation"]["rcode"] is None
+    assert copie["reservation"]["numero_reservation_partenaire"] is None
+    assert copie["reservation"]["notes_informatiques"] is None
+    assert copie["reservation"]["notes_internes"] is None
+    assert copie["reservation"]["date_facture"] is None
+    assert copie["reservation"]["numero_facture"] is None
+    assert copie["factures"] == []
+    assert copie["reglements"] == []
+
+    assert len(copie["lignes"]) == 2
+    copie_s1, copie_s2 = copie["lignes"]
+    assert copie_s1["chambre_id"] == chambre1
+    assert copie_s1["arrive"] is False
+    assert copie_s1["facture_id"] is None
+    assert [e["id"] for e in copie_s1["etiquettes"]] == [etiquette_id]
+    assert copie_s1["taxes_sejour"][0]["synchronisee"] is True
+    assert copie_s1["taxes_sejour"][0]["statut_collecte"] == StatutCollecteTaxe.a_collecter
+
+    assert copie_s2["chambre_id"] == chambre2
+    assert copie_s2["arrive"] is False
+    assert copie_s2["facture_id"] is None
+    assert len(copie_s2["taxes_sejour"]) == 1
+    assert copie_s2["taxes_sejour"][0]["synchronisee"] is False
+    assert copie_s2["taxes_sejour"][0]["statut_collecte"] == StatutCollecteTaxe.exoneree
+    assert copie_s2["taxes_sejour"][0]["motif_exoneration"] == "Exonération test"
+    assert copie_s2["taxes_sejour"][0]["facture_id"] is None
+
+    with get_session() as session:
+        resa_db = session.get(Reservation, copie_id)
+        assert resa_db is not None
+        assert resa_db.notes_facturation is None
+        ch1_db = session.get(Chambre, chambre1)
+        ch2_db = session.get(Chambre, chambre2)
+        assert ch1_db is not None and ch1_db.etat == EtatChambre.non_pret
+        assert ch2_db is not None and ch2_db.etat == EtatChambre.pret
+        consos_db = [c for c in resa_db.consommations]
+        assert len(consos_db) == 3
+        assert all(c.facture_id is None and c.importee_wubook is False for c in consos_db)
+
+    assert [c["libelle"] for c in copie["consommations"]] == ["Petit-déjeuner", "Café", "Discount"]
+    assert copie["consommations"][0]["quantite"] == 4
+    assert copie["consommations"][0]["dates"] == [ARRIVEE, date(2026, 10, 19)]
+    assert copie["consommations"][1]["quantite"] == 3
+    assert copie["consommations"][2]["prix_unitaire_centimes"] == -500
+
+    assert len(copie["historique"]) == 1
+    assert copie["historique"][0]["description"] == f"Réservation dupliquée depuis la réservation n° {source_id}"
+    assert source_apres["reservation"]["statut"] == StatutReservation.parti
+    assert source_apres["reservation"]["rcode"] == 987654
+    assert len(source_apres["factures"]) == 1
+    assert len(source_apres["reglements"]) == 1
+    assert source_apres["lignes"][0]["arrive"] is True
+    assert plages_signalees == [(ARRIVEE, DEPART), (ARRIVEE, DEPART)]
+
+
+def test_dupliquer_reservation_decalage_dates_duree_et_chambre(reception: int) -> None:
+    type1 = creer_type_chambre("Standard")
+    type2 = creer_type_chambre("Supérieure")
+    ch1 = creer_chambre("301", 1, type_chambre_id=type1)
+    ch2 = creer_chambre("302", 2, type_chambre_id=type2)
+    taxe_base = lister_taxes_sejour()[0]
+    modifier_taxe_sejour(
+        taxe_base["id"],
+        taxe_base["nom"],
+        taxe_base["prix_unitaire_centimes"],
+        date_fin_validite=date(2026, 10, 31),
+    )
+    creer_taxe_sejour(
+        "Taxe novembre",
+        350,
+        date_debut_validite=date(2026, 11, 1),
+        date_fin_validite=date(2026, 11, 30),
+        par_defaut=True,
+    )
+    pdj_id = creer_produit("Petit-déjeuner", 1200, recurrent=True)
+    parking_id = creer_produit("Parking", 1000, recurrent=True)
+
+    source_id = nouvelle_reservation()
+    sejour_id = ajouter_sejour(
+        source_id, ch1, ARRIVEE, DEPART, adultes=2, prix_nuit_centimes=8000, user_id=reception
+    )
+    ajouter_consommation_produit(source_id, pdj_id, 1, user_id=reception)
+    parking_conso_id = ajouter_consommation_produit(source_id, parking_id, 1, user_id=reception)
+    # Parking coché uniquement la 2e nuit (2026-10-19).
+    modifier_dates_consommation(source_id, parking_conso_id, ch1, reception, jour=ARRIVEE, coche=False)
+
+    # 1) Décalage vers novembre + extension à 4 nuits + changement de chambre vers ch2.
+    copie_longue_id = dupliquer_reservation(
+        source_id,
+        reception,
+        nouvelle_date_debut=date(2026, 11, 10),
+        nouvelle_date_fin=date(2026, 11, 14),
+        chambres_par_sejour={sejour_id: ch2},
+    )
+    copie_longue = fiche_sejour(copie_longue_id)
+    ligne_longue = copie_longue["lignes"][0]
+    assert ligne_longue["chambre_id"] == ch2
+    assert ligne_longue["type_chambre_id"] == type2
+    assert ligne_longue["date_debut"] == date(2026, 11, 10)
+    assert ligne_longue["date_fin"] == date(2026, 11, 14)
+    assert ligne_longue["taxes_sejour"][0]["prix_unitaire_centimes"] == 350
+    assert ligne_longue["taxe"] == 2 * 4 * 350
+
+    pdj_copie, parking_copie = copie_longue["consommations"]
+    assert pdj_copie["chambre_id"] == ch2
+    assert pdj_copie["dates"] == [
+        date(2026, 11, 10),
+        date(2026, 11, 11),
+        date(2026, 11, 12),
+        date(2026, 11, 13),
+    ]
+    assert parking_copie["chambre_id"] == ch2
+    assert parking_copie["dates"] == [date(2026, 11, 11)]
+
+    # 2) Raccourcissement à 1 nuit : la sélection partielle hors bornes est ramenée à 0.
+    copie_courte_id = dupliquer_reservation(
+        source_id,
+        reception,
+        nouvelle_date_debut=date(2026, 11, 10),
+        nouvelle_date_fin=date(2026, 11, 11),
+    )
+    copie_courte = fiche_sejour(copie_courte_id)
+    assert copie_courte["consommations"][0]["dates"] == [date(2026, 11, 10)]
+    assert copie_courte["consommations"][1]["dates"] == []
+    assert copie_courte["consommations"][1]["quantite"] == 0
+
+    # 3) Montant forfaitaire (montant_total_centimes) : conservé à durée égale, converti si la durée change.
+    source_forfait_id = nouvelle_reservation()
+    sejour_forfait_id = ajouter_sejour(source_forfait_id, ch1, ARRIVEE, DEPART, user_id=reception)
+    with get_session() as session:
+        sej = session.get(Sejour, sejour_forfait_id)
+        assert sej is not None
+        sej.prix_nuit_centimes = 0
+        sej.montant_total_centimes = 20000
+        session.add(sej)
+        session.commit()
+
+    meme_duree = fiche_sejour(
+        dupliquer_reservation(
+            source_forfait_id,
+            reception,
+            nouvelle_date_debut=date(2026, 12, 1),
+            nouvelle_date_fin=date(2026, 12, 3),
+        )
+    )
+    assert meme_duree["lignes"][0]["montant_total_centimes"] == 20000
+    assert meme_duree["lignes"][0]["montant"] == 20000
+
+    duree_changee = fiche_sejour(
+        dupliquer_reservation(
+            source_forfait_id,
+            reception,
+            nouvelle_date_debut=date(2026, 12, 5),
+            nouvelle_date_fin=date(2026, 12, 9),
+        )
+    )
+    assert duree_changee["lignes"][0]["montant_total_centimes"] is None
+    assert duree_changee["lignes"][0]["prix_nuit_centimes"] == 10000
+    assert duree_changee["lignes"][0]["montant"] == 40000
+
+
+def test_dupliquer_reservation_sejours_decales_options_et_conflits(reception: int) -> None:
+    ch1 = creer_chambre("401", 1)
+    ch2 = creer_chambre("402", 2)
+    pdj_id = creer_produit("Petit-déjeuner", 1400, recurrent=True)
+
+    source_id = nouvelle_reservation()
+    ajouter_sejour(source_id, ch1, date(2026, 10, 18), date(2026, 10, 20), user_id=reception)
+    ajouter_sejour(source_id, ch2, date(2026, 10, 21), date(2026, 10, 24), user_id=reception)
+    ajouter_consommation_produit(source_id, pdj_id, 1, user_id=reception)
+    enregistrer_fiche(
+        source_id,
+        reception,
+        {"notes": "Note séjour", "facturation": "Note facturation", "statut": StatutReservation.option_devis},
+    )
+
+    # Source Option Devis -> copie Option Devis par défaut + décalage relatif des séjours décalés.
+    copie_decalee = fiche_sejour(
+        dupliquer_reservation(source_id, reception, nouvelle_date_debut=date(2026, 11, 1))
+    )
+    assert copie_decalee["reservation"]["statut"] == StatutReservation.option_devis
+    assert [(ligne["date_debut"], ligne["date_fin"]) for ligne in copie_decalee["lignes"]] == [
+        (date(2026, 11, 1), date(2026, 11, 3)),
+        (date(2026, 11, 4), date(2026, 11, 7)),
+    ]
+    with pytest.raises(SejourInvalide, match="séjours décalés"):
+        dupliquer_reservation(
+            source_id,
+            reception,
+            nouvelle_date_debut=date(2026, 11, 1),
+            nouvelle_date_fin=date(2026, 11, 10),
+        )
+
+    # Options copier_sejours=False, copier_consommations=True, copier_notes=False :
+    # la récurrente reste à rattacher automatiquement au premier séjour ajouté ensuite.
+    sans_sejours_id = dupliquer_reservation(
+        source_id,
+        reception,
+        statut=StatutReservation.confirmee,
+        copier_sejours=False,
+        copier_consommations=True,
+        copier_notes=False,
+    )
+    sans_sejours = fiche_sejour(sans_sejours_id)
+    assert sans_sejours["reservation"]["statut"] == StatutReservation.confirmee
+    assert sans_sejours["reservation"]["notes"] is None
+    assert sans_sejours["reservation"]["facturation"] is None
+    assert sans_sejours["lignes"] == []
+    assert sans_sejours["consommations"][0]["chambre_id"] is None
+    assert sans_sejours["consommations"][0]["quantite"] == 0
+
+    ajouter_sejour(sans_sejours_id, ch2, date(2026, 12, 10), date(2026, 12, 13), user_id=reception)
+    apres_ajout = fiche_sejour(sans_sejours_id)
+    assert apres_ajout["consommations"][0]["chambre_id"] == ch2
+    assert apres_ajout["consommations"][0]["quantite"] == 3
+    assert apres_ajout["consommations"][0]["dates"] == [
+        date(2026, 12, 10),
+        date(2026, 12, 11),
+        date(2026, 12, 12),
+    ]
+
+    # copier_consommations=False n'importe aucune consommation.
+    sans_conso = fiche_sejour(dupliquer_reservation(source_id, reception, copier_consommations=False))
+    assert sans_conso["consommations"] == []
+
+    # Validations d'erreurs.
+    with pytest.raises(FicheInvalide, match="introuvable"):
+        dupliquer_reservation(999999, reception)
+    for statut_interdit in (StatutReservation.annulee, StatutReservation.en_cours, StatutReservation.parti):
+        with pytest.raises(FicheInvalide, match="Confirmé ou Option Devis"):
+            dupliquer_reservation(source_id, reception, statut=statut_interdit)
+    with pytest.raises(SejourInvalide, match="départ doit être après"):
+        dupliquer_reservation(
+            source_id,
+            reception,
+            nouvelle_date_debut=date(2026, 11, 5),
+            nouvelle_date_fin=date(2026, 11, 5),
+        )
+    with pytest.raises(SejourInvalide, match="Séjour introuvable"):
+        dupliquer_reservation(source_id, reception, chambres_par_sejour={999999: ch1})
+    with pytest.raises(SejourInvalide, match="Chambre introuvable"):
+        dupliquer_reservation(
+            source_id,
+            reception,
+            chambres_par_sejour={fiche_sejour(source_id)["lignes"][0]["id"]: 999999},
+        )
+
+    # conflits_sejours : occupation en base, réservation annulée ignorée, chevauchement interne, chambre libre.
+    annulee_id = nouvelle_reservation()
+    ajouter_sejour(annulee_id, ch1, date(2026, 12, 20), date(2026, 12, 22), user_id=reception)
+    annuler_reservation(annulee_id, reception)
+
+    conflits = conflits_sejours(
+        [
+            (ch1, date(2026, 10, 18), date(2026, 10, 20)),
+            (ch1, date(2026, 12, 20), date(2026, 12, 22)),
+            (ch2, date(2026, 12, 1), date(2026, 12, 4)),
+            (ch2, date(2026, 12, 3), date(2026, 12, 5)),
+        ]
+    )
+    assert conflits == [
+        {
+            "chambre_id": ch1,
+            "chambre_nom": "401",
+            "date_debut": date(2026, 10, 18),
+            "date_fin": date(2026, 10, 20),
+        },
+        {
+            "chambre_id": ch2,
+            "chambre_nom": "402",
+            "date_debut": date(2026, 12, 3),
+            "date_fin": date(2026, 12, 5),
+        },
+    ]
+    assert conflits_sejours([(ch1, date(2027, 1, 10), date(2027, 1, 12))]) == []

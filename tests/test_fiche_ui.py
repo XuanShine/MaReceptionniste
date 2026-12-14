@@ -6,11 +6,18 @@ from nicegui import ui
 from nicegui.testing import User
 
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
-from ma_receptionniste.consultations import ecran_parametres, fiche_sejour, lister_clients, lister_produits
+from ma_receptionniste.consultations import (
+    ecran_parametres,
+    fiche_sejour,
+    lister_clients,
+    lister_produits,
+    lister_reservations,
+)
 from ma_receptionniste.db import get_session
 from ma_receptionniste.models import Chambre, EtatChambre, ModeReglement, Reservation, StatutReservation
 from ma_receptionniste.saisie import (
     ajouter_consommation,
+    ajouter_consommation_produit,
     ajouter_reglement,
     ajouter_sejour,
     annuler_reservation,
@@ -1966,3 +1973,156 @@ async def test_bouton_aide_parcours_checkin_affiche_et_cache_les_pastilles(user:
     assert _champ(user, "bouton-aide-checkin")._props.get("aria-pressed") == "false"
     for marqueur, _, _ in marqueurs_etapes:
         await user.should_not_see(marker=marqueur)
+
+
+async def test_dupliquer_reservation_depuis_fiche_ui(user: User) -> None:
+    await _ouvrir_session(user, "dupliquer-ui@hotel-panorama.fr")
+    client_id = creer_client("MOREAU DUPLICATA", pays="France")
+    ch1 = creer_chambre("501", 1, type_chambre_id=_type_single_bb())
+    creer_chambre("502", 2, type_chambre_id=_type_single_bb())
+    pdj_id = creer_produit("Petit-déjeuner", 1400, recurrent=True)
+    eau_id = creer_produit("Bouteille d'eau", 350)
+
+    reservation_id = creer_reservation(client_id)
+    enregistrer_fiche(
+        reservation_id,
+        None,
+        {
+            "nom_occupant": "Lucie Moreau",
+            "partenaire": "Direct",
+            "notes": "Notes initiales",
+            "facturation": "Facturation Moreau",
+        },
+    )
+    ajouter_sejour(
+        reservation_id,
+        ch1,
+        date(2026, 8, 10),
+        date(2026, 8, 12),
+        adultes=2,
+        prix_nuit_centimes=9500,
+    )
+    ajouter_consommation_produit(reservation_id, pdj_id, 2)
+    ajouter_consommation_produit(reservation_id, eau_id, 1)
+    ajouter_reglement(reservation_id, ModeReglement.carte, 5000)
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Séjours (1)", retries=20)
+
+    # Le bouton Dupliquer est placé dans la barre d'actions en bas à côté de Reprendre.
+    bouton_dupliquer = _champ(user, "bouton-dupliquer")
+    bouton_reprendre = next(iter(user.find(kind=ui.button, content="Reprendre").elements))
+    assert bouton_dupliquer.parent_slot is bouton_reprendre.parent_slot
+    boutons_pied = [el for el in bouton_dupliquer.parent_slot.children if isinstance(el, ui.button)]
+    assert boutons_pied.index(bouton_dupliquer) == boutons_pied.index(bouton_reprendre) + 1
+    assert bouton_dupliquer.enabled is True
+
+    # Reste actif même lorsque la réservation est annulée.
+    user.find("Annuler la réservation").click()
+    await user.should_see("Annuler la réservation ?", retries=10)
+    user.find(kind=ui.button, content="Annuler la réservation").click()
+    await user.should_see("Réservation annulée", retries=20)
+    assert _champ(user, "bouton-dupliquer").enabled is True
+    assert next(iter(user.find(kind=ui.button, content="Reprendre").elements)).enabled is True
+
+    user.find("Reprendre").click()
+    await user.should_see("Réservation reprise", retries=20)
+
+    # Les modifications non encore enregistrées (sans blur) sont purgées avant l'ouverture.
+    _champ(user, "notes-reservation").set_value("Notes modifiées avant duplication")
+
+    user.find(marker="bouton-dupliquer").click()
+    await user.should_see("Dupliquer la réservation", retries=20)
+    with user.scope(kind=ui.dialog, marker="dialogue-duplication") as dialogue:
+        assert dialogue.value is True
+        assert _champ(user, "copier-sejours-duplication").value is True
+        assert _champ(user, "copier-consommations-duplication").value is True
+        assert _champ(user, "copier-notes-duplication").value is True
+
+        # Sur les dates d'origine, un chevauchement est signalé (non bloquant).
+        await user.should_see(marker="alerte-conflit-duplication", retries=20)
+        await user.should_see("Chambre 501", retries=10)
+
+        # Décaler l'arrivée ajuste automatiquement le départ (2 nuits) et libère la disponibilité.
+        _champ(user, "arrivee-duplication").set_value("01/12/2026")
+        assert _champ(user, "depart-duplication").value == "03/12/2026"
+        await user.should_see(marker="disponibilite-ok-duplication", retries=20)
+        await user.should_not_see(marker="alerte-conflit-duplication")
+
+        user.find(marker="confirmer-duplication").click()
+
+    await user.should_see("Réservation dupliquée", retries=20)
+    toutes = lister_reservations()
+    copies = [item for item in toutes if item["id"] != reservation_id]
+    assert len(copies) == 1
+    copie_id = copies[0]["id"]
+    await user.should_see(f"Réservation n° {copie_id}", retries=20)
+    await user.should_see("Séjours (1)")
+    await user.should_see("Consommations (2)")
+    await user.should_see("Règlements (0)")
+    assert _champ(user, "notes-reservation").value == "Notes modifiées avant duplication"
+    assert _champ(user, "compteur-modifications").text == "1"
+
+    copie = fiche_sejour(copie_id)
+    assert copie["reservation"]["notes"] == "Notes modifiées avant duplication"
+    assert copie["reservation"]["facturation"] == "Facturation Moreau"
+    assert copie["reglements"] == []
+    assert len(copie["consommations"]) == 2
+    assert copie["lignes"][0]["date_debut"] == date(2026, 12, 1)
+    assert copie["lignes"][0]["date_fin"] == date(2026, 12, 3)
+
+    originale = fiche_sejour(reservation_id)
+    assert len(originale["reglements"]) == 1
+    assert originale["reservation"]["notes"] == "Notes modifiées avant duplication"
+
+
+async def test_dupliquer_reservation_options_et_sejours_decales_ui(user: User) -> None:
+    await _ouvrir_session(user, "dupliquer-options-ui@hotel-panorama.fr")
+    ch1 = creer_chambre("601", 1, type_chambre_id=_type_single_bb())
+    ch2 = creer_chambre("602", 2, type_chambre_id=_type_single_bb())
+    ch3 = creer_chambre("603", 3, type_chambre_id=_type_single_bb())
+    eau_id = creer_produit("Eau minérale", 300)
+
+    reservation_id = creer_reservation(creer_client("BERNARD DECALE"))
+    sejour1 = ajouter_sejour(reservation_id, ch1, date(2026, 9, 1), date(2026, 9, 3), prix_nuit_centimes=8000)
+    sejour2 = ajouter_sejour(reservation_id, ch2, date(2026, 9, 5), date(2026, 9, 8), prix_nuit_centimes=8500)
+    ajouter_consommation_produit(reservation_id, eau_id, 2)
+    enregistrer_fiche(
+        reservation_id,
+        None,
+        {"notes": "À ne pas copier", "facturation": "Facturation à exclure"},
+    )
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Séjours (2)", retries=20)
+    user.find(marker="bouton-dupliquer").click()
+    await user.should_see("Dupliquer la réservation", retries=20)
+
+    with user.scope(kind=ui.dialog, marker="dialogue-duplication"):
+        depart = _champ(user, "depart-duplication")
+        assert depart.enabled is False
+        _champ(user, "statut-duplication").set_value(StatutReservation.option_devis.value)
+        _champ(user, "copier-consommations-duplication").set_value(False)
+        _champ(user, "copier-notes-duplication").set_value(False)
+        _champ(user, "arrivee-duplication").set_value("10/10/2026")
+        assert depart.value == "17/10/2026"
+        _champ(user, f"chambre-duplication-{sejour1}").set_value(ch3)
+        await user.should_see(marker="disponibilite-ok-duplication", retries=20)
+        user.find(marker="confirmer-duplication").click()
+
+    await user.should_see("Réservation dupliquée", retries=20)
+    copies = [item for item in lister_reservations() if item["id"] != reservation_id]
+    assert len(copies) == 1
+    copie_id = copies[0]["id"]
+    await user.should_see(f"Réservation n° {copie_id}", retries=20)
+
+    copie = fiche_sejour(copie_id)
+    assert copie["reservation"]["statut"] == StatutReservation.option_devis
+    assert copie["reservation"]["notes"] is None
+    assert copie["reservation"]["facturation"] is None
+    assert copie["consommations"] == []
+    assert [(ligne["chambre_id"], ligne["date_debut"], ligne["date_fin"]) for ligne in copie["lignes"]] == [
+        (ch3, date(2026, 10, 10), date(2026, 10, 12)),
+        (ch2, date(2026, 10, 14), date(2026, 10, 17)),
+    ]
+    assert sejour2 != copie["lignes"][1]["id"]

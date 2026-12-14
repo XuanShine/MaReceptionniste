@@ -10,6 +10,7 @@ from nicegui import app, background_tasks, ui
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, jours_du_sejour, jours_par_chambre
 from ma_receptionniste.consultations import (
     STATUT_SEJOUR,
+    conflits_sejours,
     fiche_sejour,
     fiche_sejour_par_uuid,
     libelle_client,
@@ -20,6 +21,7 @@ from ma_receptionniste.consultations import (
     options_chambres,
     options_types_chambre,
     rechercher_clients,
+    uuid_reservation,
 )
 from ma_receptionniste.etiquettes import (
     EtiquetteInvalide,
@@ -90,6 +92,7 @@ from ma_receptionniste.saisie import (
     creer_client,
     definir_arrivee_sejour,
     delier_client,
+    dupliquer_reservation,
     enregistrer_fiche,
     modifier_chambre_consommation,
     modifier_consommation,
@@ -414,6 +417,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     consommation_a_supprimer: dict | None = None
     reglement_en_cours = False
     reglement_a_supprimer: dict | None = None
+    duplication_en_cours = False
+    ouverture_duplication_en_cours = False
+
+    def definir_duplication_en_cours(actif: bool) -> None:
+        nonlocal duplication_en_cours
+        duplication_en_cours = actif
 
     def dessiner_sejours() -> None:
         return None
@@ -1654,6 +1663,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         ui.button("Reprendre", icon="event_available", on_click=reprendre).props("outline").set_enabled(
             not est_brouillon and annulee
         )
+        ui.button("Dupliquer", icon="content_copy", on_click=ouvrir_duplication).props("outline").mark(
+            "bouton-dupliquer"
+        ).set_enabled(not est_brouillon)
 
     def compter() -> None:
         for cle, (libelle, _) in ONGLETS_COMPTES.items():
@@ -2266,6 +2278,45 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         with ui.dialog().mark("dialogue-taxes-sejour") as dialogue_taxes_sejour:
             with ui.card().classes("w-[42rem] max-w-full gap-3 p-5"):
                 contenu_dialogue_taxes_sejour()
+        with ui.dialog().mark("dialogue-duplication") as dialogue_duplication:
+            carte_duplication = ui.card().classes("w-[36rem] max-w-[95vw] gap-4 p-4 sm:p-5")
+
+        async def ouvrir_duplication() -> None:
+            nonlocal ouverture_duplication_en_cours
+            if est_brouillon or duplication_en_cours or ouverture_duplication_en_cours:
+                return
+            ouverture_duplication_en_cours = True
+            try:
+                await purger_tout()
+                catalogue = await run_io(_catalogue_chambres) if donnees["lignes"] else None
+                if carte_duplication.is_deleted:
+                    return
+                if donnees["lignes"] and (catalogue is None or not catalogue[0]):
+                    ui.notify("Ajoutez d'abord une chambre", type="warning")
+                    return
+                options_ch = catalogue[0] if catalogue is not None else {}
+                nom_affiche = (
+                    (str(valeurs.get("nom_occupant") or "")).strip()
+                    or (str(valeurs.get("nom") or "")).strip()
+                    or client_nom
+                    or "Aucun client"
+                )
+                carte_duplication.clear()
+                with carte_duplication:
+                    _remplir_dialogue_duplication(
+                        dialogue_duplication,
+                        reservation_id=reservation_id,
+                        user_id=user_id,
+                        nom_affiche=nom_affiche,
+                        donnees=donnees,
+                        options_chambres=options_ch,
+                        valeurs=valeurs,
+                        en_cours_getter=lambda: duplication_en_cours,
+                        en_cours_setter=definir_duplication_en_cours,
+                    )
+                dialogue_duplication.open()
+            finally:
+                ouverture_duplication_en_cours = False
         with ui.dialog().mark("dialogue-modifications") as dialogue_modifications:
             with ui.card().classes("w-[56rem] max-w-[95vw] p-0 gap-0 overflow-hidden") as carte_modifications:
                 with ui.row().classes(
@@ -4661,3 +4712,357 @@ def _dialogue_ligne(
         dialogue.open()
 
     return ouvrir
+
+
+def _dupliquer_et_uuid(
+    reservation_id: int,
+    user_id: int | None = None,
+    *,
+    nouvelle_date_debut: date | None = None,
+    nouvelle_date_fin: date | None = None,
+    chambres_par_sejour: dict[int, int] | None = None,
+    statut: StatutReservation | str | None = None,
+    copier_sejours: bool = True,
+    copier_consommations: bool = True,
+    copier_notes: bool = True,
+) -> str | None:
+    nouvelle_id = dupliquer_reservation(
+        reservation_id,
+        user_id,
+        nouvelle_date_debut=nouvelle_date_debut,
+        nouvelle_date_fin=nouvelle_date_fin,
+        chambres_par_sejour=chambres_par_sejour,
+        statut=statut,
+        copier_sejours=copier_sejours,
+        copier_consommations=copier_consommations,
+        copier_notes=copier_notes,
+    )
+    return uuid_reservation(nouvelle_id)
+
+
+def _remplir_dialogue_duplication(
+    dialogue: ui.dialog,
+    *,
+    reservation_id: int,
+    user_id: int | None,
+    nom_affiche: str,
+    donnees: dict,
+    options_chambres: dict[int, str],
+    valeurs: dict,
+    en_cours_getter: Callable[[], bool],
+    en_cours_setter: Callable[[bool], None],
+) -> None:
+    lignes = sorted(donnees["lignes"], key=lambda ligne: (ligne["date_debut"], ligne["id"]))
+    nb_sejours = len(lignes)
+    nb_consos = len(donnees["consommations"])
+    a_des_notes = bool((str(valeurs.get("notes") or "")).strip() or (str(valeurs.get("facturation") or "")).strip())
+
+    statut_source = donnees["reservation"]["statut"]
+    statut_defaut = (
+        StatutReservation.option_devis.value
+        if statut_source == StatutReservation.option_devis
+        else StatutReservation.confirmee.value
+    )
+    options_statuts = {
+        statut.value: STATUT_SEJOUR[statut].libelle
+        for statut in (StatutReservation.confirmee, StatutReservation.option_devis)
+    }
+
+    ui.label("Dupliquer la réservation").classes("text-base font-semibold")
+    ui.label(f"Depuis la réservation n° {reservation_id} · {nom_affiche}").classes("text-xs text-ardoise -mt-3")
+
+    statut_select = (
+        ui.select(options_statuts, label="Statut de la copie", value=statut_defaut)
+        .classes("w-full")
+        .mark("statut-duplication")
+    )
+
+    with ui.column().classes("w-full gap-1.5"):
+        ui.label("Éléments à copier").classes("text-xs font-semibold text-ardoise uppercase tracking-wide")
+        case_sejours = (
+            ui.checkbox(
+                f"Séjours ({nb_sejours})" if nb_sejours else "Séjours (aucun)",
+                value=nb_sejours > 0,
+            )
+            .props("dense")
+            .mark("copier-sejours-duplication")
+        )
+        if not nb_sejours:
+            case_sejours.disable()
+        case_consommations = (
+            ui.checkbox(
+                f"Consommations ({nb_consos})" if nb_consos else "Consommations (aucune)",
+                value=nb_consos > 0,
+            )
+            .props("dense")
+            .mark("copier-consommations-duplication")
+        )
+        if not nb_consos:
+            case_consommations.disable()
+        case_notes = (
+            ui.checkbox("Notes (réservation et facturation)", value=a_des_notes)
+            .props("dense")
+            .mark("copier-notes-duplication")
+        )
+        if not a_des_notes:
+            case_notes.disable()
+        ui.label(
+            "Le client, l'occupant, les coordonnées, les horaires et le partenaire sont conservés. "
+            "Les règlements, factures, devis, l'historique, le rcode et le statut « Arrivé » ne sont pas copiés."
+        ).classes("text-xs text-ardoise")
+
+    arrivee: ui.date_input | None = None
+    depart: ui.date_input | None = None
+    meme_periode = True
+    chambres_selects: dict[int, ui.select] = {}
+
+    if nb_sejours > 0:
+        debut_src = min(ligne["date_debut"] for ligne in lignes)
+        fin_src = max(ligne["date_fin"] for ligne in lignes)
+        meme_periode = len({(ligne["date_debut"], ligne["date_fin"]) for ligne in lignes}) == 1
+        duree_courante = (fin_src - debut_src).days
+        synchronisation_dates = False
+        generation_conflits = 0
+        labels_periodes_sejours: list[tuple[dict, ui.label]] = []
+
+        with ui.column().classes("w-full gap-3") as section_sejours:
+            section_sejours.bind_visibility_from(case_sejours, "value")
+            ui.separator()
+            ui.label("Dates et chambres").classes("text-xs font-semibold text-ardoise uppercase tracking-wide")
+            with ui.element("div").classes("w-full fiche-dialogue-grille"):
+                arrivee = _champ_date("Arrivée").mark("arrivee-duplication")
+                depart = _champ_date("Départ").mark("depart-duplication")
+                arrivee.value = f"{debut_src:%d/%m/%Y}"
+                depart.value = f"{fin_src:%d/%m/%Y}"
+                if not meme_periode:
+                    depart.disable()
+            if not meme_periode:
+                ui.label(
+                    "Les séjours ont des dates différentes : chaque séjour sera décalé du même nombre de jours."
+                ).classes("text-xs text-ardoise")
+
+            if nb_sejours == 1:
+                ligne = lignes[0]
+                chambre_init = ligne["chambre_id"] if ligne["chambre_id"] in options_chambres else None
+                chambres_selects[ligne["id"]] = (
+                    ui.select(options_chambres, label="Chambre", value=chambre_init, with_input=True)
+                    .classes("w-full")
+                    .mark(f"chambre-duplication-{ligne['id']}")
+                )
+            else:
+                with ui.column().classes("w-full gap-2 max-h-44 overflow-y-auto pr-1"):
+                    for index, ligne in enumerate(lignes):
+                        chambre_init = ligne["chambre_id"] if ligne["chambre_id"] in options_chambres else None
+                        with ui.column().classes("w-full gap-0.5"):
+                            if not meme_periode:
+                                lbl_periode = ui.label(
+                                    f"{date_courte(ligne['date_debut'])} → {date_courte(ligne['date_fin'])}"
+                                    f" · {ligne['nuits']} nuit{'s' if ligne['nuits'] > 1 else ''}"
+                                ).classes("text-xs text-ardoise")
+                                labels_periodes_sejours.append((ligne, lbl_periode))
+                            chambres_selects[ligne["id"]] = (
+                                ui.select(
+                                    options_chambres,
+                                    label=f"Chambre (séjour {index + 1})",
+                                    value=chambre_init,
+                                    with_input=True,
+                                )
+                                .classes("w-full")
+                                .mark(f"chambre-duplication-{ligne['id']}")
+                            )
+
+            apercu = ui.label().classes("text-sm text-ardoise tabular-nums").mark("apercu-duplication")
+            zone_disponibilite = ui.column().classes("w-full gap-1")
+
+        def mettre_a_jour_apercu() -> tuple[date | None, date | None]:
+            assert arrivee is not None and depart is not None
+            debut = _lire_date(arrivee.value)
+            fin = _lire_date(depart.value)
+            if debut is None or fin is None or fin <= debut:
+                apercu.set_text("")
+                return debut, fin
+            nb_nuits = nuits(debut, fin)
+            apercu.set_text(
+                f"{nb_nuits} nuit{'s' if nb_nuits > 1 else ''} · {nb_sejours} séjour{'s' if nb_sejours > 1 else ''}"
+            )
+            if not meme_periode:
+                delta = debut - debut_src
+                for ligne, lbl in labels_periodes_sejours:
+                    d_l = ligne["date_debut"] + delta
+                    f_l = ligne["date_fin"] + delta
+                    n_l = nuits(d_l, f_l)
+                    lbl.set_text(
+                        f"{date_courte(d_l)} → {date_courte(f_l)} · {n_l} nuit{'s' if n_l > 1 else ''}"
+                    )
+            return debut, fin
+
+        async def verifier_disponibilite(courant: int, periodes: list[tuple[int, date, date]]) -> None:
+            conflits = await run_io(conflits_sejours, periodes)
+            if courant != generation_conflits or zone_disponibilite.is_deleted:
+                return
+            zone_disponibilite.clear()
+            with zone_disponibilite:
+                if conflits:
+                    with (
+                        ui.column()
+                        .classes(
+                            "w-full gap-1 px-3 py-2 rounded-md bg-amber-50 border border-amber-300 text-amber-900"
+                        )
+                        .mark("alerte-conflit-duplication")
+                    ):
+                        ui.label(
+                            "Chevauchement détecté sur le planning (la duplication reste possible) :"
+                        ).classes("text-xs font-semibold")
+                        for conflit in conflits:
+                            ui.label(
+                                f"• Chambre {conflit['chambre_nom']} : "
+                                f"{date_courte(conflit['date_debut'])} → {date_courte(conflit['date_fin'])}"
+                            ).classes("text-xs tabular-nums")
+                else:
+                    with (
+                        ui.row()
+                        .classes(
+                            "w-full items-center gap-1.5 px-3 py-2 rounded-md "
+                            "bg-positive-soft text-positive border border-emerald-200"
+                        )
+                        .mark("disponibilite-ok-duplication")
+                    ):
+                        ui.icon("check_circle", size="1rem")
+                        ui.label(
+                            "Chambre disponible sur cette période."
+                            if nb_sejours == 1
+                            else "Toutes les chambres sont disponibles sur cette période."
+                        ).classes("text-xs font-medium")
+
+        def lancer_verification(_evenement=None) -> None:
+            nonlocal generation_conflits
+            generation_conflits += 1
+            courant = generation_conflits
+            debut, fin = mettre_a_jour_apercu()
+            zone_disponibilite.clear()
+            if debut is None or fin is None or fin <= debut:
+                with zone_disponibilite:
+                    ui.label("Le départ doit être après l'arrivée.").classes("text-xs font-medium text-warning")
+                return
+            if any(select_ch.value is None for select_ch in chambres_selects.values()):
+                with zone_disponibilite:
+                    ui.label("Choisissez une chambre pour chaque séjour.").classes("text-xs text-ardoise")
+                return
+            delta = debut - debut_src
+            periodes = [
+                (
+                    int(chambres_selects[ligne["id"]].value),
+                    debut if meme_periode else ligne["date_debut"] + delta,
+                    fin if meme_periode else ligne["date_fin"] + delta,
+                )
+                for ligne in lignes
+            ]
+            background_tasks.create(verifier_disponibilite(courant, periodes), context=zone_disponibilite)
+
+        def sur_arrivee_change(_evenement=None) -> None:
+            nonlocal synchronisation_dates
+            if synchronisation_dates:
+                return
+            assert arrivee is not None and depart is not None
+            debut = _lire_date(arrivee.value)
+            if debut is not None:
+                synchronisation_dates = True
+                try:
+                    nouveau_depart = (
+                        debut + timedelta(days=max(duree_courante, 1))
+                        if meme_periode
+                        else fin_src + (debut - debut_src)
+                    )
+                    depart.set_value(f"{nouveau_depart:%d/%m/%Y}")
+                finally:
+                    synchronisation_dates = False
+            lancer_verification()
+
+        def sur_depart_change(_evenement=None) -> None:
+            nonlocal synchronisation_dates, duree_courante
+            if synchronisation_dates:
+                return
+            if meme_periode:
+                assert arrivee is not None and depart is not None
+                debut = _lire_date(arrivee.value)
+                fin = _lire_date(depart.value)
+                if debut is not None and fin is not None and fin > debut:
+                    duree_courante = (fin - debut).days
+            lancer_verification()
+
+        assert arrivee is not None and depart is not None
+        arrivee.on_value_change(sur_arrivee_change)
+        depart.on_value_change(sur_depart_change)
+        for select_ch in chambres_selects.values():
+            select_ch.on_value_change(lancer_verification)
+        case_sejours.on_value_change(lambda e: e.value and lancer_verification())
+        lancer_verification()
+
+    async def confirmer() -> None:
+        if en_cours_getter() or bouton_confirmer.is_deleted:
+            return
+        copier_sejours = bool(case_sejours.value)
+        copier_consommations = bool(case_consommations.value)
+        copier_notes = bool(case_notes.value)
+        statut_choisi = statut_select.value
+        nouvelle_date_debut: date | None = None
+        nouvelle_date_fin: date | None = None
+        chambres_par_sejour: dict[int, int] | None = None
+
+        if copier_sejours and nb_sejours > 0:
+            assert arrivee is not None and depart is not None
+            debut = _lire_date(arrivee.value)
+            fin = _lire_date(depart.value)
+            if debut is None or fin is None:
+                ui.notify("Indiquez des dates d'arrivée et de départ valides", type="warning")
+                return
+            if meme_periode:
+                try:
+                    verifier_dates_sejour(debut, fin)
+                except SejourInvalide as erreur:
+                    ui.notify(str(erreur), type="warning")
+                    return
+                nouvelle_date_debut = debut
+                nouvelle_date_fin = fin
+            else:
+                nouvelle_date_debut = debut
+                nouvelle_date_fin = None
+            if any(select_ch.value is None for select_ch in chambres_selects.values()):
+                ui.notify("Choisissez une chambre pour chaque séjour", type="warning")
+                return
+            chambres_par_sejour = {sejour_id: int(select_ch.value) for sejour_id, select_ch in chambres_selects.items()}
+
+        en_cours_setter(True)
+        bouton_confirmer.disable()
+        try:
+            nouvel_uuid = await run_io(
+                _dupliquer_et_uuid,
+                reservation_id,
+                user_id,
+                nouvelle_date_debut=nouvelle_date_debut,
+                nouvelle_date_fin=nouvelle_date_fin,
+                chambres_par_sejour=chambres_par_sejour,
+                statut=statut_choisi,
+                copier_sejours=copier_sejours,
+                copier_consommations=copier_consommations,
+                copier_notes=copier_notes,
+            )
+        except (FicheInvalide, SejourInvalide) as erreur:
+            ui.notify(str(erreur), type="warning")
+        else:
+            dialogue.close()
+            ui.notify("Réservation dupliquée", type="positive")
+            if nouvel_uuid:
+                ui.navigate.to(f"/reservations/{nouvel_uuid}")
+        finally:
+            en_cours_setter(False)
+            if not bouton_confirmer.is_deleted:
+                bouton_confirmer.enable()
+
+    with ui.row().classes("w-full justify-end gap-2 pt-1 flex-wrap"):
+        ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
+        bouton_confirmer = (
+            ui.button("Dupliquer la réservation", icon="content_copy", on_click=confirmer)
+            .props("color=primary")
+            .mark("confirmer-duplication")
+        )

@@ -1,5 +1,6 @@
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ from ma_receptionniste.disponibilites_wubook import (
     signaler_modification_disponibilites,
 )
 from ma_receptionniste.erreurs_pg import est_violation_cle_etrangere, est_violation_unicite, nom_contrainte
+from ma_receptionniste.etiquettes import appliquer_etiquettes_sejour_en_session
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     TAUX_TVA_POUR_MILLE,
@@ -1039,6 +1041,183 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         session.commit()
     if statut != StatutReservation.annulee:
         signaler_modification_disponibilites(debut, fin)
+
+
+def dupliquer_sejour(sejour_id: int, user_id: int | None = None) -> int:
+    with get_session() as session:
+        source = session.exec(
+            select(Sejour).options(selectinload(Sejour.etiquettes)).where(Sejour.id == sejour_id)
+        ).first()
+        if source is None:
+            raise SejourInvalide("Séjour introuvable")
+        etiquettes_ids = [etiquette.id for etiquette in source.etiquettes if etiquette.id is not None]
+        copie = enregistrer_sejour(
+            session,
+            reservation_id=source.reservation_id,
+            chambre_id=source.chambre_id,
+            date_debut=source.date_debut,
+            date_fin=source.date_fin,
+            nom_client=_vide(source.nom_client),
+            adultes=source.adultes,
+            enfants=source.enfants,
+            prix_nuit_centimes=source.prix_nuit_centimes,
+            montant_total_centimes=source.montant_total_centimes,
+            type_chambre_id=source.type_chambre_id,
+        )
+        synchroniser_taxes_sejour_en_session(session, copie, nouveau=True)
+        if etiquettes_ids:
+            appliquer_etiquettes_sejour_en_session(session, copie, etiquettes_ids)
+        _journaliser(session, source.reservation_id, user_id, f"Séjour dupliqué : {_decrire(session, copie)}")
+        _adapter_consommations_au_sejour(session, source.reservation_id)
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == source.reservation_id)).first()
+        debut, fin = copie.date_debut, copie.date_fin
+        session.commit()
+        assert copie.id is not None
+        copie_id = copie.id
+    if not _statut_egal(statut, StatutReservation.annulee):
+        signaler_modification_disponibilites(debut, fin)
+    return copie_id
+
+
+@dataclass(frozen=True)
+class ResultatSeparationSejour:
+    reservation_id: int
+    reservation_uuid: str
+    sejour_id: int
+    consommations_transferees: int = 0
+
+
+def separer_sejour(
+    sejour_id: int,
+    user_id: int | None = None,
+    *,
+    copier_client: bool = True,
+    copier_statut: bool = True,
+    copier_occupant: bool = True,
+    copier_partenaire: bool = True,
+    copier_notes: bool = True,
+    copier_facturation: bool = True,
+    transferer_consommations: bool = False,
+) -> ResultatSeparationSejour:
+    with get_session() as session:
+        sejour = session.exec(
+            select(Sejour).options(selectinload(Sejour.taxes_sejour)).where(Sejour.id == sejour_id)
+        ).first()
+        if sejour is None:
+            raise SejourInvalide("Séjour introuvable")
+        source_reservation = session.exec(
+            select(Reservation).where(Reservation.id == sejour.reservation_id).with_for_update()
+        ).first()
+        if source_reservation is None:
+            raise SejourInvalide("Réservation introuvable")
+        if sejour.facture_id is not None or any(taxe.facture_id is not None for taxe in sejour.taxes_sejour):
+            raise SejourInvalide(
+                "Ce séjour (ou sa taxe de séjour) est déjà facturé. "
+                "Annulez la facture par un avoir avant de le séparer."
+            )
+        sejours_source = list(
+            session.exec(
+                select(Sejour)
+                .where(Sejour.reservation_id == source_reservation.id)
+                .order_by(Sejour.date_debut, Sejour.id)
+            ).all()
+        )
+        if len(sejours_source) <= 1:
+            raise SejourInvalide("Impossible de séparer l'unique séjour de la réservation")
+
+        source_reservation_id = source_reservation.id
+        assert source_reservation_id is not None
+        chambres_source = {item.chambre_id for item in sejours_source}
+        premiere_chambre_source = sejours_source[0].chambre_id
+        statut_source = StatutReservation(str(source_reservation.statut))
+        nouveau_statut = statut_source if copier_statut else StatutReservation.confirmee
+
+        nouvelle = Reservation(
+            client_id=source_reservation.client_id if copier_client else None,
+            rcode=None,
+            statut=nouveau_statut,
+            partenaire=source_reservation.partenaire if copier_partenaire else None,
+            numero_reservation_partenaire=(
+                source_reservation.numero_reservation_partenaire if copier_partenaire else None
+            ),
+            nom_occupant=source_reservation.nom_occupant if copier_occupant else None,
+            telephone_occupant=source_reservation.telephone_occupant if copier_occupant else None,
+            email_occupant=source_reservation.email_occupant if copier_occupant else None,
+            heure_check_in=source_reservation.heure_check_in if copier_occupant else None,
+            heure_check_out=source_reservation.heure_check_out if copier_occupant else None,
+            notes=source_reservation.notes if copier_notes else None,
+            notes_internes=source_reservation.notes_internes if copier_notes else None,
+            notes_informatiques=source_reservation.notes_informatiques if copier_notes else None,
+            facturation=source_reservation.facturation if copier_facturation else None,
+            notes_facturation=source_reservation.notes_facturation if copier_facturation else None,
+        )
+        session.add(nouvelle)
+        session.flush()
+        assert nouvelle.id is not None
+
+        description_sejour = _decrire(session, sejour)
+        sejour.reservation_id = nouvelle.id
+        session.add(sejour)
+
+        consommations_transferees = 0
+        if transferer_consommations:
+            consommations = session.exec(
+                select(Consommation)
+                .where(Consommation.reservation_id == source_reservation_id, Consommation.facture_id.is_(None))
+                .with_for_update()
+            ).all()
+            for conso in consommations:
+                chambre_effective = (
+                    conso.chambre_id if conso.chambre_id in chambres_source else premiere_chambre_source
+                )
+                if chambre_effective != sejour.chambre_id:
+                    continue
+                conso.reservation_id = nouvelle.id
+                conso.chambre_id = sejour.chambre_id
+                session.add(conso)
+                consommations_transferees += 1
+
+        _adapter_consommations_au_sejour(session, source_reservation_id)
+        if consommations_transferees:
+            _adapter_consommations_au_sejour(session, nouvelle.id)
+
+        suffixe_conso = (
+            f" ({consommations_transferees} consommation{'s' if consommations_transferees > 1 else ''} "
+            f"transférée{'s' if consommations_transferees > 1 else ''})"
+            if consommations_transferees
+            else ""
+        )
+        _journaliser(
+            session,
+            source_reservation_id,
+            user_id,
+            f"Séjour séparé vers la réservation n° {nouvelle.id} : {description_sejour}{suffixe_conso}",
+        )
+        _journaliser(
+            session,
+            nouvelle.id,
+            user_id,
+            f"Séjour séparé depuis la réservation n° {source_reservation_id} : {description_sejour}{suffixe_conso}",
+        )
+
+        debut, fin = sejour.date_debut, sejour.date_fin
+        changement_annulation = (statut_source == StatutReservation.annulee) != (
+            nouveau_statut == StatutReservation.annulee
+        )
+        nouvelle_id = nouvelle.id
+        nouvelle_uuid = nouvelle.uuid
+        assert sejour.id is not None
+        sejour_deplace_id = sejour.id
+        session.commit()
+
+    if changement_annulation:
+        signaler_modification_disponibilites(debut, fin)
+    return ResultatSeparationSejour(
+        reservation_id=nouvelle_id,
+        reservation_uuid=nouvelle_uuid,
+        sejour_id=sejour_deplace_id,
+        consommations_transferees=consommations_transferees,
+    )
 
 
 def verifier_delogements(deplacements: Mapping[int, int]) -> None:

@@ -93,6 +93,7 @@ from ma_receptionniste.saisie import (
     definir_arrivee_sejour,
     delier_client,
     dupliquer_reservation,
+    dupliquer_sejour,
     enregistrer_fiche,
     modifier_chambre_consommation,
     modifier_consommation,
@@ -100,6 +101,7 @@ from ma_receptionniste.saisie import (
     modifier_reglement,
     modifier_sejour,
     reprendre_reservation,
+    separer_sejour,
     supprimer_consommation,
     supprimer_reglement,
     supprimer_sejour,
@@ -407,6 +409,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     enregistrement_en_cours = False
     sejour_a_supprimer: dict | None = None
     suppression_sejour_en_cours = False
+    duplication_sejour_en_cours = False
+    sejour_a_separer_id: int | None = None
+    separation_sejour_en_cours = False
     sejour_etiquettes_id: int | None = None
     etiquettes_catalogue: list[dict] = []
     etiquette_en_cours = False
@@ -1731,6 +1736,45 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     async def supprimer_ligne_brouillon(sejour_id: int) -> None:
         donnees["lignes"][:] = [item for item in donnees["lignes"] if item["id"] != sejour_id]
 
+    def dupliquer_ligne_brouillon(sejour_id: int) -> None:
+        source = next((item for item in donnees["lignes"] if item["id"] == sejour_id), None)
+        if source is None:
+            raise SejourInvalide("Séjour introuvable")
+        prochain_id = min((item["id"] for item in donnees["lignes"]), default=0) - 1
+        nb_nuits = nuits(source["date_debut"], source["date_fin"])
+        montant_total = source.get("montant_total_centimes")
+        donnees["lignes"].append(
+            {
+                "id": prochain_id,
+                "chambre_id": source["chambre_id"],
+                "chambre_nom": source["chambre_nom"],
+                "type_chambre_id": source.get("type_chambre_id"),
+                "type_chambre": source.get("type_chambre"),
+                "chambre_manquante": bool(source.get("chambre_manquante")),
+                "date_debut": source["date_debut"],
+                "date_fin": source["date_fin"],
+                "nuits": nb_nuits,
+                "prix_nuit_centimes": source["prix_nuit_centimes"],
+                "montant_total_centimes": montant_total,
+                "adultes": source["adultes"],
+                "enfants": source["enfants"],
+                "nom_client": source.get("nom_client"),
+                "arrive": False,
+                "etiquettes": [dict(etiquette) for etiquette in source.get("etiquettes", [])],
+                "taxe": estimer_taxe_locale(
+                    source["date_debut"],
+                    source["date_fin"],
+                    source["adultes"],
+                    source["enfants"],
+                ),
+                "montant": montant_ligne(
+                    source["prix_nuit_centimes"],
+                    nb_nuits,
+                    montant_total_centimes=montant_total,
+                ),
+            }
+        )
+
     async def modifier_ligne_existante(sejour_id: int, champs_ligne: dict) -> None:
         avant = next((dict(item) for item in donnees["lignes"] if item["id"] == sejour_id), None)
         await run_io(modifier_sejour, sejour_id, **champs_ligne)
@@ -1762,7 +1806,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         sejour_a_supprimer = None
         if ligne is None:
             return
-        if suppression_sejour_en_cours or enregistrement_en_cours:
+        if (
+            suppression_sejour_en_cours
+            or duplication_sejour_en_cours
+            or separation_sejour_en_cours
+            or enregistrement_en_cours
+        ):
             ui.notify("Un séjour est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
             return
         suppression_sejour_en_cours = True
@@ -1781,6 +1830,282 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ui.notify("Séjour supprimé", type="positive")
         finally:
             suppression_sejour_en_cours = False
+
+    async def dupliquer_un_sejour(ligne: dict) -> None:
+        nonlocal duplication_sejour_en_cours
+        if (
+            duplication_sejour_en_cours
+            or suppression_sejour_en_cours
+            or separation_sejour_en_cours
+            or enregistrement_en_cours
+        ):
+            ui.notify("Un séjour est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
+            return
+        duplication_sejour_en_cours = True
+        nouveau_sejour_id: int | None = None
+        try:
+            if not est_brouillon:
+                await purger_tout()
+                nouveau_sejour_id = await run_io(dupliquer_sejour, int(ligne["id"]), user_id)
+            else:
+                dupliquer_ligne_brouillon(ligne["id"])
+        except SejourInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            await rafraichir_apres_sejours()
+        else:
+            await rafraichir_apres_sejours()
+            if nouveau_sejour_id is not None:
+                copie = next((item for item in donnees["lignes"] if item["id"] == nouveau_sejour_id), None)
+                if copie is not None:
+                    tarif = (
+                        format_euros(copie["montant"])
+                        if copie.get("montant_total_centimes") is not None
+                        else f"{format_euros(copie['prix_nuit_centimes'])}/nuit"
+                    )
+                    tracer(
+                        "Séjour",
+                        f"Ch. {copie['chambre_nom']}",
+                        "Duplication",
+                        f"{date_courte(copie['date_debut'])} -> {date_courte(copie['date_fin'])} ({tarif})",
+                    )
+            ui.notify("Séjour dupliqué", type="positive")
+        finally:
+            duplication_sejour_en_cours = False
+
+    async def ouvrir_separation_sejour(ligne: dict) -> None:
+        nonlocal sejour_a_separer_id
+        if est_brouillon:
+            return
+        if (
+            separation_sejour_en_cours
+            or suppression_sejour_en_cours
+            or duplication_sejour_en_cours
+            or enregistrement_en_cours
+        ):
+            ui.notify("Un séjour est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
+            return
+        await purger_tout()
+        actuelle = next((item for item in donnees["lignes"] if item["id"] == ligne["id"]), None)
+        if actuelle is None:
+            ui.notify("Séjour introuvable", type="warning")
+            await rafraichir_apres_sejours()
+            return
+        if len(donnees["lignes"]) <= 1:
+            ui.notify("Impossible de séparer l'unique séjour de la réservation", type="warning")
+            return
+        if actuelle.get("facture_id") is not None or any(
+            taxe.get("facture_id") is not None for taxe in actuelle.get("taxes_sejour", ())
+        ):
+            ui.notify(
+                "Ce séjour (ou sa taxe de séjour) est déjà facturé. "
+                "Annulez la facture par un avoir avant de le séparer.",
+                type="warning",
+            )
+            return
+        sejour_a_separer_id = actuelle["id"]
+        contenu_dialogue_separation_sejour.refresh()
+        dialogue_separation_sejour.open()
+
+    @ui.refreshable
+    def contenu_dialogue_separation_sejour() -> None:
+        if sejour_a_separer_id is None:
+            return
+        ligne = next((item for item in donnees["lignes"] if item["id"] == sejour_a_separer_id), None)
+        if ligne is None:
+            ui.label("Séjour introuvable.").classes("text-sm text-ardoise")
+            return
+        nb_nuits = nuits(ligne["date_debut"], ligne["date_fin"])
+        res = donnees["reservation"]
+        statut_actuel = statut_courant()
+        nom_occ = (res.get("nom_occupant") or "").strip()
+        partenaire = (res.get("partenaire") or "").strip()
+        a_client = client_id is not None
+        a_occupant = any(
+            (res.get(cle) or "").strip()
+            for cle in (
+                "nom_occupant",
+                "telephone_occupant",
+                "email_occupant",
+                "heure_check_in",
+                "heure_check_out",
+            )
+        )
+        a_partenaire = any(
+            (res.get(cle) or "").strip() for cle in ("partenaire", "numero_reservation_partenaire")
+        )
+        a_notes = any(
+            (res.get(cle) or "").strip() for cle in ("notes", "notes_internes", "notes_informatiques")
+        )
+        a_facturation = bool((res.get("facturation") or "").strip())
+
+        ui.label("Séparer le séjour dans une nouvelle réservation ?").classes("text-base font-semibold")
+        ui.label(
+            f"Chambre {ligne['chambre_nom']} · {date_courte(ligne['date_debut'])} → "
+            f"{date_courte(ligne['date_fin'])} · {nb_nuits} nuit{'s' if nb_nuits > 1 else ''} · "
+            f"{format_euros(ligne['montant'])}"
+        ).classes("text-sm font-medium text-slate-700 tabular-nums")
+        ui.label(
+            "Le séjour sera déplacé avec ses étiquettes et ses taxes de séjour. "
+            "Le rcode, les factures et les règlements restent sur la réservation actuelle."
+        ).classes("text-xs text-ardoise")
+
+        ui.separator()
+        ui.label("Informations à copier vers la nouvelle réservation").classes(
+            "text-xs font-semibold text-ardoise uppercase tracking-wide"
+        )
+        with ui.column().classes("w-full gap-1"):
+            case_client = (
+                ui.checkbox(
+                    f"Fiche client ({client_nom})" if a_client else "Fiche client (aucune)",
+                    value=a_client,
+                )
+                .props("dense")
+                .mark("separer-copier-client")
+            )
+            case_client.set_enabled(a_client)
+            case_statut = (
+                ui.checkbox(
+                    f"Statut actuel ({STATUT_SEJOUR[statut_actuel].libelle})",
+                    value=True,
+                )
+                .props("dense")
+                .mark("separer-copier-statut")
+            )
+            case_occupant = (
+                ui.checkbox(
+                    f"Occupant, coordonnées et horaires ({nom_occ})"
+                    if nom_occ
+                    else "Occupant, coordonnées et horaires",
+                    value=a_occupant,
+                )
+                .props("dense")
+                .mark("separer-copier-occupant")
+            )
+            case_occupant.set_enabled(a_occupant)
+            case_partenaire = (
+                ui.checkbox(
+                    f"Canal / partenaire ({partenaire})" if partenaire else "Canal / partenaire",
+                    value=a_partenaire,
+                )
+                .props("dense")
+                .mark("separer-copier-partenaire")
+            )
+            case_partenaire.set_enabled(a_partenaire)
+            case_notes = (
+                ui.checkbox("Notes (réservation, Info et internes)", value=a_notes)
+                .props("dense")
+                .mark("separer-copier-notes")
+            )
+            case_notes.set_enabled(a_notes)
+            case_facturation = (
+                ui.checkbox("Notes de facturation", value=a_facturation)
+                .props("dense")
+                .mark("separer-copier-facturation")
+            )
+            case_facturation.set_enabled(a_facturation)
+
+        consommations_sejour = [
+            conso
+            for conso in donnees["consommations"]
+            if conso.get("facture_id") is None and conso.get("chambre_id") == ligne["chambre_id"]
+        ]
+        case_conso: ui.checkbox | None = None
+        if consommations_sejour:
+            nb_conso = len(consommations_sejour)
+            total_conso = sum(conso["montant"] for conso in consommations_sejour)
+            autre_sejour_meme_chambre = any(
+                item["id"] != ligne["id"] and item["chambre_id"] == ligne["chambre_id"] for item in donnees["lignes"]
+            )
+            ui.separator()
+            case_conso = (
+                ui.checkbox(
+                    f"Transférer les consommations de la chambre {ligne['chambre_nom']} "
+                    f"({nb_conso} ligne{'s' if nb_conso > 1 else ''} · {format_euros(total_conso)})",
+                    value=not autre_sejour_meme_chambre,
+                )
+                .props("dense")
+                .mark("separer-transferer-consommations")
+            )
+            if autre_sejour_meme_chambre:
+                ui.label("Une autre ligne de cette réservation utilise aussi cette chambre.").classes(
+                    "text-xs text-ardoise ml-7 -mt-1"
+                )
+
+        async def confirmer_separation(*, ouvrir_nouvelle: bool) -> None:
+            nonlocal separation_sejour_en_cours
+            if (
+                separation_sejour_en_cours
+                or suppression_sejour_en_cours
+                or duplication_sejour_en_cours
+                or enregistrement_en_cours
+            ):
+                ui.notify("Un séjour est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
+                return
+            separation_sejour_en_cours = True
+            dialogue_separation_sejour.close()
+            try:
+                resultat = await run_io(
+                    separer_sejour,
+                    int(ligne["id"]),
+                    user_id,
+                    copier_client=bool(case_client.value),
+                    copier_statut=bool(case_statut.value),
+                    copier_occupant=bool(case_occupant.value),
+                    copier_partenaire=bool(case_partenaire.value),
+                    copier_notes=bool(case_notes.value),
+                    copier_facturation=bool(case_facturation.value),
+                    transferer_consommations=bool(case_conso.value) if case_conso is not None else False,
+                )
+            except SejourInvalide as erreur:
+                ui.notify(str(erreur), type="warning")
+                await rafraichir_apres_sejours()
+            else:
+                if resultat is not None:
+                    if ouvrir_nouvelle:
+                        ui.notify(
+                            f"Séjour séparé dans la réservation n° {resultat.reservation_id}",
+                            type="positive",
+                        )
+                        ui.navigate.to(f"/reservations/{resultat.reservation_uuid}")
+                        return
+                    await rafraichir_apres_sejours()
+                    tracer(
+                        "Séjour",
+                        f"Ch. {ligne['chambre_nom']}",
+                        "Séparation",
+                        f"-> Réservation n° {resultat.reservation_id}",
+                    )
+                    ui.notify(
+                        f"Séjour séparé dans la réservation n° {resultat.reservation_id}",
+                        type="positive",
+                    )
+            finally:
+                separation_sejour_en_cours = False
+
+        with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
+            (
+                ui.button("Annuler", on_click=dialogue_separation_sejour.close)
+                .props("flat color=ardoise")
+                .mark("annuler-separation-sejour")
+            )
+            (
+                ui.button(
+                    "Séparer",
+                    icon="call_split",
+                    on_click=lambda: confirmer_separation(ouvrir_nouvelle=False),
+                )
+                .props("outline color=primary")
+                .mark("confirmer-separation-sejour")
+            )
+            (
+                ui.button(
+                    "Séparer et ouvrir",
+                    icon="open_in_new",
+                    on_click=lambda: confirmer_separation(ouvrir_nouvelle=True),
+                )
+                .props("color=primary")
+                .mark("confirmer-separation-et-ouvrir")
+            )
 
     async def apres_dialogue_ligne() -> None:
         await rafraichir_apres_sejours()
@@ -2317,6 +2642,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 dialogue_duplication.open()
             finally:
                 ouverture_duplication_en_cours = False
+        with ui.dialog().mark("dialogue-separation-sejour") as dialogue_separation_sejour:
+            with ui.card().classes("w-[34rem] max-w-[95vw] gap-3 p-5"):
+                contenu_dialogue_separation_sejour()
         with ui.dialog().mark("dialogue-modifications") as dialogue_modifications:
             with ui.card().classes("w-[56rem] max-w-[95vw] p-0 gap-0 overflow-hidden") as carte_modifications:
                 with ui.row().classes(
@@ -2603,11 +2931,13 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 corps_persiste,
                                 donnees["lignes"],
                                 modifier_ligne,
+                                dupliquer_un_sejour,
                                 demander_suppression_sejour,
                                 brouillon is None,
                                 basculer_arrivee,
                                 ouvrir_etiquettes_sejour,
                                 None if est_brouillon else ouvrir_taxes_sejour,
+                                None if est_brouillon else ouvrir_separation_sejour,
                             )
 
                         dessiner_sejours = dessiner_persiste
@@ -2641,12 +2971,18 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         async def ajouter_ligne() -> None:
                             nonlocal brouillon, ajout_en_cours
-                            if brouillon is not None or ajout_en_cours or enregistrement_en_cours:
+                            if (
+                                brouillon is not None
+                                or ajout_en_cours
+                                or enregistrement_en_cours
+                                or duplication_sejour_en_cours
+                                or separation_sejour_en_cours
+                            ):
                                 return
                             ajout_en_cours = True
                             try:
                                 options, types_par_chambre, types = await run_io(_catalogue_chambres)
-                                if enregistrement_en_cours:
+                                if enregistrement_en_cours or duplication_sejour_en_cours or separation_sejour_en_cours:
                                     return
                                 if not options:
                                     ui.notify("Ajoutez d'abord une chambre", type="warning")
@@ -2670,7 +3006,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         async def enregistrer_brouillon() -> None:
                             nonlocal enregistrement_en_cours
-                            if brouillon is None or enregistrement_en_cours:
+                            if (
+                                brouillon is None
+                                or enregistrement_en_cours
+                                or duplication_sejour_en_cours
+                                or separation_sejour_en_cours
+                            ):
                                 return
                             enregistrement_en_cours = True
                             nouveau_sejour_id: int | None = None
@@ -3629,11 +3970,13 @@ def _remplir_persiste(
     corps: ui.element,
     lignes: list[dict],
     modifier: Callable[[dict], Awaitable[None]],
+    dupliquer: Callable[[dict], Awaitable[None]],
     demander_suppression: Callable[[dict], None],
     montrer_vide: bool,
     basculer_arrivee: Callable[[dict, bool], Awaitable[None]],
     gerer_etiquettes: Callable[[dict], Awaitable[None]],
     gerer_taxes: Callable[[dict], Awaitable[None]] | None = None,
+    separer: Callable[[dict], Awaitable[None]] | None = None,
 ) -> None:
     corps.clear()
     with corps:
@@ -3657,6 +4000,32 @@ def _remplir_persiste(
                     .classes(f"{TD} {A_DROITE} align-middle fiche-sej-actions")
                     .on("click.stop", js_handler="() => {}")
                 ):
+                    (
+                        ui.button(icon="content_copy", on_click=lambda ligne=ligne: dupliquer(ligne))
+                        .props('flat dense round color=ardoise aria-label="Dupliquer le séjour"')
+                        .classes("mr-1")
+                        .tooltip("Dupliquer le séjour")
+                        .mark(f"dupliquer-sejour-{ligne['id']}")
+                    )
+                    if separer is not None:
+                        sejour_unique = len(lignes) <= 1
+                        info_separation = (
+                            "Impossible de séparer l'unique séjour de la réservation"
+                            if sejour_unique
+                            else "Séparer dans une nouvelle réservation"
+                        )
+                        bouton_separer = (
+                            ui.button(icon="call_split", on_click=lambda ligne=ligne: separer(ligne))
+                            .props(
+                                'flat dense round color=ardoise '
+                                'aria-label="Séparer le séjour dans une nouvelle réservation"'
+                            )
+                            .classes("mr-1")
+                            .tooltip(info_separation)
+                            .mark(f"separer-sejour-{ligne['id']}")
+                        )
+                        if sejour_unique:
+                            bouton_separer.disable()
                     if gerer_taxes is not None:
                         taxes = ligne.get("taxes_sejour", [])
                         particulier = any(

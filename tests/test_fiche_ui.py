@@ -14,7 +14,16 @@ from ma_receptionniste.consultations import (
     lister_reservations,
 )
 from ma_receptionniste.db import get_session
-from ma_receptionniste.models import Chambre, EtatChambre, ModeReglement, Reservation, StatutReservation
+from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, creer_etiquette
+from ma_receptionniste.models import (
+    Chambre,
+    EtatChambre,
+    ModeReglement,
+    Reservation,
+    Sejour,
+    StatutCollecteTaxe,
+    StatutReservation,
+)
 from ma_receptionniste.saisie import (
     ajouter_consommation,
     ajouter_consommation_produit,
@@ -29,8 +38,10 @@ from ma_receptionniste.saisie import (
     definir_arrivee_sejour,
     definir_produit_actif,
     enregistrer_fiche,
+    modifier_chambre_consommation,
     modifier_produit,
 )
+from ma_receptionniste.taxes_sejour import modifier_taxe_sejour_du_sejour
 from tests.conftest import url_reservation
 
 EMAIL = "fiche@hotel-panorama.fr"
@@ -2126,3 +2137,183 @@ async def test_dupliquer_reservation_options_et_sejours_decales_ui(user: User) -
         (ch2, date(2026, 10, 14), date(2026, 10, 17)),
     ]
     assert sejour2 != copie["lignes"][1]["id"]
+
+
+async def test_dupliquer_un_sejour_depuis_le_tableau_actualise_la_fiche(user: User) -> None:
+    await _ouvrir_session(user, "duplication-sejour@hotel-panorama.fr")
+    reservation_id = creer_reservation(creer_client("DUP SEJOUR", pays="France"))
+    type_defaut = _type_single_bb()
+    type_suite = creer_type_chambre(f"Suite-{reservation_id}")
+    chambre_1 = creer_chambre(f"416-{reservation_id}", 1, type_chambre_id=type_defaut)
+    chambre_2 = creer_chambre(f"417-{reservation_id}", 2, type_chambre_id=type_defaut)
+    sejour_id = ajouter_sejour(
+        reservation_id,
+        chambre_1,
+        date(2026, 8, 1),
+        date(2026, 8, 3),
+        nom_client="Invité A",
+        adultes=2,
+        enfants=1,
+        prix_nuit_centimes=8500,
+        type_chambre_id=type_suite,
+        arrive=True,
+    )
+    tag_vip = creer_etiquette(f"VIP-{reservation_id}", "#f59e0b")
+    ajouter_etiquette_sejour(sejour_id, tag_vip)
+    taxe_id = fiche_sejour(reservation_id)["lignes"][0]["taxes_sejour"][0]["id"]
+    modifier_taxe_sejour_du_sejour(
+        taxe_id,
+        statut_collecte=StatutCollecteTaxe.exoneree,
+        motif_exoneration="Exonération test",
+    )
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Séjours (1)")
+    bouton = f"dupliquer-sejour-{sejour_id}"
+    td_action = _champ(user, bouton).parent_slot.parent
+    assert any(listener.type == "click.stop" for listener in td_action._event_listeners.values())
+
+    user.find(marker=bouton).click()
+    await user.should_see("Séjour dupliqué", retries=20)
+    await user.should_see("Séjours (2)")
+    await user.should_not_see("Ligne de séjour")
+
+    fiche = fiche_sejour(reservation_id)
+    assert len(fiche["lignes"]) == 2
+    copie = next(ligne for ligne in fiche["lignes"] if ligne["id"] != sejour_id)
+    assert copie["chambre_id"] == chambre_1
+    assert copie["type_chambre_id"] == type_suite
+    assert copie["date_debut"] == date(2026, 8, 1)
+    assert copie["date_fin"] == date(2026, 8, 3)
+    assert copie["prix_nuit_centimes"] == 8500
+    assert copie["adultes"] == 2
+    assert copie["enfants"] == 1
+    assert copie["nom_client"] == "Invité A"
+    assert [item["id"] for item in copie["etiquettes"]] == [tag_vip]
+    assert copie["arrive"] is False
+    assert copie["facture_id"] is None
+    assert copie["taxe"] == 800
+    assert copie["taxes_sejour"][0]["statut_collecte"] is StatutCollecteTaxe.a_collecter
+
+    # Séjour d'origine : 170,00 € (taxe exonérée) ; copie : 170,00 € + 8,00 € taxe = 348,00 €.
+    assert fiche["totaux"].total == 34800
+    assert fiche["totaux"].solde == 34800
+    assert _champ(user, "montant-reglement").value == 348.0
+    assert fiche["historique"][0]["description"] == (
+        f"Séjour dupliqué : chambre 416-{reservation_id} du 01/08/2026 au 03/08/2026"
+    )
+    assert any(f"Séjour - Ch. 416-{reservation_id} - Duplication - " in texte for texte in _entrees_ctrl_z(user))
+
+    await user.should_see(marker=f"ligne-sejour-{copie['id']}")
+    user.find(marker=f"ligne-sejour-{copie['id']}").click()
+    await user.should_see(f"Ligne de séjour · chambre 416-{reservation_id}", retries=20)
+    _champ(user, "chambre-dialogue-ligne").set_value(chambre_2)
+    user.find(marker="enregistrer-ligne").click()
+    await user.should_see("Ligne modifiée", retries=20)
+    fiche_apres = fiche_sejour(reservation_id)
+    assert {ligne["chambre_id"] for ligne in fiche_apres["lignes"]} == {chambre_1, chambre_2}
+
+
+async def test_separer_un_sejour_avec_confirmation_options_et_boutons_rester_ou_ouvrir(user: User) -> None:
+    await _ouvrir_session(user, "separation-sejour@hotel-panorama.fr")
+    client_id = creer_client("SEP SEJOUR", pays="France")
+    reservation_id = creer_reservation(client_id)
+    type_defaut = _type_single_bb()
+    chambre_1 = creer_chambre(f"420-{reservation_id}", 1, type_chambre_id=type_defaut)
+    chambre_2 = creer_chambre(f"421-{reservation_id}", 2, type_chambre_id=type_defaut)
+    chambre_3 = creer_chambre(f"422-{reservation_id}", 3, type_chambre_id=type_defaut)
+    sejour_1 = ajouter_sejour(reservation_id, chambre_1, date(2026, 8, 1), date(2026, 8, 3), prix_nuit_centimes=6000)
+    sejour_2 = ajouter_sejour(reservation_id, chambre_2, date(2026, 8, 1), date(2026, 8, 3), prix_nuit_centimes=8000)
+    sejour_3 = ajouter_sejour(reservation_id, chambre_3, date(2026, 8, 1), date(2026, 8, 3), prix_nuit_centimes=9000)
+    enregistrer_fiche(
+        reservation_id,
+        None,
+        {
+            "statut": StatutReservation.en_cours.value,
+            "nom_occupant": "Occupant Sep",
+            "partenaire": "Direct",
+            "notes": "Note importante",
+            "facturation": "Facturation Sep",
+        },
+    )
+    tag_vip = creer_etiquette(f"VIP-SEP-{reservation_id}", "#f59e0b")
+    ajouter_etiquette_sejour(sejour_2, tag_vip)
+    ligne_s2 = next(ligne for ligne in fiche_sejour(reservation_id)["lignes"] if ligne["id"] == sejour_2)
+    modifier_taxe_sejour_du_sejour(
+        ligne_s2["taxes_sejour"][0]["id"],
+        statut_collecte=StatutCollecteTaxe.exoneree,
+        motif_exoneration="Exonération sep",
+    )
+    prod_id = creer_produit(f"Boisson-{reservation_id}", 500)
+    conso_id = ajouter_consommation_produit(reservation_id, prod_id)
+    modifier_chambre_consommation(reservation_id, conso_id, chambre_2)
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Séjours (3)")
+    bouton_s2 = f"separer-sejour-{sejour_2}"
+    assert _champ(user, bouton_s2).enabled is True
+    td_action = _champ(user, bouton_s2).parent_slot.parent
+    assert any(listener.type == "click.stop" for listener in td_action._event_listeners.values())
+
+    user.find(marker=bouton_s2).click()
+    await user.should_see("Séparer le séjour dans une nouvelle réservation ?", retries=20)
+    await user.should_not_see("Ligne de séjour")
+    with user.scope(kind=ui.dialog, marker="dialogue-separation-sejour") as dialogue:
+        assert dialogue.value
+        await user.should_see(marker="separer-transferer-consommations")
+        assert _champ(user, "separer-transferer-consommations").value is True
+        user.find(marker="annuler-separation-sejour").click()
+        assert not dialogue.value
+    await user.should_see("Séjours (3)")
+
+    # Réouverture : décocher les notes puis « Séparer » (rester sur la réservation d'origine).
+    user.find(marker=bouton_s2).click()
+    await user.should_see("Séparer le séjour dans une nouvelle réservation ?", retries=20)
+    with user.scope(kind=ui.dialog, marker="dialogue-separation-sejour"):
+        _champ(user, "separer-copier-notes").set_value(False)
+        user.find(marker="confirmer-separation-sejour").click()
+
+    await user.should_see("Séjour séparé dans la réservation n°", retries=20)
+    await user.should_see("Séjours (2)", retries=20)
+
+    fiche_source = fiche_sejour(reservation_id)
+    assert {ligne["id"] for ligne in fiche_source["lignes"]} == {sejour_1, sejour_3}
+    assert fiche_source["consommations"] == []
+    assert any(
+        f"Séjour - Ch. 421-{reservation_id} - Séparation - -> Réservation n° " in texte
+        for texte in _entrees_ctrl_z(user)
+    )
+
+    with get_session() as session:
+        sejour_2_obj = session.get(Sejour, sejour_2)
+        assert sejour_2_obj is not None
+        nouvelle_res_2_id = sejour_2_obj.reservation_id
+    assert nouvelle_res_2_id != reservation_id
+    fiche_nouvelle_2 = fiche_sejour(nouvelle_res_2_id)
+    assert fiche_nouvelle_2["client"]["id"] == client_id
+    assert fiche_nouvelle_2["reservation"]["statut"] == StatutReservation.en_cours
+    assert fiche_nouvelle_2["reservation"]["nom_occupant"] == "Occupant Sep"
+    assert fiche_nouvelle_2["reservation"]["partenaire"] == "Direct"
+    assert fiche_nouvelle_2["reservation"]["notes"] is None
+    assert fiche_nouvelle_2["reservation"]["facturation"] == "Facturation Sep"
+    assert [item["id"] for item in fiche_nouvelle_2["lignes"][0]["etiquettes"]] == [tag_vip]
+    assert fiche_nouvelle_2["lignes"][0]["taxes_sejour"][0]["statut_collecte"] is StatutCollecteTaxe.exoneree
+    assert [item["id"] for item in fiche_nouvelle_2["consommations"]] == [conso_id]
+
+    # Séparer le 3e séjour (sans consommation sur sa chambre) sans client ni statut, et ouvrir la nouvelle fiche.
+    user.find(marker=f"separer-sejour-{sejour_3}").click()
+    await user.should_see("Séparer le séjour dans une nouvelle réservation ?", retries=20)
+    with user.scope(kind=ui.dialog, marker="dialogue-separation-sejour"):
+        await user.should_not_see(marker="separer-transferer-consommations")
+        _champ(user, "separer-copier-client").set_value(False)
+        _champ(user, "separer-copier-statut").set_value(False)
+        user.find(marker="confirmer-separation-et-ouvrir").click()
+
+    await user.should_see("Aucune fiche client rattachée.", retries=20)
+    await user.should_see("Séjours (1)", retries=20)
+    assert _champ(user, "statut-reservation").value == StatutReservation.confirmee.value
+    assert _champ(user, f"separer-sejour-{sejour_3}").enabled is False
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Séjours (1)", retries=20)
+    assert _champ(user, f"separer-sejour-{sejour_1}").enabled is False

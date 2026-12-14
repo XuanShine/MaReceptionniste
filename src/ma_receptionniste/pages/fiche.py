@@ -93,6 +93,7 @@ from ma_receptionniste.saisie import (
     definir_arrivee_sejour,
     delier_client,
     dupliquer_reservation,
+    dupliquer_sejour,
     enregistrer_fiche,
     modifier_chambre_consommation,
     modifier_consommation,
@@ -407,6 +408,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     enregistrement_en_cours = False
     sejour_a_supprimer: dict | None = None
     suppression_sejour_en_cours = False
+    duplication_sejour_en_cours = False
     sejour_etiquettes_id: int | None = None
     etiquettes_catalogue: list[dict] = []
     etiquette_en_cours = False
@@ -1731,6 +1733,45 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     async def supprimer_ligne_brouillon(sejour_id: int) -> None:
         donnees["lignes"][:] = [item for item in donnees["lignes"] if item["id"] != sejour_id]
 
+    def dupliquer_ligne_brouillon(sejour_id: int) -> None:
+        source = next((item for item in donnees["lignes"] if item["id"] == sejour_id), None)
+        if source is None:
+            raise SejourInvalide("Séjour introuvable")
+        prochain_id = min((item["id"] for item in donnees["lignes"]), default=0) - 1
+        nb_nuits = nuits(source["date_debut"], source["date_fin"])
+        montant_total = source.get("montant_total_centimes")
+        donnees["lignes"].append(
+            {
+                "id": prochain_id,
+                "chambre_id": source["chambre_id"],
+                "chambre_nom": source["chambre_nom"],
+                "type_chambre_id": source.get("type_chambre_id"),
+                "type_chambre": source.get("type_chambre"),
+                "chambre_manquante": bool(source.get("chambre_manquante")),
+                "date_debut": source["date_debut"],
+                "date_fin": source["date_fin"],
+                "nuits": nb_nuits,
+                "prix_nuit_centimes": source["prix_nuit_centimes"],
+                "montant_total_centimes": montant_total,
+                "adultes": source["adultes"],
+                "enfants": source["enfants"],
+                "nom_client": source.get("nom_client"),
+                "arrive": False,
+                "etiquettes": [dict(etiquette) for etiquette in source.get("etiquettes", [])],
+                "taxe": estimer_taxe_locale(
+                    source["date_debut"],
+                    source["date_fin"],
+                    source["adultes"],
+                    source["enfants"],
+                ),
+                "montant": montant_ligne(
+                    source["prix_nuit_centimes"],
+                    nb_nuits,
+                    montant_total_centimes=montant_total,
+                ),
+            }
+        )
+
     async def modifier_ligne_existante(sejour_id: int, champs_ligne: dict) -> None:
         avant = next((dict(item) for item in donnees["lignes"] if item["id"] == sejour_id), None)
         await run_io(modifier_sejour, sejour_id, **champs_ligne)
@@ -1762,7 +1803,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         sejour_a_supprimer = None
         if ligne is None:
             return
-        if suppression_sejour_en_cours or enregistrement_en_cours:
+        if suppression_sejour_en_cours or duplication_sejour_en_cours or enregistrement_en_cours:
             ui.notify("Un séjour est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
             return
         suppression_sejour_en_cours = True
@@ -1781,6 +1822,42 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             ui.notify("Séjour supprimé", type="positive")
         finally:
             suppression_sejour_en_cours = False
+
+    async def dupliquer_un_sejour(ligne: dict) -> None:
+        nonlocal duplication_sejour_en_cours
+        if duplication_sejour_en_cours or suppression_sejour_en_cours or enregistrement_en_cours:
+            ui.notify("Un séjour est en cours d'enregistrement. Réessayez dans un instant.", type="warning")
+            return
+        duplication_sejour_en_cours = True
+        nouveau_sejour_id: int | None = None
+        try:
+            if not est_brouillon:
+                await purger_tout()
+                nouveau_sejour_id = await run_io(dupliquer_sejour, int(ligne["id"]), user_id)
+            else:
+                dupliquer_ligne_brouillon(ligne["id"])
+        except SejourInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            await rafraichir_apres_sejours()
+        else:
+            await rafraichir_apres_sejours()
+            if nouveau_sejour_id is not None:
+                copie = next((item for item in donnees["lignes"] if item["id"] == nouveau_sejour_id), None)
+                if copie is not None:
+                    tarif = (
+                        format_euros(copie["montant"])
+                        if copie.get("montant_total_centimes") is not None
+                        else f"{format_euros(copie['prix_nuit_centimes'])}/nuit"
+                    )
+                    tracer(
+                        "Séjour",
+                        f"Ch. {copie['chambre_nom']}",
+                        "Duplication",
+                        f"{date_courte(copie['date_debut'])} -> {date_courte(copie['date_fin'])} ({tarif})",
+                    )
+            ui.notify("Séjour dupliqué", type="positive")
+        finally:
+            duplication_sejour_en_cours = False
 
     async def apres_dialogue_ligne() -> None:
         await rafraichir_apres_sejours()
@@ -2603,6 +2680,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 corps_persiste,
                                 donnees["lignes"],
                                 modifier_ligne,
+                                dupliquer_un_sejour,
                                 demander_suppression_sejour,
                                 brouillon is None,
                                 basculer_arrivee,
@@ -2641,12 +2719,17 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         async def ajouter_ligne() -> None:
                             nonlocal brouillon, ajout_en_cours
-                            if brouillon is not None or ajout_en_cours or enregistrement_en_cours:
+                            if (
+                                brouillon is not None
+                                or ajout_en_cours
+                                or enregistrement_en_cours
+                                or duplication_sejour_en_cours
+                            ):
                                 return
                             ajout_en_cours = True
                             try:
                                 options, types_par_chambre, types = await run_io(_catalogue_chambres)
-                                if enregistrement_en_cours:
+                                if enregistrement_en_cours or duplication_sejour_en_cours:
                                     return
                                 if not options:
                                     ui.notify("Ajoutez d'abord une chambre", type="warning")
@@ -2670,7 +2753,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         async def enregistrer_brouillon() -> None:
                             nonlocal enregistrement_en_cours
-                            if brouillon is None or enregistrement_en_cours:
+                            if brouillon is None or enregistrement_en_cours or duplication_sejour_en_cours:
                                 return
                             enregistrement_en_cours = True
                             nouveau_sejour_id: int | None = None
@@ -3629,6 +3712,7 @@ def _remplir_persiste(
     corps: ui.element,
     lignes: list[dict],
     modifier: Callable[[dict], Awaitable[None]],
+    dupliquer: Callable[[dict], Awaitable[None]],
     demander_suppression: Callable[[dict], None],
     montrer_vide: bool,
     basculer_arrivee: Callable[[dict, bool], Awaitable[None]],
@@ -3657,6 +3741,13 @@ def _remplir_persiste(
                     .classes(f"{TD} {A_DROITE} align-middle fiche-sej-actions")
                     .on("click.stop", js_handler="() => {}")
                 ):
+                    (
+                        ui.button(icon="content_copy", on_click=lambda ligne=ligne: dupliquer(ligne))
+                        .props('flat dense round color=ardoise aria-label="Dupliquer le séjour"')
+                        .classes("mr-1")
+                        .tooltip("Dupliquer le séjour")
+                        .mark(f"dupliquer-sejour-{ligne['id']}")
+                    )
                     if gerer_taxes is not None:
                         taxes = ligne.get("taxes_sejour", [])
                         particulier = any(

@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
+from ma_receptionniste import saisie as module_saisie
 from ma_receptionniste.consultations import (
     charger_planning,
     conflits_sejours,
@@ -28,6 +29,7 @@ from ma_receptionniste.models import (
     Chambre,
     EtatChambre,
     FormeJuridique,
+    ModeCalculTaxeSejour,
     ModeReglement,
     RegimeTVA,
     Reservation,
@@ -57,6 +59,7 @@ from ma_receptionniste.saisie import (
     creer_type_chambre,
     definir_arrivee_sejour,
     dupliquer_reservation,
+    dupliquer_sejour,
     enregistrer_chambre_virtuelle,
     enregistrer_fiche,
     enregistrer_type_chambre,
@@ -74,8 +77,9 @@ from ma_receptionniste.saisie import (
     supprimer_sejour,
     supprimer_type_chambre,
 )
-from ma_receptionniste.sejours import SejourInvalide
+from ma_receptionniste.sejours import SejourInvalide, enregistrer_sejour
 from ma_receptionniste.taxes_sejour import (
+    ajouter_taxe_sejour_au_sejour,
     creer_taxe_sejour,
     lister_taxes_sejour,
     modifier_taxe_sejour,
@@ -1351,3 +1355,139 @@ def test_dupliquer_reservation_sejours_decales_options_et_conflits(reception: in
         },
     ]
     assert conflits_sejours([(ch1, date(2027, 1, 10), date(2027, 1, 12))]) == []
+
+
+def test_dupliquer_sejour_copie_champs_etiquettes_et_recalcule_taxes_par_defaut(
+    reception: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enregistrer_identite(_identite())
+    type_chambre = creer_type_chambre("Double")
+    type_reserve = creer_type_chambre("Suite")
+    chambre_id = creer_chambre("501", 501, type_chambre_id=type_chambre)
+    reservation_id = creer_reservation(creer_client("DUPONT", adresse="1 rue du Port, 29200 Brest"))
+    enregistrer_fiche(reservation_id, reception, {"facturation": "DUPONT"})
+
+    sejour_id = ajouter_sejour(
+        reservation_id,
+        chambre_id,
+        ARRIVEE,
+        DEPART,
+        nom_client="Invité Spécial",
+        adultes=2,
+        enfants=1,
+        prix_nuit_centimes=8500,
+        user_id=reception,
+        type_chambre_id=type_reserve,
+        arrive=True,
+    )
+    with get_session() as session:
+        chambre = session.get(Chambre, chambre_id)
+        chambre.etat = EtatChambre.pret
+        session.add(chambre)
+        session.commit()
+
+    tag_vip = creer_etiquette("VIP", "#f59e0b")
+    tag_calme = creer_etiquette("Calme", "#10b981")
+    ajouter_etiquette_sejour(sejour_id, tag_vip, reception)
+    ajouter_etiquette_sejour(sejour_id, tag_calme, reception)
+
+    taxe_defaut_id = fiche_sejour(reservation_id)["lignes"][0]["taxes_sejour"][0]["id"]
+    modifier_taxe_sejour_du_sejour(
+        taxe_defaut_id,
+        statut_collecte=StatutCollecteTaxe.exoneree,
+        motif_exoneration="Déplacement pro",
+        user_id=reception,
+    )
+    taxe_sup_id = creer_taxe_sejour("Taxe additionnelle", 150, mode_calcul=ModeCalculTaxeSejour.forfait_sejour)
+    ajouter_taxe_sejour_au_sejour(sejour_id, taxe_sup_id, user_id=reception)
+
+    facturer(reservation_id, reception)
+
+    appels_dispo: list[tuple[date, date]] = []
+    monkeypatch.setattr(
+        module_saisie,
+        "signaler_modification_disponibilites",
+        lambda debut, fin: appels_dispo.append((debut, fin)),
+    )
+
+    copie_id = dupliquer_sejour(sejour_id, reception)
+    assert copie_id != sejour_id
+    assert appels_dispo == [(ARRIVEE, DEPART)]
+
+    with get_session() as session:
+        chambre_apres = session.get(Chambre, chambre_id)
+        assert chambre_apres is not None
+        assert chambre_apres.etat == EtatChambre.pret
+        source = session.get(Sejour, sejour_id)
+        copie = session.get(Sejour, copie_id)
+        assert source is not None and copie is not None
+        assert source.facture_id is not None
+        assert source.arrive is True
+        assert copie.reservation_id == reservation_id
+        assert copie.chambre_id == chambre_id
+        assert copie.type_chambre_id == type_reserve
+        assert copie.date_debut == ARRIVEE
+        assert copie.date_fin == DEPART
+        assert copie.nom_client == "Invité Spécial"
+        assert copie.adultes == 2
+        assert copie.enfants == 1
+        assert copie.prix_nuit_centimes == 8500
+        assert copie.montant_total_centimes is None
+        assert copie.arrive is False
+        assert copie.facture_id is None
+
+    fiche = fiche_sejour(reservation_id)
+    assert len(fiche["lignes"]) == 2
+    ligne_copie = next(item for item in fiche["lignes"] if item["id"] == copie_id)
+    assert {item["id"] for item in ligne_copie["etiquettes"]} == {tag_vip, tag_calme}
+    assert len(ligne_copie["taxes_sejour"]) == 1
+    taxe_copie = ligne_copie["taxes_sejour"][0]
+    assert taxe_copie["synchronisee"] is True
+    assert taxe_copie["statut_collecte"] is StatutCollecteTaxe.a_collecter
+    assert taxe_copie["facture_id"] is None
+    assert taxe_copie["montant"] == 800
+    assert fiche["historique"][0]["description"] == (
+        f"Séjour dupliqué : chambre 501 du {ARRIVEE:%d/%m/%Y} au {DEPART:%d/%m/%Y}"
+    )
+
+    annuler_reservation(reservation_id, reception)
+    appels_dispo.clear()
+    copie_annulee_id = dupliquer_sejour(copie_id, reception)
+    assert copie_annulee_id not in {sejour_id, copie_id}
+    assert appels_dispo == []
+
+
+def test_dupliquer_sejour_conserve_montant_total_et_type_nul_et_refuse_inconnu(reception: int) -> None:
+    type_chambre = creer_type_chambre("Standard")
+    chambre_id = creer_chambre("502", 502, type_chambre_id=type_chambre)
+    reservation_id = nouvelle_reservation()
+
+    with get_session() as session:
+        sejour = enregistrer_sejour(
+            session,
+            reservation_id=reservation_id,
+            chambre_id=chambre_id,
+            date_debut=ARRIVEE,
+            date_fin=DEPART,
+            prix_nuit_centimes=0,
+            montant_total_centimes=12345,
+            type_chambre_id=None,
+        )
+        session.commit()
+        assert sejour.id is not None
+        sejour_id = sejour.id
+
+    copie_id = dupliquer_sejour(sejour_id, reception)
+    with get_session() as session:
+        copie = session.get(Sejour, copie_id)
+        assert copie is not None
+        assert copie.type_chambre_id is None
+        assert copie.prix_nuit_centimes == 0
+        assert copie.montant_total_centimes == 12345
+
+    ligne_copie = next(item for item in fiche_sejour(reservation_id)["lignes"] if item["id"] == copie_id)
+    assert ligne_copie["type_chambre_id"] is None
+    assert ligne_copie["montant"] == 12345
+
+    with pytest.raises(SejourInvalide, match="Séjour introuvable"):
+        dupliquer_sejour(999999, reception)

@@ -21,6 +21,7 @@ from ma_receptionniste.disponibilites_wubook import (
     signaler_modification_disponibilites,
 )
 from ma_receptionniste.erreurs_pg import est_violation_cle_etrangere, est_violation_unicite, nom_contrainte
+from ma_receptionniste.etiquettes import appliquer_etiquettes_sejour_en_session
 from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     TAUX_TVA_POUR_MILLE,
@@ -1039,6 +1040,42 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         session.commit()
     if statut != StatutReservation.annulee:
         signaler_modification_disponibilites(debut, fin)
+
+
+def dupliquer_sejour(sejour_id: int, user_id: int | None = None) -> int:
+    with get_session() as session:
+        source = session.exec(
+            select(Sejour).options(selectinload(Sejour.etiquettes)).where(Sejour.id == sejour_id)
+        ).first()
+        if source is None:
+            raise SejourInvalide("Séjour introuvable")
+        etiquettes_ids = [etiquette.id for etiquette in source.etiquettes if etiquette.id is not None]
+        copie = enregistrer_sejour(
+            session,
+            reservation_id=source.reservation_id,
+            chambre_id=source.chambre_id,
+            date_debut=source.date_debut,
+            date_fin=source.date_fin,
+            nom_client=_vide(source.nom_client),
+            adultes=source.adultes,
+            enfants=source.enfants,
+            prix_nuit_centimes=source.prix_nuit_centimes,
+            montant_total_centimes=source.montant_total_centimes,
+            type_chambre_id=source.type_chambre_id,
+        )
+        synchroniser_taxes_sejour_en_session(session, copie, nouveau=True)
+        if etiquettes_ids:
+            appliquer_etiquettes_sejour_en_session(session, copie, etiquettes_ids)
+        _journaliser(session, source.reservation_id, user_id, f"Séjour dupliqué : {_decrire(session, copie)}")
+        _adapter_consommations_au_sejour(session, source.reservation_id)
+        statut = session.exec(select(Reservation.statut).where(Reservation.id == source.reservation_id)).first()
+        debut, fin = copie.date_debut, copie.date_fin
+        session.commit()
+        assert copie.id is not None
+        copie_id = copie.id
+    if not _statut_egal(statut, StatutReservation.annulee):
+        signaler_modification_disponibilites(debut, fin)
+    return copie_id
 
 
 def verifier_delogements(deplacements: Mapping[int, int]) -> None:

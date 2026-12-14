@@ -6,7 +6,7 @@ import pytest
 from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_recurrente import definir_dates
-from ma_receptionniste.consultations import nom_planning, nuits_entre, planning
+from ma_receptionniste.consultations import nom_planning, nuits_entre, planning, repartir_sous_lignes
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
 from ma_receptionniste.models import (
@@ -155,6 +155,9 @@ def test_le_nom_du_bloc_porte_le_symbole_du_statut() -> None:
     assert nom_planning(nom, StatutReservation.en_cours) == nom
     assert nom_planning(nom, StatutReservation.parti) == f"👋 {nom}"
     assert nom_planning(nom, StatutReservation.annulee) == nom
+    assert nom_planning(nom, StatutReservation.annulee, arrive=True) == nom
+    assert nom_planning(nom, StatutReservation.no_show) == nom
+    assert nom_planning(nom, StatutReservation.no_show, arrive=True) == nom
     assert nom_planning(nom, StatutReservation.confirmee, arrive=True) == f"▶️ {nom}"
     assert nom_planning(nom, StatutReservation.en_cours, arrive=True) == f"▶️ {nom}"
     assert nom_planning(nom, StatutReservation.parti, arrive=True) == f"👋 {nom}"
@@ -430,3 +433,49 @@ def test_planning_expose_details_chambres_et_sejours_pour_infobulles(session: Se
     assert (sejour["notes"], sejour["notes_internes"]) == ("Lit bébé", "Prévoir accueil")
     assert (sejour["notes_client"], sejour["facturation"]) == ("Client fidèle", "Société ABC")
     assert sejour["numeros_factures"] == [11]
+
+
+def test_planning_mode_fantome_et_sous_lignes(session: Session) -> None:
+    client = Client(nom="Dupont")
+    c101 = Chambre(nom="101", position=1)
+    session.add_all([client, c101])
+    session.commit()
+
+    res_active = Reservation(client_id=client.id, nom_occupant="Actif", statut=StatutReservation.confirmee)
+    res_annul = Reservation(
+        client_id=client.id,
+        nom_occupant="Annule",
+        statut=StatutReservation.annulee,
+        motif_annulation="Client malade",
+    )
+    res_ns = Reservation(
+        client_id=client.id,
+        nom_occupant="NoShow",
+        statut=StatutReservation.no_show,
+    )
+    session.add_all([res_active, res_annul, res_ns])
+    session.commit()
+
+    s_actif = Sejour(reservation_id=res_active.id, chambre_id=c101.id, date_debut=NUIT_10, date_fin=DEPART_12)
+    s_annul = Sejour(reservation_id=res_annul.id, chambre_id=c101.id, date_debut=NUIT_10, date_fin=DEPART_12)
+    s_ns = Sejour(reservation_id=res_ns.id, chambre_id=c101.id, date_debut=date(2026, 10, 8), date_fin=NUIT_10)
+    session.add_all([s_actif, s_annul, s_ns])
+    session.commit()
+
+    defaut = planning(session, date(2026, 10, 8), date(2026, 10, 13))
+    assert [s["nom"] for s in defaut["sejours"]] == ["Actif"]
+
+    fantome = planning(session, date(2026, 10, 8), date(2026, 10, 13), inclure_inactifs=True)
+    par_nom = {s["nom"]: s for s in fantome["sejours"]}
+    assert set(par_nom) == {"Actif", "Annule", "NoShow"}
+    assert par_nom["Actif"]["inactif"] is False
+    assert par_nom["Annule"]["inactif"] is True
+    assert par_nom["Annule"]["motif_annulation"] == "Client malade"
+    assert par_nom["NoShow"]["inactif"] is True
+
+    # Actif reste en première sous-ligne ; fantôme sans chevauchement (8->10) s'aligne sur la ligne 0,
+    # tandis que le fantôme en chevauchement (10->12) passe en sous-ligne 1.
+    lignes = repartir_sous_lignes(fantome["sejours"])
+    assert len(lignes) == 2
+    assert [s["nom"] for s in lignes[0]] == ["NoShow", "Actif"]
+    assert [s["nom"] for s in lignes[1]] == ["Annule"]

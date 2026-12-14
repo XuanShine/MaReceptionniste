@@ -24,8 +24,9 @@ def test_les_statuts_affichables() -> None:
         "En cours",
         "Parti",
         "Annulée",
+        "No-show",
     ]
-    assert [STATUT_SEJOUR[statut].symbole for statut in StatutReservation] == ["📄", "📁", "▶️", "👋", ""]
+    assert [STATUT_SEJOUR[statut].symbole for statut in StatutReservation] == ["📄", "📁", "▶️", "👋", "", ""]
 
 
 def test_resume_du_jour() -> None:
@@ -53,13 +54,15 @@ def test_le_planning_resume_aujourd_hui_meme_sur_une_autre_semaine(base) -> None
         session.commit()
         confirmee = Reservation(client_id=client.id, partenaire="Booking.com")
         annulee = Reservation(client_id=client.id, statut=StatutReservation.annulee)
-        session.add_all([confirmee, annulee])
+        no_show = Reservation(client_id=client.id, statut=StatutReservation.no_show)
+        session.add_all([confirmee, annulee, no_show])
         session.commit()
         session.add_all(
             [
                 Sejour(reservation_id=confirmee.id, chambre_id=chambres[0].id, date_debut=ARRIVEE, date_fin=jour),
                 Sejour(reservation_id=confirmee.id, chambre_id=chambres[1].id, date_debut=jour, date_fin=DEPART),
                 Sejour(reservation_id=annulee.id, chambre_id=chambres[2].id, date_debut=jour, date_fin=DEPART),
+                Sejour(reservation_id=no_show.id, chambre_id=chambres[2].id, date_debut=jour, date_fin=DEPART),
             ]
         )
         session.commit()
@@ -89,7 +92,8 @@ def test_reservations_du_jour(base) -> None:
         futur = Reservation(client_id=client.id, nom_occupant="FUTUR")
         passe = Reservation(client_id=client.id, nom_occupant="PASSE")
         annulee = Reservation(client_id=client.id, nom_occupant="ANNULEE", statut=StatutReservation.annulee)
-        session.add_all([arrivee, maison, depart, groupe, futur, passe, annulee])
+        no_show = Reservation(client_id=client.id, nom_occupant="NOSHOW", statut=StatutReservation.no_show)
+        session.add_all([arrivee, maison, depart, groupe, futur, passe, annulee, no_show])
         session.commit()
         session.add_all(
             [
@@ -141,6 +145,12 @@ def test_reservations_du_jour(base) -> None:
                     date_debut=jour,
                     date_fin=date(2026, 12, 2),
                 ),
+                Sejour(
+                    reservation_id=no_show.id,
+                    chambre_id=chambres[3].id,
+                    date_debut=jour,
+                    date_fin=date(2026, 12, 2),
+                ),
             ]
         )
         session.commit()
@@ -153,4 +163,4 @@ def test_reservations_du_jour(base) -> None:
     assert lignes[1]["partenaire"] == "Direct"
     assert lignes[1]["date_debut"] == jour
     assert lignes[1]["date_fin"] == date(2026, 12, 2)
-    assert {ligne["client"] for ligne in lignes}.isdisjoint({"FUTUR", "PASSE", "ANNULEE", "Fiche client"})
+    assert {ligne["client"] for ligne in lignes}.isdisjoint({"FUTUR", "PASSE", "ANNULEE", "NOSHOW", "Fiche client"})

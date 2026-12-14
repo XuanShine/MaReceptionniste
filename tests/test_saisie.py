@@ -40,7 +40,6 @@ from ma_receptionniste.models import (
 )
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
-    FacturationImpossible,
     FicheInvalide,
     ReglementInvalide,
     ResultatSeparationSejour,
@@ -51,6 +50,7 @@ from ma_receptionniste.saisie import (
     annuler_reservation,
     attribuer_chambres_virtuelles,
     attribuer_type_chambre,
+    conflits_reprise,
     creer_chambre,
     creer_chambre_virtuelle,
     creer_client,
@@ -58,6 +58,7 @@ from ma_receptionniste.saisie import (
     creer_produit,
     creer_reservation,
     creer_type_chambre,
+    declarer_no_show,
     definir_arrivee_sejour,
     dupliquer_reservation,
     dupliquer_sejour,
@@ -446,13 +447,28 @@ def test_facturer_numerote_a_la_suite_une_seule_fois(reception: int) -> None:
     assert [desc for desc in descriptions(premiere) if desc.startswith("Facture")] == ["Facture n° 1 émise"]
 
 
-def test_facturer_refuse_une_reservation_annulee(reception: int) -> None:
-    reservation_id = nouvelle_reservation()
-    annuler_reservation(reservation_id, reception)
+def test_facturer_autorise_une_reservation_annulee_ou_no_show(reception: int) -> None:
+    enregistrer_identite(_identite())
+    ch1 = creer_chambre("409", 409)
+    ch2 = creer_chambre("410", 410)
+    res_annulee = creer_reservation(creer_client("LE CLOEREC", adresse="1 rue du Port, 29200 Brest"))
+    res_noshow = creer_reservation(creer_client("MARTIN", adresse="2 rue du Port, 29200 Brest"))
+    with get_session() as session:
+        for reservation_id, nom in ((res_annulee, "LE CLOEREC"), (res_noshow, "MARTIN")):
+            reservation = session.get(Reservation, reservation_id)
+            reservation.facturation = nom
+            session.add(reservation)
+        session.commit()
 
-    with pytest.raises(FacturationImpossible):
-        facturer(reservation_id, reception)
-    assert fiche_sejour(reservation_id)["reservation"]["numero_facture"] is None
+    ajouter_sejour(res_annulee, ch1, ARRIVEE, DEPART, prix_nuit_centimes=8000, user_id=reception)
+    annuler_reservation(res_annulee, reception, motif="Annulation client")
+    assert facturer(res_annulee, reception) == 1
+    assert fiche_sejour(res_annulee)["reservation"]["numero_facture"] == 1
+
+    ajouter_sejour(res_noshow, ch2, ARRIVEE, DEPART, prix_nuit_centimes=9000, user_id=reception)
+    declarer_no_show(res_noshow, reception, motif="Client non présenté")
+    assert facturer(res_noshow, reception) == 2
+    assert fiche_sejour(res_noshow)["reservation"]["numero_facture"] == 2
 
 
 def test_la_fiche_compte_et_totalise_comme_la_capture(reception: int) -> None:
@@ -520,7 +536,49 @@ def test_annuler_journalise_une_seule_fois(reception: int) -> None:
 
     fiche = fiche_sejour(reservation_id)
     assert fiche["statut_sejour"] == StatutReservation.annulee
+    assert fiche["reservation"]["annulee_le"] is not None
+    assert fiche["reservation"]["motif_annulation"] is None
     assert descriptions(reservation_id) == ["Réservation annulée"]
+
+
+def test_annuler_et_no_show_avec_motif_reprise_et_conflits(reception: int) -> None:
+    ch1 = creer_chambre("420", 420)
+    ch2 = creer_chambre("421", 421)
+    res_a = nouvelle_reservation()
+    ajouter_sejour(res_a, ch1, ARRIVEE, DEPART, user_id=reception)
+    annuler_reservation(res_a, reception, motif="  Demande téléphone  ")
+    fiche_a = fiche_sejour(res_a)
+    assert fiche_a["reservation"]["statut"] == StatutReservation.annulee
+    assert fiche_a["reservation"]["motif_annulation"] == "Demande téléphone"
+    assert fiche_a["reservation"]["annulee_le"] is not None
+    assert descriptions(res_a)[0] == "Réservation annulée (Demande téléphone)"
+
+    res_ns = nouvelle_reservation()
+    ajouter_sejour(res_ns, ch2, ARRIVEE, DEPART, user_id=reception)
+    declarer_no_show(res_ns, reception, motif="Absent à 23h")
+    declarer_no_show(res_ns, reception, motif="Ignoré")
+    fiche_ns = fiche_sejour(res_ns)
+    assert fiche_ns["statut_sejour"] == StatutReservation.no_show
+    assert fiche_ns["reservation"]["motif_annulation"] == "Absent à 23h"
+    assert fiche_ns["reservation"]["annulee_le"] is not None
+    assert descriptions(res_ns)[0] == "No-show déclaré (Absent à 23h)"
+    assert conflits_reprise(res_ns) == []
+
+    # Une autre réservation occupe désormais ch2 -> conflit détecté avant reprise
+    autre = nouvelle_reservation()
+    ajouter_sejour(autre, ch2, ARRIVEE, DEPART, user_id=reception)
+    conflits = conflits_reprise(res_ns)
+    assert len(conflits) == 1
+    assert conflits[0]["chambre_nom"] == "421"
+
+    # Reprise depuis no_show réinitialise annulee_le et motif_annulation
+    reprendre_reservation(res_ns, reception)
+    reprendre_reservation(res_ns, reception)
+    fiche_reprise = fiche_sejour(res_ns)
+    assert fiche_reprise["statut_sejour"] == StatutReservation.confirmee
+    assert fiche_reprise["reservation"]["annulee_le"] is None
+    assert fiche_reprise["reservation"]["motif_annulation"] is None
+    assert descriptions(res_ns).count("Réservation reprise") == 1
 
 
 def _etat_chambre(chambre_id: int) -> str:

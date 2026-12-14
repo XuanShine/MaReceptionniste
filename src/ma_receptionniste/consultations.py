@@ -23,6 +23,7 @@ from ma_receptionniste.facturation import (
     totaux,
 )
 from ma_receptionniste.models import (
+    STATUTS_INACTIFS,
     Chambre,
     ChambreChambreVirtuelle,
     ChambreVirtuelle,
@@ -64,12 +65,13 @@ STATUT_SEJOUR = {
     StatutReservation.en_cours: Affichage("En cours", "primary", "▶️"),
     StatutReservation.parti: Affichage("Parti", "ardoise", "👋"),
     StatutReservation.annulee: Affichage("Annulée", "negative", ""),
+    StatutReservation.no_show: Affichage("No-show", "secondary", ""),
 }
 
 
 def nom_planning(nom: str, statut: StatutReservation, *, arrive: bool = False) -> str:
     """Nom d'un séjour sur le planning. ▶️ suit l'arrivée du séjour, pas le statut de la réservation."""
-    if statut == StatutReservation.parti:
+    if statut == StatutReservation.parti or statut in STATUTS_INACTIFS:
         symbole = STATUT_SEJOUR[statut].symbole
     elif arrive:
         symbole = STATUT_SEJOUR[StatutReservation.en_cours].symbole
@@ -109,15 +111,19 @@ def nuits_entre(debut_sejour: date, fin_sejour: date, debut_fenetre: date, fin_f
 
 
 def repartir_sous_lignes(sejours: list[dict]) -> list[list[dict]]:
-    """Répartit les séjours d'une chambre en sous-lignes sans chevauchement."""
+    """Répartit les séjours d'une chambre en sous-lignes sans chevauchement (actifs en priorité)."""
     sous_lignes: list[list[dict]] = []
-    for sejour in sorted(sejours, key=lambda s: (s["date_debut"], s["date_fin"], s["id"])):
+    ordonnes = sorted(sejours, key=lambda s: (bool(s.get("inactif")), s["date_debut"], s["date_fin"], s["id"]))
+    for sejour in ordonnes:
+        debut, fin = sejour["date_debut"], sejour["date_fin"]
         for sous_ligne in sous_lignes:
-            if sous_ligne[-1]["date_fin"] <= sejour["date_debut"]:
+            if not any(s["date_debut"] < fin and debut < s["date_fin"] for s in sous_ligne):
                 sous_ligne.append(sejour)
                 break
         else:
             sous_lignes.append([sejour])
+    for sous_ligne in sous_lignes:
+        sous_ligne.sort(key=lambda s: (s["date_debut"], s["date_fin"], s["id"]))
     return sous_lignes or [[]]
 
 
@@ -221,17 +227,19 @@ def _sejours_visibles(
     avec_reglement: bool = False,
     avec_consommations: bool = False,
     avec_details: bool = False,
+    inclure_inactifs: bool = False,
 ) -> list[dict]:
     requete = (
         select(Sejour, Reservation, Client)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .outerjoin(Client, Client.id == Reservation.client_id)
         .options(selectinload(Sejour.etiquettes))
-        .where(Reservation.statut != StatutReservation.annulee)
         .where(Sejour.date_debut < fin)
         .where(Sejour.date_fin > debut)
         .order_by(Sejour.date_debut)
     )
+    if not inclure_inactifs:
+        requete = requete.where(Reservation.statut.notin_(STATUTS_INACTIFS))
     if avec_reglement or avec_consommations or avec_details:
         requete = requete.options(
             selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates),
@@ -259,6 +267,7 @@ def _sejours_visibles(
     sejours = []
     for sejour, reservation, client in session.exec(requete):
         nuits_visibles = nuits_entre(sejour.date_debut, sejour.date_fin, debut, fin)
+        statut_res = StatutReservation(str(reservation.statut))
         visible = {
             "id": sejour.id,
             "chambre_id": sejour.chambre_id,
@@ -269,7 +278,8 @@ def _sejours_visibles(
             "date_fin": sejour.date_fin,
             "nom": reservation.nom_occupant or sejour.nom_client or (client.nom if client else ""),
             "partenaire": reservation.partenaire,
-            "statut": StatutReservation(str(reservation.statut)),
+            "statut": statut_res,
+            "inactif": statut_res in STATUTS_INACTIFS,
             "arrive": bool(sejour.arrive),
             "etiquettes": etiquettes_triees(sejour.etiquettes),
             "nuits": nuits_visibles,
@@ -357,6 +367,8 @@ def _sejours_visibles(
                     "notes_client": ((client.notes if client else None) or "").strip() or None,
                     "facturation": (reservation.facturation or "").strip() or None,
                     "numeros_factures": factures_reservations[reservation_id],
+                    "annulee_le": reservation.annulee_le,
+                    "motif_annulation": reservation.motif_annulation,
                 }
             )
         sejours.append(visible)
@@ -370,6 +382,7 @@ def planning(
     aujourd_hui: date | None = None,
     *,
     avec_resume: bool = True,
+    inclure_inactifs: bool = False,
 ) -> dict:
     chambres = _lire_chambres(session)
     couleurs = couleurs_importance_en_session(session)
@@ -386,7 +399,13 @@ def planning(
     return {
         "chambres": chambres,
         "sejours": _sejours_visibles(
-            session, debut, fin, avec_reglement=True, avec_consommations=True, avec_details=True
+            session,
+            debut,
+            fin,
+            avec_reglement=True,
+            avec_consommations=True,
+            avec_details=True,
+            inclure_inactifs=inclure_inactifs,
         ),
         "evenements": evenements_visibles_en_session(session, debut, fin, couleurs=couleurs),
         "couleurs_importance": {imp.value: couleur for imp, couleur in couleurs.items()},
@@ -395,9 +414,9 @@ def planning(
     }
 
 
-def charger_planning(debut: date, fin: date) -> dict:
+def charger_planning(debut: date, fin: date, *, inclure_inactifs: bool = False) -> dict:
     with get_session() as session:
-        return planning(session, debut, fin, avec_resume=False)
+        return planning(session, debut, fin, avec_resume=False, inclure_inactifs=inclure_inactifs)
 
 
 def charger_resume() -> ResumeJour:
@@ -753,13 +772,13 @@ def lister_reservations_client(client_id: int | None) -> list[dict]:
 
 
 def lister_reservations_du_jour(jour: date | None = None) -> list[dict]:
-    """Réservations non annulées dont un séjour touche ce jour : arrivée, nuitée ou départ."""
+    """Réservations actives dont un séjour touche ce jour : arrivée, nuitée ou départ."""
     with get_session() as session:
         jour = jour or aujourd_hui_hotel(session)
         identifiants = session.exec(
             select(Reservation.id)
             .join(Sejour, Sejour.reservation_id == Reservation.id)
-            .where(Reservation.statut != StatutReservation.annulee)
+            .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Sejour.date_debut <= jour)
             .where(Sejour.date_fin >= jour)
             .distinct()
@@ -935,6 +954,9 @@ def fiche_sejour(reservation_id: int) -> dict | None:
         libelles = libelles_modes(modes)
         historique = sorted(reservation.historiques, key=lambda note: (note.date, note.id), reverse=True)
         debut, fin = _bornes(sejours)
+        from ma_receptionniste.reservations_internet import annulation_wubook_a_confirmer
+
+        wubook_annul_a_confirmer = annulation_wubook_a_confirmer(session, reservation)
         return {
             "id": reservation.id,
             "uuid": reservation.uuid,
@@ -965,7 +987,10 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 "notes_internes": reservation.notes_internes,
                 "notes_informatiques": reservation.notes_informatiques,
                 "facturation": reservation.facturation,
+                "annulee_le": reservation.annulee_le,
+                "motif_annulation": reservation.motif_annulation,
             },
+            "annulation_wubook_a_confirmer": wubook_annul_a_confirmer,
             "debut": debut,
             "fin": fin,
             "statut_sejour": StatutReservation(str(reservation.statut)),

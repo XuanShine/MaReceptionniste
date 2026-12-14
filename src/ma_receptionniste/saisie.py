@@ -39,6 +39,7 @@ from ma_receptionniste.facturation import (
 )
 from ma_receptionniste.models import (
     LIBELLES_MODES_PAR_DEFAUT,
+    STATUTS_INACTIFS,
     Chambre,
     ChambreVirtuelle,
     Client,
@@ -63,6 +64,7 @@ from ma_receptionniste.sejours import (
     INCHANGE,
     SejourInvalide,
     appliquer_delogements,
+    chambre_libre,
     enregistrer_sejour,
     verifier_dates_sejour,
     verifier_delogements_en_session,
@@ -612,6 +614,8 @@ def creer_reservation_complete(
                 setattr(reservation, cle, _vide(brut))
             else:
                 setattr(reservation, cle, _valeur_fiche(cle, brut))
+        if _statut_inactif(reservation.statut):
+            reservation.annulee_le = datetime.now(UTC)
         session.add(reservation)
         session.flush()
         assert reservation.id is not None
@@ -632,7 +636,7 @@ def creer_reservation_complete(
         session.commit()
         reservation_id = reservation.id
 
-    if not _statut_egal(statut_final, StatutReservation.annulee):
+    if not _statut_inactif(statut_final):
         for debut, fin in plages_modifiees:
             signaler_modification_disponibilites(debut, fin)
     return reservation_id
@@ -950,7 +954,7 @@ def ajouter_sejour(
         statut = session.exec(select(Reservation.statut).where(Reservation.id == reservation_id)).first()
         session.commit()
         sejour_id = sejour.id
-    if statut != StatutReservation.annulee:
+    if statut is None or not _statut_inactif(statut):
         signaler_modification_disponibilites(date_debut, date_fin)
     return sejour_id
 
@@ -1016,7 +1020,7 @@ def modifier_sejour(
         _adapter_consommations_au_sejour(session, reservation_id, {ancienne_chambre_id: chambre_id})
         _journaliser(session, reservation_id, user_id, f"Séjour modifié : {_decrire(session, sejour)}")
         session.commit()
-    if statut != StatutReservation.annulee and (
+    if (statut is None or not _statut_inactif(statut)) and (
         ancien_debut != date_debut or ancienne_fin != date_fin or ancienne_chambre_id != chambre_id
     ):
         signaler_modification_disponibilites(ancien_debut, ancienne_fin)
@@ -1039,7 +1043,7 @@ def supprimer_sejour(sejour_id: int, user_id: int | None = None) -> None:
         session.delete(sejour)
         _adapter_consommations_au_sejour(session, sejour.reservation_id)
         session.commit()
-    if statut != StatutReservation.annulee:
+    if statut is None or not _statut_inactif(statut):
         signaler_modification_disponibilites(debut, fin)
 
 
@@ -1074,7 +1078,7 @@ def dupliquer_sejour(sejour_id: int, user_id: int | None = None) -> int:
         session.commit()
         assert copie.id is not None
         copie_id = copie.id
-    if not _statut_egal(statut, StatutReservation.annulee):
+    if statut is None or not _statut_inactif(statut):
         signaler_modification_disponibilites(debut, fin)
     return copie_id
 
@@ -1131,11 +1135,14 @@ def separer_sejour(
         premiere_chambre_source = sejours_source[0].chambre_id
         statut_source = StatutReservation(str(source_reservation.statut))
         nouveau_statut = statut_source if copier_statut else StatutReservation.confirmee
+        nouveau_inactif = nouveau_statut in STATUTS_INACTIFS
 
         nouvelle = Reservation(
             client_id=source_reservation.client_id if copier_client else None,
             rcode=None,
             statut=nouveau_statut,
+            annulee_le=source_reservation.annulee_le if nouveau_inactif else None,
+            motif_annulation=source_reservation.motif_annulation if nouveau_inactif else None,
             partenaire=source_reservation.partenaire if copier_partenaire else None,
             numero_reservation_partenaire=(
                 source_reservation.numero_reservation_partenaire if copier_partenaire else None
@@ -1201,16 +1208,14 @@ def separer_sejour(
         )
 
         debut, fin = sejour.date_debut, sejour.date_fin
-        changement_annulation = (statut_source == StatutReservation.annulee) != (
-            nouveau_statut == StatutReservation.annulee
-        )
+        changement_inactivite = _statut_inactif(statut_source) != _statut_inactif(nouveau_statut)
         nouvelle_id = nouvelle.id
         nouvelle_uuid = nouvelle.uuid
         assert sejour.id is not None
         sejour_deplace_id = sejour.id
         session.commit()
 
-    if changement_annulation:
+    if changement_inactivite:
         signaler_modification_disponibilites(debut, fin)
     return ResultatSeparationSejour(
         reservation_id=nouvelle_id,
@@ -1252,7 +1257,7 @@ def deloger_sejours(deplacements: Mapping[int, int], user_id: int | None = None)
             _adapter_consommations_au_sejour(session, reservation_id, chambres)
         session.commit()
     for changement in changements:
-        if changement.ancienne_type_chambre_id != changement.nouvelle_type_chambre_id:
+        if changement.est_actif and changement.ancienne_type_chambre_id != changement.nouvelle_type_chambre_id:
             signaler_modification_disponibilites(changement.date_debut, changement.date_fin)
     return len(changements)
 
@@ -1680,31 +1685,108 @@ def supprimer_reglement(
         session.commit()
 
 
-def annuler_reservation(reservation_id: int, user_id: int | None = None) -> None:
+def _confirmer_annulation_wubook_en_session(session: Session, reservation: Reservation) -> None:
+    if reservation.rcode is None:
+        return
+    from ma_receptionniste.reservations_internet import confirmer_annulation_wubook_en_session
+
+    confirmer_annulation_wubook_en_session(session, reservation)
+
+
+def _passer_statut_inactif(
+    reservation_id: int,
+    user_id: int | None,
+    *,
+    cible: StatutReservation,
+    libelle_journal: str,
+    motif: str | None = None,
+) -> None:
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)
-        if reservation is None or reservation.statut == StatutReservation.annulee:
+        if reservation is None or reservation.statut == cible:
             return
-        plages = list(
-            session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+        etait_actif = not _statut_inactif(reservation.statut)
+        motif_propre = _vide(motif)
+        plages = (
+            list(
+                session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
+            )
+            if etait_actif
+            else []
         )
-        reservation.statut = StatutReservation.annulee
+        reservation.statut = cible
+        reservation.annulee_le = datetime.now(UTC)
+        reservation.motif_annulation = motif_propre
         session.add(reservation)
-        _journaliser(session, reservation_id, user_id, "Réservation annulée")
+        _confirmer_annulation_wubook_en_session(session, reservation)
+        description = f"{libelle_journal} ({motif_propre})" if motif_propre else libelle_journal
+        _journaliser(session, reservation_id, user_id, description)
         session.commit()
     for debut, fin in plages:
         signaler_modification_disponibilites(debut, fin)
 
 
+def annuler_reservation(reservation_id: int, user_id: int | None = None, *, motif: str | None = None) -> None:
+    _passer_statut_inactif(
+        reservation_id,
+        user_id,
+        cible=StatutReservation.annulee,
+        libelle_journal="Réservation annulée",
+        motif=motif,
+    )
+
+
+def declarer_no_show(reservation_id: int, user_id: int | None = None, *, motif: str | None = None) -> None:
+    _passer_statut_inactif(
+        reservation_id,
+        user_id,
+        cible=StatutReservation.no_show,
+        libelle_journal="No-show déclaré",
+        motif=motif,
+    )
+
+
+def conflits_reprise(reservation_id: int) -> list[dict]:
+    """Retourne les séjours dont la chambre est occupée ou bloquée sur leur période."""
+    with get_session() as session:
+        sejours = session.exec(
+            select(Sejour, Chambre)
+            .join(Chambre, Chambre.id == Sejour.chambre_id)
+            .where(Sejour.reservation_id == reservation_id)
+            .order_by(Sejour.date_debut, Sejour.id)
+        ).all()
+        conflits: list[dict] = []
+        for sejour, chambre in sejours:
+            if not chambre_libre(
+                session,
+                sejour.chambre_id,
+                sejour.date_debut,
+                sejour.date_fin,
+                reservation_exclue_id=reservation_id,
+            ):
+                conflits.append(
+                    {
+                        "sejour_id": sejour.id,
+                        "chambre_id": sejour.chambre_id,
+                        "chambre_nom": chambre.nom,
+                        "date_debut": sejour.date_debut,
+                        "date_fin": sejour.date_fin,
+                    }
+                )
+        return conflits
+
+
 def reprendre_reservation(reservation_id: int, user_id: int | None) -> None:
     with get_session() as session:
         reservation = session.get(Reservation, reservation_id)
-        if reservation is None or reservation.statut != StatutReservation.annulee:
+        if reservation is None or not _statut_inactif(reservation.statut):
             return
         plages = list(
             session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
         )
         reservation.statut = StatutReservation.confirmee
+        reservation.annulee_le = None
+        reservation.motif_annulation = None
         session.add(reservation)
         _journaliser(session, reservation_id, user_id, "Réservation reprise")
         session.commit()
@@ -1776,9 +1858,17 @@ def enregistrer_fiche(
         if nouveau_sejour is not None:
             sejour_cree = _ajouter_sejour_en_session(session, reservation_id, user_id, **nouveau_sejour)
             libelles.append("Séjour")
-            if reservation.statut != StatutReservation.annulee:
+            if not _statut_inactif(reservation.statut):
                 plages_modifiees.append((sejour_cree.date_debut, sejour_cree.date_fin))
-        if ancien_statut != reservation.statut and StatutReservation.annulee in (ancien_statut, reservation.statut):
+        ancien_inactif = _statut_inactif(ancien_statut)
+        nouveau_inactif = _statut_inactif(reservation.statut)
+        if nouveau_inactif and not ancien_inactif:
+            reservation.annulee_le = datetime.now(UTC)
+            _confirmer_annulation_wubook_en_session(session, reservation)
+        elif not nouveau_inactif and ancien_inactif:
+            reservation.annulee_le = None
+            reservation.motif_annulation = None
+        if ancien_inactif != nouveau_inactif:
             plages_modifiees.extend(
                 session.exec(select(Sejour.date_debut, Sejour.date_fin).where(Sejour.reservation_id == reservation_id))
             )
@@ -1811,8 +1901,6 @@ def facturer(reservation_id: int, user_id: int | None) -> int:
         reservation = session.get(Reservation, reservation_id)
         if reservation is None:
             raise FacturationImpossible("Réservation introuvable")
-        if reservation.statut == StatutReservation.annulee:
-            raise FacturationImpossible("Une réservation annulée ne peut pas être facturée")
     heritage = numero_sans_archive(reservation_id)
     if heritage is not None:
         return heritage.numero
@@ -1881,6 +1969,12 @@ def _comparable(valeur: object) -> object:
 
 def _statut_egal(valeur: object, attendu: StatutReservation) -> bool:
     return valeur == attendu or valeur == attendu.value
+
+
+def _statut_inactif(valeur: object) -> bool:
+    if isinstance(valeur, StatutReservation):
+        return valeur in STATUTS_INACTIFS
+    return str(valeur) in {statut.value for statut in STATUTS_INACTIFS}
 
 
 def _valeur_fiche(cle: str, valeur: object) -> object:

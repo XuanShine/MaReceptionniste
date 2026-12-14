@@ -90,6 +90,12 @@ class StatutReservation(StrEnum):
     en_cours = "en_cours"
     parti = "parti"
     annulee = "annulee"
+    no_show = "no_show"
+
+
+STATUTS_INACTIFS: frozenset[StatutReservation] = frozenset(
+    {StatutReservation.annulee, StatutReservation.no_show}
+)
 
 
 class ModeReglement(StrEnum):
@@ -482,6 +488,8 @@ class Reservation(SQLModel, table=True):
     notes_informatiques: str | None = None
     notes_facturation: str | None = None
     facturation: str | None = None
+    annulee_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    motif_annulation: str | None = None
 
     client: Client | None = Relationship(back_populates="reservations")
     sejours: list["Sejour"] = Relationship(back_populates="reservation", sa_relationship_kwargs=_LA_BASE_DECIDE)
@@ -506,6 +514,7 @@ class AnnulationInternetTraitee(SQLModel, table=True):
 
     hotel_id: int | None = champ_hotel_id(primary_key=True)
     rcode: int = Field(primary_key=True)
+    confirmee: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
 
 class Facture(SQLModel, table=True):

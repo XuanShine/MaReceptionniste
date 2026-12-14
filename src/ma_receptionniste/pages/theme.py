@@ -1474,6 +1474,36 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   }
   .fiche-table-reglements .fiche-champ-card .q-field__native { text-align: left !important; }
 }
+.carte-sejour-fantome {
+  opacity: 0.78;
+  transition: opacity 0.15s ease, box-shadow 0.15s ease;
+}
+.carte-sejour-fantome:hover {
+  opacity: 0.96;
+}
+.carte-sejour-fantome-annulee {
+  background-color: #fdf2f2;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(197, 48, 48, 0.06) 0 5px,
+    transparent 5px 11px
+  );
+  border: 1px dashed rgba(197, 48, 48, 0.55);
+  color: #9b2c2c;
+}
+.carte-sejour-fantome-no-show {
+  background-color: #f5f3fa;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(124, 111, 176, 0.08) 0 5px,
+    transparent 5px 11px
+  );
+  border: 1px dashed rgba(124, 111, 176, 0.6);
+  color: #5b4e8d;
+}
+.carte-sejour-fantome-nom {
+  text-decoration: line-through;
+}
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

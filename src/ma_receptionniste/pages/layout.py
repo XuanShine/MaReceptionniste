@@ -16,6 +16,7 @@ from ma_receptionniste.auth import (
 from ma_receptionniste.chiffrement import est_staging
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import aujourd_hui_hotel
+from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
@@ -309,10 +310,12 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                 )
                 _infobulle(bandeau_menu, "Environnement de test — envoi WuBook désactivé")
         with ui.row().classes("w-full items-center no-wrap gap-2 justify-between px-3 pt-4 pb-3") as en_tete:
-            marque = ui.column().classes("gap-0 min-w-0").mark("marque-menu")
-            with marque:
-                ui.label(nom_etablissement).classes("text-lg font-semibold text-primary leading-tight")
-                ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
+            with ui.row().classes("items-center no-wrap gap-2.5 min-w-0"):
+                logo_marque(34).mark("logo-menu")
+                marque = ui.column().classes("gap-0 min-w-0").mark("marque-menu")
+                with marque:
+                    ui.label(nom_etablissement).classes("text-lg font-semibold text-primary leading-tight truncate")
+                    ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
             texte_reduction = _texte_reduction(reduit)
             bouton_reduire = (
                 ui.button(
@@ -425,10 +428,16 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             tiroir.props.set_bool("mini", est_reduit)
             if est_reduit:
                 tiroir.classes(add="menu-reduit overflow-x-hidden")
-                en_tete.classes(add="justify-center px-1", remove="justify-between px-3")
+                en_tete.classes(
+                    add="column items-center gap-1.5 px-1 pt-3 pb-2",
+                    remove="row no-wrap justify-between gap-2 px-3 pt-4 pb-3",
+                )
             else:
                 tiroir.classes(remove="menu-reduit overflow-x-hidden")
-                en_tete.classes(add="justify-between px-3", remove="justify-center px-1")
+                en_tete.classes(
+                    add="row no-wrap justify-between gap-2 px-3 pt-4 pb-3",
+                    remove="column items-center gap-1.5 px-1 pt-3 pb-2",
+                )
             marque.set_visibility(not est_reduit)
             if bandeau_menu is not None and libelle_bandeau_menu is not None:
                 libelle_bandeau_menu.set_visibility(not est_reduit)

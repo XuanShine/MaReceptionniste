@@ -24,7 +24,11 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
 )
-from ma_receptionniste.reservations_internet import traiter_annulation_internet, vider_cache_reservations_internet
+from ma_receptionniste.reservations_internet import (
+    ecrire_cache_reservations_internet,
+    traiter_annulation_internet,
+    vider_cache_reservations_internet,
+)
 from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
 
@@ -1079,3 +1083,56 @@ async def test_import_produit_lie_recurrent_sans_chambre_conserve_premiere_nuite
     assert conso["quantite_par_jour"] == 2
     assert conso["dates"] == [aujourd_hui]
     assert (conso["quantite"], conso["montant"]) == (2, 2000)
+
+
+async def test_bandeau_alerte_annulation_wubook_sur_fiche_confirmer_ou_ignorer(user: User, base_import) -> None:
+    aujourd_hui = date.today()
+    with Session(base_import) as session:
+        register_user(session, "bandeau-wubook@hotel-panorama.fr", "Réception", "panorama-bandeau")
+        r1 = Reservation(rcode=9501, nom_occupant="Client Confirme")
+        r2 = Reservation(rcode=9502, nom_occupant="Client Ignore")
+        session.add_all([r1, r2])
+        session.commit()
+        r1_id, r1_uuid = r1.id, r1.uuid
+        r2_id, r2_uuid = r2.id, r2.uuid
+
+    ecrire_cache_reservations_internet(
+        {
+            rcode: _reservation(
+                "fetch_bookings",
+                _payload(code=rcode, status=5, arrival=aujourd_hui, customer_name="Client", customer_surname="Test"),
+            )
+            for rcode in (9501, 9502)
+        }
+    )
+    assert traiter_annulation_internet(9501) == r1_id
+    assert traiter_annulation_internet(9502) == r2_id
+
+    await user.open("/login")
+    user.find("Email").type("bandeau-wubook@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-bandeau")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    # Fiche 1 : bandeau visible -> confirmer l'annulation via le bandeau
+    await user.open(f"/reservations/{r1_uuid}")
+    await user.should_see(marker="bandeau-annulation-wubook", retries=20)
+    user.find(marker="confirmer-annulation-wubook").click()
+    await user.should_see("Annuler la réservation ?", retries=10)
+    with user.scope(kind=ui.dialog, marker="confirmation-annulation"):
+        user.find(kind=ui.button, content="Annuler la réservation").click()
+    await user.should_see("Réservation annulée", retries=20)
+    await user.should_not_see(marker="bandeau-annulation-wubook")
+
+    # Si reprise ensuite, le bandeau d'annulation WuBook ne réapparaît pas
+    user.find("Reprendre").click()
+    await user.should_see("Réservation reprise", retries=20)
+    await user.should_not_see(marker="bandeau-annulation-wubook")
+
+    # Fiche 2 : bouton Ignorer sur le bandeau
+    await user.open(f"/reservations/{r2_uuid}")
+    await user.should_see(marker="bandeau-annulation-wubook", retries=20)
+    user.find(marker="ignorer-annulation-wubook").click()
+    await user.should_see("Alerte d'annulation WuBook ignorée", retries=20)
+    await user.should_not_see(marker="bandeau-annulation-wubook")
+    assert fiche_sejour(r2_id)["reservation"]["statut"] == StatutReservation.confirmee

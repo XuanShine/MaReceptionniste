@@ -36,7 +36,6 @@ from ma_receptionniste.models import (
     Sejour,
     SejourTaxeSejour,
     StatutCollecteTaxe,
-    StatutReservation,
     TypeDestinataire,
     TypeFacture,
 )
@@ -751,8 +750,6 @@ def elements_a_facturer(sejour_id: int) -> ElementsAFacturer:
         reservation = _charger(session, sejour_id)
         if reservation is None:
             raise EmissionImpossible("Réservation introuvable")
-        if reservation.statut == StatutReservation.annulee:
-            raise EmissionImpossible("Une réservation annulée ne peut pas être facturée")
         if _est_legacy_sans_archive(session, reservation):
             raise EmissionImpossible("Une facture est déjà émise pour ce séjour")
         sejours_tries = sorted(reservation.sejours, key=lambda item: (item.date_debut, item.id or 0))
@@ -838,8 +835,6 @@ def preparer_devis(sejour_id: int) -> Devis:
         reservation = _charger(session, sejour_id)
         if reservation is None:
             raise EmissionImpossible("Réservation introuvable")
-        if reservation.statut == StatutReservation.annulee:
-            raise EmissionImpossible("Une réservation annulée ne peut pas faire l'objet d'un devis")
         identite = _identite_de_session(session)
         valider_identite_facturation(identite)
         destinataire = _destinataire_reservation(
@@ -1264,8 +1259,6 @@ def _composer(
     *,
     selection: SelectionFacture | None = None,
 ) -> ApercuFacture:
-    if reservation.statut == StatutReservation.annulee:
-        raise EmissionImpossible("Une réservation annulée ne peut pas être facturée")
     if _est_legacy_sans_archive(session, reservation):
         raise EmissionImpossible("Une facture est déjà émise pour ce séjour")
     identite = _identite_de_session(session)

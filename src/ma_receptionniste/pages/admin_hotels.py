@@ -31,6 +31,7 @@ from ma_receptionniste.auth import (
     selectionner_hotel,
 )
 from ma_receptionniste.envoi_email import smtp_est_configure
+from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.layout import (
     afficher_lien_reinitialisation,
     badge,
@@ -166,11 +167,13 @@ async def console_admin_hotels() -> PlainTextResponse | None:
     with ui.column().classes("w-full max-w-[1200px] mx-auto px-2 sm:px-6 py-3 sm:py-6 gap-4 sm:gap-5 min-w-0"):
         bandeau_staging()
         with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
-            with ui.column().classes("gap-0 min-w-0"):
-                ui.label("Administration de la plateforme").classes("text-xl sm:text-2xl font-semibold")
-                ui.label(f"Super-administrateur : {utilisateur.nom} ({utilisateur.email})").classes(
-                    "text-sm text-ardoise break-all"
-                )
+            with ui.row().classes("items-center gap-3 min-w-0"):
+                logo_marque(40).mark("logo-admin")
+                with ui.column().classes("gap-0 min-w-0"):
+                    ui.label("Administration de la plateforme").classes("text-xl sm:text-2xl font-semibold")
+                    ui.label(f"Super-administrateur : {utilisateur.nom} ({utilisateur.email})").classes(
+                        "text-sm text-ardoise break-all"
+                    )
             with ui.row().classes("items-center gap-2 flex-wrap"):
                 if mes_hotels:
                     ui.button(

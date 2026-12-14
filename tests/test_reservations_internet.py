@@ -20,6 +20,7 @@ from ma_receptionniste.auth import register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.facturation import (
     SelectionFacture,
+    aujourd_hui_hotel,
     destinataire_de_sejour,
     emettre_facture,
     format_euros,
@@ -27,6 +28,7 @@ from ma_receptionniste.facturation import (
     preparer_devis,
 )
 from ma_receptionniste.models import (
+    AnnulationInternetTraitee,
     CategorieLigne,
     Chambre,
     ChambreChambreVirtuelle,
@@ -53,10 +55,12 @@ from ma_receptionniste.reservations_internet import (
     definir_reservation_internet_ignoree,
     ecrire_cache_reservations_internet,
     enregistrer_reservation_internet,
+    ignorer_alerte_annulation_wubook,
     lister_reservations_internet,
     obtenir_reservation_internet,
     preparer_brouillon_internet,
     telecharger_reservations_wubook,
+    traiter_annulation_internet,
     vider_cache_reservations_internet,
 )
 from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
@@ -1943,3 +1947,47 @@ def test_notes_informatiques_affichent_nom_chambre_pour_room_id(base, monkeypatc
     assert "Chambre #1 : Suite OTA (room_id=999001)" in notes_secours
     assert "Chambre #2 (room_id=999002)" in notes_secours
     assert "Chambre #2 : " not in notes_secours
+
+
+def test_alerte_annulation_wubook_confirmee_ou_ignoree(base, hotel_defaut_id: int) -> None:
+    from ma_receptionniste.saisie import annuler_reservation, reprendre_reservation
+
+    aujourd_hui = aujourd_hui_hotel()
+    with Session(base) as session:
+        r1 = Reservation(rcode=8801, nom_occupant="Client A", statut=StatutReservation.confirmee)
+        r2 = Reservation(rcode=8802, nom_occupant="Client B", statut=StatutReservation.confirmee)
+        r3 = Reservation(rcode=8803, nom_occupant="Client C", statut=StatutReservation.no_show)
+        session.add_all([r1, r2, r3])
+        session.commit()
+        r1_id, r2_id = r1.id, r2.id
+
+    ecrire_cache_reservations_internet(
+        {
+            8801: _resa_wubook(code=8801, status=5, was_modified=0, arrival=aujourd_hui),
+            8802: _resa_wubook(code=8802, status=5, was_modified=0, arrival=aujourd_hui),
+            8803: _resa_wubook(code=8803, status=5, was_modified=0, arrival=aujourd_hui),
+        }
+    )
+
+    # r3 est déjà en no_show -> son annulation WuBook n'est plus en attente dans Réservations Internet
+    lignes, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    assert {item["rcode"] for item in lignes} == {8801, 8802}
+
+    # Avant traitement, le cache signale une annulation WuBook à confirmer sur la fiche
+    assert fiche_sejour(r1_id)["annulation_wubook_a_confirmer"] is True
+    assert traiter_annulation_internet(8801) == r1_id
+    assert fiche_sejour(r1_id)["annulation_wubook_a_confirmer"] is True
+
+    # Confirmer l'annulation locale masque le bandeau et le garde masqué même si reprise ensuite
+    annuler_reservation(r1_id)
+    assert fiche_sejour(r1_id)["annulation_wubook_a_confirmer"] is False
+    reprendre_reservation(r1_id, None)
+    assert fiche_sejour(r1_id)["annulation_wubook_a_confirmer"] is False
+
+    # Ignorer l'alerte depuis la fiche r2 la marque confirmée
+    assert traiter_annulation_internet(8802) == r2_id
+    assert ignorer_alerte_annulation_wubook(r2_id) is True
+    assert fiche_sejour(r2_id)["annulation_wubook_a_confirmer"] is False
+    with Session(base) as session:
+        ligne = session.get(AnnulationInternetTraitee, (hotel_defaut_id, 8802))
+        assert ligne is not None and ligne.confirmee is True

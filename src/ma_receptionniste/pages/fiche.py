@@ -41,6 +41,7 @@ from ma_receptionniste.facturation import (
 )
 from ma_receptionniste.models import (
     LIBELLES_STATUT_TAXE,
+    STATUTS_INACTIFS,
     Client,
     ModeCalculTaxeSejour,
     ModeReglement,
@@ -74,6 +75,7 @@ from ma_receptionniste.reservations_internet import (
     ResultatImportInternet,
     actualiser_petits_dejeuners_inclus,
     enregistrer_reservation_internet,
+    ignorer_alerte_annulation_wubook,
     preparer_brouillon_internet,
 )
 from ma_receptionniste.saisie import (
@@ -89,7 +91,9 @@ from ma_receptionniste.saisie import (
     ajouter_sejour,
     annuler_reservation,
     champs_modifies,
+    conflits_reprise,
     creer_client,
+    declarer_no_show,
     definir_arrivee_sejour,
     delier_client,
     dupliquer_reservation,
@@ -417,6 +421,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     etiquette_en_cours = False
     sejour_taxes_id: int | None = None
     taxes_catalogue: list[dict] = await run_io(lister_taxes_sejour, actives_seulement=True) or []
+    aujourd_hui_fiche: date = date.today() if est_brouillon else (await run_io(aujourd_hui_hotel) or date.today())
     taxe_en_cours = False
     vente_en_cours = False
     consommation_a_supprimer: dict | None = None
@@ -463,8 +468,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         rafraichir_ctrl_z()
 
     def statut_courant() -> StatutReservation:
-        if donnees["reservation"]["statut"] == StatutReservation.annulee:
-            return StatutReservation.annulee
+        if donnees["reservation"]["statut"] in STATUTS_INACTIFS:
+            return donnees["reservation"]["statut"]
         if valeurs.get("statut") in OPTIONS_STATUT:
             return StatutReservation(str(valeurs["statut"]))
         return donnees["reservation"]["statut"]
@@ -598,6 +603,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 and _code_statut(nouveaux.get("statut")) == StatutReservation.en_cours.value
             ):
                 dessiner_sejours()
+            if "statut" in modifies:
+                await bandeaux_statut.refresh()
+                await actions.refresh()
             if not silencieux:
                 if any(cle in modifies for cle in ("statut", "partenaire", "nom_occupant")):
                     await rafraichir_reservations_client()
@@ -763,6 +771,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await consommations.refresh()
         await totaux.refresh()
         await rafraichir_reservations_client()
+        await actions.refresh()
         await historique.refresh()
         compter()
         actualiser_solde_reglement()
@@ -773,6 +782,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             await consommations.refresh()
         await totaux.refresh()
         await rafraichir_reservations_client()
+        await actions.refresh()
         await historique.refresh()
         compter()
         actualiser_solde_reglement()
@@ -908,6 +918,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         valeurs["statut"] = _valeur_affichee(nouveaux["statut"])
         actualiser_entete()
         await statut_entete.refresh()
+        await bandeaux_statut.refresh()
         await infos_facture.refresh()
         await rafraichir_reservations_client()
         verrouiller_client()
@@ -915,31 +926,72 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await historique.refresh()
         compter()
 
-    async def annuler() -> None:
+    async def annuler(motif: str | None = None) -> None:
         await purger_tout()
         avant_statut = donnees["reservation"]["statut"]
-        await run_io(annuler_reservation, reservation_id, user_id)
+        await run_io(annuler_reservation, reservation_id, user_id, motif=motif)
         await appliquer_changement_statut_global()
         if avant_statut != StatutReservation.annulee:
+            motif_propre = (motif or "").strip() or None
             tracer(
                 "Réservation",
                 "Statut",
                 f"{_libelle_statut(avant_statut)} -> {_libelle_statut(StatutReservation.annulee)}",
+                detail=motif_propre,
             )
         ui.notify("Réservation annulée", type="warning")
+
+    async def passer_no_show(motif: str | None = None) -> None:
+        await purger_tout()
+        avant_statut = donnees["reservation"]["statut"]
+        await run_io(declarer_no_show, reservation_id, user_id, motif=motif)
+        await appliquer_changement_statut_global()
+        if avant_statut != StatutReservation.no_show:
+            motif_propre = (motif or "").strip() or None
+            tracer(
+                "Réservation",
+                "Statut",
+                f"{_libelle_statut(avant_statut)} -> {_libelle_statut(StatutReservation.no_show)}",
+                detail=motif_propre,
+            )
+        ui.notify("No-show déclaré", type="warning")
 
     async def reprendre() -> None:
         await purger_tout()
         avant_statut = donnees["reservation"]["statut"]
         await run_io(reprendre_reservation, reservation_id, user_id)
         await appliquer_changement_statut_global()
-        if avant_statut == StatutReservation.annulee:
+        if avant_statut in STATUTS_INACTIFS:
             tracer(
                 "Réservation",
                 "Statut",
-                f"{_libelle_statut(StatutReservation.annulee)} -> {_libelle_statut(donnees['reservation']['statut'])}",
+                f"{_libelle_statut(avant_statut)} -> {_libelle_statut(donnees['reservation']['statut'])}",
             )
         ui.notify("Réservation reprise", type="positive")
+
+    async def demander_reprise() -> None:
+        await purger_tout()
+        conflits = await run_io(conflits_reprise, reservation_id)
+        if not conflits:
+            await reprendre()
+            return
+        liste_conflits_reprise.clear()
+        with liste_conflits_reprise:
+            for conflit in conflits:
+                ui.label(
+                    f"• Chambre {conflit['chambre_nom']} : "
+                    f"{date_courte(conflit['date_debut'])} → {date_courte(conflit['date_fin'])}"
+                )
+        confirmation_reprise_conflit.open()
+
+    async def ignorer_wubook_annulation() -> None:
+        if est_brouillon:
+            return
+        await purger_tout()
+        await run_io(ignorer_alerte_annulation_wubook, reservation_id)
+        await recharger_donnees()
+        await bandeaux_statut.refresh()
+        ui.notify("Alerte d'annulation WuBook ignorée", type="info")
 
     async def modifier_ligne(ligne: dict) -> None:
         await purger_tout()
@@ -1143,11 +1195,12 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     def statut_entete() -> None:
         statut = statut_courant()
         with ui.row().classes("items-center gap-1.5 no-wrap"):
-            if statut == StatutReservation.annulee:
+            if statut in STATUTS_INACTIFS:
                 champs.pop("statut", None)
+                aff = STATUT_SEJOUR[statut]
                 etiquette = (
-                    ui.badge(STATUT_SEJOUR[StatutReservation.annulee].libelle)
-                    .props("color=negative-soft text-color=negative")
+                    ui.badge(aff.libelle)
+                    .props(f"color={aff.couleur}-soft text-color={aff.couleur}")
                     .classes("px-2 py-1 font-medium")
                     .mark("badge-statut")
                 )
@@ -1651,9 +1704,65 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         _totaux(donnees["totaux"])
 
     @ui.refreshable
+    def bandeaux_statut() -> None:
+        if est_brouillon:
+            return
+        statut = donnees["reservation"]["statut"]
+        if donnees.get("annulation_wubook_a_confirmer") and statut not in STATUTS_INACTIFS:
+            with (
+                ui.row()
+                .classes(
+                    "w-full items-center justify-between gap-3 px-6 py-2.5 bg-amber-50 "
+                    "border-b border-amber-200 flex-wrap"
+                )
+                .mark("bandeau-annulation-wubook")
+            ):
+                with ui.row().classes("items-center gap-2 min-w-0"):
+                    ui.icon("warning", size="1.15rem").classes("text-warning shrink-0")
+                    ui.label(
+                        "Annulation WuBook reçue — cette réservation est encore active sur le planning."
+                    ).classes("text-sm font-medium text-slate-800")
+                with ui.row().classes("items-center gap-2 shrink-0"):
+                    ui.button(
+                        "Confirmer l'annulation",
+                        icon="event_busy",
+                        on_click=ouvrir_confirmation_annulation,
+                    ).props("outline dense color=negative").mark("confirmer-annulation-wubook")
+                    ui.button(
+                        "Ignorer",
+                        on_click=ignorer_wubook_annulation,
+                    ).props("flat dense color=ardoise").mark("ignorer-annulation-wubook")
+        if statut in STATUTS_INACTIFS:
+            aff = STATUT_SEJOUR[statut]
+            est_annul = statut == StatutReservation.annulee
+            fond_b = "bg-negative-soft border-red-200" if est_annul else "bg-secondary-soft border-purple-200"
+            titre_b = "Réservation annulée" if est_annul else "No-show déclaré"
+            annulee_le = donnees["reservation"].get("annulee_le")
+            motif_annul = donnees["reservation"].get("motif_annulation")
+            details_b = [f"{titre_b} le {date_heure(annulee_le)}" if annulee_le is not None else titre_b]
+            if motif_annul:
+                details_b.append(f"Motif : {motif_annul}")
+            with (
+                ui.row()
+                .classes(f"w-full items-center gap-2 px-6 py-2.5 {fond_b} border-b flex-wrap")
+                .mark("bandeau-statut-inactif")
+            ):
+                ui.icon("event_busy" if est_annul else "person_off", size="1.15rem").classes(
+                    f"text-{aff.couleur} shrink-0"
+                )
+                ui.label(" · ".join(details_b)).classes(f"text-sm font-medium text-{aff.couleur}")
+
+    @ui.refreshable
     def actions() -> None:
-        annulee = donnees["reservation"]["statut"] == StatutReservation.annulee
-        facturation_active = not est_brouillon and not annulee
+        statut = statut_courant()
+        est_inactif = statut in STATUTS_INACTIFS
+        facturation_active = not est_brouillon
+        peut_no_show = (
+            not est_brouillon
+            and statut == StatutReservation.confirmee
+            and donnees.get("debut") is not None
+            and donnees["debut"] <= aujourd_hui_fiche
+        )
         with (
             ui.button("Facturer", icon="receipt_long", on_click=consulter_facture)
             .props("outline")
@@ -1662,11 +1771,18 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             _pastille_checkin(aide_checkin, 7, marque="etape-checkin-7-bouton", classes="ml-1.5")
         bouton_facturer.set_enabled(facturation_active)
         bouton_devis(reservation_id, actif=facturation_active, avant=purger_tout)
-        ui.button("Annuler la réservation", icon="event_busy", on_click=confirmation_annulation.open).props(
+        if not est_inactif:
+            (
+                ui.button("No-show", icon="person_off", on_click=ouvrir_confirmation_no_show)
+                .props("outline color=secondary")
+                .mark("bouton-no-show")
+                .set_enabled(peut_no_show)
+            )
+        ui.button("Annuler la réservation", icon="event_busy", on_click=ouvrir_confirmation_annulation).props(
             "outline color=negative"
-        ).set_enabled(facturation_active)
-        ui.button("Reprendre", icon="event_available", on_click=reprendre).props("outline").set_enabled(
-            not est_brouillon and annulee
+        ).set_enabled(not est_brouillon and not est_inactif)
+        ui.button("Reprendre", icon="event_available", on_click=demander_reprise).props("outline").set_enabled(
+            not est_brouillon and est_inactif
         )
         ui.button("Dupliquer", icon="content_copy", on_click=ouvrir_duplication).props("outline").mark(
             "bouton-dupliquer"
@@ -2555,12 +2671,71 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             sur_supprimer=supprimer_ligne_brouillon if est_brouillon else supprimer_ligne_existante,
             estimer_taxe=estimer_taxe_locale,
         )
-        confirmation_annulation = _confirmation(
-            "Annuler la réservation ?",
-            "Elle passe au statut « Annulée » et ses chambres sont libérées sur le planning.",
-            "Annuler la réservation",
-            annuler,
-        )
+        with (
+            ui.dialog().mark("confirmation-annulation") as confirmation_annulation,
+            ui.card().classes("w-[28rem] max-w-[95vw] gap-3 p-5"),
+        ):
+            ui.label("Annuler la réservation ?").classes("text-base font-semibold")
+            ui.label("Elle passe au statut « Annulée » et ses chambres sont libérées sur le planning.").classes(
+                "text-sm text-ardoise"
+            )
+            motif_annulation_input = ui.input("Motif (optionnel)").classes("w-full").mark("motif-annulation")
+
+            async def _executer_annulation() -> None:
+                confirmation_annulation.close()
+                await annuler(motif_annulation_input.value)
+
+            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+                ui.button("Retour", on_click=confirmation_annulation.close).props("flat color=ardoise")
+                ui.button("Annuler la réservation", on_click=_executer_annulation).props("color=negative")
+
+        def ouvrir_confirmation_annulation() -> None:
+            motif_annulation_input.value = ""
+            confirmation_annulation.open()
+
+        with (
+            ui.dialog().mark("confirmation-no-show") as confirmation_no_show,
+            ui.card().classes("w-[28rem] max-w-[95vw] gap-3 p-5"),
+        ):
+            ui.label("Déclarer un no-show ?").classes("text-base font-semibold")
+            ui.label(
+                "La réservation passe au statut « No-show » et ses chambres sont libérées sur le planning."
+            ).classes("text-sm text-ardoise")
+            motif_no_show_input = ui.input("Motif (optionnel)").classes("w-full").mark("motif-no-show")
+
+            async def _executer_no_show() -> None:
+                confirmation_no_show.close()
+                await passer_no_show(motif_no_show_input.value)
+
+            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+                ui.button("Retour", on_click=confirmation_no_show.close).props("flat color=ardoise")
+                ui.button("Déclarer no-show", on_click=_executer_no_show).props("color=secondary").mark(
+                    "confirmer-no-show"
+                )
+
+        def ouvrir_confirmation_no_show() -> None:
+            motif_no_show_input.value = ""
+            confirmation_no_show.open()
+
+        with (
+            ui.dialog().mark("confirmation-reprise-conflit") as confirmation_reprise_conflit,
+            ui.card().classes("w-[30rem] max-w-[95vw] gap-3 p-5"),
+        ):
+            ui.label("Conflit de disponibilité").classes("text-base font-semibold")
+            ui.label("Une ou plusieurs chambres de cette réservation sont déjà occupées ou bloquées :").classes(
+                "text-sm text-ardoise"
+            )
+            liste_conflits_reprise = ui.column().classes("w-full gap-1 text-sm text-slate-800")
+
+            async def _confirmer_reprise_conflit() -> None:
+                confirmation_reprise_conflit.close()
+                await reprendre()
+
+            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+                ui.button("Retour", on_click=confirmation_reprise_conflit.close).props("flat color=ardoise")
+                ui.button("Forcer la reprise", on_click=_confirmer_reprise_conflit).props("color=warning").mark(
+                    "confirmer-reprise-conflit"
+                )
         confirmation_abandon = (
             _confirmation(
                 "Abandonner l'import ?",
@@ -2690,6 +2865,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             )
             entete_refs.append(vue_entete)
             rafraichir_ctrl_z()
+            bandeaux_statut()
             if modifie_dossier:
                 ancien_rcode = modification_internet.dossier[1]
                 with ui.column().classes("w-full gap-1 px-6 py-3 bg-amber-50"):

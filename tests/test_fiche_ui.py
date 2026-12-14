@@ -35,6 +35,7 @@ from ma_receptionniste.saisie import (
     creer_produit,
     creer_reservation,
     creer_type_chambre,
+    declarer_no_show,
     definir_arrivee_sejour,
     definir_produit_actif,
     enregistrer_fiche,
@@ -2317,3 +2318,96 @@ async def test_separer_un_sejour_avec_confirmation_options_et_boutons_rester_ou_
     await user.open(url_reservation(reservation_id))
     await user.should_see("Séjours (1)", retries=20)
     assert _champ(user, f"separer-sejour-{sejour_1}").enabled is False
+
+
+async def test_annulation_motif_no_show_facturation_normale_et_reprise_conflit(user: User) -> None:
+    await _ouvrir_session(user, "noshow-ui@hotel-panorama.fr")
+    aujourd_hui = date.today()
+    demain = aujourd_hui + timedelta(days=1)
+    ch1 = creer_chambre("801", 801)
+    ch2 = creer_chambre("802", 802)
+
+    # 1. Arrivée future : bouton No-show présent mais désactivé
+    res_future = creer_reservation(creer_client("Client Futur"))
+    ajouter_sejour(res_future, ch1, demain, demain + timedelta(days=2), prix_nuit_centimes=8000)
+    await user.open(url_reservation(res_future))
+    await user.should_see(marker="bouton-no-show", retries=20)
+    assert _champ(user, "bouton-no-show").enabled is False
+
+    # 2. Arrivée du jour avec règlement : annulation avec motif sans alerte règlement, facturation normale & non
+    # verrouillée
+    res_id = creer_reservation(creer_client("Client Jour"))
+    enregistrer_fiche(res_id, None, {"partenaire": "Booking.com"})
+    ajouter_sejour(res_id, ch1, aujourd_hui, demain + timedelta(days=1), prix_nuit_centimes=9000)
+    ajouter_reglement(res_id, ModeReglement.carte.value, 9000)
+
+    await user.open(url_reservation(res_id))
+    assert _champ(user, "bouton-no-show").enabled is True
+
+    # Changement vers En cours -> No-show désactivé puis réactivé en repassant à Confirmé
+    _champ(user, "statut-reservation").set_value(StatutReservation.en_cours.value)
+    for _ in range(40):
+        if not _champ(user, "bouton-no-show").enabled:
+            break
+        await asyncio.sleep(0.05)
+    assert _champ(user, "bouton-no-show").enabled is False
+    _champ(user, "statut-reservation").set_value(StatutReservation.confirmee.value)
+    for _ in range(40):
+        if _champ(user, "bouton-no-show").enabled:
+            break
+        await asyncio.sleep(0.05)
+    assert _champ(user, "bouton-no-show").enabled is True
+
+    # Annulation avec motif optionnel (aucun avertissement facture/règlement)
+    user.find("Annuler la réservation").click()
+    await user.should_see("Annuler la réservation ?", retries=10)
+    await user.should_not_see("avoir")
+    await user.should_not_see("rembourser")
+    _champ(user, "motif-annulation").set_value("Client malade")
+    with user.scope(kind=ui.dialog, marker="confirmation-annulation"):
+        user.find(kind=ui.button, content="Annuler la réservation").click()
+    await user.should_see("Réservation annulée", retries=20)
+    await user.should_see(marker="bandeau-statut-inactif")
+    await user.should_see("Motif : Client malade")
+    assert _champ(user, "bouton-facturer").enabled is True
+    assert _champ(user, "occupant-reservation").enabled is True
+    assert _champ(user, "ajouter-reglement").enabled is True
+
+    # Occupation de ch1 par une autre résa -> la reprise ouvre la modale de conflit
+    autre = creer_reservation(creer_client("Remplacant"))
+    ajouter_sejour(autre, ch1, aujourd_hui, demain + timedelta(days=1), prix_nuit_centimes=9000)
+    user.find("Reprendre").click()
+    await user.should_see("Conflit de disponibilité", retries=20)
+    await user.should_see("Chambre 801", retries=20)
+    user.find(marker="confirmer-reprise-conflit").click()
+    await user.should_see("Réservation reprise", retries=20)
+
+    # Passage en No-show (modale simple sans frais, bandeau sans rappel OTA)
+    user.find(marker="bouton-no-show").click()
+    await user.should_see("Déclarer un no-show ?", retries=10)
+    await user.should_not_see("frais")
+    _champ(user, "motif-no-show").set_value("Absent 22h")
+    user.find(marker="confirmer-no-show").click()
+    await user.should_see("No-show déclaré", retries=20)
+    badge = _champ(user, "badge-statut")
+    assert badge.text == "No-show"
+    assert badge._props.get("color") == "secondary-soft"
+    await user.should_see("Motif : Absent 22h")
+    await user.should_not_see("extranet")
+    await user.should_not_see("WuBook n’envoie")
+    assert _champ(user, "bouton-facturer").enabled is True
+    assert _champ(user, "occupant-reservation").enabled is True
+
+    # Liste /reservations : filtre par statut
+    res_autre_ns = creer_reservation(creer_client("Autre NoShow"))
+    ajouter_sejour(res_autre_ns, ch2, aujourd_hui, demain)
+    declarer_no_show(res_autre_ns)
+    await user.open("/reservations")
+    await user.should_see(marker="filtre-statut-reservations", retries=20)
+    tableau = next(iter(user.find(ui.table).elements))
+    assert len(tableau.rows) == 4
+    _champ(user, "filtre-statut-reservations").set_value("no_show")
+    await user.should_see("2 réservations", retries=10)
+    assert len(tableau.rows) == 2
+    _champ(user, "filtre-statut-reservations").set_value("actives")
+    await user.should_see("2 réservations", retries=10)

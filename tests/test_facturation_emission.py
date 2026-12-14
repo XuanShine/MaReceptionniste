@@ -45,6 +45,7 @@ from ma_receptionniste.facturation import (
     numero_sans_archive,
     obtenir_facture_courante,
     preparer_apercu,
+    preparer_devis,
 )
 from ma_receptionniste.facturation_email import BrouillonIndisponible, preparer_brouillon
 from ma_receptionniste.facturation_odt import (
@@ -81,11 +82,13 @@ from ma_receptionniste.saisie import (
     ajouter_consommation_produit,
     ajouter_reglement,
     ajouter_sejour,
+    annuler_reservation,
     creer_chambre,
     creer_client,
     creer_produit,
     creer_reservation,
     creer_type_chambre,
+    declarer_no_show,
     deloger_sejours,
     facturer,
     modifier_chambre_consommation,
@@ -1005,3 +1008,35 @@ def test_facturation_produit_a_prix_negatif_et_refus_total_negatif(reception: in
             destinataire(nom="REMISE"),
             selection=SelectionFacture(consommation_ids=(conso_id,)),
         )
+
+
+def test_facturation_devis_et_avoir_normaux_sur_annulee_et_no_show(reception: int) -> None:
+    enregistrer_identite(identite())
+    client_id = creer_client("Client Inactif", adresse="1 rue du Port")
+    ch1 = creer_chambre("701", 701)
+    ch2 = creer_chambre("702", 702)
+
+    res_annul = creer_reservation(client_id)
+    ajouter_sejour(res_annul, ch1, ARRIVEE, DEPART, prix_nuit_centimes=6000, user_id=reception)
+    annuler_reservation(res_annul, reception, motif="Annulation tardive")
+
+    devis_annul = preparer_devis(res_annul)
+    assert devis_annul.totaux.total_a_payer_centimes > 0
+    elements_annul = elements_a_facturer(res_annul)
+    assert len(elements_annul.sejours) == 1
+    apercu_annul = preparer_apercu(res_annul, destinataire(nom="Client Inactif"))
+    fac_annul = emettre_facture(apercu_annul, uuid4(), user_id=reception)
+    assert fac_annul.numero == 1
+    avoir_annul = annuler_facture_par_avoir(fac_annul.id, uuid4(), user_id=reception)
+    assert avoir_annul.type_facture == TypeFacture.avoir
+
+    res_ns = creer_reservation(client_id)
+    ajouter_sejour(res_ns, ch2, ARRIVEE, DEPART, prix_nuit_centimes=7500, user_id=reception)
+    declarer_no_show(res_ns, reception)
+
+    devis_ns = preparer_devis(res_ns)
+    assert devis_ns.totaux.total_a_payer_centimes > 0
+    elements_ns = elements_a_facturer(res_ns)
+    assert len(elements_ns.sejours) == 1
+    fac_ns = emettre_facture(preparer_apercu(res_ns, destinataire(nom="Client Inactif")), uuid4(), user_id=reception)
+    assert fac_ns.numero == 3

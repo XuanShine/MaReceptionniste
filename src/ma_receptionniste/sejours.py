@@ -7,6 +7,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from ma_receptionniste.models import (
+    STATUTS_INACTIFS,
     Chambre,
     Evenement,
     EvenementChambre,
@@ -44,6 +45,7 @@ class ChangementChambre:
     date_fin: date
     ancienne_type_chambre_id: int | None = None
     nouvelle_type_chambre_id: int | None = None
+    est_actif: bool = True
 
 
 @dataclass(frozen=True)
@@ -109,7 +111,7 @@ def chambre_libre(
         select(Sejour.id)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .where(Sejour.chambre_id == chambre_id)
-        .where(Reservation.statut != StatutReservation.annulee)
+        .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Sejour.date_debut < date_fin)
         .where(Sejour.date_fin > date_debut)
     )
@@ -135,7 +137,7 @@ def chambre_libre(
 def _resoudre_delogements(
     session: Session,
     deplacements: Mapping[int, int],
-) -> tuple[tuple[Sejour, Chambre, Chambre], ...]:
+) -> tuple[tuple[Sejour, Chambre, Chambre, bool], ...]:
     if not deplacements:
         return ()
 
@@ -146,11 +148,11 @@ def _resoudre_delogements(
     ).all()
     if len(lignes) != len(deplacements):
         raise SejourInvalide("Séjour introuvable")
+    statut_par_sejour: dict[int, StatutReservation] = {}
     for sejour, statut in lignes:
-        if StatutReservation(str(statut)) == StatutReservation.annulee:
-            raise SejourInvalide("Un séjour annulé ne peut pas être délogé")
         if sejour.facture_id is not None:
             raise SejourInvalide("Ce séjour est déjà facturé. Annulez la facture par un avoir avant de le déloger.")
+        statut_par_sejour[sejour.id] = StatutReservation(str(statut))
 
     chambre_ids = {sejour.chambre_id for sejour, _ in lignes} | set(deplacements.values())
     chambres_par_id = {
@@ -160,7 +162,12 @@ def _resoudre_delogements(
         raise SejourInvalide("Chambre introuvable")
 
     effectifs = [
-        (sejour, chambres_par_id[sejour.chambre_id], chambres_par_id[deplacements[sejour.id]])
+        (
+            sejour,
+            chambres_par_id[sejour.chambre_id],
+            chambres_par_id[deplacements[sejour.id]],
+            statut_par_sejour[sejour.id] not in STATUTS_INACTIFS,
+        )
         for sejour, _ in lignes
         if sejour.chambre_id != deplacements[sejour.id]
     ]
@@ -168,7 +175,7 @@ def _resoudre_delogements(
     return tuple(effectifs)
 
 
-def _en_changement(sejour: Sejour, ancienne: Chambre, nouvelle: Chambre) -> ChangementChambre:
+def _en_changement(sejour: Sejour, ancienne: Chambre, nouvelle: Chambre, est_actif: bool) -> ChangementChambre:
     return ChangementChambre(
         sejour_id=sejour.id,
         reservation_id=sejour.reservation_id,
@@ -179,6 +186,7 @@ def _en_changement(sejour: Sejour, ancienne: Chambre, nouvelle: Chambre) -> Chan
         date_fin=sejour.date_fin,
         ancienne_type_chambre_id=ancienne.type_chambre_id,
         nouvelle_type_chambre_id=nouvelle.type_chambre_id,
+        est_actif=est_actif,
     )
 
 
@@ -194,7 +202,7 @@ def appliquer_delogements(
     deplacements: Mapping[int, int],
 ) -> tuple[ChangementChambre, ...]:
     resolus = _resoudre_delogements(session, deplacements)
-    for sejour, _ancienne, nouvelle in resolus:
+    for sejour, _ancienne, nouvelle, _est_actif in resolus:
         sejour.chambre_id = nouvelle.id
         session.add(sejour)
     return tuple(_en_changement(*item) for item in resolus)

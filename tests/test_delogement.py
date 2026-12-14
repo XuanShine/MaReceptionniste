@@ -12,6 +12,7 @@ from ma_receptionniste.saisie import (
     creer_chambre,
     creer_client,
     creer_reservation,
+    declarer_no_show,
     deloger_sejours,
     verifier_delogements,
 )
@@ -176,18 +177,24 @@ def test_sejours_adjacents_ne_se_chevauchent_pas(reception: int) -> None:
     assert _lire_sejour(suivant).chambre_id == c102
 
 
-def test_reservation_annulee_ne_bloque_pas_mais_ne_peut_pas_etre_delogee(reception: int) -> None:
+def test_reservation_annulee_ou_no_show_ne_bloque_pas_et_peut_etre_delogee(reception: int) -> None:
     c101 = creer_chambre("101", 1)
     c102 = creer_chambre("102", 2)
+    c103 = creer_chambre("103", 3)
     res_annulee = _nouvelle_res("Annule")
     sejour_annule = ajouter_sejour(res_annulee, c102, J10, J12)
     annuler_reservation(res_annulee, reception)
+
+    res_noshow = _nouvelle_res("NoShow")
+    sejour_noshow = ajouter_sejour(res_noshow, c103, J10, J12)
+    declarer_no_show(res_noshow, reception)
+
     actif = ajouter_sejour(_nouvelle_res("Actif"), c101, J10, J12)
 
-    with pytest.raises(SejourInvalide):
-        verifier_delogements({sejour_annule: c101})
-    with pytest.raises(SejourInvalide):
-        deloger_sejours({sejour_annule: c101}, user_id=reception)
+    verifier_delogements({sejour_annule: c101, sejour_noshow: c101})
+    assert deloger_sejours({sejour_annule: c101, sejour_noshow: c101}, user_id=reception) == 2
+    assert _lire_sejour(sejour_annule).chambre_id == c101
+    assert _lire_sejour(sejour_noshow).chambre_id == c101
 
     assert deloger_sejours({actif: c102}, user_id=reception) == 1
     assert _lire_sejour(actif).chambre_id == c102

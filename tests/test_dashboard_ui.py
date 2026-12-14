@@ -514,3 +514,43 @@ async def test_dashboard_structure_responsive(user: User, base) -> None:
     options = echart.options
     assert options["tooltip"].get("confine") is True
     assert options["xAxis"]["axisLabel"].get("hideOverlap") is True
+
+
+async def test_dashboard_raccourci_no_show_alerte_et_compteur_pilotage(user: User, base) -> None:
+    aujourd_hui = date.today()
+    hier = aujourd_hui - timedelta(days=1)
+    with Session(base) as session:
+        ch1 = Chambre(nom="701", position=1, etat=EtatChambre.pret)
+        session.add(ch1)
+        session.flush()
+        res_oubliee = Reservation(nom_occupant="Client Oublie", statut=StatutReservation.confirmee)
+        session.add(res_oubliee)
+        session.flush()
+        session.add(
+            Sejour(
+                reservation_id=res_oubliee.id,
+                chambre_id=ch1.id,
+                date_debut=hier,
+                date_fin=aujourd_hui + timedelta(days=1),
+                arrive=False,
+            )
+        )
+        session.commit()
+        res_id = res_oubliee.id
+
+    await _connecter_dashboard(user, base, "noshow-dash@hotel-panorama.fr")
+    await user.open("/dashboard")
+    await user.should_see("Arrivées passées non cochées", retries=20)
+    await user.should_see(marker=f"alerte-no-show-{res_id}")
+
+    user.find(marker=f"alerte-no-show-{res_id}").click()
+    await user.should_see(marker="dialogue-confirmation-no-show", retries=10)
+    user.find(marker="confirmer-no-show-dashboard").click()
+    await user.should_see("No-show déclaré", retries=20)
+    await user.should_not_see(marker=f"alerte-no-show-{res_id}")
+    assert fiche_sejour(res_id)["reservation"]["statut"] == StatutReservation.no_show
+
+    user.find(marker="onglet-pilotage").click()
+    await user.should_see("No-show (7 derniers jours)", retries=20)
+    badge = next(iter(user.find(marker="badge-no-shows-7j").elements))
+    assert badge.text == "1"

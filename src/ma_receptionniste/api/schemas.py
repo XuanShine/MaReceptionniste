@@ -343,6 +343,10 @@ class ReservationPatchIn(SchemaBase):
     notes_client: str | None = None
 
 
+class AnnulationIn(SchemaBase):
+    motif: str | None = None
+
+
 class NoteReservationIn(SchemaBase):
     description: str
 

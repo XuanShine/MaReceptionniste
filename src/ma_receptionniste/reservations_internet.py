@@ -48,6 +48,7 @@ from ma_receptionniste.facturation import (
     nuits,
 )
 from ma_receptionniste.models import (
+    STATUTS_INACTIFS,
     AnnulationInternetTraitee,
     Chambre,
     ChambreVirtuelle,
@@ -500,7 +501,7 @@ def _recuperer_tranche(
 
 def _est_en_attente(statut: StatutReservationInternet, statut_local: StatutReservation | None) -> bool:
     if statut == StatutReservationInternet.annulation:
-        return statut_local != StatutReservation.annulee
+        return statut_local not in STATUTS_INACTIFS
     return statut_local is None
 
 
@@ -561,10 +562,70 @@ def traiter_annulation_internet(rcode: int) -> int | None:
         note = f"{moment:%d/%m/%Y %H:%M}: annulé"
         reservation.notes_informatiques = _joindre_notes(reservation.notes_informatiques, note)
         session.add(reservation)
-        session.add(AnnulationInternetTraitee(hotel_id=hid, rcode=rcode))
+        session.add(AnnulationInternetTraitee(hotel_id=hid, rcode=rcode, confirmee=False))
         reservation_id = reservation.id
         session.commit()
         return reservation_id
+
+
+def confirmer_annulation_wubook_en_session(session: Session, reservation: Reservation) -> None:
+    """Marque l'annulation WuBook comme confirmée (ou ignorée) pour masquer l'alerte sur la fiche."""
+    if reservation.rcode is None:
+        return
+    hid = reservation.hotel_id or session.info.get("hotel_id")
+    if hid is None:
+        return
+    traitee = session.get(AnnulationInternetTraitee, (hid, reservation.rcode))
+    if traitee is not None:
+        if not traitee.confirmee:
+            traitee.confirmee = True
+            session.add(traitee)
+        return
+    try:
+        resas, _ = _lire_cache_reservations(hotel_id=hid)
+        source = resas.get(reservation.rcode)
+    except Exception:
+        source = None
+    if source is not None and classer_reservation_wubook(source) == StatutReservationInternet.annulation:
+        session.add(AnnulationInternetTraitee(hotel_id=hid, rcode=reservation.rcode, confirmee=True))
+
+
+def ignorer_alerte_annulation_wubook(reservation_id: int) -> bool:
+    """Masque le bandeau d'alerte d'annulation WuBook sur une réservation gardée active."""
+    hid = exiger_hotel_id()
+    with get_session(hid) as session:
+        reservation = session.get(Reservation, reservation_id)
+        if reservation is None or reservation.rcode is None:
+            return False
+        traitee = session.get(AnnulationInternetTraitee, (hid, reservation.rcode))
+        if traitee is not None:
+            if not traitee.confirmee:
+                traitee.confirmee = True
+                session.add(traitee)
+        else:
+            session.add(AnnulationInternetTraitee(hotel_id=hid, rcode=reservation.rcode, confirmee=True))
+        session.commit()
+        return True
+
+
+def annulation_wubook_a_confirmer(session: Session, reservation: Reservation) -> bool:
+    """Indique si une annulation WuBook non confirmée/non ignorée concerne cette réservation active."""
+    if reservation.rcode is None or StatutReservation(str(reservation.statut)) in STATUTS_INACTIFS:
+        return False
+    hid = reservation.hotel_id or session.info.get("hotel_id")
+    if hid is None:
+        return False
+    traitee = session.get(AnnulationInternetTraitee, (hid, reservation.rcode))
+    if traitee is not None:
+        return not bool(traitee.confirmee)
+    if session.get(ReservationInternetIgnoree, (hid, reservation.rcode, StatutReservationInternet.annulation.value)):
+        return False
+    try:
+        resas, _ = _lire_cache_reservations(hotel_id=hid)
+        source = resas.get(reservation.rcode)
+    except Exception:
+        return False
+    return source is not None and classer_reservation_wubook(source) == StatutReservationInternet.annulation
 
 
 def lister_reservations_internet(
@@ -1115,12 +1176,12 @@ def enregistrer_reservation_internet(
     montant_ota: int | None = None
     origine_ota = "WuBook"
     avertissement: str | None = None
-    if source is not None and source.id_channel == 0 and statut != StatutReservation.annulee:
+    if source is not None and source.id_channel == 0 and statut not in STATUTS_INACTIFS:
         montant_ota = _montant_paye_wubook(source)
         if montant_ota is not None and source.currency != "EUR":
             montant_ota = None
             avertissement = "Le paiement en ligne WuBook n’est pas renseigné en euros. Vérifiez le règlement."
-    elif source is not None and source.id_channel == _CANAL_BOOKING and statut != StatutReservation.annulee:
+    elif source is not None and source.id_channel == _CANAL_BOOKING and statut not in STATUTS_INACTIFS:
         origine_ota = "Booking.com"
         paiement = _paiement_booking_wubook(source, valeurs)
         if paiement is not None:
@@ -1162,7 +1223,7 @@ def enregistrer_reservation_internet(
                 raise ErreurImportInternet("La fiche a été modifiée depuis son ouverture. Rouvrez la modification.")
             anciennes_lignes = sorted(reservation.sejours, key=lambda ligne: (ligne.date_debut, ligne.id))
             modifications_sejours = _associer_sejours_modifies(anciennes_lignes, sejours)
-            if reservation.statut != StatutReservation.annulee:
+            if reservation.statut not in STATUTS_INACTIFS:
                 anciennes_periodes = {(sejour.date_debut, sejour.date_fin) for sejour in anciennes_lignes}
             consos_remplacees = [
                 ligne
@@ -1282,7 +1343,7 @@ def enregistrer_reservation_internet(
         session.commit()
         reservation_id = reservation.id
         reservation_uuid = reservation.uuid
-    if statut != StatutReservation.annulee:
+    if statut not in STATUTS_INACTIFS:
         anciennes_periodes.update((ligne["date_debut"], ligne["date_fin"]) for ligne in sejours)
     for debut, fin in sorted(anciennes_periodes):
         signaler_modification_disponibilites(debut, fin)

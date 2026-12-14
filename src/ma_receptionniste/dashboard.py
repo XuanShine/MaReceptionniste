@@ -20,6 +20,7 @@ from ma_receptionniste.facturation import (
     totaux,
 )
 from ma_receptionniste.models import (
+    STATUTS_INACTIFS,
     Chambre,
     EtatChambre,
     Facture,
@@ -229,7 +230,7 @@ def _construire_mouvements_et_alertes(
     ids_jour = session.exec(
         select(Sejour.reservation_id)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
-        .where(Reservation.statut != StatutReservation.annulee)
+        .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Sejour.date_debut <= jour)
         .where(Sejour.date_fin >= jour)
         .distinct()
@@ -478,6 +479,7 @@ def _construire_mouvements_et_alertes(
                             "client": client_nom,
                             "chambres": _noms_chambres_tries(non_cochees),
                             "date_debut": min(s.date_debut for s in non_cochees),
+                            "statut": statut,
                         }
                     )
             elif statut == StatutReservation.option_devis:
@@ -673,7 +675,7 @@ def _construire_prestations(session: Session, jour: date) -> dict[str, list[dict
         .join(Consommation, Consommation.id == ConsommationDate.consommation_id)
         .join(Reservation, Reservation.id == Consommation.reservation_id)
         .outerjoin(Chambre, Chambre.id == Consommation.chambre_id)
-        .where(Reservation.statut != StatutReservation.annulee)
+        .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Consommation.quantite_par_jour.is_not(None))
         .where(ConsommationDate.date.in_([jour, lendemain]))
     ).all()
@@ -824,7 +826,7 @@ def charger_dashboard_exploitation(jour: date | None = None, *, aujourd_hui: dat
         sejours_7j = session.exec(
             select(Sejour.chambre_id, Sejour.date_debut, Sejour.date_fin)
             .join(Reservation, Reservation.id == Sejour.reservation_id)
-            .where(Reservation.statut != StatutReservation.annulee)
+            .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < fin_7j)
             .where(Sejour.date_fin > jour)
         ).all()
@@ -1097,7 +1099,7 @@ def _calculer_metriques_periode(
         select(Sejour, Reservation)
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .options(selectinload(Sejour.taxes_sejour).selectinload(SejourTaxeSejour.dates))
-        .where(Reservation.statut != StatutReservation.annulee)
+        .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Sejour.date_debut < fin)
         .where(Sejour.date_fin > debut)
     ).all()
@@ -1163,7 +1165,7 @@ def _calculer_metriques_periode(
         select(Consommation.quantite_par_jour, Consommation.prix_unitaire_centimes)
         .join(ConsommationDate, ConsommationDate.consommation_id == Consommation.id)
         .join(Reservation, Reservation.id == Consommation.reservation_id)
-        .where(Reservation.statut != StatutReservation.annulee)
+        .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Consommation.quantite_par_jour.is_not(None))
         .where(ConsommationDate.date >= debut)
         .where(ConsommationDate.date < fin)
@@ -1174,7 +1176,7 @@ def _calculer_metriques_periode(
     ponctuelles = session.exec(
         select(Consommation)
         .join(Reservation, Reservation.id == Consommation.reservation_id)
-        .where(Reservation.statut != StatutReservation.annulee)
+        .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Consommation.quantite_par_jour.is_(None))
         .where(Consommation.date >= borne_debut)
         .where(Consommation.date < borne_fin)
@@ -1392,14 +1394,14 @@ def charger_dashboard_pilotage(
         b_pickup_debut, b_pickup_fin = _bornes_utc_pour_jours(debut_7j, fin_inclus)
         creees_7j = session.exec(
             select(Reservation)
-            .where(Reservation.statut != StatutReservation.annulee)
+            .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Reservation.date_creation >= b_pickup_debut)
             .where(Reservation.date_creation < b_pickup_fin)
             .options(selectinload(Reservation.sejours))
         ).all()
 
         pickup_24h = {"reservations": 0, "nuits": 0, "ca_hebergement_centimes": 0}
-        pickup_7j = {"reservations": 0, "nuits": 0, "ca_hebergement_centimes": 0, "annulations": 0}
+        pickup_7j = {"reservations": 0, "nuits": 0, "ca_hebergement_centimes": 0, "annulations": 0, "no_shows": 0}
         for res in creees_7j:
             jour_cree = _en_local(res.date_creation, tz).date()
             if not (debut_7j <= jour_cree <= aujourd_hui):
@@ -1414,15 +1416,35 @@ def charger_dashboard_pilotage(
                 pickup_24h["nuits"] += nuits_res
                 pickup_24h["ca_hebergement_centimes"] += ca_res
 
-        annulations = session.exec(
-            select(Historique.date)
-            .where(Historique.description == "Réservation annulée")
-            .where(Historique.date >= b_pickup_debut)
-            .where(Historique.date < b_pickup_fin)
-        ).all()
-        pickup_7j["annulations"] = sum(
-            1 for moment in annulations if debut_7j <= _en_local(moment, tz).date() <= aujourd_hui
-        )
+        def _compter_inactifs_7j(statut_cible: StatutReservation, prefixe_historique: str) -> int:
+            horodatees = session.exec(
+                select(Reservation.id, Reservation.annulee_le)
+                .where(Reservation.statut == statut_cible)
+                .where(Reservation.annulee_le.is_not(None))
+                .where(Reservation.annulee_le >= b_pickup_debut)
+                .where(Reservation.annulee_le < b_pickup_fin)
+            ).all()
+            ids_comptes = {
+                res_id
+                for res_id, moment in horodatees
+                if debut_7j <= _en_local(moment, tz).date() <= aujourd_hui
+            }
+            historiques = session.exec(
+                select(Historique.reservation_id, Historique.date)
+                .join(Reservation, Reservation.id == Historique.reservation_id)
+                .where(Reservation.statut == statut_cible)
+                .where(Reservation.annulee_le.is_(None))
+                .where(Historique.description.like(f"{prefixe_historique}%"))
+                .where(Historique.date >= b_pickup_debut)
+                .where(Historique.date < b_pickup_fin)
+            ).all()
+            for res_id, moment in historiques:
+                if debut_7j <= _en_local(moment, tz).date() <= aujourd_hui:
+                    ids_comptes.add(res_id)
+            return len(ids_comptes)
+
+        pickup_7j["annulations"] = _compter_inactifs_7j(StatutReservation.annulee, "Réservation annulée")
+        pickup_7j["no_shows"] = _compter_inactifs_7j(StatutReservation.no_show, "No-show déclaré")
 
     deltas = {
         "taux_occupation_pts": round(courant["taux_occupation"] - precedent["taux_occupation"], 1),

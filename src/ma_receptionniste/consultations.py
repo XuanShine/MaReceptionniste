@@ -1039,7 +1039,11 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                 {
                     "id": note.id,
                     "date": note.date,
-                    "auteur": note.user.nom if note.user else None,
+                    "auteur": (
+                        note.user.nom
+                        if note.user
+                        else (f"API · {note.auteur_api}" if note.auteur_api else None)
+                    ),
                     "description": note.description,
                 }
                 for note in historique

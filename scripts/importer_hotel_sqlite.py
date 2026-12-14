@@ -26,6 +26,7 @@ class ErreurImport(ValueError):
 
 SINGLETONS = {"identite_facturation", "compteur_facture", "parametres_planning"}
 TABLES_TECHNIQUES = {"migration_donnees", "tentatives_releve"}
+TABLES_ABSENTES_SQLITE = {"cle_api", "journal_api"}
 
 
 def empreinte(contenu):
@@ -38,7 +39,7 @@ def verifier_schema(source):
     if source.execute("PRAGMA foreign_key_check").fetchone():
         raise ErreurImport("La base SQLite contient une référence invalide.")
     tables = {r[0] for r in source.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    attendues = TABLES_MULTI_TENANT_SET | {"user"}
+    attendues = (TABLES_MULTI_TENANT_SET - TABLES_ABSENTES_SQLITE) | {"user"}
     if attendues - tables or tables - attendues - TABLES_TECHNIQUES - {"sqlite_sequence"}:
         raise ErreurImport("Schéma SQLite différent de la sauvegarde mono-hôtel prise en charge.")
     for nom in attendues:
@@ -52,6 +53,8 @@ def verifier_schema(source):
             colonnes = (colonnes - {"est_super_admin"}) | {"est_admin", "code_pin_hash"}
         if nom == "devis":
             colonnes = (colonnes - {"pdf_chemin", "pdf_empreinte"}) | {"pdf"}
+        if nom == "historique":
+            colonnes -= {"cle_api_id", "auteur_api"}
         presentes = {r[1] for r in source.execute(f'PRAGMA table_info("{nom}")')}
         if nom == "client" and "prenom" in presentes:
             presentes.remove("prenom")
@@ -247,7 +250,7 @@ def importer(dossier: Path, slug: str, nom: str, admin: str, appliquer: bool):
             references = {"utilisateur": rattacher_utilisateurs(conn, source, hotel_id, admin_id)}
             comptes = {}
             for table in SQLModel.metadata.sorted_tables:
-                if table.name in TABLES_MULTI_TENANT_SET:
+                if table.name in TABLES_MULTI_TENANT_SET - TABLES_ABSENTES_SQLITE:
                     comptes[table.name] = copier_table(conn, source, table, hotel_id, references, documents)
             prochain = conn.scalar(
                 sa.text(

@@ -1,5 +1,5 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
@@ -447,6 +447,23 @@ def basculer_etat(chambre_id: int) -> EtatChambre | None:
         return etat
 
 
+def definir_etat_chambre(chambre_id: int, etat: EtatChambre | str) -> EtatChambre | None:
+    """Fixe de manière idempotente l'état de préparation d'une chambre."""
+    try:
+        cible = EtatChambre(str(etat))
+    except ValueError as erreur:
+        raise CatalogueInvalide("État de chambre invalide") from erreur
+    with get_session() as session:
+        chambre = session.get(Chambre, chambre_id)
+        if chambre is None:
+            return None
+        if str(chambre.etat) != cible.value:
+            chambre.etat = cible
+            session.add(chambre)
+            session.commit()
+        return cible
+
+
 def appliquer_arrivee(session: Session, sejour: Sejour, arrive: bool) -> None:
     """Enregistre l'arrivée. False vers True rend la chambre non prête ; l'inverse la rend prête."""
     arrive = bool(arrive)
@@ -493,12 +510,115 @@ def creer_client(
         return client.id
 
 
+def modifier_client(
+    client_id: int,
+    *,
+    nom: Any = INCHANGE,
+    email: Any = INCHANGE,
+    telephone: Any = INCHANGE,
+    adresse: Any = INCHANGE,
+    notes: Any = INCHANGE,
+    pays: Any = INCHANGE,
+) -> bool:
+    """Met à jour les champs fournis d'une fiche client existante."""
+    with get_session() as session:
+        client = session.get(Client, client_id)
+        if client is None:
+            raise FicheInvalide("Ce client est introuvable")
+        modifie = False
+        if nom is not INCHANGE:
+            nom_propre = _vide(nom)
+            if nom_propre is None:
+                raise FicheInvalide("Le nom du client est obligatoire")
+            if client.nom != nom_propre:
+                client.nom = nom_propre
+                modifie = True
+        for attr, brut in (
+            ("email", email),
+            ("telephone", telephone),
+            ("adresse", adresse),
+            ("notes", notes),
+            ("pays", pays),
+        ):
+            if brut is INCHANGE:
+                continue
+            propre = _vide(brut)
+            if getattr(client, attr) != propre:
+                setattr(client, attr, propre)
+                modifie = True
+        if modifie:
+            session.add(client)
+            session.commit()
+        return modifie
+
+
 def creer_reservation(client_id: int | None = None) -> int:
     with get_session() as session:
         reservation = Reservation(client_id=client_id)
         session.add(reservation)
         session.commit()
         return reservation.id
+
+
+def creer_reservation_complete(
+    *,
+    client_id: int | None = None,
+    champs_fiche: Mapping[str, Any] | None = None,
+    sejours: Sequence[Mapping[str, Any]] = (),
+    user_id: int | None = None,
+) -> int:
+    """Crée atomiquement une réservation, ses informations de fiche et ses séjours initiaux."""
+    valeurs = dict(champs_fiche or {})
+    champs_resa_autorises = {
+        "nom_occupant",
+        "telephone_occupant",
+        "email_occupant",
+        "partenaire",
+        "numero_reservation_partenaire",
+        "statut",
+        "heure_check_in",
+        "heure_check_out",
+        "notes",
+        "notes_internes",
+        "notes_informatiques",
+        "facturation",
+    }
+    plages_modifiees: list[tuple[date, date]] = []
+    with get_session() as session:
+        if client_id is not None and session.get(Client, client_id) is None:
+            raise FicheInvalide("Ce client est introuvable")
+        reservation = Reservation(client_id=client_id)
+        for cle, brut in valeurs.items():
+            if cle not in champs_resa_autorises:
+                continue
+            if cle == "notes_internes":
+                setattr(reservation, cle, _vide(brut))
+            else:
+                setattr(reservation, cle, _valeur_fiche(cle, brut))
+        session.add(reservation)
+        session.flush()
+        assert reservation.id is not None
+
+        for ligne in sejours:
+            donnees_sejour = dict(ligne)
+            arrive = bool(donnees_sejour.pop("arrive", False))
+            donnees_sejour.setdefault("nom_client", None)
+            sejour_cree = _ajouter_sejour_en_session(session, reservation.id, user_id, **donnees_sejour)
+            if arrive or _statut_egal(reservation.statut, StatutReservation.en_cours):
+                appliquer_arrivee(session, sejour_cree, True)
+            plages_modifiees.append((sejour_cree.date_debut, sejour_cree.date_fin))
+
+        if not sejours:
+            _journaliser(session, reservation.id, user_id, "Réservation créée")
+
+        statut_final = reservation.statut
+        session.commit()
+        reservation_id = reservation.id
+
+    if not _statut_egal(statut_final, StatutReservation.annulee):
+        for debut, fin in plages_modifiees:
+            signaler_modification_disponibilites(debut, fin)
+    return reservation_id
 
 
 def ajouter_sejour(

@@ -92,6 +92,7 @@ class ResumeHotelAdmin:
     timezone: str
     devise: str
     taxe_sejour_centimes: int
+    api_active: bool = False
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,7 @@ def lister_hotels_admin(*, verifier_droits: bool = True) -> list[ResumeHotelAdmi
                 timezone=hotel.timezone,
                 devise=hotel.devise,
                 taxe_sejour_centimes=hotel.taxe_sejour_centimes,
+                api_active=bool(hotel.api_active),
             )
             for hotel in hotels
         ]
@@ -752,6 +754,8 @@ def _cloner_donnees_template(
                 hotel_id=hotel.id,
                 reservation_id=resa_map.get(item["reservation_id"]) if item["reservation_id"] else None,
                 user_id=user_map.get(item["user_id"], admin_id) if item["user_id"] is not None else None,
+                cle_api_id=None,
+                auteur_api=item.get("auteur_api"),
                 description=item["description"],
                 date=item["date"],
             )

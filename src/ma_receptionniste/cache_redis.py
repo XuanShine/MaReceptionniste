@@ -65,6 +65,14 @@ end
 return 1
 """
 
+_LUA_CONSOMMER_QUOTA = """
+local compteur = redis.call('INCR', KEYS[1])
+if compteur == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return compteur
+"""
+
 _CACHE_LOCK = threading.Lock()
 _CLIENT_TEXTE: tuple[str, redis_sync.Redis] | None = None
 _CLIENT_BINAIRE: tuple[str, redis_sync.Redis] | None = None
@@ -72,6 +80,7 @@ _CLIENT_BINAIRE: tuple[str, redis_sync.Redis] | None = None
 _MEMOIRE_VERROU = threading.Lock()
 _MEMOIRE_VERROUS: dict[str, threading.Lock] = {}
 _MEMOIRE_TENTATIVES: dict[str, tuple[int, float]] = {}
+_MEMOIRE_QUOTAS: dict[str, tuple[int, int]] = {}
 _MEMOIRE_APERCUS: dict[str, tuple[int, int, bytes, float]] = {}
 _MEMOIRE_JSON: dict[str, tuple[str, float | None]] = {}
 
@@ -145,6 +154,7 @@ def sante_redis() -> bool:
 def reinitialiser_cache_tests() -> None:
     with _MEMOIRE_VERROU:
         _MEMOIRE_TENTATIVES.clear()
+        _MEMOIRE_QUOTAS.clear()
         _MEMOIRE_APERCUS.clear()
         _MEMOIRE_JSON.clear()
     client = _client_texte()
@@ -244,6 +254,34 @@ def reinitialiser_tentatives(cles: Sequence[str]) -> None:
     with _MEMOIRE_VERROU:
         for cle in cles:
             _MEMOIRE_TENTATIVES.pop(cle, None)
+
+
+def consommer_quota_fenetre(
+    cle: str,
+    *,
+    limite: int,
+    fenetre_secondes: int = 60,
+    maintenant: float | None = None,
+) -> tuple[bool, int, int]:
+    """Incrémente le compteur sur la fenêtre fixe courante et retourne (autorise, restant, reset_epoch)."""
+    if fenetre_secondes <= 0 or limite <= 0:
+        raise ValueError("limite et fenetre_secondes doivent être strictement positifs.")
+    horodatage = time_module.time() if maintenant is None else float(maintenant)
+    fenetre_id = int(horodatage // fenetre_secondes)
+    reset_epoch = (fenetre_id + 1) * fenetre_secondes
+    client = _client_texte()
+    if client is not None:
+        nom = _cle(f"quota:{cle}:{fenetre_id}")
+        compteur = int(client.eval(_LUA_CONSOMMER_QUOTA, 1, nom, str(fenetre_secondes + 5)))
+    else:
+        with _MEMOIRE_VERROU:
+            precedent = _MEMOIRE_QUOTAS.get(cle)
+            if precedent is None or precedent[0] != fenetre_id:
+                compteur = 1
+            else:
+                compteur = precedent[1] + 1
+            _MEMOIRE_QUOTAS[cle] = (fenetre_id, compteur)
+    return compteur <= limite, max(limite - compteur, 0), reset_epoch
 
 
 def stocker_apercu_pdf(pdf: bytes, *, user_id: int, hotel_id: int, ttl_secondes: int = 300) -> str:

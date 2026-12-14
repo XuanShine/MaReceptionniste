@@ -13,6 +13,7 @@ from ma_receptionniste.models import (
     TABLES_MULTI_TENANT_SET,
     CompteurFacture,
     CouleurImportance,
+    Historique,
     Hotel,
     IdentiteFacturation,
     ModeCalculTaxeSejour,
@@ -21,7 +22,13 @@ from ma_receptionniste.models import (
     ParametresPlanning,
     TaxeSejour,
 )
-from ma_receptionniste.tenant import HotelContexteManquant, ViolationIsolationHotel, exiger_hotel_id, hotel_id_courant
+from ma_receptionniste.tenant import (
+    HotelContexteManquant,
+    ViolationIsolationHotel,
+    acteur_api_courant,
+    exiger_hotel_id,
+    hotel_id_courant,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +96,11 @@ def _verifier_et_injecter_hotel_id(session: Session, flush_context, instances) -
             raise ViolationIsolationHotel(
                 f"Violation d'isolation sur {nom_table} : hotel_id={actuel} != contexte={hid}."
             )
+        if isinstance(obj, Historique) and obj.user_id is None and obj.cle_api_id is None and obj.auteur_api is None:
+            acteur = acteur_api_courant()
+            if acteur is not None:
+                obj.cle_api_id = acteur.cle_api_id
+                obj.auteur_api = acteur.nom[:120]
     for obj in session.dirty:
         nom_table = getattr(obj.__class__, "__tablename__", None)
         if nom_table not in TABLES_MULTI_TENANT_SET or not session.is_modified(obj, include_collections=False):

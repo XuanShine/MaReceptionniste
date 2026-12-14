@@ -946,6 +946,23 @@ def lire_facture_par_uuid(facture_uuid: str) -> Facture | None:
         return None if ligne is None else _vue(ligne)
 
 
+def lire_facture_par_cle_idempotence(cle_idempotence: UUID) -> Facture | None:
+    """Retourne la facture ou l'avoir déjà émis pour cette clé d'idempotence dans l'hôtel courant."""
+    with get_session() as session:
+        ligne = session.exec(
+            select(FactureTable)
+            .where(FactureTable.cle_idempotence == str(cle_idempotence))
+            .options(*_chargement_facture())
+        ).first()
+        if ligne is None:
+            return None
+        annulee = (
+            session.exec(select(FactureTable.id).where(FactureTable.annule_facture_id == ligne.id)).first()
+            is not None
+        )
+        return _vue(ligne, annulee=annulee)
+
+
 def numero_sans_archive(sejour_id: int) -> NumeroSansArchive | None:
     with get_session() as session:
         if _courante(session, sejour_id) is not None:

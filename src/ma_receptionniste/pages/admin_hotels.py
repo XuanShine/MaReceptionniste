@@ -113,6 +113,8 @@ async def console_admin_hotels() -> PlainTextResponse | None:
                                 if h.est_template:
                                     badge("Modèle (template)", "primary")
                                 badge("Actif" if h.actif else "Inactif", "positive" if h.actif else "ardoise")
+                                if h.api_active:
+                                    badge("API active", "positive")
                             ui.label(
                                 f"slug: {h.slug} · {h.nb_utilisateurs} compte(s) · "
                                 f"{h.timezone} · {h.devise} · taxe {h.taxe_sejour_centimes / 100:.2f} €"

@@ -5,6 +5,7 @@ from contextlib import suppress
 from fastapi.responses import JSONResponse
 from nicegui import app, ui
 
+from ma_receptionniste.api import enregistrer_routes_api
 from ma_receptionniste.auth import AuthMiddleware
 from ma_receptionniste.cache_redis import arreter_ecoute_redis, demarrer_ecoute_redis, sante_redis
 from ma_receptionniste.chiffrement import est_deploiement_serveur, valider_cle_chiffrement
@@ -109,6 +110,7 @@ def enregistrer_routes_sante() -> None:
 
 
 enregistrer_routes_sante()
+enregistrer_routes_api()
 
 
 def main(reload: bool = False) -> None:
@@ -129,6 +131,7 @@ def main(reload: bool = False) -> None:
     enregistrer_routes_sante()
     enregistrer_routes_pdf()
     enregistrer_routes_modeles()
+    enregistrer_routes_api()
 
     with suppress(Exception):
         app.on_startup(demarrer_ecoute_redis)

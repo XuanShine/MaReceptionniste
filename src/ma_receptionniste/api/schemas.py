@@ -1,0 +1,450 @@
+"""Schémas Pydantic v2 de l'API REST v1."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ma_receptionniste.models import (
+    EtatChambre,
+    FormeJuridique,
+    HauteurPlanning,
+    ImportanceEvenement,
+    ModeCalculTaxeSejour,
+    RegimeTVA,
+    StatutCollecteTaxe,
+    StatutReservation,
+    TypeDestinataire,
+    ZoomPlanning,
+)
+
+
+class SchemaBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ErreurApiOut(BaseModel):
+    """Format standard d'erreur JSON retourné par l'API REST v1."""
+
+    detail: str
+    code: str
+    erreurs: list[dict[str, Any]] | None = None
+
+
+# --- Système & Établissement ---
+
+
+class HotelResumeOut(BaseModel):
+    uuid: str
+    slug: str
+    nom: str
+    timezone: str
+    devise: str
+
+
+class CleResumeOut(BaseModel):
+    uuid: str
+    nom: str
+    prefixe: str
+    scopes: list[str]
+    expire_le: datetime | None
+
+
+class MoiOut(BaseModel):
+    hotel: HotelResumeOut
+    cle: CleResumeOut
+
+
+class HotelDetailOut(BaseModel):
+    uuid: str
+    slug: str
+    nom: str
+    actif: bool
+    api_active: bool
+    timezone: str
+    devise: str
+    taxe_sejour_centimes: int
+
+
+class IdentiteFacturationSchema(SchemaBase):
+    nom_commercial: str | None = None
+    denomination: str | None = None
+    forme_juridique: FormeJuridique | None = None
+    capital_centimes: int | None = None
+    adresse_siege: str | None = None
+    adresse_facturation: str | None = None
+    siren: str | None = None
+    siret: str | None = None
+    immatriculation: str | None = None
+    numero_tva: str | None = None
+    regime_tva: RegimeTVA | None = None
+    taux_hebergement_pour_mille: int = 100
+    delai_paiement_jours: int = 0
+    conditions_paiement: str | None = None
+    escompte: str | None = None
+    penalites: str | None = None
+    informations_supplementaires: str | None = None
+
+
+class ReglagesPlanningSchema(SchemaBase):
+    jours_avant: int = Field(default=30, ge=0, le=365)
+    jours_apres: int = Field(default=90, ge=0, le=365)
+    jours_precedents: int = Field(default=1, ge=0, le=365)
+    zoom: ZoomPlanning = ZoomPlanning.normal
+    hauteur: HauteurPlanning = HauteurPlanning.normale
+    afficher_partenaire: bool = True
+    afficher_reglement: bool = True
+    surligner_week_ends: bool = True
+    infobulles_actives: bool = True
+    infobulle_delai_ms: int = Field(default=400, ge=0, le=2000)
+    infobulle_chambre_en_tete: bool = True
+    infobulle_occupation: bool = True
+    infobulle_chambre_groupe: bool = True
+    infobulle_horaires: bool = True
+    infobulle_partenaire: bool = True
+    infobulle_reglement: bool = True
+    infobulle_etiquettes: bool = True
+    infobulle_consommations: bool = True
+    infobulle_notes: bool = True
+    infobulle_notes_internes: bool = True
+    infobulle_evenements: bool = True
+    infobulle_coordonnees: bool = False
+    infobulle_notes_client_facturation: bool = False
+
+
+class CouleurImportanceOut(BaseModel):
+    code: ImportanceEvenement
+    libelle: str
+    couleur: str
+    couleur_defaut: str
+
+
+class CouleurImportanceIn(SchemaBase):
+    couleur: str
+    libelle: str | None = None
+
+
+# --- Chambres & Catalogues ---
+
+
+class ChambreCreationIn(SchemaBase):
+    nom: str
+    position: int | None = None
+    type_chambre_id: int | None = None
+    occupation_chambre_id: int | None = None
+    etage: int = 0
+    chambres_virtuelles_ids: list[int] = Field(default_factory=list)
+
+
+class ChambrePatchIn(SchemaBase):
+    etage: int | None = None
+    type_chambre_id: int | None = None
+    occupation_chambre_id: int | None = None
+    chambres_virtuelles_ids: list[int] | None = None
+    etat: EtatChambre | None = None
+
+
+class EtatChambreIn(SchemaBase):
+    etat: EtatChambre
+
+
+class OrdreChambresIn(SchemaBase):
+    ordre: list[int]
+
+
+class TypeChambreIn(SchemaBase):
+    libelle: str
+    nom_raccourci: str | None = None
+    prix_defaut: float = 0
+    prix_mini: float = 0
+    channel_manager_uniquement: bool = False
+    description: str = ""
+
+
+class ChambreVirtuelleIn(SchemaBase):
+    type_chambre_id: int
+    nom_raccourci: str
+    prix_defaut: float
+    prix_mini: float
+    description: str = ""
+
+
+class ChambreVirtuelleMajIn(SchemaBase):
+    nom_raccourci: str
+    prix_defaut: float
+    prix_mini: float
+    description: str = ""
+
+
+class OccupationChambreIn(SchemaBase):
+    nombre_personnes: int = Field(ge=1)
+    type_lits: str
+
+
+# --- Clients ---
+
+
+class ClientCreationIn(SchemaBase):
+    nom: str
+    email: str | None = None
+    telephone: str | None = None
+    adresse: str | None = None
+    notes: str | None = None
+    pays: str | None = None
+
+
+class ClientPatchIn(SchemaBase):
+    nom: str | None = None
+    email: str | None = None
+    telephone: str | None = None
+    adresse: str | None = None
+    notes: str | None = None
+    pays: str | None = None
+
+
+# --- Événements ---
+
+
+class EvenementIn(SchemaBase):
+    date_debut: date
+    date_fin: date
+    importance: ImportanceEvenement
+    note: str = ""
+    bloquer_reservations: bool = False
+    chambres_ids: list[int] = Field(default_factory=list)
+    toutes_chambres: bool = False
+
+
+# --- Produits, Taxes de séjour, Étiquettes, Modes de paiement ---
+
+
+class ProduitIn(SchemaBase):
+    nom: str
+    prix_unitaire_centimes: int = Field(ge=0)
+    taux_tva_pour_mille: int = 100
+    recurrent: bool = False
+    wubook_addon_id: int | None = None
+    wubook_quantite_par_jour: bool = False
+
+
+class ActifIn(SchemaBase):
+    actif: bool
+
+
+class TaxeSejourIn(SchemaBase):
+    nom: str
+    prix_unitaire_centimes: int = Field(ge=0)
+    mode_calcul: ModeCalculTaxeSejour = ModeCalculTaxeSejour.par_adulte_et_nuit
+    date_debut_validite: date | None = None
+    date_fin_validite: date | None = None
+    par_defaut: bool = False
+    actif: bool = True
+    wubook_addon_id: int | None = None
+
+
+class TaxeSejourMajIn(SchemaBase):
+    nom: str
+    prix_unitaire_centimes: int = Field(ge=0)
+    mode_calcul: ModeCalculTaxeSejour = ModeCalculTaxeSejour.par_adulte_et_nuit
+    date_debut_validite: date | None = None
+    date_fin_validite: date | None = None
+    par_defaut: bool | None = None
+    wubook_addon_id: int | None = None
+
+
+class EtiquetteIn(SchemaBase):
+    nom: str
+    couleur: str
+
+
+class ModePaiementCreationIn(SchemaBase):
+    libelle: str
+    ota: bool = False
+
+
+class ModePaiementMajIn(SchemaBase):
+    libelle: str
+    ota: bool | None = None
+
+
+# --- Réservations, Séjours, Consommations, Règlements ---
+
+
+class SejourCreationIn(SchemaBase):
+    chambre_id: int
+    date_debut: date
+    date_fin: date
+    nom_client: str | None = None
+    adultes: int = Field(default=1, ge=0)
+    enfants: int = Field(default=0, ge=0)
+    prix_nuit_centimes: int = Field(default=0, ge=0)
+    type_chambre_id: int | None = None
+    arrive: bool = False
+
+
+class SejourPatchIn(SchemaBase):
+    chambre_id: int | None = None
+    date_debut: date | None = None
+    date_fin: date | None = None
+    adultes: int | None = Field(default=None, ge=0)
+    enfants: int | None = Field(default=None, ge=0)
+    prix_nuit_centimes: int | None = Field(default=None, ge=0)
+    montant_total_centimes: int | None = Field(default=None, ge=0)
+    nom_client: str | None = None
+    type_chambre_id: int | None = None
+
+
+class ArriveeIn(SchemaBase):
+    arrive: bool
+
+
+class DelogementIn(SchemaBase):
+    deplacements: dict[int, int]
+    verifier_seulement: bool = False
+
+
+class ReservationCreationIn(SchemaBase):
+    client_id: int | None = None
+    statut: StatutReservation | None = None
+    partenaire: str | None = None
+    numero_reservation_partenaire: str | None = None
+    nom_occupant: str | None = None
+    telephone_occupant: str | None = None
+    email_occupant: str | None = None
+    heure_check_in: str | None = None
+    heure_check_out: str | None = None
+    notes: str | None = None
+    notes_informatiques: str | None = None
+    facturation: str | None = None
+    sejours: list[SejourCreationIn] = Field(default_factory=list)
+
+
+class ReservationPatchIn(SchemaBase):
+    client_id: int | None = None
+    statut: StatutReservation | None = None
+    partenaire: str | None = None
+    numero_reservation_partenaire: str | None = None
+    nom_occupant: str | None = None
+    telephone_occupant: str | None = None
+    email_occupant: str | None = None
+    heure_check_in: str | None = None
+    heure_check_out: str | None = None
+    notes: str | None = None
+    notes_informatiques: str | None = None
+    facturation: str | None = None
+    # Champs client modifiables directement lorsque la réservation est liée à un client
+    nom: str | None = None
+    pays: str | None = None
+    telephone: str | None = None
+    email: str | None = None
+    adresse: str | None = None
+    notes_client: str | None = None
+
+
+class NoteReservationIn(SchemaBase):
+    description: str
+
+
+class TaxeSejourSejourCreationIn(SchemaBase):
+    taxe_sejour_id: int
+    statut_collecte: StatutCollecteTaxe = StatutCollecteTaxe.a_collecter
+    motif_exoneration: str | None = None
+    prix_unitaire_centimes: int | None = Field(default=None, ge=0)
+    quantite_par_nuit: int | None = Field(default=None, ge=0)
+    quantite: int | None = Field(default=None, ge=0)
+    dates: list[date] | None = None
+
+
+class TaxeSejourSejourPatchIn(SchemaBase):
+    prix_unitaire_centimes: int | None = Field(default=None, ge=0)
+    quantite_par_nuit: int | None = Field(default=None, ge=0)
+    quantite: int | None = Field(default=None, ge=0)
+    dates: list[date] | None = None
+    statut_collecte: StatutCollecteTaxe | None = None
+    motif_exoneration: str | None = None
+    libelle: str | None = None
+
+
+class ConsommationCreationIn(SchemaBase):
+    produit_id: int | None = None
+    libelle: str | None = None
+    quantite: int = Field(default=1, ge=1)
+    prix_unitaire_centimes: int | None = Field(default=None, ge=0)
+
+
+class ConsommationPatchIn(SchemaBase):
+    quantite: int = Field(ge=1)
+    prix_unitaire_centimes: int | None = Field(default=None, ge=0)
+    jour: date | None = None
+    quantite_par_jour: int | None = Field(default=None, ge=1)
+
+
+class ConsommationDateIn(SchemaBase):
+    chambre_id: int
+    jour: date
+    coche: bool = True
+
+
+class ConsommationChambreIn(SchemaBase):
+    chambre_id: int
+
+
+class ReglementCreationIn(SchemaBase):
+    mode: str
+    montant_centimes: int
+
+
+class ReglementPatchIn(SchemaBase):
+    mode: str
+    montant_centimes: int
+    jour: date
+
+
+# --- Facturation & Devis ---
+
+
+class DestinataireFactureIn(SchemaBase):
+    type: TypeDestinataire = TypeDestinataire.particulier
+    nom: str
+    adresse: str
+    adresse_facturation: str | None = None
+    siren: str | None = None
+    numero_tva: str | None = None
+    reference_commande: str | None = None
+    email: str | None = None
+
+
+class SelectionFactureIn(SchemaBase):
+    sejour_ids: list[int] = Field(default_factory=list)
+    taxe_sejour_ids: list[int] = Field(default_factory=list)
+    consommation_ids: list[int] = Field(default_factory=list)
+    reglement_ids: list[int] = Field(default_factory=list)
+
+
+class ApercuFactureIn(SchemaBase):
+    destinataire: DestinataireFactureIn | None = None
+    selection: SelectionFactureIn | None = None
+    remplace_facture_uuid: str | None = None
+
+
+class EmissionFactureIn(SchemaBase):
+    destinataire: DestinataireFactureIn | None = None
+    selection: SelectionFactureIn | None = None
+    remplace_facture_uuid: str | None = None
+    cle_idempotence: str | None = None
+
+
+class EmissionAvoirIn(SchemaBase):
+    cle_idempotence: str | None = None
+
+
+PeriodePilotage = Literal[
+    "mois_en_cours",
+    "mois_precedent",
+    "7_derniers_jours",
+    "30_derniers_jours",
+    "30_prochains_jours",
+    "annee_en_cours",
+]

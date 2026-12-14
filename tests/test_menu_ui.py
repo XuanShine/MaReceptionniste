@@ -131,7 +131,9 @@ async def test_bandeau_staging_visible_en_preproduction(user: User, base, monkey
 async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user: User, base) -> None:
     await _ouvrir(user, base)
     await user.should_not_see(marker="menu-bas")
-    assert "/parametres/utilisateurs" not in {lien.props.get("href") for lien in user.find(ui.link).elements}
+    hrefs_employe = {lien.props.get("href") for lien in user.find(ui.link).elements}
+    assert "/parametres/utilisateurs" not in hrefs_employe
+    assert "/parametres/api" not in hrefs_employe
 
     with user.client:
         logout_user()
@@ -146,11 +148,17 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     )
     assert any(isinstance(el, ui.label) and el.text == "Utilisateurs" for el in lien_utilisateurs.descendants())
     assert _labels_visibles(user, "Utilisateurs")
+    lien_api = next(
+        el for el in menu_bas.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/parametres/api"
+    )
+    assert any(isinstance(el, ui.label) and el.text == "API" for el in lien_api.descendants())
+    assert _labels_visibles(user, "API")
 
     groupe_parametres = next(el for el in user.find(ui.expansion).elements if el.props.get("label") == "Paramètres")
     hrefs_parametres = {el.props.get("href") for el in groupe_parametres.descendants() if isinstance(el, ui.link)}
     assert "/parametres/chambres" in hrefs_parametres
     assert "/parametres/utilisateurs" not in hrefs_parametres
+    assert "/parametres/api" not in hrefs_parametres
 
     enfants_tiroir = list(_tiroir(user).default_slot.children)
     idx_bas = enfants_tiroir.index(menu_bas)

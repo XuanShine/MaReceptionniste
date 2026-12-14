@@ -106,17 +106,23 @@ Variables d'environnement :
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
 | `APP_PUBLIC_URL` | Optionnel : URL publique utilisée dans les liens d'e-mail (sinon `https://${APP_DOMAIN}` ou `http://127.0.0.1:${PORT}`) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT` | Optionnel : configuration SMTP pour l'envoi des e-mails de réinitialisation de mot de passe (en dev/test sans `SMTP_HOST`, le lien est journalisé) |
+| `API_RATE_LIMIT_PAR_MINUTE` | `120` : quota maximal de requêtes par minute et par clé API |
+| `API_JOURNAL_RETENTION_JOURS` | `90` : durée de rétention des appels dans `journal_api` en jours (`0` pour désactiver la purge) |
 
 ## Structure
 
 ```
 main.py                       point d'entrée de dev (reload)
+docs/
+  api.md                      guide et référence complète de l'API REST v1
 scripts/
   donnees_exemple.py          base de démonstration, relançable
 src/ma_receptionniste/
-  __init__.py                 main() : thème, pages, démarrage NiceGUI
+  __init__.py                 main() : thème, pages, montage API, démarrage NiceGUI
   auth.py                     hash des mots de passe, inscription, login, middleware
-  db.py                       engine, création des tables, ajout des colonnes manquantes, sessions
+  api_cles.py                 clés API multi-tenant, 22 scopes granulaires et journal d'activité
+  api/                        sous-application FastAPI /api/v1 (schémas, dépendances, erreurs, 10 routeurs)
+  db.py                       engine, RLS, sessions multi-tenant, hooks Historique API
   models.py                   modèles SQLModel
   sejours.py                  saisie, occupation des chambres et délogement des séjours
   facturation.py              nuits, montants, taxe de séjour, totaux, format_euros
@@ -126,6 +132,7 @@ src/ma_receptionniste/
     theme.py                  palette, police, props par défaut, formats de date
     layout.py                 page(actif, titre) : menu latéral et barre de titre
     auth_pages.py             /login, /mot-de-passe-oublie et /reinitialiser-mot-de-passe
+    api_admin.py              /parametres/api (gestion des clés API et journal)
     planning.py               /  (grille de la semaine)
     reservations.py           /reservations
     fiche.py                  /reservations/{id} (fiche séjour)
@@ -184,3 +191,16 @@ transaction. Les archives conservent toutes les lignes et formules, sans clés �
 le remplacement des types de chambres. L'archive des cellules conserve aussi le `wubook_id` et le libellé
 du type au moment de la migration. Ces formules ne sont pas converties en prix ni en chambres virtuelles actives.
 La migration est idempotente ; un conflit de nom d'archive annule la transaction sans écraser de données.
+
+## API REST v1
+
+Une API REST JSON multi-tenant est montée sous `/api/v1` :
+- Documentation interactive : `/api/v1/docs` (Swagger UI), `/api/v1/redoc` (ReDoc) et `/api/v1/openapi.json` (schéma OpenAPI).
+- Guide complet & référence des 96 opérations : [docs/api.md](docs/api.md).
+
+- **Activation par établissement** : désactivée par défaut. Chaque administrateur d'hôtel peut l'activer/désactiver depuis l'entrée **API** (`/parametres/api`) en bas du menu latéral.
+- **Clés API & permissions granulaires** : chaque administrateur peut créer plusieurs clés (avec préréglages ou scopes par domaine en lecture/écriture, date d'expiration, suspension, régénération et révocation) et consulter le journal d'activité des appels.
+- **Authentification** : en-tête HTTP `Authorization: Bearer <cle_api>`. Chaque action d'écriture effectuée via une clé est tracée dans l'historique des réservations (`API · <nom_cle>`).
+- **Variables optionnelles** :
+  - `API_RATE_LIMIT_PAR_MINUTE` (défaut `120`) : limite de requêtes par minute et par clé API.
+  - `API_JOURNAL_RETENTION_JOURS` (défaut `90`) : rétention des appels dans le journal API.

@@ -343,7 +343,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
         client_upload = None
         if path.startswith("/_nicegui/client/"):
             client_upload = path.removeprefix("/_nicegui/client/").split("/", 1)[0]
-        elif path in PUBLIC_ROUTES or path.startswith(("/_nicegui/", "/_nicegui_ws/")):
+        elif (
+            path in PUBLIC_ROUTES
+            or path.startswith(("/_nicegui/", "/_nicegui_ws/"))
+            or path == "/api/v1"
+            or path.startswith("/api/v1/")
+        ):
             return await call_next(request)
 
         session_id = request.session.get("id")

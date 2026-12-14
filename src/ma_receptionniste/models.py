@@ -64,6 +64,8 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "mode_paiement",
     "reglement",
     "historique",
+    "cle_api",
+    "journal_api",
     "identite_facturation",
     "compteur_facture",
     "modele_email_facturation",
@@ -213,6 +215,7 @@ class Hotel(SQLModel, table=True):
     slug: str = Field(max_length=80, unique=True, index=True)
     nom: str
     actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    api_active: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     est_template: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     date_reference_template: date | None = None
     timezone: str = Field(default="Europe/Paris", sa_column_kwargs={"server_default": sa.text("'Europe/Paris'")})
@@ -814,11 +817,62 @@ class Reglement(SQLModel, table=True):
     facture: Facture | None = Relationship(back_populates="reglements")
 
 
+class CleApi(SQLModel, table=True):
+    __tablename__ = "cle_api"
+    __table_args__ = (UniqueConstraint("hotel_id", "hash_cle", name="uq_cle_api_hotel_hash_cle"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    nom: str = Field(max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    prefixe: str = Field(max_length=32)
+    hash_cle: str = Field(max_length=64)
+    scopes_json: str = Field(default="[]", sa_column_kwargs={"server_default": sa.text("'[]'")})
+    active: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    cree_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    expire_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    revoquee_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    revoquee_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    derniere_utilisation_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    derniere_ip: str | None = Field(default=None, max_length=64)
+
+
+class JournalApi(SQLModel, table=True):
+    __tablename__ = "journal_api"
+    __table_args__ = (Index("ix_journal_api_hotel_cree_le", "hotel_id", "cree_le"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    cle_api_id: int | None = Field(default=None, foreign_key="cle_api.id", ondelete="SET NULL", index=True)
+    cle_api_nom: str = Field(max_length=120)
+    cle_api_prefixe: str | None = Field(default=None, max_length=32)
+    methode: str = Field(max_length=10)
+    chemin: str = Field(max_length=255)
+    statut_http: int
+    duree_ms: int
+    ip_client: str | None = Field(default=None, max_length=64)
+    code_erreur: str | None = Field(default=None, max_length=64)
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+        index=True,
+    )
+
+
 class Historique(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     hotel_id: int | None = champ_hotel_id()
     reservation_id: int | None = Field(default=None, foreign_key="reservation.id", ondelete="SET NULL", index=True)
     user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    cle_api_id: int | None = Field(default=None, foreign_key="cle_api.id", ondelete="SET NULL", index=True)
+    auteur_api: str | None = Field(default=None, max_length=120)
     description: str
     date: datetime = Field(sa_type=DateTime(timezone=True))
 

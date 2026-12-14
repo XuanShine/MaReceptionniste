@@ -779,7 +779,11 @@ def _construire_caisse_et_activite(
         {
             "id": entree.id,
             "date": entree.date,
-            "auteur": entree.user.nom if entree.user else "Système",
+            "auteur": (
+                entree.user.nom
+                if entree.user
+                else (f"API · {entree.auteur_api}" if entree.auteur_api else "Système")
+            ),
             "description": entree.description,
             "reservation_id": entree.reservation_id,
             "reservation_uuid": entree.reservation.uuid if entree.reservation is not None else None,

@@ -1,10 +1,23 @@
 import contextvars
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from nicegui import run, ui
 
 hotel_courant: contextvars.ContextVar[int | None] = contextvars.ContextVar("hotel_courant", default=None)
+
+
+@dataclass(frozen=True)
+class ActeurApi:
+    """Identité de la clé API exécutant une opération dans le contexte courant."""
+
+    cle_api_id: int
+    nom: str
+    prefixe: str
+
+
+acteur_api_var: contextvars.ContextVar[ActeurApi | None] = contextvars.ContextVar("acteur_api", default=None)
 
 
 class HotelContexteManquant(RuntimeError):
@@ -33,6 +46,20 @@ def exiger_hotel_id() -> int:
     if hotel_id is None:
         raise HotelContexteManquant("Aucun hôtel actif dans le contexte courant.")
     return hotel_id
+
+
+@contextmanager
+def contexte_acteur_api(acteur: ActeurApi | None) -> Iterator[None]:
+    """Associe temporairement un acteur API au contexte d'exécution courant."""
+    jeton = acteur_api_var.set(acteur)
+    try:
+        yield
+    finally:
+        acteur_api_var.reset(jeton)
+
+
+def acteur_api_courant() -> ActeurApi | None:
+    return acteur_api_var.get()
 
 
 def _resoudre_hotel_depuis_client_ui() -> int | None:

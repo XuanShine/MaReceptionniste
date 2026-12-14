@@ -23,7 +23,7 @@ def _euros(montant: int) -> float:
 
 
 def _champ_prix(libelle: str) -> ui.number:
-    champ = ui.number(libelle, min=0, step=0.01, precision=2, format="%.2f")
+    champ = ui.number(libelle, step=0.01, precision=2, format="%.2f")
     champ.props["suffix"] = "€"
     return champ
 

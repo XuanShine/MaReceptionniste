@@ -970,3 +970,38 @@ def test_refuse_facture_avec_reglement_et_solde_negatif(reception: int) -> None:
     facture = emettre_facture(apercu_sans_reglement, uuid4(), user_id=reception)
     assert facture.totaux.montant_regle_centimes == 0
     assert facture.totaux.solde_centimes == facture.totaux.total_a_payer_centimes
+
+
+def test_facturation_produit_a_prix_negatif_et_refus_total_negatif(reception: int) -> None:
+    enregistrer_identite(identite())
+    reservation_id = creer_reservation(creer_client("REMISE", adresse="1 rue du Port"))
+    type_id = creer_type_chambre("Single Remise")
+    chambre_id = creer_chambre(f"305-{reservation_id}", 1, type_chambre_id=type_id)
+    ajouter_sejour(reservation_id, chambre_id, ARRIVEE, DEPART, prix_nuit_centimes=5000, user_id=reception)
+    remise_id = creer_produit("Remise promotionnelle", -1500, taux_tva_pour_mille=100)
+    conso_id = ajouter_consommation_produit(reservation_id, remise_id, 1, user_id=reception)
+
+    apercu = preparer_apercu(reservation_id, destinataire(nom="REMISE"))
+    assert apercu.totaux.total_prestations_ttc_centimes == 8500
+    ligne_remise = next(ligne for ligne in apercu.lignes if ligne.consommation_id == conso_id)
+    assert ligne_remise.prix_unitaire_ttc_centimes == -1500
+    assert ligne_remise.montant_ttc_centimes == -1500
+    assert ligne_remise.montant_ht_centimes == ht_depuis_ttc(-1500, 100)
+    assert ligne_remise.montant_tva_centimes == -1500 - ht_depuis_ttc(-1500, 100)
+
+    facture = emettre_facture(apercu, uuid4(), user_id=reception)
+    assert facture.totaux.total_prestations_ttc_centimes == 8500
+
+    avoir = annuler_facture_par_avoir(facture.id, uuid4(), user_id=reception)
+    assert avoir.totaux.total_prestations_ttc_centimes == -8500
+    ligne_avoir = next(ligne for ligne in avoir.lignes if ligne.consommation_id == conso_id)
+    assert ligne_avoir.prix_unitaire_ttc_centimes == 1500
+    assert ligne_avoir.montant_ttc_centimes == 1500
+
+    # Une facture dont le total des prestations TTC est négatif reste refusée
+    with pytest.raises(EmissionImpossible, match="négatif"):
+        preparer_apercu(
+            reservation_id,
+            destinataire(nom="REMISE"),
+            selection=SelectionFacture(consommation_ids=(conso_id,)),
+        )

@@ -910,6 +910,64 @@ async def test_une_consommation_se_modifie_dans_la_ligne(user: User, monkeypatch
     assert user.notify.messages.count("Consommation modifiée") == 3
 
 
+async def test_produit_et_consommation_a_prix_negatif_sur_fiche_ui(user: User) -> None:
+    await _ouvrir_session(user, "produit-negatif-fiche@hotel-panorama.fr")
+    remise = creer_produit("Remise séjour", -1500)
+    cafe = creer_produit("Café négatif", 250)
+    reservation_id = creer_reservation()
+
+    await user.open(url_reservation(reservation_id))
+    await user.should_see("Fiche séjour")
+
+    select = _champ(user, "produit-consommation")
+    select.set_value(remise)
+    user.find(marker="ajouter-consommation").click()
+    await user.should_see("Consommation ajoutée")
+
+    [ligne_remise] = fiche_sejour(reservation_id)["consommations"]
+    assert (ligne_remise["libelle"], ligne_remise["prix_unitaire_centimes"], ligne_remise["montant"]) == (
+        "Remise séjour",
+        -1500,
+        -1500,
+    )
+    id_remise = ligne_remise["id"]
+    prix_remise = await _champ_actif(user, f"prix-ligne-{id_remise}")
+    assert "min" not in prix_remise._props
+    prix_remise.set_value(-20.5)
+    user.find(marker=f"prix-ligne-{id_remise}").trigger("blur")
+    await user.should_see("Consommation modifiée", retries=20)
+    ligne_remise = await _ligne_consommation(reservation_id, prix_unitaire_centimes=-2050)
+    assert ligne_remise["montant"] == -2050
+    await _champ_actif(user, "ajouter-consommation")
+
+    select.set_value(cafe)
+    user.find(marker="ajouter-consommation").click()
+    for _ in range(40):
+        id_cafe = next(
+            (c["id"] for c in fiche_sejour(reservation_id)["consommations"] if c["libelle"] == "Café négatif"),
+            None,
+        )
+        if id_cafe is not None:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError(fiche_sejour(reservation_id)["consommations"])
+
+    prix_cafe = await _champ_actif(user, f"prix-ligne-{id_cafe}")
+    assert "min" not in prix_cafe._props
+    prix_cafe.set_value(-3.25)
+    user.find(marker=f"prix-ligne-{id_cafe}").trigger("blur")
+    for _ in range(40):
+        fiche = fiche_sejour(reservation_id)
+        cible = next(c for c in fiche["consommations"] if c["id"] == id_cafe)
+        if cible["prix_unitaire_centimes"] == -325:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError(fiche_sejour(reservation_id)["consommations"])
+    assert fiche_sejour(reservation_id)["totaux"].consommations == -2375
+
+
 async def test_supprimer_une_consommation_actualise_la_fiche(user: User) -> None:
     await _ouvrir_session(user, "suppression-consommation@hotel-panorama.fr")
     reservation_id = creer_reservation()

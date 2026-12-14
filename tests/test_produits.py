@@ -45,8 +45,6 @@ def test_une_base_existante_recoit_un_nom_de_produit_unique(base) -> None:
 def test_creer_et_lister_valide_trie_et_filtre(base) -> None:
     with pytest.raises(ProduitInvalide, match="obligatoire"):
         creer_produit("  ", 100)
-    with pytest.raises(ProduitInvalide, match="négatif"):
-        creer_produit("Café", -1)
     with pytest.raises(ProduitInvalide, match="entier de centimes"):
         creer_produit("Café", True)  # type: ignore[arg-type]
 
@@ -185,8 +183,6 @@ def test_vendre_copie_le_prix_accepte_et_garde_les_ventes_passees(reception: int
         ajouter_consommation_produit(reservation_id, produit_id, 0, 250, reception)
     with pytest.raises(ProduitInvalide, match="quantité"):
         ajouter_consommation_produit(reservation_id, produit_id, True, 250, reception)  # type: ignore[arg-type]
-    with pytest.raises(ProduitInvalide, match="négatif"):
-        ajouter_consommation_produit(reservation_id, produit_id, 1, -1, reception)
 
     vente = ajouter_consommation_produit(reservation_id, produit_id, 2, 200, reception)
     assert modifier_produit(produit_id, "Thé", 900)
@@ -233,8 +229,6 @@ def test_modifier_une_consommation_met_a_jour_la_ligne_sans_toucher_au_catalogue
         modifier_consommation(vente, 0, 200, avant.date(), reception)
     with pytest.raises(ProduitInvalide, match="quantité"):
         modifier_consommation(vente, True, 200, avant.date(), reception)  # type: ignore[arg-type]
-    with pytest.raises(ProduitInvalide, match="négatif"):
-        modifier_consommation(vente, 2, -1, avant.date(), reception)
     with pytest.raises(ProduitInvalide, match="pas reconnue"):
         modifier_consommation(vente, 2, 200, datetime(2026, 6, 15, 8, 45), reception)  # type: ignore[arg-type]
     assert not modifier_consommation(vente, 2, 200, avant.date(), reception)
@@ -257,3 +251,41 @@ def test_modifier_une_consommation_met_a_jour_la_ligne_sans_toucher_au_catalogue
         f"Consommation modifiée : 3 × Café ({format_euros(450)}) le 20/01/2026"
     )
     assert next(produit.prix_unitaire_centimes for produit in lister_produits() if produit.id == produit_id) == 250
+
+
+def test_produits_et_consommations_a_prix_negatif(reception: int) -> None:
+    remise_id = creer_produit("Remise fidélité", -1500, taux_tva_pour_mille=100)
+    cafe_id = creer_produit("Café", 250)
+    assert next(p.prix_unitaire_centimes for p in lister_produits() if p.id == remise_id) == -1500
+    assert modifier_produit(remise_id, "Remise fidélité", -2000)
+    assert next(p.prix_unitaire_centimes for p in lister_produits() if p.id == remise_id) == -2000
+
+    reservation_id = creer_reservation()
+    conso_remise = ajouter_consommation_produit(reservation_id, remise_id, 2, user_id=reception)
+    conso_cafe = ajouter_consommation_produit(reservation_id, cafe_id, 1, -350, reception)
+
+    fiche = fiche_sejour(reservation_id)
+    assert [(c["id"], c["libelle"], c["prix_unitaire_centimes"], c["montant"]) for c in fiche["consommations"]] == [
+        (conso_remise, "Remise fidélité", -2000, -4000),
+        (conso_cafe, "Café", -350, -350),
+    ]
+    assert fiche["totaux"].consommations == -4350
+    descriptions = [item["description"] for item in fiche["historique"]]
+    assert f"Consommation ajoutée : 2 × Remise fidélité ({format_euros(-4000)})" in descriptions
+    assert f"Consommation ajoutée : 1 × Café ({format_euros(-350)})" in descriptions
+
+    assert modifier_consommation(conso_cafe, 2, -500, date(2026, 2, 10), reception)
+    fiche_maj = fiche_sejour(reservation_id)
+    modifiee = next(c for c in fiche_maj["consommations"] if c["id"] == conso_cafe)
+    assert (modifiee["quantite"], modifiee["prix_unitaire_centimes"], modifiee["montant"]) == (2, -500, -1000)
+    assert fiche_maj["totaux"].consommations == -5000
+
+    for valeur in (True, 12.5):
+        with pytest.raises(ProduitInvalide, match="entier de centimes"):
+            creer_produit("Invalide", valeur)  # type: ignore[arg-type]
+        with pytest.raises(ProduitInvalide, match="entier de centimes"):
+            modifier_produit(remise_id, "Remise fidélité", valeur)  # type: ignore[arg-type]
+        with pytest.raises(ProduitInvalide, match="entier de centimes"):
+            ajouter_consommation_produit(reservation_id, remise_id, 1, valeur, reception)  # type: ignore[arg-type]
+        with pytest.raises(ProduitInvalide, match="entier de centimes"):
+            modifier_consommation(conso_cafe, 1, valeur, None, reception)  # type: ignore[arg-type]

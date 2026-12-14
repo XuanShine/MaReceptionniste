@@ -989,7 +989,7 @@ def ajouter_consommation_produit(
     user_id: int | None = None,
 ) -> int:
     quantite = _exiger_quantite(quantite)
-    prix = _exiger_centimes_entiers(prix_unitaire_centimes) if prix_unitaire_centimes is not None else None
+    prix = _exiger_centimes(prix_unitaire_centimes) if prix_unitaire_centimes is not None else None
     with get_session() as session:
         reservation = session.exec(
             select(Reservation).where(Reservation.id == reservation_id).with_for_update()
@@ -1000,9 +1000,7 @@ def ajouter_consommation_produit(
         if produit is None:
             raise ProduitInvalide("Ce produit est introuvable")
         if prix is None:
-            prix = produit.prix_unitaire_centimes
-        if produit.nom != NOM_PRODUIT_DISCOUNT:
-            prix = _exiger_centimes(prix)
+            prix = _exiger_centimes(produit.prix_unitaire_centimes)
         if not produit.actif:
             raise ProduitInvalide("Ce produit n'est plus en vente")
         consommation = Consommation(
@@ -1046,7 +1044,7 @@ def modifier_consommation(
     """Met à jour la ligne vendue et le suivi de ses quantités par jour."""
     if quantite_par_jour is not None:
         quantite_par_jour = _exiger_quantite(quantite_par_jour)
-    prix = _exiger_centimes_entiers(prix_unitaire_centimes) if prix_unitaire_centimes is not None else None
+    prix = _exiger_centimes(prix_unitaire_centimes) if prix_unitaire_centimes is not None else None
     jour = _exiger_jour(jour) if jour is not None else None
     with get_session() as session:
         consommation = session.exec(
@@ -1063,9 +1061,7 @@ def modifier_consommation(
         if jour is None:
             jour = ancien_jour
         if prix is None:
-            prix = consommation.prix_unitaire_centimes
-        if consommation.libelle != NOM_PRODUIT_DISCOUNT:
-            prix = _exiger_centimes(prix)
+            prix = _exiger_centimes(consommation.prix_unitaire_centimes)
         if quantite_par_jour is not None or consommation.quantite_par_jour is not None:
             quantite = consommation.quantite
         else:
@@ -1455,16 +1451,9 @@ def _exiger_id_supplement_wubook(valeur: int | str | None) -> int | None:
     return valeur
 
 
-def _exiger_centimes_entiers(prix: int) -> int:
+def _exiger_centimes(prix: int) -> int:
     if isinstance(prix, bool) or not isinstance(prix, int):
         raise ProduitInvalide("Le prix doit être un entier de centimes")
-    return prix
-
-
-def _exiger_centimes(prix: int) -> int:
-    _exiger_centimes_entiers(prix)
-    if prix < 0:
-        raise ProduitInvalide("Le prix ne peut pas être négatif")
     return prix
 
 

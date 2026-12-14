@@ -78,7 +78,6 @@ from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
     CHAMPS_FICHE,
     CHAMPS_HEURE,
-    NOM_PRODUIT_DISCOUNT,
     FicheInvalide,
     ProduitInvalide,
     ReglementInvalide,
@@ -963,8 +962,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 if produit is None:
                     raise ProduitInvalide("Ce produit est introuvable")
                 prix = produit.prix_unitaire_centimes
-                if prix < 0 and produit.nom != NOM_PRODUIT_DISCOUNT:
-                    raise ProduitInvalide("Le prix ne peut pas être négatif")
                 prochain_id = min((c["id"] for c in donnees["consommations"]), default=0) - 1
                 donnees["consommations"].append(
                     {
@@ -1218,8 +1215,6 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 if est_brouillon:
                     nouveau_prix = ancien_prix if prix_accepte is None else prix_accepte
                     nouveau_jour = ancien_jour if jour is None else jour
-                    if nouveau_prix < 0 and libelle_ligne != NOM_PRODUIT_DISCOUNT:
-                        raise ProduitInvalide("Le prix ne peut pas être négatif")
                     modifie = (
                         ancienne_qte != quantite_saisie or ancien_prix != nouveau_prix or ancien_jour != nouveau_jour
                     )
@@ -3740,7 +3735,7 @@ def _rangee_consommation(
                     "",
                     _euros(ligne["prix_unitaire_centimes"]),
                     fleches=False,
-                    autoriser_negatif=ligne["prix_unitaire_centimes"] < 0 or ligne["libelle"] == NOM_PRODUIT_DISCOUNT,
+                    autoriser_negatif=True,
                 )
                 .props(f"{PROPS_SAISIE} input-class=text-right")
                 .classes("w-28")

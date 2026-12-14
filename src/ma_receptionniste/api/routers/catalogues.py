@@ -91,7 +91,7 @@ def creer_produit_api(
     corps: ProduitIn,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.produits_write))],
 ) -> dict:
-    """Crée un produit facturable (prix unitaire en centimes, taux de TVA en pour-mille).
+    """Crée un produit facturable (prix unitaire positif, nul ou négatif en centimes, taux de TVA en pour-mille).
 
     Scope requis : `produits:write`.
     """

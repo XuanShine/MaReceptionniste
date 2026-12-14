@@ -410,3 +410,70 @@ async def test_cycle_complet_reservation_facturation_tracabilite_et_isolation(
     assert (await user.http_client.get(f"/api/v1/clients/{client_id}", headers=headers_b)).status_code == 404
     assert (await user.http_client.get(f"/api/v1/chambres/{c101}", headers=headers_b)).status_code == 404
     assert (await user.http_client.get("/api/v1/reservations", headers=headers_b)).json()["total"] == 0
+
+
+async def test_produits_et_consommations_prix_negatifs_via_api(
+    user: NiceguiUser,
+    base,
+    hotel_defaut_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, headers = _preparer_cle(base, hotel_defaut_id, monkeypatch, nom="Bot Remises")
+    p_neg = await user.http_client.post(
+        "/api/v1/produits",
+        headers=headers,
+        json={"nom": "Remise API", "prix_unitaire_centimes": -1500, "taux_tva_pour_mille": 100},
+    )
+    assert p_neg.status_code == 201
+    p_neg_id = p_neg.json()["id"]
+
+    p_pos = await user.http_client.post(
+        "/api/v1/produits",
+        headers=headers,
+        json={"nom": "Boisson API", "prix_unitaire_centimes": 400, "taux_tva_pour_mille": 100},
+    )
+    assert p_pos.status_code == 201
+    p_pos_id = p_pos.json()["id"]
+
+    res_uuid = (
+        await user.http_client.post("/api/v1/reservations", headers=headers, json={"nom_occupant": "Client Remise"})
+    ).json()["uuid"]
+
+    # Consommation issue d'un produit à prix négatif sans prix explicite
+    conso_catalogue = await user.http_client.post(
+        f"/api/v1/reservations/{res_uuid}/consommations",
+        headers=headers,
+        json={"produit_id": p_neg_id, "quantite": 1},
+    )
+    assert conso_catalogue.status_code == 201
+    assert conso_catalogue.json()["prix_unitaire_centimes"] == -1500
+    assert conso_catalogue.json()["montant"] == -1500
+
+    # Consommation d'un produit positif avec prix négatif surchargé
+    conso_surcharge = await user.http_client.post(
+        f"/api/v1/reservations/{res_uuid}/consommations",
+        headers=headers,
+        json={"produit_id": p_pos_id, "quantite": 1, "prix_unitaire_centimes": -500},
+    )
+    assert conso_surcharge.status_code == 201
+    assert conso_surcharge.json()["prix_unitaire_centimes"] == -500
+
+    # Consommation libre à prix négatif
+    conso_libre = await user.http_client.post(
+        f"/api/v1/reservations/{res_uuid}/consommations",
+        headers=headers,
+        json={"libelle": "Geste commercial", "quantite": 2, "prix_unitaire_centimes": -400},
+    )
+    assert conso_libre.status_code == 201
+    assert conso_libre.json()["montant"] == -800
+
+    # Modification vers un autre prix négatif
+    conso_id = conso_surcharge.json()["id"]
+    conso_patch = await user.http_client.patch(
+        f"/api/v1/reservations/{res_uuid}/consommations/{conso_id}",
+        headers=headers,
+        json={"quantite": 2, "prix_unitaire_centimes": -750},
+    )
+    assert conso_patch.status_code == 200
+    assert conso_patch.json()["prix_unitaire_centimes"] == -750
+    assert conso_patch.json()["montant"] == -1500

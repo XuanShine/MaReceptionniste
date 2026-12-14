@@ -222,7 +222,7 @@ class EvenementIn(SchemaBase):
 
 class ProduitIn(SchemaBase):
     nom: str
-    prix_unitaire_centimes: int = Field(ge=0)
+    prix_unitaire_centimes: int
     taux_tva_pour_mille: int = 100
     recurrent: bool = False
     wubook_addon_id: int | None = None
@@ -371,12 +371,12 @@ class ConsommationCreationIn(SchemaBase):
     produit_id: int | None = None
     libelle: str | None = None
     quantite: int = Field(default=1, ge=1)
-    prix_unitaire_centimes: int | None = Field(default=None, ge=0)
+    prix_unitaire_centimes: int | None = None
 
 
 class ConsommationPatchIn(SchemaBase):
     quantite: int = Field(ge=1)
-    prix_unitaire_centimes: int | None = Field(default=None, ge=0)
+    prix_unitaire_centimes: int | None = None
     jour: date | None = None
     quantite_par_jour: int | None = Field(default=None, ge=1)
 

@@ -350,6 +350,22 @@ async def test_catalogues_et_dashboard_via_api(
     ).json()["actif"] is False
     assert (await user.http_client.get("/api/v1/produits?actifs_seulement=true", headers=headers)).json() == []
 
+    p_neg = await user.http_client.post(
+        "/api/v1/produits",
+        headers=headers,
+        json={"nom": "Remise Fidélité", "prix_unitaire_centimes": -1500, "taux_tva_pour_mille": 100},
+    )
+    assert p_neg.status_code == 201
+    assert p_neg.json()["prix_unitaire_centimes"] == -1500
+    p_neg_id = p_neg.json()["id"]
+    p_neg_maj = await user.http_client.put(
+        f"/api/v1/produits/{p_neg_id}",
+        headers=headers,
+        json={"nom": "Remise Fidélité", "prix_unitaire_centimes": -2200, "taux_tva_pour_mille": 100},
+    )
+    assert p_neg_maj.status_code == 200
+    assert p_neg_maj.json()["prix_unitaire_centimes"] == -2200
+
     # Taxes de séjour
     ts = await user.http_client.post(
         "/api/v1/taxes-sejour",

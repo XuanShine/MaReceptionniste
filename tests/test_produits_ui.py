@@ -163,3 +163,32 @@ async def test_la_case_recurrent_est_enregistree(user: User) -> None:
     assert next(produit for produit in lister_produits() if produit.id == brunch.id).wubook_addon_id is None
     assert _champ(user, f"wubook-par-jour-{brunch.id}").text == "—"
     assert _champ(user, f"recurrent-etat-{brunch.id}").text == "—"
+
+
+async def test_creer_et_modifier_un_produit_a_prix_negatif(user: User) -> None:
+    await _ouvrir(user)
+    await user.open("/produits")
+
+    champ_prix = _champ(user, "prix-produit")
+    assert "min" not in champ_prix._props
+
+    _champ(user, "nom-produit").set_value("Remise fidélité UI")
+    champ_prix.set_value(-12.5)
+    user.find(marker="creer-produit").click()
+    await user.should_see("Produit ajouté")
+
+    remise = next(produit for produit in lister_produits() if produit.nom == "Remise fidélité UI")
+    assert remise.prix_unitaire_centimes == -1250
+    await user.should_see("-12,50")
+
+    user.find(marker=f"modifier-produit-{remise.id}").click()
+    champ_edition = _champ(user, "prix-edition")
+    assert "min" not in champ_edition._props
+    assert champ_edition.value == -12.5
+    champ_edition.set_value(-18.75)
+    user.find(marker="enregistrer-produit").click()
+    await user.should_see("Produit modifié")
+
+    modifie = next(produit for produit in lister_produits() if produit.id == remise.id)
+    assert modifie.prix_unitaire_centimes == -1875
+    await user.should_see("-18,75")

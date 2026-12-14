@@ -1,6 +1,6 @@
 """Écritures de la fiche séjour, appelées comme le font les pages, et ce que la fiche relit ensuite."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -43,6 +43,7 @@ from ma_receptionniste.saisie import (
     FacturationImpossible,
     FicheInvalide,
     ReglementInvalide,
+    ResultatSeparationSejour,
     ajouter_consommation,
     ajouter_consommation_produit,
     ajouter_reglement,
@@ -64,6 +65,7 @@ from ma_receptionniste.saisie import (
     enregistrer_fiche,
     enregistrer_type_chambre,
     facturer,
+    modifier_chambre_consommation,
     modifier_dates_consommation,
     modifier_etage_chambre,
     modifier_occupation_chambre,
@@ -71,6 +73,7 @@ from ma_receptionniste.saisie import (
     modifier_sejour,
     renommer_type_chambre,
     reprendre_reservation,
+    separer_sejour,
     supprimer_chambre_virtuelle,
     supprimer_occupation_chambre,
     supprimer_reglement,
@@ -1491,3 +1494,223 @@ def test_dupliquer_sejour_conserve_montant_total_et_type_nul_et_refuse_inconnu(r
 
     with pytest.raises(SejourInvalide, match="Séjour introuvable"):
         dupliquer_sejour(999999, reception)
+
+
+def test_separer_sejour_deplace_sejour_etiquettes_taxes_et_options_de_copie(
+    reception: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client_id = creer_client("SEPARATION")
+    type_std = creer_type_chambre("Standard")
+    type_suite = creer_type_chambre("Suite")
+    chambre_1 = creer_chambre("510", 510, type_chambre_id=type_std)
+    chambre_2 = creer_chambre("511", 511, type_chambre_id=type_std)
+    reservation_id = creer_reservation(client_id)
+
+    enregistrer_fiche(
+        reservation_id,
+        reception,
+        {
+            "statut": StatutReservation.en_cours.value,
+            "nom_occupant": "Occupant Principal",
+            "telephone_occupant": "0612345678",
+            "email_occupant": "occ@example.com",
+            "heure_check_in": "15:00",
+            "heure_check_out": "11:00",
+            "partenaire": "Booking.com",
+            "numero_reservation_partenaire": "BK-123",
+            "notes": "Note séjour",
+            "facturation": "Société ABC",
+        },
+    )
+    with get_session() as session:
+        res = session.get(Reservation, reservation_id)
+        assert res is not None
+        res.rcode = 9876
+        res.notes_internes = "Note interne"
+        res.notes_informatiques = "Note info"
+        res.notes_facturation = "Ref commande 42"
+        session.add(res)
+        session.commit()
+
+    fin_2 = DEPART + timedelta(days=1)
+    sejour_1 = ajouter_sejour(reservation_id, chambre_1, ARRIVEE, DEPART, prix_nuit_centimes=6000, user_id=reception)
+    sejour_2 = ajouter_sejour(
+        reservation_id,
+        chambre_2,
+        ARRIVEE,
+        fin_2,
+        nom_client="Invité 2",
+        adultes=2,
+        enfants=1,
+        prix_nuit_centimes=9000,
+        user_id=reception,
+        type_chambre_id=type_suite,
+        arrive=True,
+    )
+    with get_session() as session:
+        chambre = session.get(Chambre, chambre_2)
+        assert chambre is not None
+        chambre.etat = EtatChambre.pret
+        session.add(chambre)
+        session.commit()
+
+    tag_vip = creer_etiquette("VIP", "#f59e0b")
+    tag_calme = creer_etiquette("Calme", "#10b981")
+    ajouter_etiquette_sejour(sejour_2, tag_vip, reception)
+    ajouter_etiquette_sejour(sejour_2, tag_calme, reception)
+
+    ligne_s2 = next(item for item in fiche_sejour(reservation_id)["lignes"] if item["id"] == sejour_2)
+    modifier_taxe_sejour_du_sejour(
+        ligne_s2["taxes_sejour"][0]["id"],
+        statut_collecte=StatutCollecteTaxe.exoneree,
+        motif_exoneration="Exonération test",
+        user_id=reception,
+    )
+    ajouter_reglement(reservation_id, ModeReglement.carte, 5000, reception)
+
+    prod_cafe = creer_produit("Café", 300)
+    prod_eau = creer_produit("Eau", 400)
+    prod_pdj = creer_produit("Petit-déjeuner", 1200, recurrent=True)
+    cafe_510 = ajouter_consommation_produit(reservation_id, prod_cafe, user_id=reception)
+    eau_511 = ajouter_consommation_produit(reservation_id, prod_eau, user_id=reception)
+    modifier_chambre_consommation(reservation_id, eau_511, chambre_2, reception)
+    pdj_511 = ajouter_consommation_produit(reservation_id, prod_pdj, 2, user_id=reception)
+    modifier_chambre_consommation(reservation_id, pdj_511, chambre_2, reception)
+    modifier_dates_consommation(reservation_id, pdj_511, chambre_2, reception, jour=DEPART, coche=True)
+
+    appels_dispo: list[tuple[date, date]] = []
+    monkeypatch.setattr(
+        module_saisie,
+        "signaler_modification_disponibilites",
+        lambda debut, fin: appels_dispo.append((debut, fin)),
+    )
+
+    resultat = separer_sejour(
+        sejour_2,
+        reception,
+        copier_notes=False,
+        copier_facturation=False,
+        transferer_consommations=True,
+    )
+    assert isinstance(resultat, ResultatSeparationSejour)
+    assert resultat.reservation_id != reservation_id
+    assert resultat.sejour_id == sejour_2
+    assert resultat.consommations_transferees == 2
+    assert appels_dispo == []
+
+    with get_session() as session:
+        source = session.get(Reservation, reservation_id)
+        nouvelle = session.get(Reservation, resultat.reservation_id)
+        chambre_apres = session.get(Chambre, chambre_2)
+        assert source is not None and nouvelle is not None and chambre_apres is not None
+        assert source.rcode == 9876
+        assert nouvelle.uuid == resultat.reservation_uuid
+        assert nouvelle.rcode is None
+        assert nouvelle.client_id == client_id
+        assert nouvelle.statut == StatutReservation.en_cours
+        assert nouvelle.nom_occupant == "Occupant Principal"
+        assert nouvelle.telephone_occupant == "0612345678"
+        assert nouvelle.email_occupant == "occ@example.com"
+        assert nouvelle.heure_check_in == "15:00"
+        assert nouvelle.heure_check_out == "11:00"
+        assert nouvelle.partenaire == "Booking.com"
+        assert nouvelle.numero_reservation_partenaire == "BK-123"
+        assert nouvelle.notes is None
+        assert nouvelle.notes_internes is None
+        assert nouvelle.notes_informatiques is None
+        assert nouvelle.facturation is None
+        assert nouvelle.notes_facturation is None
+        assert chambre_apres.etat == EtatChambre.pret
+
+    fiche_source = fiche_sejour(reservation_id)
+    assert [item["id"] for item in fiche_source["lignes"]] == [sejour_1]
+    assert [item["id"] for item in fiche_source["consommations"]] == [cafe_510]
+    assert len(fiche_source["reglements"]) == 1
+    assert fiche_source["historique"][0]["description"] == (
+        f"Séjour séparé vers la réservation n° {resultat.reservation_id} : "
+        f"chambre 511 du {ARRIVEE:%d/%m/%Y} au {fin_2:%d/%m/%Y} (2 consommations transférées)"
+    )
+
+    fiche_nouvelle = fiche_sejour(resultat.reservation_id)
+    assert [item["id"] for item in fiche_nouvelle["lignes"]] == [sejour_2]
+    ligne_nouvelle = fiche_nouvelle["lignes"][0]
+    assert ligne_nouvelle["type_chambre_id"] == type_suite
+    assert ligne_nouvelle["nom_client"] == "Invité 2"
+    assert ligne_nouvelle["arrive"] is True
+    assert {item["id"] for item in ligne_nouvelle["etiquettes"]} == {tag_vip, tag_calme}
+    assert ligne_nouvelle["taxes_sejour"][0]["statut_collecte"] is StatutCollecteTaxe.exoneree
+    assert ligne_nouvelle["taxes_sejour"][0]["motif_exoneration"] == "Exonération test"
+    assert {item["id"] for item in fiche_nouvelle["consommations"]} == {eau_511, pdj_511}
+    conso_pdj = next(item for item in fiche_nouvelle["consommations"] if item["id"] == pdj_511)
+    assert conso_pdj["dates"] == [ARRIVEE, ARRIVEE + timedelta(days=1), DEPART]
+    assert fiche_nouvelle["reglements"] == []
+    assert fiche_nouvelle["historique"][0]["description"] == (
+        f"Séjour séparé depuis la réservation n° {reservation_id} : "
+        f"chambre 511 du {ARRIVEE:%d/%m/%Y} au {fin_2:%d/%m/%Y} (2 consommations transférées)"
+    )
+
+
+def test_separer_sejour_refuse_unique_facture_inconnu_et_signale_si_changement_annulation(
+    reception: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enregistrer_identite(_identite())
+    with pytest.raises(SejourInvalide, match="Séjour introuvable"):
+        separer_sejour(999999, reception)
+
+    chambre_1 = creer_chambre("512", 512)
+    chambre_2 = creer_chambre("513", 513)
+    reservation_id = creer_reservation(creer_client("SEP CONTROLES", adresse="1 rue du Port, 29200 Brest"))
+    enregistrer_fiche(reservation_id, reception, {"facturation": "SEP CONTROLES"})
+
+    sejour_1 = ajouter_sejour(reservation_id, chambre_1, ARRIVEE, DEPART, prix_nuit_centimes=5000, user_id=reception)
+    with pytest.raises(SejourInvalide, match="unique séjour"):
+        separer_sejour(sejour_1, reception)
+
+    conso_facturee = ajouter_consommation(reservation_id, "Thé", 1, 300, reception)
+    facturer(reservation_id, reception)
+
+    sejour_1_bis = ajouter_sejour(
+        reservation_id,
+        chambre_1,
+        DEPART,
+        DEPART + timedelta(days=2),
+        prix_nuit_centimes=5500,
+        user_id=reception,
+    )
+    with pytest.raises(SejourInvalide, match="déjà facturé"):
+        separer_sejour(sejour_1, reception)
+
+    # Une consommation déjà facturée n'est jamais transférée même si transferer_consommations=True.
+    res_conso_fact = separer_sejour(sejour_1_bis, reception, transferer_consommations=True)
+    assert res_conso_fact.consommations_transferees == 0
+    assert [c["id"] for c in fiche_sejour(reservation_id)["consommations"]] == [conso_facturee]
+
+    # Sans transfert demandé, une consommation non facturée reste sur l'origine et passe sur la chambre restante.
+    res_sans_transfert = creer_reservation(creer_client("SANS TRANSFERT"))
+    s_orig = ajouter_sejour(res_sans_transfert, chambre_1, ARRIVEE, DEPART, prix_nuit_centimes=5000, user_id=reception)
+    s_autre = ajouter_sejour(res_sans_transfert, chambre_2, ARRIVEE, DEPART, prix_nuit_centimes=6000, user_id=reception)
+    prod = creer_produit("Jus", 450)
+    conso_jus = ajouter_consommation_produit(res_sans_transfert, prod, user_id=reception)
+    modifier_chambre_consommation(res_sans_transfert, conso_jus, chambre_2, reception)
+
+    res_sep_sans = separer_sejour(s_autre, reception, transferer_consommations=False)
+    assert res_sep_sans.consommations_transferees == 0
+    assert [c["id"] for c in fiche_sejour(res_sans_transfert)["consommations"]] == [conso_jus]
+    assert fiche_sejour(res_sans_transfert)["consommations"][0]["chambre_id"] == chambre_1
+    assert fiche_sejour(res_sep_sans.reservation_id)["consommations"] == []
+
+    # Séparer depuis une réservation annulée en remettant le statut à Confirmée signale le planning.
+    s_annulee_2 = ajouter_sejour(
+        res_sans_transfert, chambre_2, ARRIVEE, DEPART, prix_nuit_centimes=6000, user_id=reception
+    )
+    assert s_orig != s_annulee_2
+    annuler_reservation(res_sans_transfert, reception)
+    appels_dispo: list[tuple[date, date]] = []
+    monkeypatch.setattr(
+        module_saisie,
+        "signaler_modification_disponibilites",
+        lambda debut, fin: appels_dispo.append((debut, fin)),
+    )
+    res_reprise = separer_sejour(s_annulee_2, reception, copier_statut=False)
+    assert fiche_sejour(res_reprise.reservation_id)["reservation"]["statut"] == StatutReservation.confirmee
+    assert appels_dispo == [(ARRIVEE, DEPART)]

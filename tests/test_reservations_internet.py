@@ -123,7 +123,7 @@ def _payload_wubook(
 
 
 def _resa_wubook(**kwargs) -> WubookReservation:
-    return _reservation("fetch_bookings", _payload_wubook(**kwargs))
+    return _reservation("fetch_bookings", _assainir_payload_wubook(_payload_wubook(**kwargs)))
 
 
 def test_client_wubook_assainit_fount_timestamps_vcc_et_modifications_multiples() -> None:
@@ -160,6 +160,7 @@ def test_client_wubook_assainit_fount_timestamps_vcc_et_modifications_multiples(
     assaini = _assainir_payload_wubook(payload_hexa)
     assert isinstance(assaini, dict)
     assert assaini["fount"] is None
+    assert assaini["fount_raw"] == "1946abbfb5d94fb6961da5eb657408e3"
     assert assaini["modified_reservations"] == [1790000001]
     assert assaini["channel_data"]["vcc_additional_info"] == {
         "vcc_valid_from": "01/06/2026",
@@ -168,7 +169,12 @@ def test_client_wubook_assainit_fount_timestamps_vcc_et_modifications_multiples(
         "vcc_currency_code": "EUR",
     }
     assert payload_hexa["fount"] == "1946abbfb5d94fb6961da5eb657408e3"
-    assert _assainir_payload_wubook(payload_numerique)["fount"] == 42
+    assaini_numerique = _assainir_payload_wubook(payload_numerique)
+    assert assaini_numerique["fount"] == 42
+    assert assaini_numerique["fount_raw"] == "42"
+    for valeur_vide in ("", "0", 0):
+        assaini_vide = _assainir_payload_wubook(_payload_wubook(code=1793181704, extra={"fount": valeur_vide}))
+        assert "fount_raw" not in assaini_vide
 
     class _FauxServeur:
         def fetch_bookings(self, token: str, lcode: str, dfrom: str, dto: str, axis: int, import_rooms: int):
@@ -182,6 +188,7 @@ def test_client_wubook_assainit_fount_timestamps_vcc_et_modifications_multiples(
     lot = client.fetch_bookings(date(2026, 6, 1), date(2026, 6, 30), axis="arrival")
     resa_hexa, resa_texte, resa_numerique = lot.reservations
     assert resa_hexa.fount is None
+    assert resa_hexa.rest["fount_raw"] == "1946abbfb5d94fb6961da5eb657408e3"
     assert resa_hexa.modification.replaces == 1790000001
     assert resa_hexa.channel_data is not None
     assert resa_hexa.channel_data.virtual_card is not None
@@ -190,12 +197,14 @@ def test_client_wubook_assainit_fount_timestamps_vcc_et_modifications_multiples(
     assert resa_hexa.channel_data.virtual_card.balance == 145.50
 
     assert resa_texte.fount is None
+    assert resa_texte.rest["fount_raw"] == "Direct / Site web"
     assert resa_texte.channel_data is not None
     assert resa_texte.channel_data.virtual_card is not None
     assert resa_texte.channel_data.virtual_card.valid_from == date(2026, 6, 10)
     assert resa_texte.channel_data.virtual_card.valid_to is None
 
     assert resa_numerique.fount == 42
+    assert resa_numerique.rest["fount_raw"] == "42"
 
 
 @pytest.mark.parametrize("reponse_liste", [False, True])
@@ -220,6 +229,7 @@ def test_client_wubook_lit_une_reservation_remplacee_par_code(reponse_liste: boo
     assert reservation.modification.superseded
     assert reservation.modification.replaces == code
     assert reservation.fount is None
+    assert reservation.rest["fount_raw"] == "Site web"
 
 
 def test_classification_des_statuts_wubook() -> None:
@@ -275,7 +285,15 @@ def test_telecharger_et_lister_filtre_dates_planning_et_resout_chambres(base, mo
 
     reservations_api = [
         _resa_wubook(code=2001, status=1, arrival=veille, id_channel=2, room_id=329039, amount=140.0),
-        _resa_wubook(code=2002, status=4, arrival=aujourd_hui, id_channel=0, room_id=405127, amount=75.5),
+        _resa_wubook(
+            code=2002,
+            status=4,
+            arrival=aujourd_hui,
+            id_channel=0,
+            room_id=405127,
+            amount=75.5,
+            extra={"fount": "wowowowowowwowowowowowowwowowowo"},
+        ),
         _resa_wubook(
             code=2003,
             status=1,
@@ -332,7 +350,7 @@ def test_telecharger_et_lister_filtre_dates_planning_et_resout_chambres(base, mo
     assert par_rcode[2001]["montant_centimes"] == 14000
 
     assert par_rcode[2002]["statut_label"] == "Nouvelle réservation"
-    assert par_rcode[2002]["canal"] == "Direct"
+    assert par_rcode[2002]["canal"] == "WooDoo Online Reception"
     assert par_rcode[2002]["chambres"] == "SGL"
     assert par_rcode[2002]["montant_centimes"] == 7550
 
@@ -575,6 +593,7 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
             "customer_city": "Grasse",
             "customer_country": "FR",
             "customer_notes": "Chambre calme svp",
+            "fount": "1946abbfb5d94fb6961da5eb657408e3",
             "forced_price": 1,
             "men": 2,
             "children": 1,
@@ -679,7 +698,7 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     assert brouillon_direct["client"]["nom"] == ""
     assert brouillon_direct["reservation"]["rcode"] == 8101
     assert brouillon_direct["reservation"]["statut"] == StatutReservation.confirmee
-    assert brouillon_direct["reservation"]["partenaire"] == "Direct"
+    assert brouillon_direct["reservation"]["partenaire"] == "YouBook"
     assert brouillon_direct["reservation"]["nom_occupant"] == "Jean Direct"
     assert brouillon_direct["reservation"]["telephone_occupant"] == "0600000001"
     assert brouillon_direct["reservation"]["email_occupant"] == "jean@example.com"
@@ -694,6 +713,10 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     assert "Discount" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "board=bb,nb" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "Chambre #1 : Double Éco (room_id=329039)" in brouillon_direct["reservation"]["notes_informatiques"]
+    assert (
+        "Fount WuBook : YouBook (1946abbfb5d94fb6961da5eb657408e3)"
+        in brouillon_direct["reservation"]["notes_informatiques"]
+    )
 
     assert [
         (ligne["chambre_nom"], ligne["nuits"], ligne["montant_total_centimes"]) for ligne in brouillon_direct["lignes"]
@@ -1991,3 +2014,183 @@ def test_alerte_annulation_wubook_confirmee_ou_ignoree(base, hotel_defaut_id: in
     with Session(base) as session:
         ligne = session.get(AnnulationInternetTraitee, (hotel_defaut_id, 8802))
         assert ligne is not None and ligne.confirmee is True
+
+
+@pytest.mark.parametrize(
+    ("fount_brut", "partenaire_attendu"),
+    [
+        ("1946abbfb5d94fb6961da5eb657408e3", "YouBook"),
+        ("wowowowowowwowowowowowowwowowowo", "WooDoo Online Reception"),
+        ("4ecadd502b4eecea08aba6b3ef74dc72", "Google Free Booking Link"),
+        ("f41t22170134e2dc176c3c4eehb5ab4a", "Alien"),
+        ("1946ABBFB5D94FB6961DA5EB657408E3", "YouBook"),
+    ],
+)
+def test_import_identifie_partenaire_depuis_fount(
+    base, monkeypatch, fount_brut: str, partenaire_attendu: str
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.commit()
+
+    payload = _payload_wubook(
+        code=8901,
+        arrival=aujourd_hui,
+        departure=aujourd_hui + timedelta(days=2),
+        id_channel=0,
+        extra={"fount": fount_brut},
+    )
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=5)
+
+    lignes, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    assert len(lignes) == 1
+    assert lignes[0]["canal"] == partenaire_attendu
+
+    brouillon = preparer_brouillon_internet(8901)
+    assert brouillon is not None
+    assert brouillon["reservation"]["partenaire"] == partenaire_attendu
+    assert f"Fount WuBook : {partenaire_attendu} ({fount_brut})" in brouillon["reservation"]["notes_informatiques"]
+
+    resultat = enregistrer_reservation_internet(
+        8901,
+        None,
+        brouillon["reservation"],
+        None,
+        brouillon["lignes"],
+        brouillon["consommations"],
+    )
+    fiche = fiche_sejour(resultat.reservation_id)
+    assert fiche["reservation"]["partenaire"] == partenaire_attendu
+    assert f"Fount WuBook : {partenaire_attendu} ({fount_brut})" in fiche["reservation"]["notes_informatiques"]
+    with Session(base) as session:
+        creee = session.get(Reservation, resultat.reservation_id)
+        assert creee is not None
+        assert creee.partenaire == partenaire_attendu
+
+
+@pytest.mark.parametrize(
+    ("extra_fount", "fount_attendu"),
+    [
+        ({}, None),
+        ({"fount": ""}, None),
+        ({"fount": "0"}, None),
+        ({"fount": 0}, None),
+        ({"fount": "fount-inconnu"}, "fount-inconnu"),
+    ],
+)
+def test_import_hors_ota_sans_fount_reconnu_ne_met_pas_direct(
+    base, monkeypatch, extra_fount: dict, fount_attendu: str | None
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=double.id))
+        session.commit()
+
+    payload = _payload_wubook(
+        code=8902,
+        arrival=aujourd_hui,
+        departure=aujourd_hui + timedelta(days=2),
+        id_channel=0,
+        extra={**extra_fount, "channel_reservation_code": "EXT-123"},
+    )
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=5)
+
+    lignes, _ = lister_reservations_internet(aujourd_hui=aujourd_hui)
+    assert lignes[0]["canal"] == "—"
+
+    brouillon = preparer_brouillon_internet(8902)
+    assert brouillon is not None
+    assert brouillon["reservation"]["partenaire"] is None
+    assert brouillon["reservation"]["notes"] == "EXT-123"
+    if fount_attendu is not None:
+        assert f"Fount WuBook : {fount_attendu}" in brouillon["reservation"]["notes_informatiques"]
+    else:
+        assert "Fount WuBook" not in brouillon["reservation"]["notes_informatiques"]
+
+    resultat = enregistrer_reservation_internet(
+        8902,
+        None,
+        brouillon["reservation"],
+        None,
+        brouillon["lignes"],
+        brouillon["consommations"],
+    )
+    with Session(base) as session:
+        creee = session.get(Reservation, resultat.reservation_id)
+        assert creee is not None
+        assert creee.partenaire is None
+
+
+@pytest.mark.parametrize(
+    ("fount_modif", "partenaire_attendu"),
+    [
+        (None, "Téléphone"),
+        ("fount-inconnu", "Téléphone"),
+        ("1946abbfb5d94fb6961da5eb657408e3", "YouBook"),
+    ],
+)
+def test_modification_wubook_preserve_partenaire_si_fount_inconnu_ou_absent(
+    base, monkeypatch, fount_modif: str | None, partenaire_attendu: str
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base) as session:
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        dossier = Reservation(rcode=8910, partenaire="Téléphone")
+        session.add_all([double, dossier])
+        session.flush()
+        chambre = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        session.add(chambre)
+        session.flush()
+        session.add(
+            Sejour(
+                reservation_id=dossier.id,
+                chambre_id=chambre.id,
+                date_debut=aujourd_hui,
+                date_fin=aujourd_hui + timedelta(days=2),
+            )
+        )
+        session.commit()
+        dossier_id = dossier.id
+
+    extra = {"fount": fount_modif} if fount_modif is not None else {}
+    payload = _payload_wubook(
+        code=8911,
+        arrival=aujourd_hui,
+        departure=aujourd_hui + timedelta(days=2),
+        id_channel=0,
+        modified_reservations=[8910],
+        extra=extra,
+    )
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
+    telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=5)
+
+    brouillon = preparer_brouillon_internet(8911, modification=True)
+    assert brouillon is not None
+    assert brouillon["id"] == dossier_id
+    assert brouillon["reservation"]["partenaire"] == partenaire_attendu
+
+    enregistrer_reservation_internet(
+        8911,
+        None,
+        brouillon["reservation"],
+        None,
+        brouillon["lignes"],
+        brouillon["consommations"],
+        modification=brouillon["modification_internet"],
+    )
+    with Session(base) as session:
+        dossier_maj = session.get(Reservation, dossier_id)
+        assert dossier_maj is not None
+        assert dossier_maj.partenaire == partenaire_attendu

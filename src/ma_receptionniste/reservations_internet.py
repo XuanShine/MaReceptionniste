@@ -105,10 +105,18 @@ _CHAMPS_MODIFICATION_WUBOOK = (
 )
 
 CANAUX_WUBOOK = {
-    0: "Direct",
     1: "Expedia",
     _CANAL_BOOKING: "Booking.com",
     43: "Airbnb",
+}
+
+_CLE_FOUNT_BRUT = "fount_raw"
+
+FOUNTS_WUBOOK: dict[str, str] = {
+    "1946abbfb5d94fb6961da5eb657408e3": "YouBook",
+    "wowowowowowwowowowowowowwowowowo": "WooDoo Online Reception",
+    "4ecadd502b4eecea08aba6b3ef74dc72": "Google Free Booking Link",
+    "f41t22170134e2dc176c3c4eehb5ab4a": "Alien",
 }
 
 
@@ -318,6 +326,17 @@ def _normaliser_date_vcc(valeur: object) -> object:
     return valeur
 
 
+def _extraire_fount_brut(valeur: object) -> str | None:
+    if valeur is None or isinstance(valeur, bool):
+        return None
+    if isinstance(valeur, int):
+        return str(valeur) if valeur > 0 else None
+    if isinstance(valeur, str):
+        propre = valeur.strip()
+        return None if not propre or propre == "0" else propre
+    return None
+
+
 def _assainir_fount(valeur: object) -> int | None:
     if valeur is None or isinstance(valeur, bool):
         return None
@@ -327,6 +346,13 @@ def _assainir_fount(valeur: object) -> int | None:
         brut = valeur.strip()
         return int(brut) if brut.isascii() and brut.isdigit() else None
     return None
+
+
+def _fount_reservation(reservation: WubookReservation) -> str | None:
+    brut = _extraire_fount_brut(reservation.rest.get(_CLE_FOUNT_BRUT))
+    if brut is not None:
+        return brut
+    return _extraire_fount_brut(reservation.fount)
 
 
 def _assainir_vcc(brut_vcc: dict) -> dict:
@@ -370,6 +396,9 @@ def _assainir_payload_wubook(item: object) -> object:
         return item
     nettoye = dict(item)
     if "fount" in nettoye and nettoye["fount"] is not None:
+        fount_brut = _extraire_fount_brut(nettoye["fount"])
+        if fount_brut is not None:
+            nettoye[_CLE_FOUNT_BRUT] = fount_brut
         nettoye["fount"] = _assainir_fount(nettoye["fount"])
     modifs = nettoye.get("modified_reservations")
     if isinstance(modifs, list) and len(modifs) > 1:
@@ -680,7 +709,7 @@ def lister_reservations_internet(
                 "statut_label": libelle,
                 "couleur": couleur,
                 "client": _nom_client_wubook(reservation) or "—",
-                "canal": _nom_canal(reservation.id_channel),
+                "canal": _nom_canal(reservation) or "—",
                 "chambres": _resumer_chambres(reservation, noms_chambres, noms_ancillary),
                 "date_debut": reservation.arrival,
                 "date_fin": reservation.departure,
@@ -816,7 +845,7 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
         noms_locaux = _noms_chambres_wubook(session)
 
     noms_chambres = _resoudre_noms_chambres_distants((reservation,), noms_locaux)
-    partenaire = _nom_canal(reservation.id_channel)
+    partenaire = _nom_canal(reservation)
     nom_occupant = _nom_client_wubook(reservation)
     heure_check_in = _heure_check_in_wubook(reservation)
     notes = _construire_notes(reservation, partenaire)
@@ -907,10 +936,12 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
             **{
                 cle: champs_wubook[cle]
                 for cle in _CHAMPS_MODIFICATION_WUBOOK
-                if cle not in ("heure_check_in", "heure_check_out")
+                if cle not in ("partenaire", "heure_check_in", "heure_check_out")
             },
             "rcode": rcode,
         }
+        if champs_wubook["partenaire"] is not None:
+            donnees["reservation"]["partenaire"] = champs_wubook["partenaire"]
         if champs_wubook["heure_check_in"] is not None:
             donnees["reservation"]["heure_check_in"] = champs_wubook["heure_check_in"]
         ancien_statut = fiche["reservation"]["statut"]
@@ -1443,8 +1474,13 @@ def _enregistrer_reglement_ota(
     return None
 
 
-def _nom_canal(id_channel: int) -> str:
-    return CANAUX_WUBOOK.get(id_channel, f"Canal {id_channel}")
+def _nom_canal(reservation: WubookReservation) -> str | None:
+    if reservation.id_channel != 0:
+        return CANAUX_WUBOOK.get(reservation.id_channel, f"Canal {reservation.id_channel}")
+    fount = _fount_reservation(reservation)
+    if fount is None:
+        return None
+    return FOUNTS_WUBOOK.get(fount.lower())
 
 
 def _nom_client_wubook(reservation: WubookReservation) -> str | None:
@@ -1908,10 +1944,14 @@ def _heure_check_in_wubook(reservation: WubookReservation) -> str | None:
         return None
 
 
-def _construire_notes(reservation: WubookReservation, partenaire: str) -> str | None:
+def _construire_notes(reservation: WubookReservation, partenaire: str | None) -> str | None:
     lignes: list[str] = []
     if reservation.channel_reservation_code:
-        lignes.append(f"{partenaire} : {reservation.channel_reservation_code}")
+        lignes.append(
+            f"{partenaire} : {reservation.channel_reservation_code}"
+            if partenaire
+            else reservation.channel_reservation_code
+        )
     heure = reservation.arrival_hour.strip()
     if heure and heure != "--" and _heure_check_in_wubook(reservation) is None:
         lignes.append(f"Arrivée prévue : {heure}")
@@ -1989,6 +2029,9 @@ def _construire_notes_informatiques(
     if reservation.received_at is not None:
         lignes.append(f"Reçue le : {reservation.received_at:%d/%m/%Y %H:%M:%S}")
     lignes.append(f"Dates WuBook : {reservation.arrival:%d/%m/%Y} → {reservation.departure:%d/%m/%Y}")
+    if (fount := _fount_reservation(reservation)) is not None:
+        libelle_fount = FOUNTS_WUBOOK.get(fount.lower())
+        lignes.append(f"Fount WuBook : {libelle_fount} ({fount})" if libelle_fount else f"Fount WuBook : {fount}")
     montant = f"Montant WuBook (hors taxe de séjour) : {format_euros(round(reservation.amount * 100))}"
     if reservation.orig_amount is not None and round(reservation.orig_amount * 100) != round(reservation.amount * 100):
         montant += f" (origine : {format_euros(round(reservation.orig_amount * 100))})"

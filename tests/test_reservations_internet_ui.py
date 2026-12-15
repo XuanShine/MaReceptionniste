@@ -25,6 +25,7 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.reservations_internet import (
+    _assainir_payload_wubook,
     ecrire_cache_reservations_internet,
     traiter_annulation_internet,
     vider_cache_reservations_internet,
@@ -109,13 +110,18 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
         ),
         _reservation(
             "fetch_bookings",
-            _payload(
-                code=9002,
-                status=4,
-                arrival=aujourd_hui,
-                customer_name="Bob",
-                customer_surname="Accepte",
-                id_channel=0,
+            _assainir_payload_wubook(
+                {
+                    **_payload(
+                        code=9002,
+                        status=4,
+                        arrival=aujourd_hui,
+                        customer_name="Bob",
+                        customer_surname="Accepte",
+                        id_channel=0,
+                    ),
+                    "fount": "wowowowowowwowowowowowowwowowowo",
+                }
             ),
         ),
         _reservation(
@@ -257,6 +263,7 @@ async def test_page_reservations_internet_telecharge_filtre_et_persiste_en_cache
     assert par_rcode[9001]["arrivee"] in par_rcode[9001]["sejour"]
     assert par_rcode[9001]["depart"] in par_rcode[9001]["sejour"]
     assert par_rcode[9002]["client"] == "Bob Accepte"
+    assert par_rcode[9002]["canal"] == "WooDoo Online Reception"
     assert par_rcode[9003]["client"] == "Claire Modifiee"
     assert par_rcode[9004]["client"] == "David Annule"
     assert (par_rcode[9001]["statut"], par_rcode[9001]["couleur"]) == ("Nouvelle réservation", "ardoise")
@@ -580,10 +587,11 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
         customer_phone="0600000001",
         customer_mail="lea@example.com",
         customer_notes="Chambre calme svp",
+        fount="1946abbfb5d94fb6961da5eb657408e3",
     )
     for jour_item in payload_9101["booked_rooms"][0]["roomdays"]:
         jour_item["price"] = 50.0
-    resa = _reservation("fetch_bookings", payload_9101)
+    resa = _reservation("fetch_bookings", _assainir_payload_wubook(payload_9101))
     enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
     monkeypatch.setattr(
         FetchingReservations,
@@ -605,6 +613,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     await user.should_see("Nouvelle réservation WuBook", retries=20)
     await user.should_see("Aucun client")
     await user.should_see("9101")
+    await user.should_see("YouBook")
     await user.should_see("Discount")
     assert next(iter(user.find(marker="heure-check-in").elements)).value == "16:45"
     assert next(iter(user.find(marker="heure-check-out").elements)).value == ""
@@ -653,6 +662,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
 
     with Session(base_import) as session:
         creee = session.exec(select(Reservation).where(Reservation.rcode == 9101)).one()
+        assert creee.partenaire == "YouBook"
         assert creee.telephone_occupant == "0600000001"
         assert creee.email_occupant == "lea@example.com"
         assert creee.heure_check_in == "16:45"
@@ -664,6 +674,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
         fiche = fiche_sejour(creee.id)
     assert fiche["client"]["id"] is None
     assert fiche["client"]["nom"] == ""
+    assert fiche["reservation"]["partenaire"] == "YouBook"
     assert fiche["reservation"]["nom_occupant"] == "Léa Martin"
     assert fiche["reservation"]["heure_check_in"] == "16:45"
     assert fiche["reservation"]["heure_check_out"] is None

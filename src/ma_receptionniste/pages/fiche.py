@@ -285,7 +285,7 @@ class _AideCheckIn:
     """État local de l'aide guidée pour le parcours check-in sur la fiche."""
 
     def __init__(self) -> None:
-        self.actif: bool = False
+        self.actif: bool = True
         self._pastilles: list[ui.element] = []
 
     def enregistrer(self, pastille: ui.element) -> ui.element:
@@ -3572,15 +3572,14 @@ def _entete(
             if aide_checkin is not None:
                 bouton_aide = (
                     ui.button("Aide", icon="help_outline")
-                    .props('outline dense color=ardoise aria-pressed="false"')
+                    .props("dense")
                     .classes("font-medium")
                     .mark("bouton-aide-checkin")
                 )
-                info_aide = ui.tooltip("Afficher le parcours check-in")
+                info_aide = ui.tooltip("")
                 info_aide.props["target"] = f"#{bouton_aide.html_id}"
 
-                def basculer_aide() -> None:
-                    actif = aide_checkin.basculer()
+                def appliquer_etat_aide(actif: bool) -> None:
                     if actif:
                         bouton_aide.props(remove="outline")
                         bouton_aide.props("color=secondary")
@@ -3590,6 +3589,11 @@ def _entete(
                         bouton_aide.props("outline color=ardoise")
                         bouton_aide.props["aria-pressed"] = "false"
                         info_aide.set_text("Afficher le parcours check-in")
+
+                appliquer_etat_aide(aide_checkin.actif)
+
+                def basculer_aide() -> None:
+                    appliquer_etat_aide(aide_checkin.basculer())
 
                 bouton_aide.on_click(basculer_aide)
             with (

@@ -143,23 +143,24 @@ async def test_planning_colore_les_cases_par_importance_et_affiche_l_infobulle(u
     ajouter_sejour(res_id, c102, aujourd_hui, demain)
 
     await user.open("/")
-    await user.should_see(marker=f"case-evenement-{c101}")
-    cases_101 = list(user.find(marker=f"case-evenement-{c101}").elements)
+    await user.should_see(marker="grille-planning", retries=20)
+    grille = next(iter(user.find(marker="grille-planning").elements))
+    ch_101 = next(ch for ch in grille.props["chambres"] if ch["id"] == c101)
+    cases_101 = ch_101["evenements"]
     # Aujourd'hui : Bloquant (#ef4444) + bloqué ; demain : Informative (#bfdbfe) non bloqué.
     assert len(cases_101) == 2
-    case_bloquee = next(c for c in cases_101 if c.props.get("data-evenement-bloque") == "1")
-    case_info = next(c for c in cases_101 if c.props.get("data-evenement-bloque") == "0")
-    assert "background-color: #ef4444;" in (case_bloquee._style or str(case_bloquee.style)) or (
-        case_bloquee._style.get("background-color") == "#ef4444"
-    )
-    assert "case-evenement-bloquee" in case_bloquee.classes
-    assert "case-evenement-bloquee" not in case_info.classes
+    case_bloquee = next(c for c in cases_101 if c["bloque"])
+    case_info = next(c for c in cases_101 if not c["bloque"])
+    assert case_bloquee["couleur"] == "#ef4444"
+    assert case_bloquee["nb_jours"] == 1
+    assert case_info["nb_jours"] == 1
 
     # Les infobulles contiennent les détails de blocage et les notes.
-    await user.should_see(kind=ui.tooltip, content="Réparation serrure")
-    await user.should_see(kind=ui.tooltip, content="Fermeture")
-    await user.should_see(kind=ui.tooltip, content="Réservations bloquées")
-    await user.should_see(kind=ui.tooltip, content="Marché de Noël")
+    infobulles = "\n".join(c["infobulle"] for c in cases_101)
+    assert "Réparation serrure" in infobulles
+    assert "Fermeture" in infobulles
+    assert "Réservations bloquées" in infobulles
+    assert "Marché de Noël" in infobulles
 
 
 async def test_page_evenements_structure_responsive(user: User, base) -> None:

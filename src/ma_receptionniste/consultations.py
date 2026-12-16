@@ -10,6 +10,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, func, select
 
+from ma_receptionniste.cache_redis import (
+    ecrire_snapshot_planning,
+    lire_snapshot_planning,
+    version_planning,
+)
 from ma_receptionniste.consommation_recurrente import jours_du_sejour, quantites_par_chambre_et_jour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.etiquettes import etiquettes_triees
@@ -40,6 +45,7 @@ from ma_receptionniste.models import (
     Etiquette,
     Facture,
     Historique,
+    ImportanceEvenement,
     OccupationChambre,
     Produit,
     ReglagesPlanning,
@@ -55,9 +61,10 @@ from ma_receptionniste.models import (
     TypeFacture,
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
-from ma_receptionniste.reglages_planning import lire_reglages_planning_en_session
+from ma_receptionniste.reglages_planning import ZOOMS, lire_reglages_planning_en_session
 from ma_receptionniste.sejours import chambre_libre, periodes_se_chevauchent
 from ma_receptionniste.taxes_sejour import taxes_sejour_triees
+from ma_receptionniste.tenant import exiger_hotel_id
 
 ETAT_LABEL = {
     EtatChambre.pret: "Prête",
@@ -779,15 +786,124 @@ def _planning_grille_en_session(
     }
 
 
+JOURS_AVANT_INITIAL_RAPIDE = 7
+JOURS_APRES_INITIAL_RAPIDE = 28
+SEUIL_CHARGEMENT_DEUX_TEMPS = 45
+
+
+def calculer_fenetre_rapide(
+    aujourd_hui: date,
+    reglages: ReglagesPlanning,
+    debut_cible: date,
+    fin_cible: date,
+) -> tuple[date, date, bool]:
+    """Calcule la sous-fenêtre serrée autour de l'ancre pour le chargement initial en deux temps."""
+    if (fin_cible - debut_cible).days <= SEUIL_CHARGEMENT_DEUX_TEMPS:
+        return debut_cible, fin_cible, False
+    ancre = aujourd_hui - timedelta(days=min(reglages.jours_precedents, reglages.jours_avant))
+    debut_rapide = max(debut_cible, ancre - timedelta(days=JOURS_AVANT_INITIAL_RAPIDE))
+    nb_visibles_zoom = ZOOMS.get(reglages.zoom, (14, 88))[0]
+    fin_rapide = min(fin_cible, ancre + timedelta(days=max(JOURS_APRES_INITIAL_RAPIDE, nb_visibles_zoom + 7)))
+    en_deux_temps = debut_rapide > debut_cible or fin_rapide < fin_cible
+    return debut_rapide, fin_rapide, en_deux_temps
+
+
+def _serialiser_donnees_grille(data: dict) -> dict:
+    return {
+        "chambres": data["chambres"],
+        "types_chambre": {str(tid): libelle for tid, libelle in data["types_chambre"].items()},
+        "sejours": [
+            {
+                **sejour,
+                "date_debut": sejour["date_debut"].isoformat(),
+                "date_fin": sejour["date_fin"].isoformat(),
+                "statut": str(sejour["statut"].value if hasattr(sejour["statut"], "value") else sejour["statut"]),
+                "nuits": [jour.isoformat() for jour in sejour["nuits"]],
+                "produits_recurrents": {
+                    produit: {jour.isoformat(): qte for jour, qte in jours_qte.items()}
+                    for produit, jours_qte in sejour.get("produits_recurrents", {}).items()
+                },
+            }
+            for sejour in data["sejours"]
+        ],
+        "evenements": [
+            {
+                **ev,
+                "date_debut": ev["date_debut"].isoformat(),
+                "date_fin": ev["date_fin"].isoformat(),
+                "importance": str(ev["importance"].value if hasattr(ev["importance"], "value") else ev["importance"]),
+                "jours": [jour.isoformat() for jour in ev.get("jours", ())],
+            }
+            for ev in data["evenements"]
+        ],
+        "couleurs_importance": data["couleurs_importance"],
+        "produits_recurrents": data["produits_recurrents"],
+    }
+
+
+def _deserialiser_donnees_grille(brut: dict) -> dict:
+    return {
+        "chambres": brut["chambres"],
+        "types_chambre": {int(tid): libelle for tid, libelle in brut["types_chambre"].items()},
+        "sejours": [
+            {
+                **sejour,
+                "date_debut": date.fromisoformat(sejour["date_debut"]),
+                "date_fin": date.fromisoformat(sejour["date_fin"]),
+                "statut": StatutReservation(str(sejour["statut"])),
+                "nuits": [date.fromisoformat(jour) for jour in sejour["nuits"]],
+                "produits_recurrents": {
+                    produit: {date.fromisoformat(jour): qte for jour, qte in jours_qte.items()}
+                    for produit, jours_qte in sejour.get("produits_recurrents", {}).items()
+                },
+            }
+            for sejour in brut["sejours"]
+        ],
+        "evenements": [
+            {
+                **ev,
+                "date_debut": date.fromisoformat(ev["date_debut"]),
+                "date_fin": date.fromisoformat(ev["date_fin"]),
+                "importance": ImportanceEvenement(str(ev["importance"])),
+                "jours": [date.fromisoformat(jour) for jour in ev.get("jours", ())],
+            }
+            for ev in brut["evenements"]
+        ],
+        "couleurs_importance": brut["couleurs_importance"],
+        "produits_recurrents": brut["produits_recurrents"],
+    }
+
+
 def charger_planning_initial(
     aujourd_hui: date,
     *,
     inclure_inactifs: bool = False,
+    fenetre_rapide: bool = False,
 ) -> tuple[ReglagesPlanning, date, date, dict]:
-    with get_session() as session:
-        reglages = lire_reglages_planning_en_session(session)
-        debut = aujourd_hui - timedelta(days=reglages.jours_avant)
-        fin = aujourd_hui + timedelta(days=reglages.jours_apres + 1)
+    hotel_id = exiger_hotel_id()
+    version = version_planning(hotel_id)
+    cle = (
+        f"v{version}:init:{aujourd_hui.isoformat()}:i{int(inclure_inactifs)}:rap{int(fenetre_rapide)}"
+        if version is not None
+        else None
+    )
+    if cle is not None:
+        brut = lire_snapshot_planning(hotel_id, cle)
+        if brut is not None:
+            return (
+                ReglagesPlanning.model_validate(brut["reglages"]),
+                date.fromisoformat(brut["debut"]),
+                date.fromisoformat(brut["fin"]),
+                _deserialiser_donnees_grille(brut["data"]),
+            )
+    with get_session(hotel_id) as session:
+        reglages = lire_reglages_planning_en_session(session, hotel_id)
+        debut_cible = aujourd_hui - timedelta(days=reglages.jours_avant)
+        fin_cible = aujourd_hui + timedelta(days=reglages.jours_apres + 1)
+        if fenetre_rapide:
+            debut, fin, _ = calculer_fenetre_rapide(aujourd_hui, reglages, debut_cible, fin_cible)
+        else:
+            debut, fin = debut_cible, fin_cible
         data = _planning_grille_en_session(
             session,
             debut,
@@ -796,7 +912,18 @@ def charger_planning_initial(
             avec_reglement=reglages.afficher_reglement,
             avec_consommations=False,
         )
-        return reglages, debut, fin, data
+    if cle is not None and version_planning(hotel_id) == version:
+        ecrire_snapshot_planning(
+            hotel_id,
+            cle,
+            {
+                "reglages": reglages.model_dump(mode="json"),
+                "debut": debut.isoformat(),
+                "fin": fin.isoformat(),
+                "data": _serialiser_donnees_grille(data),
+            },
+        )
+    return reglages, debut, fin, data
 
 
 def charger_planning_grille(
@@ -807,8 +934,20 @@ def charger_planning_grille(
     avec_reglement: bool = True,
     avec_consommations: bool = False,
 ) -> dict:
-    with get_session() as session:
-        return _planning_grille_en_session(
+    hotel_id = exiger_hotel_id()
+    version = version_planning(hotel_id)
+    cle = (
+        f"v{version}:g:{debut.isoformat()}:{fin.isoformat()}:"
+        f"i{int(inclure_inactifs)}:r{int(avec_reglement)}:c{int(avec_consommations)}"
+        if version is not None
+        else None
+    )
+    if cle is not None:
+        brut = lire_snapshot_planning(hotel_id, cle)
+        if brut is not None:
+            return _deserialiser_donnees_grille(brut)
+    with get_session(hotel_id) as session:
+        data = _planning_grille_en_session(
             session,
             debut,
             fin,
@@ -816,6 +955,9 @@ def charger_planning_grille(
             avec_reglement=avec_reglement,
             avec_consommations=avec_consommations,
         )
+    if cle is not None and version_planning(hotel_id) == version:
+        ecrire_snapshot_planning(hotel_id, cle, _serialiser_donnees_grille(data))
+    return data
 
 
 def charger_consommations_recurrentes_planning(

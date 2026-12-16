@@ -180,44 +180,41 @@ async def test_planning_affiche_couleurs_et_lignes_multiples_etiquettes(user: Us
     ajouter_etiquette_sejour(s3, tag_jaune)
     ajouter_etiquette_sejour(s3, tag_bleu_fonce)
 
-    def _cartes_sejours() -> dict[int, ui.element]:
+    def _cartes_sejours() -> dict[int, dict]:
         grille = next(iter(user.find(marker="grille-planning").elements))
-        return {
-            int(el.props["data-sejour-id"]): el
-            for el in grille.descendants()
-            if "data-sejour-id" in el.props
-        }
+        return {s["id"]: s for s in grille.props["sejours"]}
 
     await user.open("/")
     await user.should_see("📁 Mixte", retries=20)
     cartes = _cartes_sejours()
 
     # 0 étiquette : style statut par classes conservé.
-    assert cartes[s0].style.get("background-color") is None
-    assert any(c.startswith("bg-") for c in cartes[s0].classes)
+    assert cartes[s0]["fond"] is None
+    assert cartes[s0]["fond_image"] is None
+    assert cartes[s0]["couleur_statut"]
 
     # 1 étiquette : fond de couleur unique, contraste lisible, pas de dégradé.
-    assert cartes[s1].style.get("background-color") == "#f59e0b"
-    assert cartes[s1].style.get("color") == "#0f172a"
-    assert "background-image" not in cartes[s1].style
-    assert not any(c.startswith(("bg-", "text-")) for c in cartes[s1].classes)
+    assert cartes[s1]["fond"] == "#f59e0b"
+    assert cartes[s1]["texte"] == "#0f172a"
+    assert cartes[s1]["fond_image"] is None
+    assert cartes[s1]["etiquettes_count"] == 1
 
     # 2 étiquettes claires : 2 lignes horizontales égales via linear-gradient, pas de pillule blanche sur le texte.
     assert (
-        cartes[s2].style.get("background-image")
+        cartes[s2]["fond_image"]
         == "linear-gradient(to bottom, #93c5fd 0.0000% 50.0000%, #fda4af 50.0000% 100.0000%)"
     )
-    assert cartes[s2].style.get("color") == "#0f172a"
-    colonne_s2 = cartes[s2].default_slot.children[1]
-    assert colonne_s2.style.get("background-color") is None
+    assert cartes[s2]["texte"] == "#0f172a"
+    assert cartes[s2]["fond_texte_mixte"] is False
+    assert cartes[s2]["etiquettes_count"] == 2
 
     # 2 étiquettes de luminances opposées : linear-gradient + fond semi-opaque sur le bloc texte.
     assert (
-        cartes[s3].style.get("background-image")
+        cartes[s3]["fond_image"]
         == "linear-gradient(to bottom, #1d4ed8 0.0000% 50.0000%, #fde047 50.0000% 100.0000%)"
     )
-    colonne_s3 = cartes[s3].default_slot.children[1]
-    assert colonne_s3.style.get("background-color") == "rgba(255, 255, 255, 0.86)"
+    assert cartes[s3]["fond_texte_mixte"] is True
+    assert cartes[s3]["etiquettes_count"] == 2
 
     resp_s2 = await user.http_client.get(f"/_planning/infobulle/sejour/{s2}")
     assert resp_s2.status_code == 200
@@ -235,11 +232,11 @@ async def test_planning_affiche_couleurs_et_lignes_multiples_etiquettes(user: Us
     await user.should_see("Délogement : ON")
     for _ in range(20):
         cartes_delog = _cartes_sejours()
-        if "background-image" not in cartes_delog[s2].style:
+        if cartes_delog[s2]["fond_image"] is None:
             break
         await asyncio.sleep(0.05)
-    assert "background-image" not in cartes_delog[s2].style
-    assert cartes_delog[s2].style.get("background-color") == cartes_delog[s0].style.get("background-color")
+    assert cartes_delog[s2]["fond_image"] is None
+    assert cartes_delog[s2]["fond"] == cartes_delog[s0]["fond"]
 
 
 async def test_entete_fiche_affiche_et_synchronise_les_etiquettes_des_sejours(user: User, base) -> None:

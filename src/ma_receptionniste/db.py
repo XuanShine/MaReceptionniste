@@ -7,6 +7,7 @@ from sqlalchemy import Engine, event, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, create_engine
 
+from ma_receptionniste.cache_redis import incrementer_version_planning
 from ma_receptionniste.models import (
     COULEURS_IMPORTANCE_PAR_DEFAUT,
     LIBELLES_MODES_PAR_DEFAUT,
@@ -31,6 +32,29 @@ from ma_receptionniste.tenant import (
 )
 
 logger = logging.getLogger(__name__)
+
+_TABLES_PLANNING_CACHE = frozenset(
+    {
+        "chambre",
+        "type_chambre",
+        "sejour",
+        "reservation",
+        "client",
+        "reglement",
+        "consommation",
+        "consommationdate",
+        "taxe_sejour",
+        "sejour_taxe_sejour",
+        "sejour_taxe_sejour_date",
+        "etiquette",
+        "sejour_etiquette",
+        "evenement",
+        "evenement_chambre",
+        "couleur_importance",
+        "parametres_planning",
+        "produit",
+    }
+)
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
@@ -78,6 +102,7 @@ def _verifier_et_injecter_hotel_id(session: Session, flush_context, instances) -
                     raise ViolationIsolationHotel(f"Écriture interdite sur {nom_table} depuis une session globale.")
                 if getattr(obj, "hotel_id", None) is None:
                     raise ViolationIsolationHotel(f"hotel_id manquant sur {nom_table} lors du provisioning.")
+        _marquer_invalidation_planning_flush(session, None)
         return
 
     hid = session.info.get("hotel_id")
@@ -112,6 +137,58 @@ def _verifier_et_injecter_hotel_id(session: Session, flush_context, instances) -
             raise ViolationIsolationHotel(
                 f"Violation d'isolation sur {nom_table} : hotel_id={actuel} != contexte={hid}."
             )
+    _marquer_invalidation_planning_flush(session, hid)
+
+
+def _marquer_hotel_planning(session: Session, hotel_id: int | None) -> None:
+    if hotel_id is not None:
+        session.info.setdefault("_planning_invalidation_hotels", set()).add(int(hotel_id))
+
+
+def _marquer_invalidation_planning_flush(session: Session, hid: int | None) -> None:
+    for obj in session.new:
+        nom_table = getattr(obj.__class__, "__tablename__", None)
+        if nom_table in _TABLES_PLANNING_CACHE:
+            _marquer_hotel_planning(session, getattr(obj, "hotel_id", None) or hid)
+    for obj in session.dirty:
+        nom_table = getattr(obj.__class__, "__tablename__", None)
+        if nom_table in _TABLES_PLANNING_CACHE and session.is_modified(obj, include_collections=False):
+            _marquer_hotel_planning(session, getattr(obj, "hotel_id", None) or hid)
+    for obj in session.deleted:
+        nom_table = getattr(obj.__class__, "__tablename__", None)
+        if nom_table in _TABLES_PLANNING_CACHE:
+            _marquer_hotel_planning(session, getattr(obj, "hotel_id", None) or hid)
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _surveiller_ecritures_core_planning(orm_execute_state) -> None:
+    if not (orm_execute_state.is_insert or orm_execute_state.is_update or orm_execute_state.is_delete):
+        return
+    table = getattr(orm_execute_state.statement, "table", None)
+    if table is None and orm_execute_state.bind_mapper is not None:
+        table = orm_execute_state.bind_mapper.local_table
+    nom_table = getattr(table, "name", None)
+    if nom_table not in _TABLES_PLANNING_CACHE:
+        return
+    session = orm_execute_state.session
+    hid = session.info.get("hotel_id")
+    if hid is None:
+        hid = hotel_id_courant()
+    _marquer_hotel_planning(session, hid)
+
+
+@event.listens_for(Session, "after_commit")
+def _invalider_cache_planning_apres_commit(session: Session) -> None:
+    hotels = session.info.pop("_planning_invalidation_hotels", None)
+    if not hotels:
+        return
+    for hid in hotels:
+        incrementer_version_planning(hid)
+
+
+@event.listens_for(Session, "after_rollback")
+def _annuler_invalidation_cache_planning(session: Session) -> None:
+    session.info.pop("_planning_invalidation_hotels", None)
 
 
 def initialiser_donnees_hotel(session: Session, hotel_id: int) -> None:

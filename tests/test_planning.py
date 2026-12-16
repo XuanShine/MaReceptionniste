@@ -1,6 +1,6 @@
 """Le planning compte les nuits, pas les matins de départ, et ignore les réservations annulées."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import event
@@ -8,6 +8,9 @@ from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_recurrente import definir_dates
 from ma_receptionniste.consultations import (
+    JOURS_APRES_INITIAL_RAPIDE,
+    JOURS_AVANT_INITIAL_RAPIDE,
+    calculer_fenetre_rapide,
     charger_planning_grille,
     charger_planning_initial,
     nom_planning,
@@ -624,3 +627,210 @@ def test_charger_planning_initial_ignore_tables_lourdes(base) -> None:
     )
     for table in tables_interdites:
         assert not any(table in q for q in requetes), f"Requête inattendue sur {table}"
+
+
+def test_calculer_fenetre_rapide_reduit_longue_fenetre_et_preserve_courte() -> None:
+    from ma_receptionniste.models import ReglagesPlanning, ZoomPlanning
+
+    aujourd_hui = date(2026, 10, 15)
+    reglages = ReglagesPlanning(jours_avant=30, jours_apres=90, jours_precedents=1, zoom=ZoomPlanning.normal)
+    debut_cible = aujourd_hui - timedelta(days=reglages.jours_avant)
+    fin_cible = aujourd_hui + timedelta(days=reglages.jours_apres + 1)
+
+    deb_r, fin_r, deux_temps = calculer_fenetre_rapide(aujourd_hui, reglages, debut_cible, fin_cible)
+    ancre = aujourd_hui - timedelta(days=1)
+    assert deux_temps is True
+    assert deb_r == ancre - timedelta(days=JOURS_AVANT_INITIAL_RAPIDE)
+    assert fin_r == ancre + timedelta(days=JOURS_APRES_INITIAL_RAPIDE)
+    assert (fin_r - deb_r).days == JOURS_AVANT_INITIAL_RAPIDE + JOURS_APRES_INITIAL_RAPIDE
+
+    reglages_compact = reglages.model_copy(update={"zoom": ZoomPlanning.compact})
+    _, fin_compact, deux_temps_compact = calculer_fenetre_rapide(
+        aujourd_hui, reglages_compact, debut_cible, fin_cible
+    )
+    assert deux_temps_compact is True
+    assert fin_compact == ancre + timedelta(days=37)
+
+    reglages_court = ReglagesPlanning(jours_avant=3, jours_apres=6, jours_precedents=1)
+    deb_c = aujourd_hui - timedelta(days=3)
+    fin_c = aujourd_hui + timedelta(days=7)
+    assert calculer_fenetre_rapide(aujourd_hui, reglages_court, deb_c, fin_c) == (deb_c, fin_c, False)
+
+
+def test_cache_snapshot_planning_hit_aller_retour_invalidation_et_isolation(base, hotel_defaut_id: int) -> None:
+    from ma_receptionniste.cache_redis import version_planning
+    from ma_receptionniste.db import initialiser_donnees_hotel
+    from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, creer_etiquette
+    from ma_receptionniste.evenements import creer_evenement
+    from ma_receptionniste.models import EtatChambre, Hotel, ImportanceEvenement, ReglagesPlanning
+    from ma_receptionniste.reglages_planning import enregistrer_reglages_planning, lire_reglages_planning
+    from ma_receptionniste.tenant import contexte_hotel
+
+    aujourd_hui = date.today()
+    fin = aujourd_hui + timedelta(days=5)
+    with get_session(hotel_defaut_id) as session:
+        tc = TypeChambre(code="DBL", libelle="Double")
+        session.add(tc)
+        session.flush()
+        ch = Chambre(nom="101", position=1, type_chambre_id=tc.id)
+        session.add(ch)
+        client = Client(nom="CacheClient")
+        session.add(client)
+        pdj = Produit(nom="Petit-Déjeuner", prix_centimes=1000, recurrent=True, actif=True)
+        session.add(pdj)
+        session.flush()
+        res_act = Reservation(client_id=client.id, nom_occupant="Cache Occupant")
+        res_inact = Reservation(client_id=client.id, nom_occupant="Cache Annulé", statut=StatutReservation.annulee)
+        session.add_all([res_act, res_inact])
+        session.flush()
+        s_act = Sejour(
+            reservation_id=res_act.id,
+            chambre_id=ch.id,
+            type_chambre_id=tc.id,
+            date_debut=aujourd_hui,
+            date_fin=aujourd_hui + timedelta(days=2),
+            prix_nuit_centimes=8000,
+        )
+        s_inact = Sejour(
+            reservation_id=res_inact.id,
+            chambre_id=ch.id,
+            date_debut=aujourd_hui + timedelta(days=2),
+            date_fin=aujourd_hui + timedelta(days=3),
+            prix_nuit_centimes=8000,
+        )
+        session.add_all([s_act, s_inact])
+        session.flush()
+        conso = Consommation(
+            reservation_id=res_act.id,
+            chambre_id=ch.id,
+            produit_id=pdj.id,
+            libelle=pdj.nom,
+            prix_unitaire_centimes=1000,
+            quantite_par_jour=2,
+            quantite=4,
+            date=aujourd_hui,
+        )
+        session.add(conso)
+        session.flush()
+        session.add(ConsommationDate(consommation_id=conso.id, date=aujourd_hui))
+        ch_id = ch.id
+        s_act_id = s_act.id
+        session.commit()
+
+    tag_id = creer_etiquette("VIP", "#f59e0b")
+    ajouter_etiquette_sejour(s_act_id, tag_id)
+    creer_evenement(
+        date_debut=aujourd_hui,
+        date_fin=aujourd_hui,
+        importance=ImportanceEvenement.attention,
+        note="Ev Cache",
+        bloquer_reservations=False,
+        toutes_chambres=True,
+    )
+
+    def compter_sql(fn):
+        requetes: list[str] = []
+
+        def tracer(conn, cursor, statement, parameters, context, executemany):
+            del conn, cursor, parameters, context, executemany
+            requetes.append(statement)
+
+        event.listen(base, "before_cursor_execute", tracer)
+        try:
+            resultat = fn()
+        finally:
+            event.remove(base, "before_cursor_execute", tracer)
+        return resultat, requetes
+
+    # 1. Aller-retour fidèle sans perte de type + hit cache à 0 requête SQL.
+    froid, req_froid = compter_sql(
+        lambda: charger_planning_grille(
+            aujourd_hui, fin, inclure_inactifs=True, avec_reglement=True, avec_consommations=True
+        )
+    )
+    chaud, req_chaud = compter_sql(
+        lambda: charger_planning_grille(
+            aujourd_hui, fin, inclure_inactifs=True, avec_reglement=True, avec_consommations=True
+        )
+    )
+    assert req_froid
+    assert req_chaud == []
+    assert chaud == froid
+    assert isinstance(chaud["sejours"][0]["statut"], StatutReservation)
+    assert isinstance(chaud["sejours"][0]["nuits"][0], date)
+    assert isinstance(chaud["evenements"][0]["importance"], ImportanceEvenement)
+    assert next(iter(chaud["types_chambre"])) == next(iter(froid["types_chambre"]))
+
+    init_froid, req_init_froid = compter_sql(lambda: charger_planning_initial(aujourd_hui, fenetre_rapide=True))
+    init_chaud, req_init_chaud = compter_sql(lambda: charger_planning_initial(aujourd_hui, fenetre_rapide=True))
+    assert req_init_froid
+    assert req_init_chaud == []
+    assert init_chaud == init_froid
+
+    # 2. Rollback ne modifie pas la version -> le cache reste valide.
+    v_avant = version_planning(hotel_defaut_id)
+    with get_session(hotel_defaut_id) as session:
+        cible = session.get(Chambre, ch_id)
+        assert cible is not None
+        cible.etat = EtatChambre.pret.value
+        session.add(cible)
+        session.flush()
+        session.rollback()
+    assert version_planning(hotel_defaut_id) == v_avant
+    _, req_apres_rollback = compter_sql(
+        lambda: charger_planning_grille(
+            aujourd_hui, fin, inclure_inactifs=True, avec_reglement=True, avec_consommations=True
+        )
+    )
+    assert req_apres_rollback == []
+
+    # 3. Commit ORM incrémente la version et rafraîchit le planning.
+    with get_session(hotel_defaut_id) as session:
+        cible = session.get(Chambre, ch_id)
+        assert cible is not None
+        cible.etat = EtatChambre.pret.value
+        session.add(cible)
+        session.commit()
+    assert version_planning(hotel_defaut_id) == v_avant + 1
+    apres_commit, req_apres_commit = compter_sql(
+        lambda: charger_planning_grille(
+            aujourd_hui, fin, inclure_inactifs=True, avec_reglement=True, avec_consommations=True
+        )
+    )
+    assert req_apres_commit
+    assert apres_commit["chambres"][0]["etat"] == EtatChambre.pret.value
+
+    # 4. DML Core (pg_insert via enregistrer_reglages_planning) invalide aussi le cache.
+    v_reglages = version_planning(hotel_defaut_id)
+    nouveaux_reglages = lire_reglages_planning().model_copy(update={"jours_apres": 60})
+    enregistrer_reglages_planning(nouveaux_reglages)
+    assert isinstance(nouveaux_reglages, ReglagesPlanning)
+    assert version_planning(hotel_defaut_id) == v_reglages + 1
+    reglages_recharg, _, _, _ = charger_planning_initial(aujourd_hui, fenetre_rapide=True)
+    assert reglages_recharg.jours_apres == 60
+
+    # 5. Isolation stricte entre hôtels.
+    with Session(base) as session:
+        session.info["global_session"] = True
+        hotel_b = Hotel(slug="hotel-cache-b", nom="Hôtel B Cache", actif=True)
+        session.add(hotel_b)
+        session.commit()
+        hotel_b_id = hotel_b.id
+    with contexte_hotel(hotel_b_id):
+        with get_session(hotel_b_id) as session:
+            initialiser_donnees_hotel(session, hotel_b_id)
+            session.add(Chambre(nom="B01", position=1))
+            session.commit()
+        _, req_b_froid = compter_sql(lambda: charger_planning_grille(aujourd_hui, fin))
+        v_b = version_planning(hotel_b_id)
+        assert req_b_froid
+
+    # Une modification sur l'hôtel A n'invalide pas le cache de l'hôtel B et les données restent isolées.
+    with get_session(hotel_defaut_id) as session:
+        session.add(Chambre(nom="102", position=2))
+        session.commit()
+    assert version_planning(hotel_b_id) == v_b
+    with contexte_hotel(hotel_b_id):
+        data_b, req_b_chaud = compter_sql(lambda: charger_planning_grille(aujourd_hui, fin))
+        assert req_b_chaud == []
+        assert [c["nom"] for c in data_b["chambres"]] == ["B01"]

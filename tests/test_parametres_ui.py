@@ -146,21 +146,22 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
     user.find("Se connecter").click()
     await user.should_see("Martin", retries=30)
     [conteneur] = user.find(marker="conteneur-planning").elements
-    assert conteneur.props["data-debut"] == (aujourd_hui - timedelta(days=2)).isoformat()
-    assert conteneur.props["data-nb-jours"] == "10"
-    assert conteneur.props["data-ancre-index"] == "0"
-    assert conteneur.props["data-col-px"] == "48"
+    assert conteneur.props["debut"] == (aujourd_hui - timedelta(days=2)).isoformat()
+    assert conteneur.props["nb_jours"] == 10
+    assert conteneur.props["ancre_index"] == 0
+    assert conteneur.props["col_px"] == 48
     [grille] = user.find(marker="grille-planning").elements
     assert grille.style["--planning-hauteur-ligne"] == "34px"
     assert grille.style["--planning-fond-week-end"] == "transparent"
-    assert all("bg-slate-50" not in element.classes for element in grille.default_slot.children)
-    await user.should_not_see(marker="partenaire-bloc-sejour")
+    assert grille.props["reglages"]["surligner_week_ends"] is False
+    assert grille.props["reglages"]["afficher_partenaire"] is False
+    assert grille.props["reglages"]["afficher_reglement"] is False
+    await user.should_not_see("Agence Démo")
     resp_infobulle = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
     assert resp_infobulle.status_code == 200
     html_infobulle = resp_infobulle.json()["html"]
     assert "Agence Démo" in html_infobulle
     assert "Reste à régler" in html_infobulle
-    await user.should_not_see(marker="pastille-reglement")
 
     await user.open(CHEMIN_REGLAGES_PLANNING)
     await user.should_see(marker="jours_avant")
@@ -174,29 +175,29 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
     await user.open("/")
     await user.should_see("Martin", retries=30)
     [conteneur] = user.find(marker="conteneur-planning").elements
-    assert conteneur.props["data-debut"] == aujourd_hui.isoformat()
-    assert conteneur.props["data-nb-jours"] == "1"
+    assert conteneur.props["debut"] == aujourd_hui.isoformat()
+    assert conteneur.props["nb_jours"] == 1
     user.find(marker="planning-suivant").click()
     for _ in range(60):
         try:
             [conteneur] = user.find(marker="conteneur-planning").elements
-            if int(conteneur.props["data-nb-jours"]) > 1:
+            if conteneur.props["nb_jours"] > 1:
                 break
         except AssertionError:
             pass
         await asyncio.sleep(0.05)
-    assert int(conteneur.props["data-nb-jours"]) > 1
+    assert conteneur.props["nb_jours"] > 1
     user.find("Aujourd'hui").click()
     for _ in range(60):
         try:
             [conteneur] = user.find(marker="conteneur-planning").elements
-            if conteneur.props["data-nb-jours"] == "1":
+            if conteneur.props["nb_jours"] == 1:
                 break
         except AssertionError:
             pass
         await asyncio.sleep(0.05)
-    assert conteneur.props["data-debut"] == aujourd_hui.isoformat()
-    assert conteneur.props["data-nb-jours"] == "1"
+    assert conteneur.props["debut"] == aujourd_hui.isoformat()
+    assert conteneur.props["nb_jours"] == 1
 
 
 async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, base) -> None:
@@ -644,12 +645,12 @@ async def test_parametres_infobulles_planning_personnalisent_et_desactivent_les_
     await user.open("/")
     await user.should_see("📁 Durand", retries=20)
     await user.should_not_see(marker="infobulle-chambre")
-    await user.should_see(marker="partenaire-bloc-sejour")
+    await user.should_see("Expedia")
 
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    assert conteneur.props["data-infobulles-actives"] == "1"
-    assert conteneur.props["data-infobulle-delai-ms"] == "700"
-    assert conteneur.props["data-infobulle-chambre"] == "0"
+    assert conteneur.props["reglages"]["infobulles_actives"] is True
+    assert conteneur.props["reglages"]["infobulle_delai_ms"] == 700
+    assert conteneur.props["reglages"]["infobulle_chambre_en_tete"] is False
 
     resp_chambre = await user.http_client.get(f"/_planning/infobulle/chambre/{chambre}")
     assert resp_chambre.status_code == 200
@@ -681,7 +682,7 @@ async def test_parametres_infobulles_planning_personnalisent_et_desactivent_les_
     await user.open("/")
     await user.should_see("📁 Durand", retries=20)
     conteneur_desactive = next(iter(user.find(marker="conteneur-planning").elements))
-    assert conteneur_desactive.props["data-infobulles-actives"] == "0"
+    assert conteneur_desactive.props["reglages"]["infobulles_actives"] is False
     resp_desactive = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
     assert resp_desactive.status_code == 200
     assert resp_desactive.json()["html"] == ""

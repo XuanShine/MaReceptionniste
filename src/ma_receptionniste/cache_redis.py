@@ -83,6 +83,9 @@ _MEMOIRE_TENTATIVES: dict[str, tuple[int, float]] = {}
 _MEMOIRE_QUOTAS: dict[str, tuple[int, int]] = {}
 _MEMOIRE_APERCUS: dict[str, tuple[int, int, bytes, float]] = {}
 _MEMOIRE_JSON: dict[str, tuple[str, float | None]] = {}
+_MEMOIRE_VERSIONS_PLANNING: dict[int, int] = {}
+_MEMOIRE_SNAPSHOTS_PLANNING: dict[str, tuple[str, float]] = {}
+_MAX_SNAPSHOTS_PLANNING = 128
 _DERNIER_TTL_NICEGUI: dict[str, float] = {}
 _INTERVALLE_TTL_NICEGUI_SEC = 60.0
 
@@ -159,6 +162,8 @@ def reinitialiser_cache_tests() -> None:
         _MEMOIRE_QUOTAS.clear()
         _MEMOIRE_APERCUS.clear()
         _MEMOIRE_JSON.clear()
+        _MEMOIRE_VERSIONS_PLANNING.clear()
+        _MEMOIRE_SNAPSHOTS_PLANNING.clear()
         _DERNIER_TTL_NICEGUI.clear()
     client = _client_texte()
     if client is not None:
@@ -365,6 +370,82 @@ def supprimer_cle(cle: str) -> None:
         return
     with _MEMOIRE_VERROU:
         _MEMOIRE_JSON.pop(cle, None)
+
+
+def version_planning(hotel_id: int) -> int | None:
+    """Retourne la version courante du cache planning d'un hôtel, ou None si Redis est indisponible."""
+    client = _client_texte()
+    if client is not None:
+        try:
+            brut = client.get(_cle(f"planning:v:{hotel_id}"))
+            return 0 if brut is None else int(brut)
+        except Exception:
+            _LOGGER.warning("Lecture version_planning Redis échouée (hotel_id=%s)", hotel_id, exc_info=True)
+            return None
+    with _MEMOIRE_VERROU:
+        return _MEMOIRE_VERSIONS_PLANNING.get(hotel_id, 0)
+
+
+def incrementer_version_planning(hotel_id: int) -> None:
+    """Incrémente la version du cache planning d'un hôtel après modification en base."""
+    client = _client_texte()
+    if client is not None:
+        try:
+            client.incr(_cle(f"planning:v:{hotel_id}"))
+        except Exception:
+            _LOGGER.warning("Incrémentation version_planning Redis échouée (hotel_id=%s)", hotel_id, exc_info=True)
+        return
+    prefixe_hotel = f"planning:{hotel_id}:"
+    with _MEMOIRE_VERROU:
+        _MEMOIRE_VERSIONS_PLANNING[hotel_id] = _MEMOIRE_VERSIONS_PLANNING.get(hotel_id, 0) + 1
+        obsoletes = [cle for cle in _MEMOIRE_SNAPSHOTS_PLANNING if cle.startswith(prefixe_hotel)]
+        for cle in obsoletes:
+            _MEMOIRE_SNAPSHOTS_PLANNING.pop(cle, None)
+
+
+def lire_snapshot_planning(hotel_id: int, cle_cache: str) -> Any | None:
+    """Lit un snapshot JSON du planning pour un hôtel, ou None s'il est absent/expiré."""
+    client = _client_texte()
+    if client is not None:
+        try:
+            brut = client.get(_cle(f"planning:snap:{hotel_id}:{cle_cache}"))
+            return None if brut is None else json.loads(brut)
+        except Exception:
+            _LOGGER.warning("Lecture snapshot planning Redis échouée (hotel_id=%s)", hotel_id, exc_info=True)
+            return None
+    mem_cle = f"planning:{hotel_id}:{cle_cache}"
+    with _MEMOIRE_VERROU:
+        entree = _MEMOIRE_SNAPSHOTS_PLANNING.get(mem_cle)
+        if entree is None:
+            return None
+        brut, fin = entree
+        if fin <= time_module.monotonic():
+            _MEMOIRE_SNAPSHOTS_PLANNING.pop(mem_cle, None)
+            return None
+        return json.loads(brut)
+
+
+def ecrire_snapshot_planning(hotel_id: int, cle_cache: str, valeur: Any, *, ttl_secondes: int = 300) -> None:
+    """Stocke un snapshot JSON du planning pour un hôtel avec expiration bornée."""
+    brut = json.dumps(valeur, ensure_ascii=False, separators=(",", ":"))
+    client = _client_texte()
+    if client is not None:
+        try:
+            client.set(_cle(f"planning:snap:{hotel_id}:{cle_cache}"), brut, ex=ttl_secondes)
+        except Exception:
+            _LOGGER.warning("Écriture snapshot planning Redis échouée (hotel_id=%s)", hotel_id, exc_info=True)
+        return
+    mem_cle = f"planning:{hotel_id}:{cle_cache}"
+    maintenant = time_module.monotonic()
+    with _MEMOIRE_VERROU:
+        expirees = [cle for cle, (_, fin) in _MEMOIRE_SNAPSHOTS_PLANNING.items() if fin <= maintenant]
+        for cle in expirees:
+            _MEMOIRE_SNAPSHOTS_PLANNING.pop(cle, None)
+        if mem_cle not in _MEMOIRE_SNAPSHOTS_PLANNING and len(_MEMOIRE_SNAPSHOTS_PLANNING) >= _MAX_SNAPSHOTS_PLANNING:
+            ancienne = next(iter(_MEMOIRE_SNAPSHOTS_PLANNING))
+            _MEMOIRE_SNAPSHOTS_PLANNING.pop(ancienne, None)
+        _MEMOIRE_SNAPSHOTS_PLANNING.pop(mem_cle, None)
+        _MEMOIRE_SNAPSHOTS_PLANNING[mem_cle] = (brut, maintenant + ttl_secondes)
 
 
 _NICEGUI_CLIENT: tuple[str, redis_sync.Redis] | None = None

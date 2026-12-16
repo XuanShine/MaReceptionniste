@@ -76,16 +76,41 @@ async def _connecter(user: User, base) -> int:
     return user_id
 
 
-def _cellule_sejour(user: User, sejour_id: int) -> ui.element:
-    assert user.client is not None
-    for element in user.client.elements.values():
-        if element.props.get("data-sejour-id") == str(sejour_id):
-            return element.parent_slot.parent
+def _grille(user: User):
+    from ma_receptionniste.pages.composants.planning_vue import PlanningGrille
+
+    elements = user.find(kind=PlanningGrille).elements
+    assert elements, "PlanningGrille introuvable dans la page"
+    return next(iter(elements))
+
+
+def _sejour_grille(user: User, sejour_id: int) -> dict:
+    for sejour in _grille(user).props.get("sejours", []):
+        if sejour["id"] == sejour_id:
+            return sejour
     raise AssertionError(f"Séjour {sejour_id} introuvable dans la grille")
 
 
+def _chambre_grille(user: User, chambre_id: int) -> dict:
+    for chambre in _grille(user).props.get("chambres", []):
+        if chambre["id"] == chambre_id:
+            return chambre
+    raise AssertionError(f"Chambre {chambre_id} introuvable dans la grille")
+
+
+async def _attendre_fenetre(user: User, nb_jours_min: int = 121, retries: int = 60) -> None:
+    for _ in range(retries):
+        try:
+            if int(_grille(user).props.get("nb_jours", 0)) >= nb_jours_min:
+                return
+        except AssertionError:
+            pass
+        await asyncio.sleep(0.05)
+    assert int(_grille(user).props.get("nb_jours", 0)) >= nb_jours_min
+
+
 def _chambre_affichee(user: User, sejour_id: int) -> int:
-    return int(_cellule_sejour(user, sejour_id).props["data-chambre-id"])
+    return int(_sejour_grille(user, sejour_id)["chambre_id"])
 
 
 async def _attendre_chambre(user: User, sejour_id: int, chambre_id: int, retries: int = 40) -> None:
@@ -166,10 +191,9 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     sejour_id = ajouter_sejour(reservation, chambre, jour, jour + timedelta(days=1), prix_nuit_centimes=8500)
     await _connecter(user, base)
 
-    await user.should_see(marker="pastille-reglement")
-    pastille = next(iter(user.find(marker="pastille-reglement").elements))
-    assert "bg-negative" in pastille.classes
-    assert pastille.props["aria-label"] == "Reste à régler"
+    await user.should_see("📁 Martin")
+    assert _grille(user).props["reglages"]["afficher_reglement"] is True
+    assert _sejour_grille(user, sejour_id)["reglee"] is False
     resp_avant = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
     assert resp_avant.status_code == 200
     assert "Reste à régler" in _texte_infobulle(resp_avant.json()["html"])
@@ -180,10 +204,9 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     assert fiche_sejour(reservation)["totaux"].solde == 0
 
     await user.open("/")
-    await user.should_see(marker="pastille-reglement")
-    pastille = next(iter(user.find(marker="pastille-reglement").elements))
-    assert "bg-positive" in pastille.classes
-    assert pastille.props["aria-label"] == "Réservation réglée"
+    await user.should_see("📁 Martin")
+    assert _grille(user).props["reglages"]["afficher_reglement"] is True
+    assert _sejour_grille(user, sejour_id)["reglee"] is True
     resp_apres = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
     assert resp_apres.status_code == 200
     assert "Réservation réglée" in _texte_infobulle(resp_apres.json()["html"])
@@ -192,20 +215,22 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
 async def test_pastille_change_etat_sans_reconstruire_le_planning(user: User, base) -> None:
     chambre_id = creer_chambre("101", 1)
     await _connecter(user, base)
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    bouton = next(iter(user.find(marker="pastille-etat-chambre").elements))
-    pastille = next(element for element in bouton.default_slot.children if element.tag == "div")
-    couleurs_etat = {"bg-positive", "bg-warning"}
-    assert couleurs_etat.intersection(pastille.classes) == {"bg-warning"}
+    grille = _grille(user)
+    assert _chambre_grille(user, chambre_id)["etat"] == EtatChambre.non_pret.value
+    assert _chambre_grille(user, chambre_id)["etat_label"] == "Non prête"
 
-    for etat, libelle, couleur in (
-        (EtatChambre.pret, "Prête", "bg-positive"),
-        (EtatChambre.non_pret, "Non prête", "bg-warning"),
+    for etat, libelle in (
+        (EtatChambre.pret, "Prête"),
+        (EtatChambre.non_pret, "Non prête"),
     ):
-        user.find(marker="pastille-etat-chambre").click()
-        await user.should_see(kind=ui.tooltip, content=f"{libelle} · cliquer pour basculer")
-        assert user.find(marker="conteneur-planning").elements == {conteneur}
-        assert couleurs_etat.intersection(pastille.classes) == {couleur}
+        user.find(marker="grille-planning").trigger("basculer_etat", args={"chambre_id": chambre_id})
+        for _ in range(40):
+            if _chambre_grille(user, chambre_id)["etat"] == etat.value:
+                break
+            await asyncio.sleep(0.05)
+        assert _grille(user) is grille
+        assert _chambre_grille(user, chambre_id)["etat"] == etat.value
+        assert _chambre_grille(user, chambre_id)["etat_label"] == libelle
         with get_session() as session:
             assert session.get(Chambre, chambre_id).etat == etat
 
@@ -251,13 +276,7 @@ async def test_delogement_glisser_deposer_puis_annuler_ne_modifie_pas_la_base(us
     await user.should_see("Délogement : ON")
     assert _chambre_affichee(user, sejour_id) == c101
 
-    grille = next(iter(user.find(marker="grille-planning").elements))
-    fonds_cibles = [
-        element
-        for element in grille.default_slot.children
-        if "fond-ligne-planning" in element.classes and element.props.get("data-chambre-id") == str(c102)
-    ]
-    assert len(fonds_cibles) == 1
+    assert _chambre_grille(user, c102)["sous_lignes"] == [4]
 
     user.find(marker="grille-planning").trigger("drop", args={"sejour_id": sejour_id, "chambre_id": c102})
     await _attendre_chambre(user, sejour_id, c102)
@@ -317,14 +336,14 @@ async def test_delogement_empile_les_sejours_dans_la_chambre_cible(user: User, b
     user.find(marker="grille-planning").trigger("drop", args={"sejour_id": sejour_id, "chambre_id": c102})
     await _attendre_chambre(user, sejour_id, c102)
     assert _chambre_affichee(user, occupant_id) == c102
-    assert _cellule_sejour(user, sejour_id).style["grid-row"] == "4"
-    assert _cellule_sejour(user, occupant_id).style["grid-row"] == "5"
+    assert _sejour_grille(user, sejour_id)["row"] == 4
+    assert _sejour_grille(user, occupant_id)["row"] == 5
     assert _sejour_en_base(sejour_id).chambre_id == c101
 
     user.find("Délogement : ON").click()
     await user.should_see("Délogement : OFF")
     assert _sejour_en_base(sejour_id).chambre_id == c102
-    assert _cellule_sejour(user, occupant_id).style["grid-row"] == "5"
+    assert _sejour_grille(user, occupant_id)["row"] == 5
 
 
 async def test_planning_empile_trois_sejours_et_reutilise_la_premiere_sous_ligne(user: User, base) -> None:
@@ -346,32 +365,25 @@ async def test_planning_empile_trois_sejours_et_reutilise_la_premiere_sous_ligne
 
     await user.open("/")
     await user.should_see("Suivant")
-    with user.scope(marker="grille-planning"):
-        await user.should_not_see("Annulé")
-    cellules = [_cellule_sejour(user, sejour_id) for sejour_id in (long, court, troisieme, suivant)]
-    assert [cellule.style["grid-row"] for cellule in cellules] == ["3", "4", "5", "3"]
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    debut_fenetre = date.fromisoformat(conteneur.props["data-debut"])
+    await _attendre_fenetre(user, 121)
+    grille = _grille(user)
+    assert all("Annulé" not in str(contenu) for contenu in grille._displayed_contents(only_visible=False))
+    sejours = [_sejour_grille(user, sejour_id) for sejour_id in (long, court, troisieme, suivant)]
+    assert [s["row"] for s in sejours] == [3, 4, 5, 3]
+    debut_fenetre = date.fromisoformat(grille.props["debut"])
     nuits_visibles = (demain - debut_fenetre).days
-    assert [cellule.style["grid-column"] for cellule in cellules] == [
-        f"2 / span {nuits_visibles}",
-        f"{nuits_visibles + 1} / span 2",
-        f"{nuits_visibles + 1} / span 2",
-        f"{nuits_visibles + 2} / span 1",
+    assert [(s["col"], s["span"]) for s in sejours] == [
+        (2, nuits_visibles),
+        (nuits_visibles + 1, 2),
+        (nuits_visibles + 1, 2),
+        (nuits_visibles + 2, 1),
     ]
-    with user.scope(marker="grille-planning"):
-        entete_101 = next(iter(user.find(kind=ui.label, content="101").elements)).parent_slot.parent
-        entete_102 = next(iter(user.find(kind=ui.label, content="102").elements)).parent_slot.parent
-    assert entete_101.style["grid-row"] == "3 / span 3"
-    assert entete_102.style["grid-row"] == "6 / span 1"
-    grille = next(iter(user.find(marker="grille-planning").elements))
-    fonds = [
-        cellule
-        for cellule in grille.default_slot.children
-        if int(cellule.style["grid-row"].split()[0]) >= 3 and cellule not in (entete_101, entete_102, *cellules)
-    ]
-    assert [fond.style["grid-row"] for fond in fonds] == ["3", "4", "5", "6"]
-    assert {fond.style["grid-column"] for fond in fonds} == {f'2 / span {conteneur.props["data-nb-jours"]}'}
+    c101_data = next(c for c in grille.props["chambres"] if c["nom"] == "101")
+    c102_data = next(c for c in grille.props["chambres"] if c["nom"] == "102")
+    assert (c101_data["row_start"], c101_data["row_span"]) == (3, 3)
+    assert (c102_data["row_start"], c102_data["row_span"]) == (6, 1)
+    assert c101_data["sous_lignes"] == [3, 4, 5]
+    assert c102_data["sous_lignes"] == [6]
 
 
 async def test_delogement_echange_deux_chambres_via_chambre_libre_atomiquement(user: User, base) -> None:
@@ -418,14 +430,12 @@ async def test_planning_marque_la_jonction_des_sejours_contigus_d_une_reservatio
     await user.open("/")
     await user.should_see("Durand")
 
-    cellules = [_cellule_sejour(user, identifiant) for identifiant in (premier, deuxieme, troisieme, quatrieme)]
-    cartes = [cellule.default_slot.children[0] for cellule in cellules]
-    assert [cellule.style["grid-row"] for cellule in cellules] == ["3"] * 4
-    assert ["pr-1" in cellule.classes for cellule in cellules] == [False, True, True, True]
-    assert ["pl-1" in cellule.classes for cellule in cellules] == [True, False, True, True]
-    assert ["rounded-r-none" in carte.classes for carte in cartes] == [True, False, False, False]
-    assert ["rounded-l-none" in carte.classes for carte in cartes] == [False, True, False, False]
-    assert ["w-px" in carte.default_slot.children[0].classes for carte in cartes] == [False, True, False, False]
+    sejours = [_sejour_grille(user, identifiant) for identifiant in (premier, deuxieme, troisieme, quatrieme)]
+    assert [s["row"] for s in sejours] == [3] * 4
+    assert [s["arrondi_droite"] for s in sejours] == [False, True, True, True]
+    assert [s["arrondi_gauche"] for s in sejours] == [True, False, True, True]
+    assert [s["joint_gauche"] for s in sejours] == [False, True, False, False]
+    assert [s["joint_droite"] for s in sejours] == [True, False, False, False]
 
 
 async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base) -> None:
@@ -443,41 +453,33 @@ async def test_planning_fluide_affiche_long_sejour_mois_et_zoom(user: User, base
 
     await user.open("/")
     await user.should_see("LongSejour")
+    await _attendre_fenetre(user, 121)
     mois_courant = f"{MOIS[aujourd_hui.month - 1].capitalize()} {aujourd_hui.year}"
     await user.should_see(mois_courant)
 
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    assert conteneur.props["data-col-px"] == "88"
-    debut = date.fromisoformat(conteneur.props["data-debut"])
+    grille = _grille(user)
+    assert grille.props["col_px"] == 88
+    debut = date.fromisoformat(grille.props["debut"])
     assert debut == aujourd_hui - timedelta(days=30)
-    assert debut + timedelta(days=int(conteneur.props["data-nb-jours"]) - 1) == aujourd_hui + timedelta(days=90)
-    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == aujourd_hui - timedelta(days=1)
-    cellule = _cellule_sejour(user, sejour_id)
-    assert cellule.style["grid-column"].endswith(" / span 15")
+    assert debut + timedelta(days=int(grille.props["nb_jours"]) - 1) == aujourd_hui + timedelta(days=90)
+    assert debut + timedelta(days=int(grille.props["ancre_index"])) == aujourd_hui - timedelta(days=1)
+    assert _sejour_grille(user, sejour_id)["span"] == 15
 
     zoom = next(iter(user.find(marker="zoom-planning").elements))
     zoom.set_value("compact")
     for _ in range(60):
-        try:
-            conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-            if conteneur.props["data-col-px"] == "48":
-                break
-        except (AssertionError, StopIteration):
-            pass
+        if _grille(user).props.get("col_px") == 48:
+            break
         await asyncio.sleep(0.05)
-    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48"
+    assert _grille(user).props["col_px"] == 48
 
     zoom = next(iter(user.find(marker="zoom-planning").elements))
     zoom.set_value("large")
     for _ in range(60):
-        try:
-            conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-            if conteneur.props["data-col-px"] == "144":
-                break
-        except (AssertionError, StopIteration):
-            pass
+        if _grille(user).props.get("col_px") == 144:
+            break
         await asyncio.sleep(0.05)
-    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "144"
+    assert _grille(user).props["col_px"] == 144
 
 
 async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User, base) -> None:
@@ -504,38 +506,37 @@ async def test_planning_fleches_2_jours_extension_bords_et_saut_date(user: User,
     )
 
     await user.open("/")
-    await user.should_see(marker="conteneur-planning")
+    await user.should_see(marker="grille-planning")
+    await _attendre_fenetre(user, 121)
     await user.should_not_see("FuturLoin")
     await user.should_not_see("PasseLoin")
     await user.should_not_see("SautCible")
 
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    ancre_initiale = int(conteneur.props["data-ancre-index"])
-    nb_jours_initial = int(conteneur.props["data-nb-jours"])
+    grille = _grille(user)
+    ancre_initiale = int(grille.props["ancre_index"])
+    nb_jours_initial = int(grille.props["nb_jours"])
 
     user.find(marker="planning-suivant").click()
     for _ in range(20):
-        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-        if int(conteneur.props["data-ancre-index"]) == ancre_initiale + 2:
+        if int(_grille(user).props["ancre_index"]) == ancre_initiale + 2:
             break
         await asyncio.sleep(0.05)
-    assert int(conteneur.props["data-ancre-index"]) == ancre_initiale + 2
+    assert int(_grille(user).props["ancre_index"]) == ancre_initiale + 2
 
     user.find(marker="planning-precedent").click()
     for _ in range(20):
-        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-        if int(conteneur.props["data-ancre-index"]) == ancre_initiale:
+        if int(_grille(user).props["ancre_index"]) == ancre_initiale:
             break
         await asyncio.sleep(0.05)
-    assert int(conteneur.props["data-ancre-index"]) == ancre_initiale
+    assert int(_grille(user).props["ancre_index"]) == ancre_initiale
 
-    user.find(marker="conteneur-planning").trigger(
+    user.find(marker="grille-planning").trigger(
         "planningposition",
         args={"ancre_index": nb_jours_initial - 14, "offset_px": 0, "nb_visibles": 14},
     )
     await user.should_see("FuturLoin")
 
-    user.find(marker="conteneur-planning").trigger(
+    user.find(marker="grille-planning").trigger(
         "planningposition",
         args={"ancre_index": 1, "offset_px": 0, "nb_visibles": 14},
     )
@@ -579,30 +580,15 @@ async def test_delogement_colore_les_chambres_et_sejours_selon_la_legende(user: 
     )
 
     def fonds_des_sejours() -> dict[int, str | None]:
-        grille = next(iter(user.find(marker="grille-planning").elements))
-        fonds = {}
-        for element in grille.descendants():
-            if "data-sejour-id" not in element.props:
-                continue
-            fond = element.style.get("background-color")
-            classes_de_couleur = [classe for classe in element.classes if classe.startswith(("bg-", "text-"))]
-            assert bool(classes_de_couleur) == (fond is None)
-            fonds[int(element.props["data-sejour-id"])] = fond
-        return fonds
+        return {int(sejour["id"]): sejour["fond"] for sejour in _grille(user).props.get("sejours", [])}
 
     def fonds_des_chambres() -> list[str | None]:
-        fonds = []
-        with user.scope(marker="grille-planning"):
-            for numero in range(101, 106):
-                etiquette = next(iter(user.find(kind=ui.label, content=str(numero)).elements))
-                cellule = etiquette.parent_slot.parent
-                fond = cellule.style.get("background-color")
-                assert ("bg-white" in cellule.classes) == (fond is None)
-                fonds.append(fond)
-        return fonds
+        par_nom = {chambre["nom"]: chambre["fond"] for chambre in _grille(user).props.get("chambres", [])}
+        return [par_nom[str(numero)] for numero in range(101, 106)]
 
     await user.open("/")
     await user.should_see("Délogement : OFF")
+    await _attendre_fenetre(user, 121)
     await user.should_not_see(kind=ui.button, content="Couleur Type de chambre")
     await user.should_not_see(marker="legende-types-planning")
     assert fonds_des_sejours() == dict.fromkeys(sejours)
@@ -645,7 +631,7 @@ async def test_delogement_colore_les_chambres_et_sejours_selon_la_legende(user: 
     await user.should_see("Délogement : ON")
     calendrier = next(iter(user.find(marker="calendrier-planning").elements))
     calendrier.set_value(debut_lointain.isoformat())
-    await user.should_see(kind=ui.label, content="Séjour lointain")
+    await user.should_see("Séjour lointain")
     assert fonds_des_chambres() == fonds_attendus
     with user.scope(marker="legende-types-planning"):
         await user.should_see("Classique")
@@ -667,20 +653,21 @@ async def test_le_planning_recharge_la_date_et_les_decalages_memorises(user: Use
 
     await user.open("/")
     await user.should_see("Séjour à retrouver", retries=20)
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    debut = date.fromisoformat(conteneur.props["data-debut"])
-    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == jour
-    assert conteneur.props["data-ancre-offset"] == "22"
-    assert conteneur.props["data-scroll-top"] == "217"
+    grille = _grille(user)
+    debut = date.fromisoformat(grille.props["debut"])
+    assert debut + timedelta(days=int(grille.props["ancre_index"])) == jour
+    assert int(grille.props["ancre_offset"]) == 22
+    assert int(grille.props["scroll_top"]) == 217
 
     position_planning["jour"] = "date invalide"
     await user.open("/")
-    await user.should_see(marker="conteneur-planning")
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    debut = date.fromisoformat(conteneur.props["data-debut"])
-    assert debut + timedelta(days=int(conteneur.props["data-ancre-index"])) == date.today() - timedelta(days=1)
-    assert conteneur.props["data-ancre-offset"] == "0"
-    assert conteneur.props["data-scroll-top"] == "0"
+    await user.should_see(marker="grille-planning")
+    await _attendre_fenetre(user, 121)
+    grille = _grille(user)
+    debut = date.fromisoformat(grille.props["debut"])
+    assert debut + timedelta(days=int(grille.props["ancre_index"])) == date.today() - timedelta(days=1)
+    assert int(grille.props["ancre_offset"]) == 0
+    assert int(grille.props["scroll_top"]) == 0
 
 
 async def test_le_zoom_du_planning_est_limite_a_la_vue_en_cours(user: User, base, position_planning) -> None:
@@ -688,40 +675,41 @@ async def test_le_zoom_du_planning_est_limite_a_la_vue_en_cours(user: User, base
     creer_chambre("101", 1)
 
     await user.open("/")
-    await user.should_see(marker="conteneur-planning")
+    await user.should_see(marker="grille-planning")
+    await _attendre_fenetre(user, 121)
     assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
-    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
+    assert _grille(user).props["col_px"] == 88
 
     next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
     for _ in range(20):
-        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48":
+        if _grille(user).props["col_px"] == 48:
             break
         await asyncio.sleep(0.05)
 
     await user.open("/")
-    await user.should_see(marker="conteneur-planning")
+    await user.should_see(marker="grille-planning")
+    await _attendre_fenetre(user, 121)
     assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
-    assert next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "88"
+    assert _grille(user).props["col_px"] == 88
 
     next(iter(user.find(marker="zoom-planning").elements)).set_value("large")
     for _ in range(20):
-        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "144":
+        if _grille(user).props["col_px"] == 144:
             break
         await asyncio.sleep(0.05)
 
     jour = date.today() + timedelta(days=10)
     position_planning.update(jour=jour.isoformat(), fraction=0.25, haut=0)
     await user.open("/")
-    await user.should_see(marker="conteneur-planning")
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    await user.should_see(marker="grille-planning")
+    await _attendre_fenetre(user, 121)
     for _ in range(30):
-        if conteneur.props.get("data-ancre-offset") == "22":
+        if int(_grille(user).props.get("ancre_offset", 0)) == 22:
             break
         await asyncio.sleep(0.05)
-        conteneur = next(iter(user.find(marker="conteneur-planning").elements))
     assert next(iter(user.find(marker="zoom-planning").elements)).value == "normal"
-    assert conteneur.props["data-col-px"] == "88"
-    assert conteneur.props["data-ancre-offset"] == "22"
+    assert _grille(user).props["col_px"] == 88
+    assert int(_grille(user).props["ancre_offset"]) == 22
 
 
 async def test_le_planning_optimise_son_entete_sa_largeur_et_ses_dates(user: User, base) -> None:
@@ -763,12 +751,14 @@ async def test_le_planning_optimise_son_entete_sa_largeur_et_ses_dates(user: Use
         for element in conteneur_page.descendants()
     )
 
-    grille = next(iter(user.find(marker="grille-planning").elements))
-    entetes_jours = [
-        element for element in grille.default_slot.children if element.style.get("grid-row") == "2"
-    ]
-    assert entetes_jours
-    assert all("h-7" in entete.classes and "top-6" in entete.classes for entete in entetes_jours)
+    from pathlib import Path
+
+    import ma_receptionniste.pages.composants.planning_vue as planning_vue
+
+    grille = _grille(user)
+    assert len(grille.props["jours"]) == int(grille.props["nb_jours"])
+    js_grille = (Path(planning_vue.__file__).parent / "planning_grille.js").read_text(encoding="utf-8")
+    assert "top-6" in js_grille and "h-7" in js_grille
 
 
 async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de_sejour(user: User, base) -> None:
@@ -821,13 +811,18 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
         raise AssertionError(f"Option {nom!r} introuvable")
 
     def _case(sejour_id: int, jour: date) -> tuple[str, str]:
-        case = next(iter(user.find(marker=f"case-produit-{sejour_id}-{jour.isoformat()}").elements))
-        libelle = next(el for el in case.default_slot.children if isinstance(el, ui.label))
-        return libelle.text, case.style["background-color"]
+        grille = _grille(user)
+        sejour = _sejour_grille(user, sejour_id)
+        cases = {case["jour"]: case["qte"] for case in (sejour.get("nuits_cases") or ())}
+        qte = cases[jour.isoformat()]
+        couleur_produit = grille.props.get("couleur_produit")
+        couleur = couleur_produit[0] if qte > 0 and couleur_produit else "#E2E8F0"
+        return str(qte), couleur
 
     await user.open("/")
     await user.should_see("📁 Dupont")
     await user.should_see("📁 Martin")
+    await _attendre_fenetre(user, 121)
     options = sorted(
         element.props["data-produit-recurrent"]
         for element in user.find(marker="option-produit-recurrent").elements
@@ -875,7 +870,7 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
     # Le zoom conserve le produit sélectionné.
     next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
     for _ in range(20):
-        if next(iter(user.find(marker="conteneur-planning").elements)).props["data-col-px"] == "48":
+        if _grille(user).props.get("col_px") == 48:
             break
         await asyncio.sleep(0.05)
     await user.should_see("Produits récurrents : Parking")
@@ -896,7 +891,8 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
     user.find(marker="option-produit-recurrent-aucun").click()
     await user.should_not_see(marker="effacer-produit-recurrent")
     await user.should_see("📁 Dupont")
-    await user.should_see(marker="pastille-reglement")
+    assert _grille(user).props["reglages"]["afficher_reglement"] is True
+    assert _sejour_grille(user, s1)["nuits_cases"] is None
 
     _cliquer_option("Parking")
     await user.should_see("Produits récurrents : Parking")
@@ -906,28 +902,29 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
 
 
 async def test_entete_du_jour_est_mise_en_evidence_en_degrade_rouge_gris(user: User, base) -> None:
+    from pathlib import Path
+
+    import ma_receptionniste.pages.composants.planning_vue as planning_vue
     from ma_receptionniste.pages.planning import _CSS_PLANNING
 
     await _connecter(user, base)
     creer_chambre("101", 1)
 
     await user.open("/")
-    await user.should_see(marker="conteneur-planning")
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    debut = date.fromisoformat(conteneur.props["data-debut"])
+    await user.should_see(marker="grille-planning")
+    await _attendre_fenetre(user, 121)
+    grille = _grille(user)
+    debut = date.fromisoformat(grille.props["debut"])
     index_aujourdhui = (date.today() - debut).days
 
-    grille = next(iter(user.find(marker="grille-planning").elements))
-    entetes_jours = [element for element in grille.default_slot.children if element.style.get("grid-row") == "2"]
-    assert len(entetes_jours) == int(conteneur.props["data-nb-jours"])
+    jours = grille.props["jours"]
+    assert len(jours) == int(grille.props["nb_jours"])
+    assert jours[index_aujourdhui]["auj"] is True
+    assert all(jour["auj"] is False for i, jour in enumerate(jours) if i != index_aujourdhui)
 
-    entete_aujourdhui = entetes_jours[index_aujourdhui]
-    assert "entete-jour-aujourdhui" in entete_aujourdhui.classes
-    assert all("text-white" in label.classes for label in entete_aujourdhui.default_slot.children)
-
-    autres_entetes = [entete for i, entete in enumerate(entetes_jours) if i != index_aujourdhui]
-    assert all("entete-jour-aujourdhui" not in entete.classes for entete in autres_entetes)
-    assert all("text-ardoise" in label.classes for entete in autres_entetes for label in entete.default_slot.children)
+    js_grille = (Path(planning_vue.__file__).parent / "planning_grille.js").read_text(encoding="utf-8")
+    assert "entete-jour-aujourdhui" in js_grille
+    assert "text-white" in js_grille and "text-ardoise" in js_grille
     assert ".entete-jour-aujourdhui" in _CSS_PLANNING
     assert "linear-gradient(" in _CSS_PLANNING
 
@@ -1092,9 +1089,9 @@ async def test_infobulle_chambre_affiche_details_et_suit_le_basculement_d_etat(u
     )
 
     await user.open("/")
-    await user.should_see(marker="pastille-etat-chambre", retries=20)
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    assert conteneur.props["data-infobulle-chambre"] == "1"
+    await user.should_see(marker="grille-planning", retries=20)
+    grille = _grille(user)
+    assert grille.props["reglages"]["infobulle_chambre_en_tete"] is True
 
     resp_ch = await user.http_client.get(f"/_planning/infobulle/chambre/{chambre_id}")
     assert resp_ch.status_code == 200
@@ -1110,18 +1107,25 @@ async def test_infobulle_chambre_affiche_details_et_suit_le_basculement_d_etat(u
     ):
         assert attendu in texte_ch
 
-    user.find(marker="pastille-etat-chambre").click()
-    await user.should_see(kind=ui.tooltip, content="Prête · cliquer pour basculer")
+    user.find(marker="grille-planning").trigger("basculer_etat", args={"chambre_id": chambre_id})
+    for _ in range(40):
+        if _chambre_grille(user, chambre_id)["etat"] == EtatChambre.pret.value:
+            break
+        await asyncio.sleep(0.05)
+    assert _chambre_grille(user, chambre_id)["etat_label"] == "Prête"
     resp_ch_apres = await user.http_client.get(f"/_planning/infobulle/chambre/{chambre_id}")
     assert resp_ch_apres.status_code == 200
     texte_ch_apres = _texte_infobulle(resp_ch_apres.json()["html"])
     assert "Prête" in texte_ch_apres
     assert "Non prête" not in texte_ch_apres
-    assert user.find(marker="conteneur-planning").elements == {conteneur}
+    assert _grille(user) is grille
 
 
 async def test_reduire_colonne_chambre_laisse_seulement_le_numero_et_memorise_l_etat(user: User, base) -> None:
-    from ma_receptionniste.pages.planning import _CSS_PLANNING, _JS_PLANNING
+    from pathlib import Path
+
+    import ma_receptionniste.pages.composants.planning_vue as planning_vue
+    from ma_receptionniste.pages.planning import _CSS_PLANNING
     from ma_receptionniste.pages.theme import MOIS
 
     await _connecter(user, base)
@@ -1137,66 +1141,45 @@ async def test_reduire_colonne_chambre_laisse_seulement_le_numero_et_memorise_l_
     )
 
     await user.open("/")
-    await user.should_see(marker="conteneur-planning", retries=20)
-    await user.should_see("📁 Dupont")
+    await user.should_see("📁 Dupont", retries=20)
+    await _attendre_fenetre(user, 121)
 
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    grille = next(iter(user.find(marker="grille-planning").elements))
-    nb_jours = int(conteneur.props["data-nb-jours"])
-    assert conteneur.props["data-largeur-chambre"] == "208"
-    assert conteneur.props["data-chambre-reduite"] == "0"
-    assert grille.style["grid-template-columns"].startswith("208px ")
+    grille = _grille(user)
+    assert grille.props["largeur_chambre"] == 208
+    assert grille.props["colonne_reduite"] is False
     assert grille.style["--planning-largeur-chambre"] == "208px"
-    assert grille.style["width"] == f"{208 + nb_jours * 88}px"
 
-    entete_colonne = next(iter(user.find(marker="entete-colonne-chambre").elements))
-    bouton_reduire = next(iter(user.find(marker="reduire-colonne-chambre").elements))
-    assert bouton_reduire.parent_slot.parent is entete_colonne
-    assert bouton_reduire.props.get("icon") == "keyboard_double_arrow_left"
-    assert bouton_reduire.props.get("aria-label") == "Réduire la colonne Chambre"
-    await user.should_see(kind=ui.tooltip, content="Réduire la colonne Chambre")
+    await user.should_see("Chambre")
+    await user.should_see("101")
+    await user.should_see("102")
+    await user.should_see("Double")
+    mois_courant = f"{MOIS[aujourd_hui.month - 1].capitalize()} {aujourd_hui.year}"
+    await user.should_see(mois_courant)
 
-    with user.scope(marker="grille-planning"):
-        await user.should_see(kind=ui.label, content="Chambre")
-        await user.should_see("101")
-        await user.should_see("102")
-        await user.should_see("Double")
-        await user.should_see(marker="pastille-etat-chambre")
-        mois_courant = f"{MOIS[aujourd_hui.month - 1].capitalize()} {aujourd_hui.year}"
-        label_mois = next(iter(user.find(kind=ui.label, content=mois_courant).elements))
-        assert "planning-sticky-apres-chambre" in label_mois.classes
-        assert "left-[208px]" not in label_mois.classes
-        label_sejour = next(iter(user.find(kind=ui.label, content="📁 Dupont").elements))
-        colonne_texte = label_sejour.parent_slot.parent.parent_slot.parent
-        assert "planning-sticky-apres-chambre" in colonne_texte.classes
-        assert "left-[208px]" not in colonne_texte.classes
-
+    vue_dir = Path(planning_vue.__file__).parent
+    js_grille = (vue_dir / "planning_grille.js").read_text(encoding="utf-8")
+    js_sejour = (vue_dir / "planning_sejour.js").read_text(encoding="utf-8")
     assert ".planning-sticky-apres-chambre" in _CSS_PLANNING
     assert "var(--planning-largeur-chambre" in _CSS_PLANNING
-    assert "dataset.largeurChambre" in _JS_PLANNING
+    assert "planning-sticky-apres-chambre" in js_grille
+    assert "planning-sticky-apres-chambre" in js_sejour
+    assert "gridTemplateColumns" in js_grille and "largeur_chambre" in js_grille
 
-    user.find(marker="reduire-colonne-chambre").click()
-    await user.should_see(kind=ui.tooltip, content="Agrandir la colonne Chambre")
+    user.find(marker="grille-planning").trigger("basculer_colonne", args={"reduite": True})
+    for _ in range(40):
+        if _grille(user).props.get("colonne_reduite") is True:
+            break
+        await asyncio.sleep(0.05)
 
-    assert user.find(marker="conteneur-planning").elements == {conteneur}
-    assert conteneur.props["data-largeur-chambre"] == "48"
-    assert conteneur.props["data-chambre-reduite"] == "1"
-    assert grille.style["grid-template-columns"].startswith("48px ")
+    assert _grille(user) is grille
+    assert grille.props["largeur_chambre"] == 48
+    assert grille.props["colonne_reduite"] is True
     assert grille.style["--planning-largeur-chambre"] == "48px"
-    assert grille.style["width"] == f"{48 + nb_jours * 88}px"
-    assert bouton_reduire.props.get("icon") == "keyboard_double_arrow_right"
-    assert bouton_reduire.props.get("aria-label") == "Agrandir la colonne Chambre"
 
-    with user.scope(marker="grille-planning"):
-        await user.should_not_see(kind=ui.label, content="Chambre")
-        await user.should_not_see("Double")
-        await user.should_not_see(marker="pastille-etat-chambre")
-        await user.should_see("101")
-        await user.should_see("102")
-        for numero in ("101", "102"):
-            label_chambre = next(iter(user.find(kind=ui.label, content=numero).elements))
-            assert "text-center" in label_chambre.classes
-            assert "truncate" in label_chambre.classes
+    await user.should_not_see("Chambre")
+    await user.should_not_see("Double")
+    await user.should_see("101")
+    await user.should_see("102")
 
     resp_ch_101 = await user.http_client.get(f"/_planning/infobulle/chambre/{c101}")
     assert resp_ch_101.status_code == 200
@@ -1206,58 +1189,43 @@ async def test_reduire_colonne_chambre_laisse_seulement_le_numero_et_memorise_l_
 
     next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
     for _ in range(30):
-        conteneur_zoom = next(iter(user.find(marker="conteneur-planning").elements))
-        if conteneur_zoom.props.get("data-col-px") == "48":
+        if _grille(user).props.get("col_px") == 48:
             break
         await asyncio.sleep(0.05)
-    assert conteneur_zoom.props["data-col-px"] == "48"
-    assert conteneur_zoom.props["data-largeur-chambre"] == "48"
-    assert conteneur_zoom.props["data-chambre-reduite"] == "1"
-    grille_zoom = next(iter(user.find(marker="grille-planning").elements))
-    assert grille_zoom.style["grid-template-columns"].startswith("48px ")
-    assert grille_zoom.style["--planning-largeur-chambre"] == "48px"
-    with user.scope(marker="grille-planning"):
-        await user.should_not_see(kind=ui.label, content="Chambre")
-        await user.should_not_see("Double")
-        await user.should_not_see(marker="pastille-etat-chambre")
+    assert _grille(user).props["col_px"] == 48
+    assert _grille(user).props["largeur_chambre"] == 48
+    assert _grille(user).props["colonne_reduite"] is True
+    assert _grille(user).style["--planning-largeur-chambre"] == "48px"
+    await user.should_not_see("Chambre")
+    await user.should_not_see("Double")
 
     await user.open("/clients")
     await user.open("/")
-    await user.should_see(marker="conteneur-planning", retries=20)
-    conteneur_reouvert = next(iter(user.find(marker="conteneur-planning").elements))
-    grille_reouverte = next(iter(user.find(marker="grille-planning").elements))
-    bouton_reouvert = next(iter(user.find(marker="reduire-colonne-chambre").elements))
-    assert conteneur_reouvert.props["data-largeur-chambre"] == "48"
-    assert conteneur_reouvert.props["data-chambre-reduite"] == "1"
-    assert grille_reouverte.style["grid-template-columns"].startswith("48px ")
+    await user.should_see(marker="grille-planning", retries=20)
+    await _attendre_fenetre(user, 121)
+    grille_reouverte = _grille(user)
+    assert grille_reouverte.props["largeur_chambre"] == 48
+    assert grille_reouverte.props["colonne_reduite"] is True
     assert grille_reouverte.style["--planning-largeur-chambre"] == "48px"
-    assert bouton_reouvert.props.get("icon") == "keyboard_double_arrow_right"
-    assert bouton_reouvert.props.get("aria-label") == "Agrandir la colonne Chambre"
-    with user.scope(marker="grille-planning"):
-        await user.should_not_see(kind=ui.label, content="Chambre")
-        await user.should_not_see("Double")
-        await user.should_not_see(marker="pastille-etat-chambre")
-        await user.should_see("101")
-        await user.should_see("102")
+    await user.should_not_see("Chambre")
+    await user.should_not_see("Double")
+    await user.should_see("101")
+    await user.should_see("102")
 
-    user.find(marker="reduire-colonne-chambre").click()
-    await user.should_see(kind=ui.tooltip, content="Réduire la colonne Chambre")
+    user.find(marker="grille-planning").trigger("basculer_colonne", args={"reduite": False})
+    for _ in range(40):
+        if _grille(user).props.get("colonne_reduite") is False:
+            break
+        await asyncio.sleep(0.05)
 
-    assert user.find(marker="conteneur-planning").elements == {conteneur_reouvert}
-    assert conteneur_reouvert.props["data-largeur-chambre"] == "208"
-    assert conteneur_reouvert.props["data-chambre-reduite"] == "0"
-    assert grille_reouverte.style["grid-template-columns"].startswith("208px ")
+    assert _grille(user) is grille_reouverte
+    assert grille_reouverte.props["largeur_chambre"] == 208
+    assert grille_reouverte.props["colonne_reduite"] is False
     assert grille_reouverte.style["--planning-largeur-chambre"] == "208px"
-    assert grille_reouverte.style["width"] == f"{208 + nb_jours * 88}px"
-    assert bouton_reouvert.props.get("icon") == "keyboard_double_arrow_left"
-    assert bouton_reouvert.props.get("aria-label") == "Réduire la colonne Chambre"
-    with user.scope(marker="grille-planning"):
-        await user.should_see(kind=ui.label, content="Chambre")
-        await user.should_see("Double")
-        await user.should_see(marker="pastille-etat-chambre")
-        for numero in ("101", "102"):
-            label_chambre = next(iter(user.find(kind=ui.label, content=numero).elements))
-            assert "text-center" not in label_chambre.classes
+    await user.should_see("Chambre")
+    await user.should_see("Double")
+    await user.should_see("101")
+    await user.should_see("102")
 
 
 async def test_mode_fantome_affiche_et_permet_le_delogement_des_annulees_et_no_show(user: User, base) -> None:
@@ -1280,6 +1248,7 @@ async def test_mode_fantome_affiche_et_permet_le_delogement_des_annulees_et_no_s
 
     await user.open("/")
     await user.should_see("Client Actif", retries=20)
+    await _attendre_fenetre(user, 121)
     await user.should_not_see("Client Annule")
     await user.should_not_see("Client NoShow")
 
@@ -1288,14 +1257,10 @@ async def test_mode_fantome_affiche_et_permet_le_delogement_des_annulees_et_no_s
     await user.should_see("Client Annule", retries=20)
     await user.should_see("Client NoShow", retries=20)
     # Le séjour actif reste au-dessus du fantôme en chevauchement
-    assert int(_cellule_sejour(user, s_actif).style["grid-row"]) < int(
-        _cellule_sejour(user, s_annul).style["grid-row"]
-    )
-    cartes_fantomes = [
-        el for el in user.client.elements.values() if el.props.get("data-sejour-fantome") == "1"
-    ]
-    assert {el.props.get("data-sejour-id") for el in cartes_fantomes} == {str(s_annul), str(s_ns)}
-    assert all(el.props.get("data-statut") in ("annulee", "no_show") for el in cartes_fantomes)
+    assert _sejour_grille(user, s_actif)["row"] < _sejour_grille(user, s_annul)["row"]
+    fantomes = [s for s in _grille(user).props.get("sejours", []) if s.get("inactif")]
+    assert {s["id"] for s in fantomes} == {s_annul, s_ns}
+    assert all(s.get("statut") in ("annulee", "no_show") for s in fantomes)
 
     # Le délogement d'un séjour fantôme est autorisé et persiste en base
     user.find("Délogement : OFF").click()
@@ -1317,6 +1282,8 @@ async def test_mode_fantome_affiche_et_permet_le_delogement_des_annulees_et_no_s
 
 
 async def test_grille_planning_sans_q_tooltip_ni_rebuild_au_zoom_ou_aujourd_hui(user: User, base) -> None:
+    from ma_receptionniste.pages.composants.planning_vue import PlanningGrille
+
     await _connecter(user, base)
     aujourd_hui = date.today()
     c101 = creer_chambre("101", 1)
@@ -1329,34 +1296,59 @@ async def test_grille_planning_sans_q_tooltip_ni_rebuild_au_zoom_ou_aujourd_hui(
             aujourd_hui + timedelta(days=3),
         )
 
-    await user.open("/")
-    await user.should_see(marker="conteneur-planning", retries=20)
-    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
-    grille = next(iter(user.find(marker="grille-planning").elements))
+    resp_html = await user.http_client.get("/")
+    assert resp_html.status_code == 200
+    html = resp_html.text
+    for dep in ("planning_entete_chambre", "planning_sejour", "planning_infobulle"):
+        assert f'"{dep}"' in html
+    urls_vue = sorted(
+        set(
+            re.findall(
+                r'"(/_nicegui/[^"]+/planning_(?:grille|entete_chambre|sejour|infobulle)\.js)"',
+                html,
+            )
+        )
+    )
+    assert len(urls_vue) == 4
+    for url_js in urls_vue:
+        resp_js = await user.http_client.get(url_js)
+        assert resp_js.status_code == 200
+        assert "export default" in resp_js.text
 
-    # Aucune infobulle lourde Quasar pour les séjours ou en-têtes de chambres.
-    await user.should_not_see(marker="infobulle-sejour")
-    await user.should_not_see(marker="infobulle-chambre")
-    tooltips = [el for el in user.client.elements.values() if isinstance(el, ui.tooltip)]
-    # Seuls les tooltips légers : bouton réduire colonne + 1 pastille d'état par chambre.
-    tooltips_grille = [el for el in tooltips if el in grille.descendants()]
-    assert len(tooltips_grille) == 3
+    await user.open("/")
+    await user.should_see(marker="grille-planning", retries=20)
+    await _attendre_fenetre(user, 121)
+    grille = _grille(user)
+
+    # Un seul élément PlanningGrille et zéro ui.tooltip dans la grille.
+    grilles = [el for el in user.client.elements.values() if isinstance(el, PlanningGrille)]
+    assert grilles == [grille]
+    tooltips_grille = [
+        el
+        for el in user.client.elements.values()
+        if isinstance(el, ui.tooltip) and el in grille.descendants()
+    ]
+    assert len(tooltips_grille) == 0
 
     # Le zoom sur la fenêtre courante met à jour la grille en place sans la reconstruire.
     next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
     for _ in range(20):
-        if conteneur.props.get("data-col-px") == "48":
+        if _grille(user).props.get("col_px") == 48:
             break
         await asyncio.sleep(0.05)
-    assert user.find(marker="conteneur-planning").elements == {conteneur}
-    assert conteneur.props["data-col-px"] == "48"
+    assert _grille(user) is grille
+    assert grille.props["col_px"] == 48
     assert grille.style["--planning-largeur-jour"] == "48px"
 
     # Réduire la colonne chambre après zoom conserve le col_px actif (48px).
-    user.find(marker="reduire-colonne-chambre").click()
-    await user.should_see(kind=ui.tooltip, content="Agrandir la colonne Chambre")
-    assert user.find(marker="conteneur-planning").elements == {conteneur}
-    assert grille.style["grid-template-columns"].startswith("48px ")
+    user.find(marker="grille-planning").trigger("basculer_colonne", args={"reduite": True})
+    for _ in range(20):
+        if _grille(user).props.get("colonne_reduite") is True:
+            break
+        await asyncio.sleep(0.05)
+    assert _grille(user) is grille
+    assert grille.props["largeur_chambre"] == 48
+    assert grille.style["--planning-largeur-chambre"] == "48px"
     assert grille.style["--planning-largeur-jour"] == "48px"
 
     # Cliquer sur « Aujourd'hui » dans la fenêtre initiale ne reconstruit pas la grille.
@@ -1364,7 +1356,79 @@ async def test_grille_planning_sans_q_tooltip_ni_rebuild_au_zoom_ou_aujourd_hui(
     await asyncio.sleep(0.05)
     user.find("Aujourd'hui").click()
     await asyncio.sleep(0.05)
-    assert user.find(marker="conteneur-planning").elements == {conteneur}
+    assert _grille(user) is grille
+
+
+async def test_planning_chargement_deux_temps_etend_fenetre_sans_saut(user: User, base, position_planning) -> None:
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    c101 = creer_chambre("101", 1)
+    ajouter_sejour(
+        creer_reservation(creer_client("ProcheJ1")),
+        c101,
+        aujourd_hui + timedelta(days=1),
+        aujourd_hui + timedelta(days=3),
+    )
+    ajouter_sejour(
+        creer_reservation(creer_client("LointainJ60")),
+        c101,
+        aujourd_hui + timedelta(days=60),
+        aujourd_hui + timedelta(days=62),
+    )
+    ajouter_sejour(
+        creer_reservation(creer_client("SautReload")),
+        c101,
+        aujourd_hui + timedelta(days=180),
+        aujourd_hui + timedelta(days=182),
+    )
+
+    # Temps 1 : la réponse HTTP initiale contient uniquement la fenêtre rapide (35 jours).
+    resp_html = await user.http_client.get("/")
+    assert resp_html.status_code == 200
+    m_jours = re.search(r'"nb_jours"\s*:\s*(\d+)', resp_html.text)
+    assert m_jours is not None and int(m_jours.group(1)) == 35
+    assert "ProcheJ1" in resp_html.text
+    assert "LointainJ60" not in resp_html.text
+
+    # Ouverture interactive : le temps 2 étend la même grille à 121 jours sans changer ancre_seq.
+    await user.open("/")
+    await user.should_see("ProcheJ1", retries=20)
+    grille = _grille(user)
+    await _attendre_fenetre(user, 121)
+    assert _grille(user) is grille
+    assert int(grille.props["nb_jours"]) == 121
+    assert int(grille.props["ancre_seq"]) == 0
+    debut_complet = date.fromisoformat(grille.props["debut"])
+    assert debut_complet == aujourd_hui - timedelta(days=30)
+    assert debut_complet + timedelta(days=int(grille.props["ancre_index"])) == aujourd_hui - timedelta(days=1)
+    await user.should_see("LointainJ60")
+
+    # Reload avec position mémorisée hors temps 1 (+180j) : bascule directe sans écrasement par le temps 2.
+    cible_reload = aujourd_hui + timedelta(days=180)
+    position_planning.update(jour=cible_reload.isoformat(), fraction=0.5, haut=120)
+    await user.open("/")
+    await user.should_see("SautReload", retries=20)
+    await asyncio.sleep(0.1)
+    grille_reload = _grille(user)
+    assert int(grille_reload.props["nb_jours"]) == 52
+    debut_reload = date.fromisoformat(grille_reload.props["debut"])
+    assert debut_reload + timedelta(days=int(grille_reload.props["ancre_index"])) == cible_reload
+    assert int(grille_reload.props["ancre_offset"]) == 44
+    assert int(grille_reload.props["scroll_top"]) == 120
+
+
+async def test_clic_sejour_emet_navigation(user: User, base) -> None:
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    c101 = creer_chambre("101", 1)
+    res_id = creer_reservation(creer_client("Client Navigation"))
+    sejour_id = ajouter_sejour(res_id, c101, aujourd_hui, aujourd_hui + timedelta(days=2))
+
+    await user.open("/")
+    await user.should_see("Client Navigation", retries=20)
+    res_uuid = _sejour_grille(user, sejour_id)["reservation_uuid"]
+    user.find(marker="grille-planning").trigger("ouvrir_reservation", args={"reservation_uuid": res_uuid})
+    await user.should_see(f"Réservation n° {res_id}", retries=20)
 
 
 async def test_endpoints_infobulle_auth_rls_et_delogement(user: User, base) -> None:

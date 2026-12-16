@@ -438,6 +438,9 @@ class CouleurImportance(SQLModel, table=True):
 
 class Evenement(SQLModel, table=True):
     __tablename__ = "evenement"
+    __table_args__ = (
+        Index("ix_evenement_hotel_date_fin_debut", "hotel_id", "date_fin", "date_debut"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     hotel_id: int | None = champ_hotel_id()
@@ -640,6 +643,7 @@ class Etiquette(SQLModel, table=True):
 class Sejour(SQLModel, table=True):
     __table_args__ = (
         Index("ix_sejour_hotel_dates", "hotel_id", "date_debut", "date_fin"),
+        Index("ix_sejour_hotel_date_fin_debut", "hotel_id", "date_fin", "date_debut"),
         Index("ix_sejour_hotel_chambre_dates", "hotel_id", "chambre_id", "date_debut", "date_fin"),
     )
 

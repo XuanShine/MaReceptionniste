@@ -1,4 +1,5 @@
 from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import Session
 
 from ma_receptionniste.db import get_session
 from ma_receptionniste.models import ParametresPlanning, ReglagesPlanning, ZoomPlanning
@@ -17,11 +18,16 @@ DELAIS_INFOBULLE: dict[int, str] = {
 }
 
 
+def lire_reglages_planning_en_session(session: Session, hotel_id: int | None = None) -> ReglagesPlanning:
+    cible = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    ligne = session.get(ParametresPlanning, cible)
+    return ReglagesPlanning.model_validate(ligne) if ligne is not None else ReglagesPlanning()
+
+
 def lire_reglages_planning() -> ReglagesPlanning:
     hotel_id = exiger_hotel_id()
     with get_session(hotel_id) as session:
-        ligne = session.get(ParametresPlanning, hotel_id)
-        return ReglagesPlanning.model_validate(ligne) if ligne is not None else ReglagesPlanning()
+        return lire_reglages_planning_en_session(session, hotel_id)
 
 
 def enregistrer_reglages_planning(reglages: ReglagesPlanning) -> None:

@@ -116,7 +116,7 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
     aujourd_hui = date.today()
     chambre = creer_chambre("101", 1)
     reservation = creer_reservation()
-    ajouter_sejour(reservation, chambre, aujourd_hui, aujourd_hui + timedelta(days=1), nom_client="Martin")
+    sejour_id = ajouter_sejour(reservation, chambre, aujourd_hui, aujourd_hui + timedelta(days=1), nom_client="Martin")
     with Session(base) as session:
         reservation_db = session.get(Reservation, reservation)
         reservation_db.partenaire = "Agence Démo"
@@ -155,9 +155,11 @@ async def test_les_reglages_du_planning_sont_communs_et_appliques_a_la_grille(us
     assert grille.style["--planning-fond-week-end"] == "transparent"
     assert all("bg-slate-50" not in element.classes for element in grille.default_slot.children)
     await user.should_not_see(marker="partenaire-bloc-sejour")
-    with user.scope(marker="infobulle-sejour"):
-        await user.should_see("Agence Démo")
-        await user.should_see("Reste à régler")
+    resp_infobulle = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
+    assert resp_infobulle.status_code == 200
+    html_infobulle = resp_infobulle.json()["html"]
+    assert "Agence Démo" in html_infobulle
+    assert "Reste à régler" in html_infobulle
     await user.should_not_see(marker="pastille-reglement")
 
     await user.open(CHEMIN_REGLAGES_PLANNING)
@@ -588,7 +590,7 @@ async def test_parametres_infobulles_planning_personnalisent_et_desactivent_les_
 
     reservation = creer_reservation(client_id)
     jour = date.today()
-    ajouter_sejour(reservation, chambre, jour, jour + timedelta(days=2))
+    sejour_id = ajouter_sejour(reservation, chambre, jour, jour + timedelta(days=2))
     enregistrer_fiche(
         reservation,
         1,
@@ -644,18 +646,27 @@ async def test_parametres_infobulles_planning_personnalisent_et_desactivent_les_
     await user.should_not_see(marker="infobulle-chambre")
     await user.should_see(marker="partenaire-bloc-sejour")
 
-    tooltip = next(iter(user.find(marker="infobulle-sejour").elements))
-    assert tooltip.props["delay"] == 700
-    with user.scope(marker="infobulle-sejour"):
-        await user.should_see("0612345678")
-        await user.should_see("durand@example.com")
-        await user.should_see("Belgique")
-        await user.should_see("Notes client : Note client visible si active")
-        await user.should_see("Facturation : Facturer l'entreprise")
-        await user.should_see("Facture n° 42")
-        await user.should_see("Notes : Arrivée tardive")
-        await user.should_not_see("EXP-42")
-        await user.should_not_see("Note interne cachée ensuite")
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    assert conteneur.props["data-infobulles-actives"] == "1"
+    assert conteneur.props["data-infobulle-delai-ms"] == "700"
+    assert conteneur.props["data-infobulle-chambre"] == "0"
+
+    resp_chambre = await user.http_client.get(f"/_planning/infobulle/chambre/{chambre}")
+    assert resp_chambre.status_code == 200
+    assert resp_chambre.json()["html"] == ""
+
+    resp_sejour = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
+    assert resp_sejour.status_code == 200
+    html_sejour = resp_sejour.json()["html"]
+    assert "0612345678" in html_sejour
+    assert "durand@example.com" in html_sejour
+    assert "Belgique" in html_sejour
+    assert "Notes client : Note client visible si active" in html_sejour
+    assert "Facturation : Facturer l'entreprise" in html_sejour
+    assert "Facture n° 42" in html_sejour
+    assert "Notes : Arrivée tardive" in html_sejour
+    assert "EXP-42" not in html_sejour
+    assert "Note interne cachée ensuite" not in html_sejour
 
     await user.open(CHEMIN_REGLAGES_PLANNING)
     await user.should_see("Infobulles du planning")
@@ -669,7 +680,11 @@ async def test_parametres_infobulles_planning_personnalisent_et_desactivent_les_
 
     await user.open("/")
     await user.should_see("📁 Durand", retries=20)
-    await user.should_not_see(marker="infobulle-sejour")
+    conteneur_desactive = next(iter(user.find(marker="conteneur-planning").elements))
+    assert conteneur_desactive.props["data-infobulles-actives"] == "0"
+    resp_desactive = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
+    assert resp_desactive.status_code == 200
+    assert resp_desactive.json()["html"] == ""
 
     for element in user.find(marker="option-produit-recurrent").elements:
         if element.props.get("data-produit-recurrent") == "Petit-Déjeuner":
@@ -677,4 +692,9 @@ async def test_parametres_infobulles_planning_personnalisent_et_desactivent_les_
             user.find(marker=marque_unique).click()
             break
     await user.should_see("Produits récurrents : Petit-Déjeuner")
-    await user.should_not_see(marker="infobulle-sejour")
+    resp_produit_desactive = await user.http_client.get(
+        f"/_planning/infobulle/sejour/{sejour_id}",
+        params={"produit": "Petit-Déjeuner", "jour": jour.isoformat()},
+    )
+    assert resp_produit_desactive.status_code == 200
+    assert resp_produit_desactive.json()["html"] == ""

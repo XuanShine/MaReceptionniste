@@ -1,5 +1,7 @@
 import asyncio
+import re
 from datetime import date, timedelta
+from html import unescape
 
 from nicegui import ui
 from nicegui.testing import User
@@ -104,6 +106,10 @@ def _sejour_en_base(sejour_id: int) -> Sejour:
         return sejour
 
 
+def _texte_infobulle(html: str) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
 def _a_lien_detail(user: User, reservation_id: int) -> bool:
     return any(lien.props.get("href") == url_reservation(reservation_id) for lien in user.find(ui.link).elements)
 
@@ -157,15 +163,16 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     chambre = creer_chambre("101", 1)
     reservation = creer_reservation(creer_client("Martin"))
     jour = date.today()
-    ajouter_sejour(reservation, chambre, jour, jour + timedelta(days=1), prix_nuit_centimes=8500)
+    sejour_id = ajouter_sejour(reservation, chambre, jour, jour + timedelta(days=1), prix_nuit_centimes=8500)
     await _connecter(user, base)
 
     await user.should_see(marker="pastille-reglement")
     pastille = next(iter(user.find(marker="pastille-reglement").elements))
     assert "bg-negative" in pastille.classes
     assert pastille.props["aria-label"] == "Reste à régler"
-    with user.scope(marker="infobulle-sejour"):
-        await user.should_see("Reste à régler")
+    resp_avant = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
+    assert resp_avant.status_code == 200
+    assert "Reste à régler" in _texte_infobulle(resp_avant.json()["html"])
 
     await user.open(url_reservation(reservation))
     user.find(marker="ajouter-reglement").click()
@@ -177,8 +184,9 @@ async def test_la_pastille_de_reglement_change_apres_paiement(user: User, base) 
     pastille = next(iter(user.find(marker="pastille-reglement").elements))
     assert "bg-positive" in pastille.classes
     assert pastille.props["aria-label"] == "Réservation réglée"
-    with user.scope(marker="infobulle-sejour"):
-        await user.should_see("Réservation réglée")
+    resp_apres = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
+    assert resp_apres.status_code == 200
+    assert "Réservation réglée" in _texte_infobulle(resp_apres.json()["html"])
 
 
 async def test_pastille_change_etat_sans_reconstruire_le_planning(user: User, base) -> None:
@@ -841,8 +849,12 @@ async def test_produits_recurrents_affiche_liste_unique_et_colore_chaque_case_de
     assert col_pdj != col_zero
     assert col_s2_j1 == col_zero
     assert col_s2_j2 == col_zero
-    with user.scope(marker=f"infobulle-produit-{s1}-{jour_3.isoformat()}"):
-        await user.should_see("Petit-Déjeuner : 3")
+    resp_produit = await user.http_client.get(
+        f"/_planning/infobulle/sejour/{s1}",
+        params={"produit": "Petit-Déjeuner", "jour": jour_3.isoformat()},
+    )
+    assert resp_produit.status_code == 200
+    assert "Petit-Déjeuner : 3" in _texte_infobulle(resp_produit.json()["html"])
 
     # Sélection unique : choisir Parking remplace Petit-Déjeuner avec une couleur distincte.
     _cliquer_option("Parking")
@@ -992,35 +1004,44 @@ async def test_infobulle_sejour_mini_carte_structuree_et_masquage_options_par_de
     await user.open("/")
     await user.should_see("▶️ Dupont Occupant", retries=20)
 
-    with user.scope(marker=f"infobulle-sejour-{s1}"):
-        await user.should_see("▶️ Dupont Occupant")
-        await user.should_see("Confirmé")
-        await user.should_see("Arrivé")
-        await user.should_see("2 nuits")
-        await user.should_see("Ch. 101 (Double)")
-        await user.should_see("Type réservé : Suite")
-        await user.should_see("Groupe · 2 chambres (101, 102)")
-        await user.should_see("2 adultes, 1 enfant")
-        await user.should_see("Check-in 16:30 · Check-out 11:00")
-        await user.should_see("Booking.com · Réf. BK-9988")
-        await user.should_see("Reste à régler")
-        await user.should_see("Total")
-        await user.should_see("Réglé")
-        await user.should_see("Chambre : 90,00")
-        await user.should_see("Produits : Petit-Déjeuner (2/j)")
-        await user.should_see("Extras : Café ×2")
-        await user.should_see("VIP")
-        await user.should_see("Notes : Lit bébé demandé")
-        await user.should_see("Notes internes : Prévenir la gouvernante")
-        await user.should_see("Travaux façade")
-        await user.should_not_see("0611223344")
-        await user.should_not_see("dupont@example.com")
-        await user.should_not_see("Note confidentielle client")
-        await user.should_not_see("Société Facture")
-        await user.should_not_see("Facture n° 77")
+    resp_s1 = await user.http_client.get(f"/_planning/infobulle/sejour/{s1}")
+    assert resp_s1.status_code == 200
+    texte_s1 = _texte_infobulle(resp_s1.json()["html"])
+    for attendu in (
+        "▶️ Dupont Occupant",
+        "Confirmé",
+        "Arrivé",
+        "2 nuits",
+        "Ch. 101 (Double)",
+        "Type réservé : Suite",
+        "Groupe · 2 chambres (101, 102)",
+        "2 adultes, 1 enfant",
+        "Check-in 16:30 · Check-out 11:00",
+        "Booking.com · Réf. BK-9988",
+        "Reste à régler",
+        "Total",
+        "Réglé",
+        "Chambre : 90,00",
+        "Produits : Petit-Déjeuner (2/j)",
+        "Extras : Café ×2",
+        "VIP",
+        "Notes : Lit bébé demandé",
+        "Notes internes : Prévenir la gouvernante",
+        "Travaux façade",
+    ):
+        assert attendu in texte_s1
+    for masque in (
+        "0611223344",
+        "dupont@example.com",
+        "Note confidentielle client",
+        "Société Facture",
+        "Facture n° 77",
+    ):
+        assert masque not in texte_s1
 
-    with user.scope(marker=f"infobulle-sejour-{s2}"):
-        await user.should_see("Attendu")
+    resp_s2 = await user.http_client.get(f"/_planning/infobulle/sejour/{s2}")
+    assert resp_s2.status_code == 200
+    assert "Attendu" in _texte_infobulle(resp_s2.json()["html"])
 
 
 async def test_infobulle_vue_produits_recurrents_affiche_bandeau_et_details_sejour(user: User, base) -> None:
@@ -1043,11 +1064,16 @@ async def test_infobulle_vue_produits_recurrents_affiche_bandeau_et_details_sejo
             break
     await user.should_see("Produits récurrents : Petit-Déjeuner")
 
-    with user.scope(marker=f"infobulle-produit-{s1}-{jour.isoformat()}"):
-        await user.should_see("Petit-Déjeuner : 2")
-        await user.should_see("📁 Martin")
-        await user.should_see("2 adultes, 1 enfant")
-        await user.should_see("Notes : Sans gluten pour 1 personne")
+    resp = await user.http_client.get(
+        f"/_planning/infobulle/sejour/{s1}",
+        params={"produit": "Petit-Déjeuner", "jour": jour.isoformat()},
+    )
+    assert resp.status_code == 200
+    texte = _texte_infobulle(resp.json()["html"])
+    assert "Petit-Déjeuner : 2" in texte
+    assert "📁 Martin" in texte
+    assert "2 adultes, 1 enfant" in texte
+    assert "Notes : Sans gluten pour 1 personne" in texte
 
 
 async def test_infobulle_chambre_affiche_details_et_suit_le_basculement_d_etat(user: User, base) -> None:
@@ -1066,22 +1092,31 @@ async def test_infobulle_chambre_affiche_details_et_suit_le_basculement_d_etat(u
     )
 
     await user.open("/")
-    await user.should_see(marker=f"infobulle-chambre-{chambre_id}", retries=20)
+    await user.should_see(marker="pastille-etat-chambre", retries=20)
     conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    assert conteneur.props["data-infobulle-chambre"] == "1"
 
-    with user.scope(marker=f"infobulle-chambre-{chambre_id}"):
-        await user.should_see("Chambre 201")
-        await user.should_see("Non prête")
-        await user.should_see("Étage 2 · Double")
-        await user.should_see("Balcon côté cour")
-        await user.should_see("Tarif par défaut : 110,00")
-        await user.should_see("Capacité : 2 pers. · 1 lit double")
-        await user.should_see("Chambres virtuelles : DBL")
+    resp_ch = await user.http_client.get(f"/_planning/infobulle/chambre/{chambre_id}")
+    assert resp_ch.status_code == 200
+    texte_ch = _texte_infobulle(resp_ch.json()["html"])
+    for attendu in (
+        "Chambre 201",
+        "Non prête",
+        "Étage 2 · Double",
+        "Balcon côté cour",
+        "Tarif par défaut : 110,00",
+        "Capacité : 2 pers. · 1 lit double",
+        "Chambres virtuelles : DBL",
+    ):
+        assert attendu in texte_ch
 
     user.find(marker="pastille-etat-chambre").click()
-    with user.scope(marker=f"infobulle-chambre-{chambre_id}"):
-        await user.should_see("Prête")
-        await user.should_not_see("Non prête")
+    await user.should_see(kind=ui.tooltip, content="Prête · cliquer pour basculer")
+    resp_ch_apres = await user.http_client.get(f"/_planning/infobulle/chambre/{chambre_id}")
+    assert resp_ch_apres.status_code == 200
+    texte_ch_apres = _texte_infobulle(resp_ch_apres.json()["html"])
+    assert "Prête" in texte_ch_apres
+    assert "Non prête" not in texte_ch_apres
     assert user.find(marker="conteneur-planning").elements == {conteneur}
 
 
@@ -1163,9 +1198,11 @@ async def test_reduire_colonne_chambre_laisse_seulement_le_numero_et_memorise_l_
             assert "text-center" in label_chambre.classes
             assert "truncate" in label_chambre.classes
 
-    with user.scope(marker=f"infobulle-chambre-{c101}"):
-        await user.should_see("Chambre 101")
-        await user.should_see("Double")
+    resp_ch_101 = await user.http_client.get(f"/_planning/infobulle/chambre/{c101}")
+    assert resp_ch_101.status_code == 200
+    texte_ch_101 = _texte_infobulle(resp_ch_101.json()["html"])
+    assert "Chambre 101" in texte_ch_101
+    assert "Double" in texte_ch_101
 
     next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
     for _ in range(30):
@@ -1277,3 +1314,155 @@ async def test_mode_fantome_affiche_et_permet_le_delogement_des_annulees_et_no_s
     user.find(marker="toggle-annulees-planning").click()
     await user.should_not_see("Client Annule", retries=20)
     await user.should_not_see("Client NoShow")
+
+
+async def test_grille_planning_sans_q_tooltip_ni_rebuild_au_zoom_ou_aujourd_hui(user: User, base) -> None:
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    c101 = creer_chambre("101", 1)
+    c102 = creer_chambre("102", 2)
+    for idx, ch in enumerate((c101, c102), start=1):
+        ajouter_sejour(
+            creer_reservation(creer_client(f"Client {idx}")),
+            ch,
+            aujourd_hui,
+            aujourd_hui + timedelta(days=3),
+        )
+
+    await user.open("/")
+    await user.should_see(marker="conteneur-planning", retries=20)
+    conteneur = next(iter(user.find(marker="conteneur-planning").elements))
+    grille = next(iter(user.find(marker="grille-planning").elements))
+
+    # Aucune infobulle lourde Quasar pour les séjours ou en-têtes de chambres.
+    await user.should_not_see(marker="infobulle-sejour")
+    await user.should_not_see(marker="infobulle-chambre")
+    tooltips = [el for el in user.client.elements.values() if isinstance(el, ui.tooltip)]
+    # Seuls les tooltips légers : bouton réduire colonne + 1 pastille d'état par chambre.
+    tooltips_grille = [el for el in tooltips if el in grille.descendants()]
+    assert len(tooltips_grille) == 3
+
+    # Le zoom sur la fenêtre courante met à jour la grille en place sans la reconstruire.
+    next(iter(user.find(marker="zoom-planning").elements)).set_value("compact")
+    for _ in range(20):
+        if conteneur.props.get("data-col-px") == "48":
+            break
+        await asyncio.sleep(0.05)
+    assert user.find(marker="conteneur-planning").elements == {conteneur}
+    assert conteneur.props["data-col-px"] == "48"
+    assert grille.style["--planning-largeur-jour"] == "48px"
+
+    # Réduire la colonne chambre après zoom conserve le col_px actif (48px).
+    user.find(marker="reduire-colonne-chambre").click()
+    await user.should_see(kind=ui.tooltip, content="Agrandir la colonne Chambre")
+    assert user.find(marker="conteneur-planning").elements == {conteneur}
+    assert grille.style["grid-template-columns"].startswith("48px ")
+    assert grille.style["--planning-largeur-jour"] == "48px"
+
+    # Cliquer sur « Aujourd'hui » dans la fenêtre initiale ne reconstruit pas la grille.
+    user.find(marker="planning-suivant").click()
+    await asyncio.sleep(0.05)
+    user.find("Aujourd'hui").click()
+    await asyncio.sleep(0.05)
+    assert user.find(marker="conteneur-planning").elements == {conteneur}
+
+
+async def test_endpoints_infobulle_auth_rls_et_delogement(user: User, base) -> None:
+    from ma_receptionniste import auth
+    from ma_receptionniste.models import Hotel, UtilisateurHotel
+    from ma_receptionniste.tenant import contexte_hotel
+
+    user_id = await _connecter(user, base)
+    jour = date.today()
+    c101 = creer_chambre("101", 1)
+    c102 = creer_chambre("102", 2)
+    s1 = ajouter_sejour(creer_reservation(creer_client("Hôtel A")), c101, jour, jour + timedelta(days=2))
+    pdj = creer_produit("Petit-Déjeuner", 1000, recurrent=True)
+    ajouter_consommation_produit(
+        _sejour_en_base(s1).reservation_id,
+        pdj,
+        2,
+        user_id=user_id,
+    )
+
+    # Création d'un second hôtel isolé par RLS.
+    with Session(base) as session:
+        session.info["global_session"] = True
+        hotel_b = Hotel(slug="hotel-b-test", nom="Hôtel B", actif=True)
+        session.add(hotel_b)
+        session.commit()
+        hotel_b_id = hotel_b.id
+    from ma_receptionniste.db import get_session, initialiser_donnees_hotel
+
+    with contexte_hotel(hotel_b_id):
+        with get_session(hotel_b_id) as session:
+            initialiser_donnees_hotel(session, hotel_b_id)
+            session.commit()
+        c_b = creer_chambre("B01", 1)
+        s_b = ajouter_sejour(creer_reservation(creer_client("Hôtel B")), c_b, jour, jour + timedelta(days=2))
+
+    # Accès au séjour/chambre de l'hôtel B refusé (404 sous RLS) depuis la session hôtel A.
+    assert (await user.http_client.get(f"/_planning/infobulle/sejour/{s_b}")).status_code == 404
+    assert (await user.http_client.get(f"/_planning/infobulle/chambre/{c_b}")).status_code == 404
+    # Tentative de spoofing d'une chambre d'un autre hôtel via ?chambre_id= refusée (404).
+    assert (
+        await user.http_client.get(f"/_planning/infobulle/sejour/{s1}", params={"chambre_id": c_b, "deloge": "1"})
+    ).status_code == 404
+
+    # Brouillon de délogement valide vers c102.
+    resp_deloge = await user.http_client.get(
+        f"/_planning/infobulle/sejour/{s1}",
+        params={"chambre_id": c102, "deloge": "1"},
+    )
+    assert resp_deloge.status_code == 200
+    texte_deloge = _texte_infobulle(resp_deloge.json()["html"])
+    assert "Ch. 102" in texte_deloge
+    assert "Délogement en cours" in texte_deloge
+
+    # Date hors séjour en mode produit récurrent -> 404.
+    assert (
+        await user.http_client.get(
+            f"/_planning/infobulle/sejour/{s1}",
+            params={"produit": "Petit-Déjeuner", "jour": (jour + timedelta(days=5)).isoformat()},
+        )
+    ).status_code == 404
+
+    # Session verrouillée -> redirection vers /session/verrouillee.
+    with user.client:
+        auth.app.storage.user["echeance_session"] = 0.0
+    resp_verr = await user.http_client.get(f"/_planning/infobulle/sejour/{s1}")
+    assert resp_verr.status_code == 307
+    assert resp_verr.headers["location"].startswith("/session/verrouillee?")
+
+    # Utilisateur non authentifié -> redirection vers /login.
+    with user.client:
+        auth.logout_user()
+    resp_anon = await user.http_client.get(f"/_planning/infobulle/sejour/{s1}")
+    assert resp_anon.status_code == 307
+    assert resp_anon.headers["location"].startswith("/login?")
+    assert UtilisateurHotel.__tablename__ == "utilisateur_hotel"
+
+
+async def test_chargement_planning_deduplique_auth_et_menu(user: User, base) -> None:
+    from sqlalchemy import event
+
+    await _connecter(user, base)
+    creer_chambre("101", 1)
+
+    requetes: list[str] = []
+
+    def tracer(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        requetes.append(statement)
+
+    event.listen(base, "before_cursor_execute", tracer)
+    try:
+        await user.open("/")
+        await user.should_see(marker="conteneur-planning", retries=20)
+    finally:
+        event.remove(base, "before_cursor_execute", tracer)
+
+    selects_utilisateur = [q for q in requetes if "FROM utilisateur" in q and "utilisateur_hotel" not in q]
+    selects_reglages = [q for q in requetes if "FROM parametres_planning" in q]
+    assert len(selects_utilisateur) <= 1
+    assert len(selects_reglages) <= 1

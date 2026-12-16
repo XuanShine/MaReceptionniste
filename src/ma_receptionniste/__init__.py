@@ -126,12 +126,15 @@ def main(reload: bool = False) -> None:
     from ma_receptionniste.pages.composants.logo import FAVICON_SVG
     from ma_receptionniste.pages.composants.releve import enregistrer_controle_evenements
     from ma_receptionniste.pages.parametres import enregistrer_routes_modeles
+    from ma_receptionniste.pages.planning import _CSS_PLANNING, enregistrer_routes_planning
     from ma_receptionniste.pages.theme import appliquer_theme
 
     appliquer_theme()
+    ui.add_css(_CSS_PLANNING, shared=True)
     enregistrer_routes_sante()
     enregistrer_routes_pdf()
     enregistrer_routes_modeles()
+    enregistrer_routes_planning()
     enregistrer_routes_api()
 
     with suppress(Exception):
@@ -143,20 +146,23 @@ def main(reload: bool = False) -> None:
     enregistrer_controle_evenements()
 
     serveur = est_deploiement_serveur()
-    ui.run(
-        title="Ma Réceptionniste",
-        favicon=FAVICON_SVG,
-        language="fr",
-        host=os.environ.get("HOST", "0.0.0.0"),
-        port=int(os.environ.get("PORT", "8080")),
-        storage_secret=os.environ.get("STORAGE_SECRET", "dev-secret-a-changer-en-production"),
-        session_middleware_kwargs={
+    ui_kwargs = {
+        "title": "Ma Réceptionniste",
+        "favicon": FAVICON_SVG,
+        "language": "fr",
+        "host": os.environ.get("HOST", "0.0.0.0"),
+        "port": int(os.environ.get("PORT", "8080")),
+        "storage_secret": os.environ.get("STORAGE_SECRET", "dev-secret-a-changer-en-production"),
+        "session_middleware_kwargs": {
             "https_only": serveur,
             "same_site": "lax",
             "max_age": 14 * 86400,
         },
-        proxy_headers=True,
-        forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "*"),
-        reload=reload,
-        show=False,
-    )
+        "proxy_headers": True,
+        "forwarded_allow_ips": os.environ.get("FORWARDED_ALLOW_IPS", "*"),
+        "reload": reload,
+        "show": False,
+    }
+    if serveur:
+        ui_kwargs["gzip_middleware_factory"] = None
+    ui.run(**ui_kwargs)

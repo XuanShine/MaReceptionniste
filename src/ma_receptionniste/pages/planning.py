@@ -5,14 +5,19 @@ from datetime import date, timedelta
 from html import escape
 from itertools import pairwise
 
+from fastapi.responses import JSONResponse, Response
 from nicegui import app, events, ui
 
+from ma_receptionniste.auth import lire_session
 from ma_receptionniste.consultations import (
     ETAT_LABEL,
     STATUT_SEJOUR,
-    charger_planning,
+    charger_consommations_recurrentes_planning,
+    charger_infobulle_chambre,
+    charger_infobulle_sejour,
+    charger_planning_grille,
+    charger_planning_initial,
     nom_planning,
-    options_types_chambre,
     repartir_sous_lignes,
 )
 from ma_receptionniste.facturation import centimes, format_euros
@@ -27,15 +32,16 @@ from ma_receptionniste.pages.layout import (
     page,
 )
 from ma_receptionniste.pages.theme import JOURS, MOIS, couleur_texte_lisible, date_courte, date_heure
-from ma_receptionniste.reglages_planning import ZOOMS, lire_reglages_planning
+from ma_receptionniste.reglages_planning import ZOOMS
 from ma_receptionniste.saisie import basculer_etat, deloger_sejours, verifier_delogements
 from ma_receptionniste.sejours import BrouillonDelogement, SejourInvalide
-from ma_receptionniste.tenant import run_io
+from ma_receptionniste.tenant import contexte_hotel, run_io
 
 _LARGEUR_CHAMBRE_PX = 208
 _LARGEUR_CHAMBRE_REDUITE_PX = 48
 _CLE_COLONNE_CHAMBRE_REDUITE = "planning_colonne_chambre_reduite"
 _EnteteChambre = tuple[ui.row, ui.element, ui.label, ui.label | None]
+_MajZoomGrille = Callable[[int, int], None]
 
 
 def _colonne_chambre_reduite() -> bool:
@@ -178,6 +184,18 @@ _CSS_PLANNING = """
 .planning-sticky-apres-chambre {
   left: var(--planning-largeur-chambre, 208px);
 }
+.planning-infobulle-flottante {
+  position: fixed;
+  z-index: 6000;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease;
+}
+.planning-infobulle-flottante.planning-infobulle-visible {
+  opacity: 1;
+  visibility: visible;
+}
 """
 
 _JS_DRAGSTART = """(e) => {
@@ -244,8 +262,18 @@ _JS_PLANNING = """
   const LARGEUR_CHAMBRE_DEFAUT = 208;
   const SEUIL_BORD_JOURS = 4;
   const CLE_POSITION = 'ma-receptionniste.planning.position';
+  const TTL_CACHE_INFOBULLE_MS = 15000;
   let grilleInitialisee = null;
+  let positionReloadRestauree = false;
   let positionCourante = null;
+  let observateurDom = null;
+  const cacheInfobulles = new Map();
+  let popover = null;
+  let cibleActive = null;
+  let timerPrecharge = null;
+  let timerAffichage = null;
+  let requeteCtrl = null;
+  let sessionPopover = 0;
 
   function largeurChambre(el) {
     return Number(el.dataset.largeurChambre) || LARGEUR_CHAMBRE_DEFAUT;
@@ -279,7 +307,201 @@ _JS_PLANNING = """
     }
   }
 
+  function assurerPopover() {
+    if (popover && popover.isConnected) return popover;
+    document.getElementById('planning-infobulle-flottante')?.remove();
+    const div = document.createElement('div');
+    div.id = 'planning-infobulle-flottante';
+    div.className = 'infobulle-planning-carte planning-infobulle-flottante';
+    div.setAttribute('role', 'tooltip');
+    div.style.left = '-9999px';
+    div.style.top = '-9999px';
+    document.body.appendChild(div);
+    popover = div;
+    return popover;
+  }
+
+  function cacherInfobulle() {
+    sessionPopover += 1;
+    cibleActive = null;
+    clearTimeout(timerPrecharge);
+    clearTimeout(timerAffichage);
+    timerPrecharge = null;
+    timerAffichage = null;
+    if (requeteCtrl) {
+      requeteCtrl.abort();
+      requeteCtrl = null;
+    }
+    if (popover) {
+      popover.classList.remove('planning-infobulle-visible');
+      popover.style.left = '-9999px';
+      popover.style.top = '-9999px';
+    }
+  }
+
+  function invaliderInfobulleChambre(chambreId) {
+    const cle = `chambre:${chambreId}`;
+    cacheInfobulles.delete(cle);
+    if (cibleActive && cibleActive.cle === cle) cacherInfobulle();
+  }
+
+  function placerPopover(pop, noeud, mode) {
+    const rect = noeud.getBoundingClientRect();
+    const pw = pop.offsetWidth || 260;
+    const ph = pop.offsetHeight || 160;
+    const marge = 8;
+    let left;
+    let top;
+    if (mode === 'chambre') {
+      left = rect.right + 8;
+      if (left + pw > window.innerWidth - marge) {
+        left = Math.max(marge, rect.left - pw - 8);
+      }
+      top = rect.top + (rect.height - ph) / 2;
+      top = Math.max(marge, Math.min(window.innerHeight - ph - marge, top));
+    } else {
+      left = rect.left + (rect.width - pw) / 2;
+      left = Math.max(marge, Math.min(window.innerWidth - pw - marge, left));
+      top = rect.bottom + 8;
+      if (top + ph > window.innerHeight - marge) {
+        top = Math.max(marge, rect.top - ph - 8);
+      }
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function decrireCible(el, target) {
+    if (!(target instanceof Element)) return null;
+    if (el.dataset.infobullesActives !== '1') return null;
+    const caseProduit = target.closest('[data-sejour-jour]');
+    if (caseProduit && el.contains(caseProduit)) {
+      const carte = caseProduit.closest('[data-sejour-id]');
+      if (carte && el.contains(carte)) {
+        const sejourId = carte.dataset.sejourId;
+        const jour = caseProduit.dataset.sejourJour;
+        const produit = carte.dataset.produitRecurrent || '';
+        const chambreId = carte.dataset.infobulleChambreId || '';
+        const deloge = carte.dataset.deloge === '1' ? '1' : '0';
+        if (sejourId && jour && produit) {
+          const params = new URLSearchParams({ produit, jour });
+          if (chambreId) params.set('chambre_id', chambreId);
+          if (deloge === '1') params.set('deloge', '1');
+          return {
+            noeud: caseProduit,
+            cle: `produit:${sejourId}:${chambreId}:${deloge}:${produit}:${jour}`,
+            url: `/_planning/infobulle/sejour/${encodeURIComponent(sejourId)}?${params.toString()}`,
+            mode: 'carte',
+          };
+        }
+      }
+    }
+    const carte = target.closest('[data-sejour-id]');
+    if (carte && el.contains(carte)) {
+      const sejourId = carte.dataset.sejourId;
+      const chambreId = carte.dataset.infobulleChambreId || '';
+      const deloge = carte.dataset.deloge === '1' ? '1' : '0';
+      if (sejourId) {
+        const params = new URLSearchParams();
+        if (chambreId) params.set('chambre_id', chambreId);
+        if (deloge === '1') params.set('deloge', '1');
+        const qs = params.toString();
+        return {
+          noeud: carte,
+          cle: `sejour:${sejourId}:${chambreId}:${deloge}`,
+          url: `/_planning/infobulle/sejour/${encodeURIComponent(sejourId)}${qs ? '?' + qs : ''}`,
+          mode: 'carte',
+        };
+      }
+    }
+    if (el.dataset.infobulleChambre === '1') {
+      if (target.closest('button')) return null;
+      const entete = target.closest('[data-chambre-entete-id]');
+      if (entete && el.contains(entete)) {
+        const chambreId = entete.dataset.chambreEnteteId;
+        if (chambreId) {
+          return {
+            noeud: entete,
+            cle: `chambre:${chambreId}`,
+            url: `/_planning/infobulle/chambre/${encodeURIComponent(chambreId)}`,
+            mode: 'chambre',
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  function activerInfobulle(el, cible) {
+    cacherInfobulle();
+    cibleActive = cible;
+    const session = sessionPopover;
+    const delaiBrut = Number(el.dataset.infobulleDelaiMs);
+    const delai = Number.isFinite(delaiBrut) && delaiBrut >= 0 ? delaiBrut : 400;
+    let pretHtml = null;
+    let delaiEcoule = delai === 0;
+
+    function afficherSiPret() {
+      if (session !== sessionPopover || !delaiEcoule || !pretHtml || !cible.noeud.isConnected) return;
+      const pop = assurerPopover();
+      pop.innerHTML = pretHtml;
+      placerPopover(pop, cible.noeud, cible.mode);
+      pop.classList.add('planning-infobulle-visible');
+    }
+
+    const entree = cacheInfobulles.get(cible.cle);
+    if (entree && entree.expireLe > Date.now()) {
+      pretHtml = entree.html;
+      if (delai === 0) {
+        afficherSiPret();
+      } else {
+        timerAffichage = setTimeout(() => {
+          delaiEcoule = true;
+          afficherSiPret();
+        }, delai);
+      }
+      return;
+    }
+
+    async function charger() {
+      if (session !== sessionPopover) return;
+      requeteCtrl = new AbortController();
+      try {
+        const resp = await fetch(cible.url, {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+          signal: requeteCtrl.signal,
+        });
+        if (session !== sessionPopover || !resp.ok || resp.redirected) return;
+        const ctype = resp.headers.get('content-type') || '';
+        if (!ctype.includes('application/json')) return;
+        const payload = await resp.json();
+        if (session !== sessionPopover) return;
+        const html = typeof payload?.html === 'string' ? payload.html : '';
+        cacheInfobulles.set(cible.cle, { html, expireLe: Date.now() + TTL_CACHE_INFOBULLE_MS });
+        pretHtml = html;
+        afficherSiPret();
+      } catch {
+        // Requête annulée ou réseau indisponible.
+      }
+    }
+
+    const prechargeMs = Math.min(120, delai);
+    if (prechargeMs === 0) {
+      charger();
+    } else {
+      timerPrecharge = setTimeout(charger, prechargeMs);
+    }
+    if (delai > 0) {
+      timerAffichage = setTimeout(() => {
+        delaiEcoule = true;
+        afficherSiPret();
+      }, delai);
+    }
+  }
+
   window.addEventListener('pagehide', () => {
+    cacherInfobulle();
     const position = grilleInitialisee?.isConnected ? positionVisible(grilleInitialisee) : positionCourante;
     if (!position) return;
     try {
@@ -288,6 +510,7 @@ _JS_PLANNING = """
       // Le stockage peut être bloqué par le navigateur.
     }
   });
+  window.addEventListener('blur', cacherInfobulle);
 
   function emettrePosition(el) {
     const colPx = Number(el.dataset.colPx) || 88;
@@ -308,8 +531,31 @@ _JS_PLANNING = """
     let departX = 0;
     let departScroll = 0;
 
+    el.addEventListener('mouseover', (e) => {
+      if (panActif) return;
+      const cible = decrireCible(el, e.target);
+      if (!cible) {
+        if (cibleActive) cacherInfobulle();
+        return;
+      }
+      if (cibleActive && cibleActive.noeud === cible.noeud && cibleActive.cle === cible.cle) return;
+      activerInfobulle(el, cible);
+    });
+
+    el.addEventListener('mouseout', (e) => {
+      if (!cibleActive) return;
+      if (e.relatedTarget instanceof Element && cibleActive.noeud.contains(e.relatedTarget)) {
+        const cibleSuivante = decrireCible(el, e.relatedTarget);
+        if (cibleSuivante && cibleSuivante.noeud === cibleActive.noeud) return;
+      }
+      cacherInfobulle();
+    });
+
+    el.addEventListener('dragstart', cacherInfobulle);
+
     el.addEventListener('scroll', () => {
       if (!el.isConnected) return;
+      cacherInfobulle();
       positionCourante = positionVisible(el);
       if (Number(el.dataset.ignoreScrollUntil || 0) > Date.now()) return;
       const colPx = Number(el.dataset.colPx) || 88;
@@ -343,6 +589,7 @@ _JS_PLANNING = """
     }, { passive: false });
 
     el.addEventListener('mousedown', (e) => {
+      cacherInfobulle();
       if (e.button !== 0 || el.dataset.delogement !== '0') return;
       if (e.target.closest('[data-sejour-id], button, a, input, [role="button"], .cursor-pointer')) return;
       panActif = true;
@@ -377,10 +624,10 @@ _JS_PLANNING = """
     }, true);
   }
 
-  function scrollToDayIndex(index, offsetPx, smooth) {
+  function scrollToDayIndex(index, offsetPx, smooth, colPxOverride) {
     const el = document.querySelector('[data-planning-scroll="1"]');
     if (!el) return;
-    const colPx = Number(el.dataset.colPx) || 88;
+    const colPx = Number(colPxOverride) || Number(el.dataset.colPx) || 88;
     const cible = Math.max(0, index * colPx + (offsetPx || 0));
     el.dataset.ignoreScrollUntil = String(Date.now() + (smooth ? 450 : 120));
     el.scrollTo({ left: cible, behavior: smooth ? 'smooth' : 'auto' });
@@ -390,17 +637,61 @@ _JS_PLANNING = """
     const el = document.querySelector('[data-planning-scroll="1"]');
     if (!el || el === grilleInitialisee) return;
     grilleInitialisee = el;
+    cacherInfobulle();
+    cacheInfobulles.clear();
     bind(el);
-    const index = Number(el.dataset.ancreIndex || 0);
-    const offsetPx = Number(el.dataset.ancreOffset || 0);
     const colPx = Number(el.dataset.colPx) || 88;
+    let index = Number(el.dataset.ancreIndex || 0);
+    let offsetPx = Number(el.dataset.ancreOffset || 0);
+    let haut = positionCourante?.haut ?? Number(el.dataset.scrollTop || 0);
+    if (!positionReloadRestauree) {
+      positionReloadRestauree = true;
+      const mem = lirePosition();
+      if (mem && typeof mem.jour === 'string' && el.dataset.debut) {
+        const nbJours = Number(el.dataset.nbJours) || 0;
+        const diff = Math.round((ajouterJours(mem.jour, 0) - ajouterJours(el.dataset.debut, 0)) / 86400000);
+        if (
+          Number.isFinite(diff) && diff >= 0 && diff < nbJours
+          && typeof mem.fraction === 'number' && mem.fraction >= 0 && mem.fraction < 1
+        ) {
+          index = diff;
+          offsetPx = Math.min(colPx - 1, Math.round(mem.fraction * colPx));
+          if (typeof mem.haut === 'number' && Number.isFinite(mem.haut) && mem.haut >= 0) {
+            haut = mem.haut;
+          }
+        }
+      }
+    }
     el.dataset.ignoreScrollUntil = String(Date.now() + 120);
     el.scrollLeft = Math.max(0, index * colPx + offsetPx);
-    el.scrollTop = positionCourante?.haut ?? Number(el.dataset.scrollTop || 0);
+    el.scrollTop = haut;
     positionCourante = positionVisible(el);
   }
 
-  window.__planning = { lirePosition, syncAll, scrollToDayIndex };
+  function verifierMontage() {
+    const el = document.querySelector('[data-planning-scroll="1"]');
+    if (el && el !== grilleInitialisee) syncAll();
+  }
+
+  function installerObservateur() {
+    verifierMontage();
+    if (!observateurDom && document.body) {
+      observateurDom = new MutationObserver(() => {
+        if (!grilleInitialisee || !grilleInitialisee.isConnected) {
+          verifierMontage();
+        }
+      });
+      observateurDom.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', installerObservateur, { once: true });
+  } else {
+    installerObservateur();
+  }
+
+  window.__planning = { lirePosition, syncAll, scrollToDayIndex, invaliderInfobulleChambre };
 })();
 """
 
@@ -496,14 +787,102 @@ def _parser_position_memorisee(brut: object) -> tuple[date, int | float, int | f
     return jour, fraction, haut
 
 
+async def _infobulle_sejour_http(
+    sejour_id: int,
+    chambre_id: int | None = None,
+    deloge: bool = False,
+    produit: str | None = None,
+    jour: date | None = None,
+) -> Response:
+    etat = lire_session()
+    if etat is None or etat.hotel_id is None:
+        return JSONResponse({"detail": "Non autorisé"}, status_code=401, headers={"Cache-Control": "no-store"})
+    if sejour_id <= 0 or (chambre_id is not None and chambre_id <= 0):
+        return JSONResponse({"detail": "Séjour introuvable"}, status_code=404, headers={"Cache-Control": "no-store"})
+    produit_nom = produit if produit else None
+    with contexte_hotel(etat.hotel_id):
+        resultat = await run_io(
+            charger_infobulle_sejour,
+            sejour_id,
+            chambre_affichee_id=chambre_id,
+            deloge=deloge,
+            produit_recurrent=produit_nom,
+            jour_produit=jour,
+        )
+    if resultat is None:
+        return JSONResponse({"detail": "Séjour introuvable"}, status_code=404, headers={"Cache-Control": "no-store"})
+    reglages, detail = resultat
+    if not reglages.infobulles_actives:
+        return JSONResponse({"html": ""}, headers={"Cache-Control": "no-store"})
+    if detail is None:
+        return JSONResponse({"detail": "Séjour introuvable"}, status_code=404, headers={"Cache-Control": "no-store"})
+    sejour = detail["sejour"]
+    chambre = detail["chambre"]
+    nom = nom_planning(sejour["nom"], sejour["statut"], arrive=bool(sejour.get("arrive")))
+    jour_produit_info = detail["jour_produit"]
+    couleur_produit = None
+    if jour_produit_info is not None:
+        palette_produits = _couleurs_produits_recurrents(detail["produits_recurrents"])
+        couleur_produit = palette_produits.get(jour_produit_info[1])
+    corps = _html_infobulle_sejour(
+        sejour,
+        chambre,
+        nom=nom,
+        reglages=reglages,
+        evenements_recouverts=detail["evenements"],
+        jour_produit=jour_produit_info,
+        couleur_produit=couleur_produit,
+    )
+    return JSONResponse(
+        {"html": f'<div class="column w-full gap-1.5">{corps}</div>'},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _infobulle_chambre_http(chambre_id: int) -> Response:
+    etat = lire_session()
+    if etat is None or etat.hotel_id is None:
+        return JSONResponse({"detail": "Non autorisé"}, status_code=401, headers={"Cache-Control": "no-store"})
+    if chambre_id <= 0:
+        return JSONResponse({"detail": "Chambre introuvable"}, status_code=404, headers={"Cache-Control": "no-store"})
+    with contexte_hotel(etat.hotel_id):
+        resultat = await run_io(charger_infobulle_chambre, chambre_id)
+    if resultat is None:
+        return JSONResponse({"detail": "Chambre introuvable"}, status_code=404, headers={"Cache-Control": "no-store"})
+    reglages, chambre = resultat
+    if not reglages.infobulles_actives or not reglages.infobulle_chambre_en_tete:
+        return JSONResponse({"html": ""}, headers={"Cache-Control": "no-store"})
+    if chambre is None:
+        return JSONResponse({"detail": "Chambre introuvable"}, status_code=404, headers={"Cache-Control": "no-store"})
+    corps = _html_infobulle_chambre(chambre, EtatChambre(chambre["etat"]))
+    return JSONResponse(
+        {"html": f'<div class="column w-full gap-1">{corps}</div>'},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def enregistrer_routes_planning() -> None:
+    """Rétablit les routes d'infobulles du planning si NiceGUI les a vidées entre deux tests."""
+    chemins = {getattr(route, "path", None) for route in app.routes}
+    for chemin, handler in (
+        ("/_planning/infobulle/sejour/{sejour_id}", _infobulle_sejour_http),
+        ("/_planning/infobulle/chambre/{chambre_id}", _infobulle_chambre_http),
+    ):
+        if chemin not in chemins:
+            app.add_api_route(chemin, handler, methods=["GET"])
+
+
+enregistrer_routes_planning()
+
+
 @ui.page("/")
 async def planning() -> None:
-    ui.add_css(_CSS_PLANNING, shared=False)
     ui.add_body_html(f"<script>{_JS_PLANNING}</script>")
     aujourd_hui = date.today()
-    reglages = await run_io(lire_reglages_planning)
-    debut_initial = aujourd_hui - timedelta(days=reglages.jours_avant)
-    fin_initiale = aujourd_hui + timedelta(days=reglages.jours_apres + 1)
+    initial = await run_io(charger_planning_initial, aujourd_hui, inclure_inactifs=False)
+    if initial is None or ui.context.client.is_deleted:
+        return
+    reglages, debut_initial, fin_initiale, data_initiale = initial
     ancre_initiale = aujourd_hui - timedelta(days=min(reglages.jours_precedents, reglages.jours_avant))
     debut_fenetre, fin_fenetre, jour_ancre = debut_initial, fin_initiale, ancre_initiale
     offset_px = 0
@@ -517,6 +896,23 @@ async def planning() -> None:
     origines_visibles: dict[int, int] = {}
     chambres_visibles: set[int] = set()
     scroll_zone: ui.element | None = None
+    appliquer_zoom_grille: _MajZoomGrille | None = None
+    cache_fenetre: tuple[date, date, bool] | None = (debut_initial, fin_initiale, False)
+    cache_donnees: dict | None = data_initiale
+    cache_produits_charges = False
+
+    def _fusionner_produits_recurrents(
+        sejours: list[dict],
+        conso_par_res: dict[int, dict[int, dict[str, dict[date, int]]]],
+    ) -> None:
+        for sejour in sejours:
+            produits_chambre = conso_par_res.get(sejour["reservation_id"], {}).get(sejour["chambre_id"], {})
+            recurrents_sejour: dict[str, dict[date, int]] = {}
+            for produit_nom, jours_produit in produits_chambre.items():
+                par_jour = {jour: qte for jour in sejour["nuits"] if (qte := jours_produit.get(jour, 0)) > 0}
+                if par_jour:
+                    recurrents_sejour[produit_nom] = par_jour
+            sejour["produits_recurrents"] = recurrents_sejour
 
     def _etendre_si_proche_bord(ancre: date, nb_visibles: int) -> bool:
         nonlocal debut_fenetre, fin_fenetre
@@ -576,6 +972,13 @@ async def planning() -> None:
 
     async def aller_aujourd_hui() -> None:
         nonlocal debut_fenetre, fin_fenetre, jour_ancre, offset_px
+        if debut_fenetre == debut_initial and fin_fenetre == fin_initiale and scroll_zone is not None:
+            jour_ancre = ancre_initiale
+            offset_px = 0
+            ancre_index = max(0, (jour_ancre - debut_fenetre).days)
+            scroll_zone.props(f'data-ancre-index="{ancre_index}" data-ancre-offset="0"')
+            ui.run_javascript(f"window.__planning?.scrollToDayIndex({ancre_index}, 0, true)")
+            return
         debut_fenetre, fin_fenetre, jour_ancre = debut_initial, fin_initiale, ancre_initiale
         offset_px = 0
         await contenu.refresh()
@@ -587,7 +990,13 @@ async def planning() -> None:
             return
         zoom = nouveau
         offset_px = 0
-        await contenu.refresh()
+        if _etendre_si_proche_bord(jour_ancre, ZOOMS[zoom][0]) or appliquer_zoom_grille is None:
+            await contenu.refresh()
+            return
+        nb_jours = (fin_fenetre - debut_fenetre).days
+        ancre_index = max(0, min(nb_jours - 1, (jour_ancre - debut_fenetre).days))
+        _, col_px = ZOOMS[zoom]
+        appliquer_zoom_grille(col_px, ancre_index)
 
     async def sur_position(evenement: events.GenericEventArguments) -> None:
         nonlocal jour_ancre, offset_px, extension_en_cours
@@ -613,6 +1022,7 @@ async def planning() -> None:
 
     async def basculer_delogement() -> None:
         nonlocal brouillon, sauvegarde_en_cours, produit_recurrent
+        nonlocal cache_fenetre, cache_donnees, cache_produits_charges
         if sauvegarde_en_cours:
             return
         if brouillon is None:
@@ -634,6 +1044,9 @@ async def planning() -> None:
         finally:
             sauvegarde_en_cours = False
         brouillon = None
+        cache_fenetre = None
+        cache_donnees = None
+        cache_produits_charges = False
         if deplaces == 1:
             ui.notify("1 séjour délogé", type="positive")
         elif deplaces > 1:
@@ -693,12 +1106,41 @@ async def planning() -> None:
 
     @ui.refreshable
     async def contenu() -> None:
-        nonlocal origines_visibles, chambres_visibles, scroll_zone, produit_recurrent
+        nonlocal origines_visibles, chambres_visibles, scroll_zone, appliquer_zoom_grille, produit_recurrent
+        nonlocal cache_fenetre, cache_donnees, cache_produits_charges
         nb_jours = (fin_fenetre - debut_fenetre).days
         jours = [debut_fenetre + timedelta(days=offset) for offset in range(nb_jours)]
-        data = await run_io(charger_planning, debut_fenetre, fin_fenetre, inclure_inactifs=afficher_inactifs)
-        if data is None or ui.context.client.is_deleted:
-            return
+        cle_courante = (debut_fenetre, fin_fenetre, afficher_inactifs)
+        if cache_fenetre == cle_courante and cache_donnees is not None:
+            data = cache_donnees
+            if produit_recurrent is not None and not cache_produits_charges:
+                reservation_ids = [sejour["reservation_id"] for sejour in data["sejours"]]
+                conso_par_res = await run_io(
+                    charger_consommations_recurrentes_planning,
+                    debut_fenetre,
+                    fin_fenetre,
+                    reservation_ids,
+                )
+                if conso_par_res is None or ui.context.client.is_deleted:
+                    return
+                _fusionner_produits_recurrents(data["sejours"], conso_par_res)
+                if cache_donnees is data:
+                    cache_produits_charges = True
+        else:
+            charger_conso = produit_recurrent is not None
+            data = await run_io(
+                charger_planning_grille,
+                debut_fenetre,
+                fin_fenetre,
+                inclure_inactifs=afficher_inactifs,
+                avec_reglement=reglages.afficher_reglement,
+                avec_consommations=charger_conso,
+            )
+            if data is None or ui.context.client.is_deleted:
+                return
+            cache_fenetre = cle_courante
+            cache_donnees = data
+            cache_produits_charges = charger_conso
         produits_recurrents: list[str] = data.get("produits_recurrents", [])
         if produit_recurrent is not None and produit_recurrent not in produits_recurrents:
             produit_recurrent = None
@@ -707,7 +1149,7 @@ async def planning() -> None:
         couleur_produit_actif = palette_produits.get(produit_affiche) if produit_affiche is not None else None
         brouillon_affiche = brouillon
         mode_delogement = brouillon_affiche is not None
-        types_chambre = await run_io(options_types_chambre) if mode_delogement else {}
+        types_chambre = data.get("types_chambre", {}) if mode_delogement else {}
         origines_visibles = {sejour["id"]: sejour["chambre_id"] for sejour in data["sejours"]}
         chambres_visibles = {chambre["id"] for chambre in data["chambres"]}
         if brouillon_affiche is None:
@@ -870,6 +1312,7 @@ async def planning() -> None:
         with ui.card().props("flat bordered").classes("w-full p-0 overflow-hidden rounded-lg"):
             if not data["chambres"]:
                 scroll_zone = None
+                appliquer_zoom_grille = None
                 etat_vide(
                     "bed",
                     "Aucune chambre n'est encore configurée.",
@@ -877,7 +1320,7 @@ async def planning() -> None:
                     CHEMIN_GESTION_CHAMBRES,
                 )
                 return
-            scroll_zone = _grille(
+            scroll_zone, appliquer_zoom_grille = _grille(
                 jours,
                 aujourd_hui,
                 data["chambres"],
@@ -1052,25 +1495,6 @@ def _html_infobulle_chambre(chambre: dict, etat: EtatChambre) -> str:
     if virtuelles:
         morceaux.append(_ligne_html(f"Chambres virtuelles : {', '.join(virtuelles)}", "text-slate-700"))
     return "".join(morceaux)
-
-
-def _infobulle_chambre(cible: ui.element, chambre: dict, reglages: ReglagesPlanning) -> Callable[[EtatChambre], None]:
-    tooltip = (
-        ui.tooltip()
-        .classes("infobulle-planning-carte")
-        .props('anchor="center right" self="center left"')
-        .mark("infobulle-chambre", f"infobulle-chambre-{chambre['id']}")
-    )
-    tooltip.props["target"] = f"#{cible.html_id}"
-    tooltip.props["delay"] = reglages.infobulle_delai_ms
-    with tooltip:
-        corps = ui.html(sanitize=False).classes("column w-full gap-1")
-
-    def maj_etat(etat: EtatChambre) -> None:
-        corps.set_content(_html_infobulle_chambre(chambre, etat))
-
-    maj_etat(EtatChambre(chambre["etat"]))
-    return maj_etat
 
 
 def _html_bandeau_produit(
@@ -1318,41 +1742,6 @@ def _html_infobulle_sejour(
     return "".join(morceaux)
 
 
-def _infobulle_sejour(
-    cible: ui.element,
-    sejour: dict,
-    chambre: dict,
-    *,
-    nom: str,
-    reglages: ReglagesPlanning,
-    evenements_recouverts: list[dict] | None = None,
-    jour_produit: tuple[date, str, int] | None = None,
-    couleur_produit: tuple[str, str] | None = None,
-) -> None:
-    if not reglages.infobulles_actives:
-        return
-    if jour_produit is not None:
-        marqueurs = ("infobulle-sejour", f"infobulle-produit-{sejour['id']}-{jour_produit[0].isoformat()}")
-    else:
-        marqueurs = ("infobulle-sejour", f"infobulle-sejour-{sejour['id']}")
-    tooltip = ui.tooltip().classes("infobulle-planning-carte").mark(*marqueurs)
-    tooltip.props["target"] = f"#{cible.html_id}"
-    tooltip.props["delay"] = reglages.infobulle_delai_ms
-    with tooltip:
-        ui.html(
-            _html_infobulle_sejour(
-                sejour,
-                chambre,
-                nom=nom,
-                reglages=reglages,
-                evenements_recouverts=evenements_recouverts,
-                jour_produit=jour_produit,
-                couleur_produit=couleur_produit,
-            ),
-            sanitize=False,
-        ).classes("column w-full gap-1.5")
-
-
 def _segments_evenements_chambre(
     jours: list[date],
     evenements_chambre: list[dict],
@@ -1422,8 +1811,9 @@ def _grille(
     couleur_produit: tuple[str, str] | None = None,
     colonne_chambre_reduite: bool = False,
     sur_colonne_chambre_reduite: Callable[[bool], None] | None = None,
-) -> ui.element:
+) -> tuple[ui.element, _MajZoomGrille]:
     etat_colonne_reduite = colonne_chambre_reduite
+    col_px_courant = col_px
     largeur_chambre = _largeur_colonne_chambre(etat_colonne_reduite)
     sejours_par_chambre: dict[int, list[dict]] = defaultdict(list)
     for sejour in sejours:
@@ -1441,6 +1831,7 @@ def _grille(
             for cid in ev["chambres_ids"]:
                 evenements_par_chambre[cid].append(ev)
 
+    infobulles_chambres_actives = reglages.infobulles_actives and reglages.infobulle_chambre_en_tete
     scroll_zone = (
         ui.element("div")
         .classes("w-full overflow-x-auto overflow-y-auto max-h-[calc(100vh-5.5rem)]")
@@ -1448,13 +1839,16 @@ def _grille(
             f'data-planning-scroll="1" '
             f'data-debut="{jours[0].isoformat()}" '
             f'data-nb-jours="{len(jours)}" '
-            f'data-col-px="{col_px}" '
+            f'data-col-px="{col_px_courant}" '
             f'data-largeur-chambre="{largeur_chambre}" '
             f'data-chambre-reduite="{"1" if etat_colonne_reduite else "0"}" '
             f'data-ancre-index="{ancre_index}" '
             f'data-ancre-offset="{offset_px}" '
             f'data-scroll-top="{scroll_top}" '
-            f'data-delogement="{"1" if mode_delogement else "0"}"'
+            f'data-delogement="{"1" if mode_delogement else "0"}" '
+            f'data-infobulles-actives="{"1" if reglages.infobulles_actives else "0"}" '
+            f'data-infobulle-delai-ms="{reglages.infobulle_delai_ms}" '
+            f'data-infobulle-chambre="{"1" if infobulles_chambres_actives else "0"}"'
         )
         .mark("conteneur-planning")
     )
@@ -1468,10 +1862,9 @@ def _grille(
         grille = (
             ui.element("div")
             .classes("grid text-sm")
-            .style(_style_grille(jours, aujourd_hui, col_px, largeur_chambre))
+            .style(_style_grille(jours, aujourd_hui, col_px_courant, largeur_chambre))
             .mark("grille-planning")
         )
-        conteneur_infobulles = ui.element("div").mark("infobulles-planning")
         grille.style(f"--planning-hauteur-ligne: {_HAUTEURS_LIGNE_PX[reglages.hauteur]}px;")
         if reglages.hauteur == HauteurPlanning.compacte:
             grille.style("--planning-marge-sejour: 1px;")
@@ -1535,7 +1928,6 @@ def _grille(
                         reglages=reglages,
                         mode_delogement=mode_delogement,
                         palette=palette,
-                        conteneur_infobulles=conteneur_infobulles,
                         produit_recurrent=produit_recurrent,
                         couleur_produit=couleur_produit,
                     )
@@ -1547,7 +1939,7 @@ def _grille(
                 scroll_zone.props(
                     f'data-largeur-chambre="{largeur}" data-chambre-reduite="{"1" if reduite else "0"}"'
                 )
-                grille.style(_style_grille(jours, aujourd_hui, col_px, largeur))
+                grille.style(_style_grille(jours, aujourd_hui, col_px_courant, largeur))
                 if reduite:
                     entete_colonne.classes(add="px-1 justify-center gap-0", remove="px-3 justify-between gap-1")
                 else:
@@ -1568,6 +1960,20 @@ def _grille(
                     if label_type is not None:
                         label_type.set_visibility(not reduite)
 
+            def appliquer_zoom(nouveau_col_px: int, ancre_idx: int) -> None:
+                nonlocal col_px_courant
+                if scroll_zone.is_deleted or grille.is_deleted:
+                    return
+                col_px_courant = nouveau_col_px
+                largeur = _largeur_colonne_chambre(etat_colonne_reduite)
+                scroll_zone.props(
+                    f'data-col-px="{col_px_courant}" data-ancre-index="{ancre_idx}" data-ancre-offset="0"'
+                )
+                grille.style(_style_grille(jours, aujourd_hui, col_px_courant, largeur))
+                ui.run_javascript(
+                    f"window.__planning?.scrollToDayIndex({ancre_idx}, 0, false, {col_px_courant})"
+                )
+
             def basculer_colonne_chambre() -> None:
                 nonlocal etat_colonne_reduite
                 if scroll_zone.is_deleted or grille.is_deleted:
@@ -1578,7 +1984,7 @@ def _grille(
                 appliquer_colonne_chambre(etat_colonne_reduite)
 
             appliquer_colonne_chambre(etat_colonne_reduite)
-    return scroll_zone
+    return scroll_zone, appliquer_zoom
 
 
 def _entete_jour(jour: date, aujourd_hui: date, surligner_week_ends: bool) -> None:
@@ -1603,11 +2009,10 @@ def _entete_jour(jour: date, aujourd_hui: date, surligner_week_ends: bool) -> No
 
 
 def _pastille_etat(
-    chambre_id: int,
+    chambre: dict,
     etat_initial: EtatChambre,
-    *,
-    sur_changement_etat: Callable[[EtatChambre], None] | None = None,
 ) -> ui.element:
+    chambre_id = chambre["id"]
     with (
         ui.element("button")
         .props("type=button")
@@ -1621,8 +2026,8 @@ def _pastille_etat(
         couleur = "bg-positive" if etat == EtatChambre.pret else "bg-warning"
         pastille.classes(add=couleur, remove="bg-positive bg-warning")
         infobulle.set_text(f"{ETAT_LABEL[etat]} · cliquer pour basculer")
-        if sur_changement_etat is not None:
-            sur_changement_etat(etat)
+        chambre["etat"] = etat.value
+        chambre["etat_label"] = ETAT_LABEL[etat]
 
     verrou = Lock()
 
@@ -1631,6 +2036,7 @@ def _pastille_etat(
             etat = await run_io(basculer_etat, chambre_id)
             if etat is not None and not bouton.is_deleted:
                 afficher(etat)
+                ui.run_javascript(f"window.__planning?.invaliderInfobulleChambre({chambre_id})")
 
     afficher(etat_initial)
     bouton.on("click", basculer)
@@ -1647,7 +2053,6 @@ def _ligne(
     reglages: ReglagesPlanning,
     mode_delogement: bool,
     palette: Mapping[int, tuple[str, str]],
-    conteneur_infobulles: ui.element,
     produit_recurrent: str | None = None,
     couleur_produit: tuple[str, str] | None = None,
 ) -> _EnteteChambre:
@@ -1657,21 +2062,15 @@ def _ligne(
         ui.row()
         .classes("sticky left-0 z-10 border-b border-r border-slate-200 items-center no-wrap overflow-hidden")
         .style(f"grid-column: 1; grid-row: {ligne_grille} / span {len(sous_lignes)};")
-        .props(f'data-chambre-id="{chambre["id"]}"')
+        .props(f'data-chambre-id="{chambre["id"]}" data-chambre-entete-id="{chambre["id"]}"')
     )
     if couleurs_chambre is None:
         entete.classes("bg-white")
     else:
         fond, texte = couleurs_chambre
         entete.style(f"background-color: {fond}; color: {texte};")
-    maj_infobulle: Callable[[EtatChambre], None] | None = None
-    if reglages.infobulle_chambre_en_tete:
-        with conteneur_infobulles:
-            maj_infobulle = _infobulle_chambre(entete, chambre, reglages)
     with entete:
-        bouton_pastille = _pastille_etat(
-            chambre["id"], EtatChambre(chambre["etat"]), sur_changement_etat=maj_infobulle
-        )
+        bouton_pastille = _pastille_etat(chambre, EtatChambre(chambre["etat"]))
         label_nom = ui.label(chambre["nom"]).classes("font-semibold tabular-nums")
         label_type = (
             ui.label(chambre["type_chambre"]).classes("text-xs text-ardoise truncate")
@@ -1716,14 +2115,7 @@ def _ligne(
         for sejour in sejours:
             nuits = sejour["nuits"]
             colonne = (nuits[0] - jours[0]).days + 2
-            ev_recouverts: list[dict] = []
-            ids_vus: set[int] = set()
-            for nuit in nuits:
-                for ev in ev_par_jour.get(nuit, ()):
-                    if ev["id"] not in ids_vus:
-                        ids_vus.add(ev["id"])
-                        ev_recouverts.append(ev)
-            ev_recouverts.sort(key=lambda ev: (ev["rang"], ev["id"]))
+            sur_evenement = bool(ev_par_jour) and any(nuit in ev_par_jour for nuit in nuits)
             _bloc(
                 sejour,
                 jours,
@@ -1731,9 +2123,8 @@ def _ligne(
                 chambre=chambre,
                 reglages=reglages,
                 mode_delogement=mode_delogement,
-                conteneur_infobulles=conteneur_infobulles,
                 couleurs=palette.get(sejour["type_chambre_id"]),
-                evenements_recouverts=ev_recouverts,
+                sur_evenement=sur_evenement,
                 produit_recurrent=produit_recurrent,
                 couleur_produit=couleur_produit,
                 joint_a_gauche=sejour["date_debut"] in jonctions,
@@ -1748,17 +2139,14 @@ def _bloc_produit_recurrent(
     placement: str,
     chambre: dict,
     mode_delogement: bool,
-    reglages: ReglagesPlanning,
-    conteneur_infobulles: ui.element,
     produit_recurrent: str,
     couleur_produit: tuple[str, str],
-    evenements_recouverts: list[dict] | None = None,
+    sur_evenement: bool = False,
 ) -> None:
     chambre_id = chambre["id"]
     nuits = sejour["nuits"]
-    nom = nom_planning(sejour["nom"], sejour["statut"], arrive=bool(sejour.get("arrive")))
     quantites_jour = sejour.get("produits_recurrents", {}).get(produit_recurrent, {})
-    fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
+    fond_cellule = "bg-transparent" if sur_evenement else "bg-white"
     cellule = (
         ui.element("div").classes(f"hauteur-ligne-planning {fond_cellule} border-b border-slate-200").style(placement)
     )
@@ -1767,9 +2155,12 @@ def _bloc_produit_recurrent(
     with cellule:
         curseur = "cursor-grab active:cursor-grabbing" if mode_delogement else "cursor-pointer"
         surbrillance = "ring-2 ring-accent" if sejour.get("deloge") else ""
+        props_carte = f'data-sejour-id="{sejour["id"]}" data-infobulle-chambre-id="{chambre_id}"'
+        if sejour.get("deloge"):
+            props_carte += ' data-deloge="1"'
         carte = (
             ui.element("div")
-            .props(f'data-sejour-id="{sejour["id"]}"')
+            .props(props_carte)
             .classes(f"h-full w-full grid {curseur} {surbrillance}")
             .style(f"grid-template-columns: repeat({len(nuits)}, minmax(0, 1fr));")
         )
@@ -1823,18 +2214,6 @@ def _bloc_produit_recurrent(
                     case.props["data-produit-quantite"] = str(quantite)
                     with case:
                         ui.label(str(quantite)).classes(classe_nombre)
-                    ev_nuit = [ev for ev in evenements_recouverts or () if nuit in ev["jours"]]
-                    with conteneur_infobulles:
-                        _infobulle_sejour(
-                            case,
-                            sejour,
-                            chambre,
-                            nom=nom,
-                            reglages=reglages,
-                            evenements_recouverts=ev_nuit,
-                            jour_produit=(nuit, produit_recurrent, quantite),
-                            couleur_produit=couleur_produit,
-                        )
 
 
 def _style_etiquettes(etiquettes: list[dict]) -> tuple[str, str, bool] | None:
@@ -1871,9 +2250,8 @@ def _bloc(
     chambre: dict,
     reglages: ReglagesPlanning,
     mode_delogement: bool,
-    conteneur_infobulles: ui.element,
     couleurs: tuple[str, str] | None = None,
-    evenements_recouverts: list[dict] | None = None,
+    sur_evenement: bool = False,
     produit_recurrent: str | None = None,
     couleur_produit: tuple[str, str] | None = None,
     joint_a_gauche: bool = False,
@@ -1885,11 +2263,9 @@ def _bloc(
             placement=placement,
             chambre=chambre,
             mode_delogement=mode_delogement,
-            reglages=reglages,
-            conteneur_infobulles=conteneur_infobulles,
             produit_recurrent=produit_recurrent,
             couleur_produit=couleur_produit,
-            evenements_recouverts=evenements_recouverts,
+            sur_evenement=sur_evenement,
         )
         return
     chambre_id = chambre["id"]
@@ -1900,7 +2276,7 @@ def _bloc(
     arrondi = ("rounded-l-none" if joint_a_gauche or sejour["date_debut"] < jours[0] else "") + (
         " rounded-r-none" if joint_a_droite or sejour["date_fin"] > jours[-1] + timedelta(days=1) else ""
     )
-    fond_cellule = "bg-transparent" if evenements_recouverts else "bg-white"
+    fond_cellule = "bg-transparent" if sur_evenement else "bg-white"
     cellule = (
         ui.element("div")
         .classes(f"hauteur-ligne-planning cellule-sejour-planning {fond_cellule} border-b border-slate-200")
@@ -1915,9 +2291,12 @@ def _bloc(
     with cellule:
         curseur = "cursor-grab active:cursor-grabbing" if mode_delogement else "cursor-pointer"
         surbrillance = "ring-2 ring-accent" if sejour.get("deloge") else ""
+        props_carte = f'data-sejour-id="{sejour["id"]}" data-infobulle-chambre-id="{chambre_id}"'
+        if sejour.get("deloge"):
+            props_carte += ' data-deloge="1"'
         carte = (
             ui.element("div")
-            .props(f'data-sejour-id="{sejour["id"]}"')
+            .props(props_carte)
             .classes(
                 "h-full rounded-md flex items-stretch overflow-clip "
                 f"{curseur} transition-shadow hover:shadow-md {arrondi} {surbrillance}"
@@ -1996,12 +2375,3 @@ def _bloc(
                     ui.label(partenaire).classes("text-[11px] leading-tight opacity-75 truncate").mark(
                         "partenaire-bloc-sejour"
                     )
-        with conteneur_infobulles:
-            _infobulle_sejour(
-                carte,
-                sejour,
-                chambre,
-                nom=nom,
-                reglages=reglages,
-                evenements_recouverts=evenements_recouverts,
-            )

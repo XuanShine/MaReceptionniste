@@ -2,6 +2,7 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 
+import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
@@ -14,6 +15,7 @@ from ma_receptionniste.models import (
     Chambre,
     CouleurImportance,
     Evenement,
+    EvenementChambre,
     ImportanceEvenement,
 )
 from ma_receptionniste.tenant import exiger_hotel_id
@@ -77,8 +79,11 @@ def _exiger_chambres(
     return chambres
 
 
-def couleurs_importance_en_session(session: Session) -> dict[ImportanceEvenement, str]:
+def couleurs_et_libelles_importance_en_session(
+    session: Session,
+) -> tuple[dict[ImportanceEvenement, str], dict[ImportanceEvenement, str]]:
     couleurs = {importance: COULEURS_IMPORTANCE_PAR_DEFAUT[importance.value] for importance in ImportanceEvenement}
+    libelles = LIBELLES_IMPORTANCE.copy()
     for ligne in session.exec(select(CouleurImportance)):
         try:
             code = ImportanceEvenement(str(ligne.code))
@@ -86,14 +91,18 @@ def couleurs_importance_en_session(session: Session) -> dict[ImportanceEvenement
             continue
         if _MOTIF_COULEUR_HEX.match(ligne.couleur or ""):
             couleurs[code] = ligne.couleur.lower()
+        if ligne.libelle:
+            libelles[code] = ligne.libelle
+    return couleurs, libelles
+
+
+def couleurs_importance_en_session(session: Session) -> dict[ImportanceEvenement, str]:
+    couleurs, _ = couleurs_et_libelles_importance_en_session(session)
     return couleurs
 
 
 def _libelles_importance_en_session(session: Session) -> dict[ImportanceEvenement, str]:
-    libelles = LIBELLES_IMPORTANCE.copy()
-    for code, libelle in session.exec(select(CouleurImportance.code, CouleurImportance.libelle)):
-        if code in libelles and libelle:
-            libelles[code] = libelle
+    _, libelles = couleurs_et_libelles_importance_en_session(session)
     return libelles
 
 
@@ -244,13 +253,14 @@ def supprimer_evenement(evenement_id: int) -> None:
         signaler_modification_disponibilites(debut, fin + timedelta(days=1))
 
 
-def _evenement_dict(
+def _evenement_dict_depuis_chambres(
     evenement: Evenement,
     couleurs: Mapping[ImportanceEvenement, str],
     libelles: Mapping[ImportanceEvenement, str],
+    chambres_ids: list[int],
+    chambres_noms: list[str],
 ) -> dict:
     niveau = ImportanceEvenement(str(evenement.importance))
-    chambres_triees = sorted(evenement.chambres, key=lambda c: (c.position, c.nom, c.id or 0))
     return {
         "id": evenement.id,
         "date_debut": evenement.date_debut,
@@ -262,15 +272,29 @@ def _evenement_dict(
         "note": evenement.note,
         "bloquer_reservations": bool(evenement.bloquer_reservations),
         "toutes_chambres": bool(evenement.toutes_chambres),
-        "chambres_ids": [chambre.id for chambre in chambres_triees if chambre.id is not None],
-        "chambres_noms": [chambre.nom for chambre in chambres_triees],
+        "chambres_ids": chambres_ids,
+        "chambres_noms": chambres_noms,
     }
+
+
+def _evenement_dict(
+    evenement: Evenement,
+    couleurs: Mapping[ImportanceEvenement, str],
+    libelles: Mapping[ImportanceEvenement, str],
+) -> dict:
+    chambres_triees = sorted(evenement.chambres, key=lambda c: (c.position, c.nom, c.id or 0))
+    return _evenement_dict_depuis_chambres(
+        evenement,
+        couleurs,
+        libelles,
+        [chambre.id for chambre in chambres_triees if chambre.id is not None],
+        [chambre.nom for chambre in chambres_triees],
+    )
 
 
 def lister_evenements() -> list[dict]:
     with get_session() as session:
-        couleurs = couleurs_importance_en_session(session)
-        libelles = _libelles_importance_en_session(session)
+        couleurs, libelles = couleurs_et_libelles_importance_en_session(session)
         evenements = session.exec(
             select(Evenement)
             .options(selectinload(Evenement.chambres))
@@ -296,21 +320,107 @@ def evenements_visibles_en_session(
     fin: date,
     *,
     couleurs: Mapping[ImportanceEvenement, str] | None = None,
+    libelles: Mapping[ImportanceEvenement, str] | None = None,
+    chambres_par_id: Mapping[int, Mapping] | None = None,
 ) -> list[dict]:
     if fin <= debut:
         return []
-    palette = couleurs_importance_en_session(session) if couleurs is None else couleurs
-    libelles = _libelles_importance_en_session(session)
+    if couleurs is None or libelles is None:
+        couleurs_lues, libelles_lues = couleurs_et_libelles_importance_en_session(session)
+        palette = couleurs_lues if couleurs is None else couleurs
+        libelles_map = libelles_lues if libelles is None else libelles
+    else:
+        palette = couleurs
+        libelles_map = libelles
+
     requete = (
         select(Evenement)
-        .options(selectinload(Evenement.chambres))
         .where(Evenement.date_debut < fin)
         .where(Evenement.date_fin >= debut)
         .order_by(Evenement.date_debut, Evenement.id)
     )
-    visibles: list[dict] = []
-    for evenement in session.exec(requete):
-        ligne = _evenement_dict(evenement, palette, libelles)
+    if chambres_par_id is None:
+        evenements = list(session.exec(requete.options(selectinload(Evenement.chambres))).all())
+        visibles: list[dict] = []
+        for evenement in evenements:
+            ligne = _evenement_dict(evenement, palette, libelles_map)
+            ligne["jours"] = jours_evenement_entre(evenement.date_debut, evenement.date_fin, debut, fin)
+            visibles.append(ligne)
+        return visibles
+
+    evenements = list(session.exec(requete).all())
+    if not evenements:
+        return []
+    ids_cibles = [ev.id for ev in evenements if not ev.toutes_chambres and ev.id is not None]
+    chambres_par_ev: dict[int, list[Mapping]] = {}
+    if ids_cibles:
+        for ev_id, ch_id in session.exec(
+            select(EvenementChambre.evenement_id, EvenementChambre.chambre_id).where(
+                EvenementChambre.evenement_id.in_(ids_cibles)
+            )
+        ):
+            chambre = chambres_par_id.get(ch_id)
+            if chambre is not None:
+                chambres_par_ev.setdefault(ev_id, []).append(chambre)
+    visibles = []
+    for evenement in evenements:
+        if evenement.toutes_chambres:
+            chambres_ids: list[int] = []
+            chambres_noms: list[str] = []
+        else:
+            triees = sorted(
+                chambres_par_ev.get(evenement.id or 0, ()),
+                key=lambda c: (c["position"], c["nom"], c["id"]),
+            )
+            chambres_ids = [int(c["id"]) for c in triees]
+            chambres_noms = [str(c["nom"]) for c in triees]
+        ligne = _evenement_dict_depuis_chambres(evenement, palette, libelles_map, chambres_ids, chambres_noms)
         ligne["jours"] = jours_evenement_entre(evenement.date_debut, evenement.date_fin, debut, fin)
         visibles.append(ligne)
     return visibles
+
+
+def evenements_chambre_periode_en_session(
+    session: Session,
+    chambre_id: int,
+    debut: date,
+    fin: date,
+) -> list[dict]:
+    """Événements affectant une chambre donnée sur au moins une nuit de [debut, fin)."""
+    if fin <= debut:
+        return []
+    couleurs, libelles = couleurs_et_libelles_importance_en_session(session)
+    requete = (
+        select(Evenement)
+        .where(Evenement.date_debut < fin)
+        .where(Evenement.date_fin >= debut)
+        .where(
+            sa.or_(
+                Evenement.toutes_chambres.is_(True),
+                select(EvenementChambre.evenement_id)
+                .where(
+                    EvenementChambre.evenement_id == Evenement.id,
+                    EvenementChambre.chambre_id == chambre_id,
+                )
+                .exists(),
+            )
+        )
+    )
+    resultat: list[dict] = []
+    for evenement in session.exec(requete):
+        niveau = ImportanceEvenement(str(evenement.importance))
+        resultat.append(
+            {
+                "id": evenement.id,
+                "date_debut": evenement.date_debut,
+                "date_fin": evenement.date_fin,
+                "importance": niveau,
+                "importance_label": libelles[niveau],
+                "rang": RANG_IMPORTANCE[niveau],
+                "couleur": couleurs[niveau],
+                "note": evenement.note,
+                "bloquer_reservations": bool(evenement.bloquer_reservations),
+            }
+        )
+    resultat.sort(key=lambda ev: (ev["rang"], ev["id"] or 0))
+    return resultat

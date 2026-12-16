@@ -7,11 +7,11 @@ from urllib.parse import urlencode
 
 from fastapi import Request
 from fastapi.responses import PlainTextResponse, RedirectResponse
-from nicegui import Client, app
+from nicegui import Client, app, run
 from sqlmodel import Session, select
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from ma_receptionniste.cache_redis import rafraichir_ttl_session_nicegui
+from ma_receptionniste.cache_redis import doit_rafraichir_ttl_session_nicegui, rafraichir_ttl_session_nicegui
 from ma_receptionniste.chiffrement import est_production
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.models import Hotel, User, UtilisateurHotel
@@ -52,6 +52,14 @@ class SessionReception:
     @property
     def verrouillee(self) -> bool:
         return time() >= self.echeance
+
+
+@dataclass(frozen=True)
+class ContexteRequeteAuth:
+    user: User
+    hotel: Hotel | None
+    est_admin_hotel: bool
+    nb_hotels_actifs: int
 
 
 def hash_password(password: str) -> str:
@@ -328,6 +336,30 @@ def _verifier_hotel_actif(user_id: int, hotel_id: int) -> Hotel | None:
         return hotel
 
 
+def _charger_auth_requete(
+    user_id: int, version_session: int
+) -> tuple[User | None, list[tuple[Hotel, UtilisateurHotel]]]:
+    """Charge l'utilisateur et ses adhésions actives en une seule session DB."""
+    with get_session_globale() as session:
+        user = session.get(User, user_id)
+        if user is None or not user.actif or user.version_session != version_session:
+            return None, []
+        paires = list(
+            session.exec(
+                select(Hotel, UtilisateurHotel)
+                .join(UtilisateurHotel, UtilisateurHotel.hotel_id == Hotel.id)
+                .where(
+                    UtilisateurHotel.user_id == user_id,
+                    UtilisateurHotel.actif.is_(True),
+                    Hotel.actif.is_(True),
+                )
+                .order_by(Hotel.est_template.asc(), Hotel.nom.asc(), Hotel.id.asc())
+            ).all()
+        )
+        session.expunge_all()
+        return user, paires
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         reponse = await self._dispatch_interne(request, call_next)
@@ -353,8 +385,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         session_id = request.session.get("id")
-        if isinstance(session_id, str) and session_id:
-            rafraichir_ttl_session_nicegui(session_id)
+        if isinstance(session_id, str) and session_id and doit_rafraichir_ttl_session_nicegui(session_id):
+            await run.io_bound(rafraichir_ttl_session_nicegui, session_id)
 
         etat = lire_session()
         if client_upload is not None:
@@ -381,7 +413,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if etat is None:
             return RedirectResponse(adresse_auth("/login", cible_locale(request)))
 
-        user = current_user(ignorer_echeance=True)
+        user, paires = await run.io_bound(_charger_auth_requete, etat.user_id, etat.version_session)
         if user is None:
             logout_user()
             return RedirectResponse(adresse_auth("/login", cible_locale(request)))
@@ -393,18 +425,34 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if not user.est_super_admin:
                 return PlainTextResponse("Accès réservé au super-administrateur.", status_code=403)
             request.state.session_reception = etat
+            request.state.auth_context = ContexteRequeteAuth(
+                user=user,
+                hotel=None,
+                est_admin_hotel=False,
+                nb_hotels_actifs=len(paires),
+            )
             with contexte_hotel(None):
                 return await call_next(request)
 
         if path == CHEMIN_CHOIX_HOTEL:
             request.state.session_reception = etat
+            request.state.auth_context = ContexteRequeteAuth(
+                user=user,
+                hotel=None,
+                est_admin_hotel=False,
+                nb_hotels_actifs=len(paires),
+            )
             with contexte_hotel(None):
                 return await call_next(request)
 
+        par_hotel_id = {h.id: (h, adh) for h, adh in paires if h.id is not None}
         hotel: Hotel | None = None
+        adhesion: UtilisateurHotel | None = None
         if etat.hotel_id is not None:
-            hotel = _verifier_hotel_actif(user.id, etat.hotel_id)
-            if hotel is None:
+            paire = par_hotel_id.get(etat.hotel_id)
+            if paire is not None:
+                hotel, adhesion = paire
+            else:
                 app.storage.user.update(
                     hotel_id=None,
                     hotel_uuid=None,
@@ -414,12 +462,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 etat = lire_session()
 
         if hotel is None:
-            hotels = hotels_actifs_utilisateur(user.id)
-            if len(hotels) == 1:
-                hotel = hotels[0]
+            if len(paires) == 1:
+                hotel, adhesion = paires[0]
                 selectionner_hotel(hotel)
                 etat = lire_session()
-            elif len(hotels) > 1:
+            elif len(paires) > 1:
                 return RedirectResponse(adresse_auth(CHEMIN_CHOIX_HOTEL, cible_locale(request)))
             elif user.est_super_admin:
                 return RedirectResponse(CHEMIN_ADMIN_HOTELS)
@@ -432,5 +479,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         assert etat is not None and etat.hotel_id == hotel.id
         request.state.session_reception = etat
+        request.state.auth_context = ContexteRequeteAuth(
+            user=user,
+            hotel=hotel,
+            est_admin_hotel=bool(adhesion is not None and adhesion.est_admin),
+            nb_hotels_actifs=len(paires),
+        )
         with contexte_hotel(hotel.id):
             return await call_next(request)

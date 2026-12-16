@@ -273,13 +273,23 @@ def etat_vide(icone: str, phrase: str, action: str | None = None, cible: str | N
 def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None:
     nom = app.storage.user.get("nom", "")
     nom_etablissement = (app.storage.user.get("hotel_nom") or "").strip()
+    requete = getattr(ui.context.client, "request", None)
+    ctx = getattr(requete.state, "auth_context", None) if requete is not None else None
     if not nom_etablissement:
-        hotel_info = hotel_courant_info()
-        nom_etablissement = hotel_info.nom if hotel_info is not None else "Ma Réceptionniste"
-    utilisateur = current_user()
-    nb_hotels = len(hotels_actifs_utilisateur(utilisateur.id)) if utilisateur is not None and utilisateur.id else 0
-    super_admin = est_super_admin_courant()
-    admin_hotel = est_admin_hotel_courant()
+        if ctx is not None and ctx.hotel is not None:
+            nom_etablissement = ctx.hotel.nom
+        else:
+            hotel_info = hotel_courant_info()
+            nom_etablissement = hotel_info.nom if hotel_info is not None else "Ma Réceptionniste"
+    if ctx is not None:
+        nb_hotels = ctx.nb_hotels_actifs
+        super_admin = bool(ctx.user.est_super_admin)
+        admin_hotel = ctx.est_admin_hotel
+    else:
+        utilisateur = current_user()
+        nb_hotels = len(hotels_actifs_utilisateur(utilisateur.id)) if utilisateur is not None and utilisateur.id else 0
+        super_admin = est_super_admin_courant()
+        admin_hotel = est_admin_hotel_courant()
     if toujours_visible and _menu_cache():
         _definir_etat_menu(_largeur_menu())
 

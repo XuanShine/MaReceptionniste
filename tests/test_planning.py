@@ -3,11 +3,19 @@
 from datetime import date
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from ma_receptionniste.consommation_recurrente import definir_dates
-from ma_receptionniste.consultations import nom_planning, nuits_entre, planning, repartir_sous_lignes
-from ma_receptionniste.db import get_session
+from ma_receptionniste.consultations import (
+    charger_planning_grille,
+    charger_planning_initial,
+    nom_planning,
+    nuits_entre,
+    planning,
+    repartir_sous_lignes,
+)
+from ma_receptionniste.db import engine, get_session
 from ma_receptionniste.facturation import TAXE_SEJOUR_CENTIMES
 from ma_receptionniste.models import (
     Chambre,
@@ -22,6 +30,8 @@ from ma_receptionniste.models import (
     Reglement,
     Reservation,
     Sejour,
+    SejourTaxeSejour,
+    StatutCollecteTaxe,
     StatutReservation,
     TaxeSejour,
     TypeChambre,
@@ -479,3 +489,138 @@ def test_planning_mode_fantome_et_sous_lignes(session: Session) -> None:
     assert len(lignes) == 2
     assert [s["nom"] for s in lignes[0]] == ["NoShow", "Actif"]
     assert [s["nom"] for s in lignes[1]] == ["Annule"]
+
+
+def test_reservations_reglees_sql_parite_avec_totaux(session: Session) -> None:
+    c101 = Chambre(nom="101", position=1)
+    c102 = Chambre(nom="102", position=2)
+    client = Client(nom="Parité SQL")
+    session.add_all([c101, c102, client])
+    session.flush()
+
+    # 1. Réservation multi-séjours avec un séjour hors fenêtre, taxes mixtes et consommation négative.
+    r_multi = Reservation(client_id=client.id, nom_occupant="Multi")
+    session.add(r_multi)
+    session.flush()
+    s_in = Sejour(
+        reservation_id=r_multi.id,
+        chambre_id=c101.id,
+        date_debut=NUIT_10,
+        date_fin=DEPART_12,
+        prix_nuit_centimes=5000,
+    )
+    s_out = Sejour(
+        reservation_id=r_multi.id,
+        chambre_id=c102.id,
+        date_debut=date(2026, 11, 1),
+        date_fin=date(2026, 11, 3),
+        montant_total_centimes=4000,
+    )
+    session.add_all([s_in, s_out])
+    session.flush()
+    session.add_all(
+        [
+            SejourTaxeSejour(
+                sejour_id=s_in.id,
+                libelle="Taxe due",
+                prix_unitaire_centimes=150,
+                quantite_par_nuit=2,
+                quantite=4,
+                statut_collecte=StatutCollecteTaxe.a_collecter,
+            ),
+            SejourTaxeSejour(
+                sejour_id=s_out.id,
+                libelle="Taxe OTA",
+                prix_unitaire_centimes=200,
+                quantite_par_nuit=1,
+                quantite=2,
+                statut_collecte=StatutCollecteTaxe.collectee_ota,
+            ),
+            SejourTaxeSejour(
+                sejour_id=s_out.id,
+                libelle="Taxe exonérée",
+                prix_unitaire_centimes=200,
+                quantite_par_nuit=1,
+                quantite=2,
+                statut_collecte=StatutCollecteTaxe.exoneree,
+            ),
+            Consommation(reservation_id=r_multi.id, libelle="Remise", quantite=1, prix_unitaire_centimes=-600),
+            Consommation(reservation_id=r_multi.id, libelle="Boisson", quantite=2, prix_unitaire_centimes=350),
+            # Total = (2*5000 + 4000) + (4*150) + (-600 + 700) = 14700
+            Reglement(reservation_id=r_multi.id, mode=ModeReglement.carte.value, montant_centimes=14699),
+        ]
+    )
+
+    # 2. Réservation au forfait 0 € (solde 0 -> réglée sans paiement).
+    r_gratuit = Reservation(client_id=client.id, nom_occupant="Gratuit")
+    session.add(r_gratuit)
+    session.flush()
+    session.add(
+        Sejour(
+            reservation_id=r_gratuit.id,
+            chambre_id=c102.id,
+            date_debut=NUIT_10,
+            date_fin=NUIT_11,
+            prix_nuit_centimes=9000,
+            montant_total_centimes=0,
+        )
+    )
+
+    # 3. Réservation avec trop-perçu (solde négatif -> réglée).
+    r_trop = Reservation(client_id=client.id, nom_occupant="TropPercu")
+    session.add(r_trop)
+    session.flush()
+    session.add(
+        Sejour(
+            reservation_id=r_trop.id,
+            chambre_id=c101.id,
+            date_debut=date(2026, 10, 12),
+            date_fin=date(2026, 10, 14),
+            prix_nuit_centimes=3000,
+        )
+    )
+    session.add(Reglement(reservation_id=r_trop.id, mode=ModeReglement.especes.value, montant_centimes=7000))
+    session.commit()
+
+    complet = planning(session, NUIT_10, date(2026, 10, 15), aujourd_hui=NUIT_10)
+    grille = charger_planning_grille(NUIT_10, date(2026, 10, 15))
+
+    attendu = {s["id"]: s["reservation_reglee"] for s in complet["sejours"]}
+    obtenu = {s["id"]: s["reservation_reglee"] for s in grille["sejours"]}
+    assert obtenu == attendu
+    assert obtenu[s_in.id] is False
+
+    # Un règlement complémentaire de 1 centime fait passer la réservation multi-séjours à réglée.
+    session.add(Reglement(reservation_id=r_multi.id, mode=ModeReglement.especes.value, montant_centimes=1))
+    session.commit()
+    grille_apres = charger_planning_grille(NUIT_10, date(2026, 10, 15))
+    assert {s["id"]: s["reservation_reglee"] for s in grille_apres["sejours"]}[s_in.id] is True
+
+
+def test_charger_planning_initial_ignore_tables_lourdes(base) -> None:
+    del base
+    requetes: list[str] = []
+
+    def tracer(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        requetes.append(statement.lower())
+
+    event.listen(engine, "before_cursor_execute", tracer)
+    try:
+        reglages, debut, fin, data = charger_planning_initial(date.today())
+    finally:
+        event.remove(engine, "before_cursor_execute", tracer)
+
+    assert debut <= date.today() < fin
+    assert reglages is not None
+    assert "sejours" in data
+    tables_interdites = (
+        "sejour_taxe_sejour_date",
+        "facture",
+        "consommationdate",
+        "occupation_chambre",
+        "chambre_virtuelle",
+        "chambre_chambre_virtuelle",
+    )
+    for table in tables_interdites:
+        assert not any(table in q for q in requetes), f"Requête inattendue sur {table}"

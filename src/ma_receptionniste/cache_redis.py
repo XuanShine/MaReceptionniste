@@ -83,6 +83,8 @@ _MEMOIRE_TENTATIVES: dict[str, tuple[int, float]] = {}
 _MEMOIRE_QUOTAS: dict[str, tuple[int, int]] = {}
 _MEMOIRE_APERCUS: dict[str, tuple[int, int, bytes, float]] = {}
 _MEMOIRE_JSON: dict[str, tuple[str, float | None]] = {}
+_DERNIER_TTL_NICEGUI: dict[str, float] = {}
+_INTERVALLE_TTL_NICEGUI_SEC = 60.0
 
 _ABONNES_DESACTIVATION: list[Callable[[int | None, int], None]] = []
 _TACHE_PUBSUB: asyncio.Task[None] | None = None
@@ -157,6 +159,7 @@ def reinitialiser_cache_tests() -> None:
         _MEMOIRE_QUOTAS.clear()
         _MEMOIRE_APERCUS.clear()
         _MEMOIRE_JSON.clear()
+        _DERNIER_TTL_NICEGUI.clear()
     client = _client_texte()
     if client is not None:
         prefixe = _prefixe()
@@ -367,6 +370,16 @@ def supprimer_cle(cle: str) -> None:
 _NICEGUI_CLIENT: tuple[str, redis_sync.Redis] | None = None
 
 
+def doit_rafraichir_ttl_session_nicegui(session_id: str) -> bool:
+    url = (os.environ.get("NICEGUI_REDIS_URL") or "").strip()
+    if not url or not session_id:
+        return False
+    maintenant = time_module.monotonic()
+    with _MEMOIRE_VERROU:
+        dernier = _DERNIER_TTL_NICEGUI.get(session_id)
+        return dernier is None or (maintenant - dernier) >= _INTERVALLE_TTL_NICEGUI_SEC
+
+
 def rafraichir_ttl_session_nicegui(session_id: str, ttl_secondes: int = 86400) -> None:
     global _NICEGUI_CLIENT
     url = (os.environ.get("NICEGUI_REDIS_URL") or "").strip()
@@ -386,6 +399,16 @@ def rafraichir_ttl_session_nicegui(session_id: str, ttl_secondes: int = 86400) -
                 client = _NICEGUI_CLIENT[1]
         if client is not None:
             client.expire(f"{prefixe}user-{session_id}", ttl_secondes)
+            maintenant = time_module.monotonic()
+            with _MEMOIRE_VERROU:
+                if len(_DERNIER_TTL_NICEGUI) > 4096:
+                    seuil = maintenant - _INTERVALLE_TTL_NICEGUI_SEC
+                    obsoletes = [cle for cle, ts in _DERNIER_TTL_NICEGUI.items() if ts <= seuil]
+                    for cle in obsoletes:
+                        _DERNIER_TTL_NICEGUI.pop(cle, None)
+                    if len(_DERNIER_TTL_NICEGUI) > 4096:
+                        _DERNIER_TTL_NICEGUI.clear()
+                _DERNIER_TTL_NICEGUI[session_id] = maintenant
 
 
 def enregistrer_ecoute_desactivation(callback: Callable[[int | None, int], None]) -> None:

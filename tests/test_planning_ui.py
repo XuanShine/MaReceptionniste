@@ -1530,3 +1530,319 @@ async def test_chargement_planning_deduplique_auth_et_menu(user: User, base) -> 
     selects_reglages = [q for q in requetes if "FROM parametres_planning" in q]
     assert len(selects_utilisateur) <= 1
     assert len(selects_reglages) <= 1
+
+
+async def test_planning_centre_sur_jours_precedents_en_deux_temps_et_css_statique(user: User, base) -> None:
+    from ma_receptionniste.models import ReglagesPlanning
+    from ma_receptionniste.pages.planning import _CSS_PLANNING
+    from ma_receptionniste.reglages_planning import enregistrer_reglages_planning
+
+    await _connecter(user, base)
+    aujourd_hui = date.today()
+    creer_chambre("101", 1)
+    enregistrer_reglages_planning(ReglagesPlanning(jours_avant=30, jours_apres=90, jours_precedents=4))
+
+    assert ".planning-carte" in _CSS_PLANNING
+    assert '[data-planning-scroll="1"]' in _CSS_PLANNING
+    assert "overflow-x: auto;" in _CSS_PLANNING
+    assert ".planning-grille-interne" in _CSS_PLANNING
+    assert "display: grid;" in _CSS_PLANNING
+
+    # Temps 1 : la réponse HTTP initiale ancre déjà la fenêtre rapide sur aujourd'hui - 4 jours.
+    resp_html = await user.http_client.get("/")
+    assert resp_html.status_code == 200
+    assert "planning-carte" in resp_html.text
+    m_debut = re.search(r'"debut"\s*:\s*"(\d{4}-\d{2}-\d{2})"', resp_html.text)
+    m_jours = re.search(r'"nb_jours"\s*:\s*(\d+)', resp_html.text)
+    m_ancre = re.search(r'"ancre_index"\s*:\s*(\d+)', resp_html.text)
+    assert m_debut is not None and m_jours is not None and m_ancre is not None
+    assert int(m_jours.group(1)) == 35
+    assert date.fromisoformat(m_debut.group(1)) + timedelta(days=int(m_ancre.group(1))) == aujourd_hui - timedelta(
+        days=4
+    )
+
+    # Temps 2 : la fenêtre étendue à 121 jours conserve ancre_seq=0 et ancre sur aujourd'hui - 4 jours.
+    await user.open("/")
+    await user.should_see(marker="grille-planning", retries=20)
+    await _attendre_fenetre(user, 121)
+    grille = _grille(user)
+    debut_complet = date.fromisoformat(grille.props["debut"])
+    assert debut_complet == aujourd_hui - timedelta(days=30)
+    assert int(grille.props["nb_jours"]) == 121
+    assert int(grille.props["ancre_seq"]) == 0
+    assert debut_complet + timedelta(days=int(grille.props["ancre_index"])) == aujourd_hui - timedelta(days=4)
+
+
+def test_planning_grille_js_reapplique_ancre_apres_layout_et_deux_temps() -> None:
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    if shutil.which("node") is None:
+        pytest.skip("node absent de l'environnement")
+
+    js_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "ma_receptionniste"
+        / "pages"
+        / "composants"
+        / "planning_vue"
+        / "planning_grille.js"
+    )
+    script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const stubUrl = "data:text/javascript,export%20default%20%7B%7D%3B";
+const source = fs.readFileSync({json.dumps(str(js_path))}, "utf8")
+  .replace('"planning_entete_chambre"', JSON.stringify(stubUrl))
+  .replace('"planning_infobulle"', JSON.stringify(stubUrl))
+  .replace('"planning_sejour"', JSON.stringify(stubUrl));
+
+const listeners = new Map();
+const observers = [];
+let nextRafId = 1;
+const rafQueue = new Map();
+let styleCourant = {{ overflowX: "visible" }};
+
+globalThis.window = {{
+  addEventListener(name, fn) {{ listeners.set(name, fn); }},
+  removeEventListener(name) {{ listeners.delete(name); }},
+  getComputedStyle() {{ return styleCourant; }},
+}};
+globalThis.performance = {{ getEntriesByType() {{ return [{{ type: "navigate" }}]; }} }};
+globalThis.sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+globalThis.requestAnimationFrame = (fn) => {{
+  const id = nextRafId++;
+  rafQueue.set(id, fn);
+  return id;
+}};
+globalThis.cancelAnimationFrame = (id) => {{ rafQueue.delete(id); }};
+globalThis.ResizeObserver = class {{
+  constructor(cb) {{ this.cb = cb; this.observed = new Set(); observers.push(this); }}
+  observe(el) {{ this.observed.add(el); }}
+  disconnect() {{ this.observed.clear(); }}
+  trigger() {{ if (this.observed.size > 0) this.cb(); }}
+}};
+
+const {{ default: comp }} = await import(
+  "data:text/javascript;base64," + Buffer.from(source, "utf8").toString("base64")
+);
+
+function flushRaf() {{
+  const pending = [...rafQueue.entries()];
+  rafQueue.clear();
+  for (const [, fn] of pending) fn();
+}}
+
+async function tick() {{
+  await Promise.resolve();
+  await Promise.resolve();
+}}
+
+function makeScrollEl(initial = {{}}) {{
+  let _left = 0;
+  let _top = 0;
+  return {{
+    isConnected: true,
+    dataset: {{}},
+    clientWidth: initial.clientWidth ?? 1200,
+    scrollWidth: initial.scrollWidth ?? 1200,
+    clientHeight: initial.clientHeight ?? 600,
+    scrollHeight: initial.scrollHeight ?? 1200,
+    get scrollLeft() {{ return _left; }},
+    set scrollLeft(val) {{
+      if (styleCourant.overflowX === "visible") {{
+        _left = 0;
+        return;
+      }}
+      const maxX = Math.max(0, this.scrollWidth - this.clientWidth);
+      _left = Math.max(0, Math.min(maxX, val));
+    }},
+    get scrollTop() {{ return _top; }},
+    set scrollTop(val) {{
+      const maxY = Math.max(0, this.scrollHeight - this.clientHeight);
+      _top = Math.max(0, Math.min(maxY, val));
+    }},
+  }};
+}}
+
+function mountComponent(props, scrollEl) {{
+  const vm = {{
+    ...props,
+    ...comp.data.call(props),
+    $refs: {{ scrollEl, gridEl: {{}}, infobulle: {{ fermer() {{}}, invaliderChambre() {{}} }} }},
+    $emit() {{}},
+    $nextTick(fn) {{ return Promise.resolve().then(fn); }},
+  }};
+  for (const [k, fn] of Object.entries(comp.methods)) {{
+    vm[k] = fn.bind(vm);
+  }}
+  comp.mounted.call(vm);
+  return vm;
+}}
+
+async function updateProps(vm, patch) {{
+  const prev = {{}};
+  for (const k of Object.keys(patch)) {{
+    prev[k] = vm[k];
+    vm[k] = patch[k];
+  }}
+  for (const k of Object.keys(patch)) {{
+    if (comp.watch[k]) comp.watch[k].call(vm, patch[k], prev[k]);
+  }}
+  await tick();
+}}
+
+// 1. CSS différé (overflowX="visible") puis Temps 2 avant disponibilité du layout -> ancre 29 * 88 = 2552
+styleCourant = {{ overflowX: "visible" }};
+const el1 = makeScrollEl({{ clientWidth: 1200, scrollWidth: 1200 }});
+const vm1 = mountComponent({{
+  debut: "2026-12-08",
+  debut_weekday: 1,
+  nb_jours: 35,
+  aujourdhui: "2026-12-16",
+  jours: [],
+  groupes_mois: [],
+  chambres: [],
+  sejours: [],
+  col_px: 88,
+  largeur_chambre: 208,
+  colonne_reduite: false,
+  ancre_index: 7,
+  ancre_offset: 0,
+  scroll_top: 0,
+  ancre_seq: 0,
+  reglages: {{ surligner_week_ends: true, infobulles_actives: true, infobulle_delai_ms: 400 }},
+}}, el1);
+assert.equal(el1.scrollLeft, 0);
+assert.equal(vm1.ancreEnAttente?.jour, "2026-12-15");
+
+await updateProps(vm1, {{ debut: "2026-11-16", nb_jours: 121, ancre_index: 29 }});
+assert.equal(el1.scrollLeft, 0);
+
+styleCourant = {{ overflowX: "auto" }};
+el1.scrollWidth = 208 + 121 * 88;
+for (const obs of observers) obs.trigger();
+assert.equal(el1.scrollLeft, 29 * 88);
+assert.equal(vm1.ancreEnAttente, null);
+comp.beforeUnmount.call(vm1);
+observers.length = 0;
+rafQueue.clear();
+
+// 2. Écran ultrawide sur Temps 1 (scrollWidth <= clientWidth), puis Temps 2 élargit la grille -> 29 * 48
+styleCourant = {{ overflowX: "auto" }};
+const el2 = makeScrollEl({{ clientWidth: 2560, scrollWidth: 2320 }});
+const vm2 = mountComponent({{
+  debut: "2026-12-08",
+  debut_weekday: 1,
+  nb_jours: 35,
+  aujourdhui: "2026-12-16",
+  jours: [],
+  groupes_mois: [],
+  chambres: [],
+  sejours: [],
+  col_px: 48,
+  largeur_chambre: 208,
+  colonne_reduite: false,
+  ancre_index: 7,
+  ancre_offset: 0,
+  scroll_top: 0,
+  ancre_seq: 0,
+  reglages: {{ surligner_week_ends: true, infobulles_actives: true, infobulle_delai_ms: 400 }},
+}}, el2);
+assert.equal(el2.scrollLeft, 0);
+assert.equal(vm2.ancreEnAttente?.jour, "2026-12-15");
+
+el2.scrollWidth = 6016;
+await updateProps(vm2, {{ debut: "2026-11-16", nb_jours: 121, ancre_index: 29 }});
+assert.equal(el2.scrollLeft, 29 * 48);
+assert.equal(vm2.ancreEnAttente, null);
+comp.beforeUnmount.call(vm2);
+observers.length = 0;
+rafQueue.clear();
+
+// 3. Chargement normal + scroll utilisateur manuel, puis Temps 2 étend debut -> position utilisateur préservée
+styleCourant = {{ overflowX: "auto" }};
+const el3 = makeScrollEl({{ clientWidth: 1200, scrollWidth: 3288 }});
+const vm3 = mountComponent({{
+  debut: "2026-12-08",
+  debut_weekday: 1,
+  nb_jours: 35,
+  aujourdhui: "2026-12-16",
+  jours: [],
+  groupes_mois: [],
+  chambres: [],
+  sejours: [],
+  col_px: 88,
+  largeur_chambre: 208,
+  colonne_reduite: false,
+  ancre_index: 7,
+  ancre_offset: 0,
+  scroll_top: 0,
+  ancre_seq: 0,
+  reglages: {{ surligner_week_ends: true, infobulles_actives: true, infobulle_delai_ms: 400 }},
+}}, el3);
+assert.equal(el3.scrollLeft, 7 * 88);
+assert.equal(vm3.ancreEnAttente, null);
+
+el3.dataset.ignoreScrollUntil = "0";
+vm3.onWheel({{ deltaX: 384, deltaY: 0, ctrlKey: false, shiftKey: false, preventDefault() {{}} }});
+el3.scrollLeft = 1000;
+vm3.onScroll();
+el3.scrollWidth = 10856;
+await updateProps(vm3, {{ debut: "2026-11-16", nb_jours: 121, ancre_index: 29 }});
+assert.equal(el3.scrollLeft, 1000 + 22 * 88);
+comp.beforeUnmount.call(vm3);
+observers.length = 0;
+rafQueue.clear();
+
+// 4. Mise à jour ancre_seq pendant que le CSS est différé -> réappliquée via ResizeObserver
+styleCourant = {{ overflowX: "auto" }};
+const el4 = makeScrollEl({{ clientWidth: 1200, scrollWidth: 10856, clientHeight: 600, scrollHeight: 1200 }});
+const vm4 = mountComponent({{
+  debut: "2026-11-16",
+  debut_weekday: 0,
+  nb_jours: 121,
+  aujourdhui: "2026-12-16",
+  jours: [],
+  groupes_mois: [],
+  chambres: [],
+  sejours: [],
+  col_px: 88,
+  largeur_chambre: 208,
+  colonne_reduite: false,
+  ancre_index: 29,
+  ancre_offset: 0,
+  scroll_top: 0,
+  ancre_seq: 0,
+  reglages: {{ surligner_week_ends: true, infobulles_actives: true, infobulle_delai_ms: 400 }},
+}}, el4);
+assert.equal(el4.scrollLeft, 29 * 88);
+
+styleCourant = {{ overflowX: "visible" }};
+el4.scrollWidth = 1200;
+await updateProps(vm4, {{ ancre_index: 50, ancre_offset: 12, scroll_top: 90, ancre_seq: 1 }});
+assert.equal(el4.scrollLeft, 0);
+assert.ok(vm4.ancreEnAttente !== null);
+
+styleCourant = {{ overflowX: "auto" }};
+el4.scrollWidth = 10856;
+for (const obs of observers) obs.trigger();
+flushRaf();
+assert.equal(el4.scrollLeft, 50 * 88 + 12);
+assert.equal(el4.scrollTop, 90);
+assert.equal(vm4.ancreEnAttente, null);
+comp.beforeUnmount.call(vm4);
+"""
+    resultat = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert resultat.returncode == 0, f"Échec script Node:\\nSTDOUT:\\n{resultat.stdout}\\nSTDERR:\\n{resultat.stderr}"

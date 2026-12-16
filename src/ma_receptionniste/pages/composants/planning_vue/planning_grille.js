@@ -62,12 +62,14 @@ export default {
       :data-infobulle-chambre="infobulleChambreActive ? '1' : '0'"
       @scroll.passive="onScroll"
       @wheel="onWheel"
+      @touchstart.passive="onTouchStart"
       @mousedown="onMouseDown"
       @click.capture="onCaptureClick"
       @dragstart="onRootDragStart"
     >
       <div
-        class="grid text-sm"
+        ref="gridEl"
+        class="planning-grille-interne grid text-sm"
         :style="styleGrille"
         @dragstart="onDragStart"
         @dragover="onDragOver"
@@ -190,6 +192,9 @@ export default {
       positionCourante: null,
       positionReloadRestauree: false,
       dernierAncreSeq: this.ancre_seq,
+      ancreEnAttente: null,
+      rafAncre: null,
+      timerAncre: null,
     };
   },
   computed: {
@@ -237,9 +242,16 @@ export default {
       const el = this.$refs.scrollEl;
       if (!el || !nouveauDebut || !ancienDebut || nouveauDebut === ancienDebut) return;
       if (this.ancre_seq !== this.dernierAncreSeq) return;
+      const seqAvant = this.ancre_seq;
+      if (this.ancreEnAttente) {
+        this.$nextTick(() => {
+          if (!el.isConnected || this.ancre_seq !== seqAvant) return;
+          this._appliquerAncreEnAttente();
+        });
+        return;
+      }
       const prevLeft = el.scrollLeft;
       const prevTop = el.scrollTop;
-      const seqAvant = this.ancre_seq;
       this.$nextTick(() => {
         if (!el.isConnected || this.ancre_seq !== seqAvant) return;
         const deltaJours = diffJours(ancienDebut, nouveauDebut);
@@ -250,24 +262,27 @@ export default {
         this.positionCourante = this.positionVisible();
       });
     },
+    nb_jours(nouveauNb, ancienNb) {
+      if (this.ancreEnAttente && nouveauNb !== ancienNb) {
+        this.$nextTick(() => this._appliquerAncreEnAttente());
+      }
+    },
     ancre_seq(nouvelleSeq) {
       const el = this.$refs.scrollEl;
       if (!el) return;
       this.$nextTick(() => {
         this.dernierAncreSeq = nouvelleSeq;
-        if (!el.isConnected) return;
-        const colPx = Number(this.col_px) || 88;
-        el.dataset.ignoreScrollUntil = String(Date.now() + 120);
-        el.scrollLeft = Math.max(0, (Number(this.ancre_index) || 0) * colPx + (Number(this.ancre_offset) || 0));
-        if (Number(this.scroll_top) > 0) {
-          el.scrollTop = Number(this.scroll_top);
-        }
-        this.positionCourante = this.positionVisible();
+        if (!el.isConnected || !this.debut) return;
+        const nbJours = Math.max(1, Number(this.nb_jours) || 1);
+        const index = Math.max(0, Math.min(nbJours - 1, Number(this.ancre_index) || 0));
+        const jourCible = ajouterJours(this.debut, index).toISOString().slice(0, 10);
+        this._planifierAncre(jourCible, Number(this.ancre_offset) || 0, Number(this.scroll_top) || 0);
       });
     },
     col_px(nouveauColPx) {
       const el = this.$refs.scrollEl;
       if (!el) return;
+      this._annulerAncreEnAttente();
       this.$nextTick(() => {
         if (!el.isConnected) return;
         const colPx = Number(nouveauColPx) || 88;
@@ -292,6 +307,7 @@ export default {
       const dx = e.clientX - this.departX;
       if (Math.abs(dx) > 4) {
         this.panDeplace = true;
+        this._annulerAncreEnAttente();
       }
       if (this.panDeplace) {
         el.scrollLeft = Math.max(0, this.departScroll - dx);
@@ -335,9 +351,12 @@ export default {
       invaliderInfobulleChambre: (chambreId) => this.invaliderInfobulleChambre(chambreId),
     };
 
+    this._resizeObserver = null;
     this._synchroniserScrollInitial();
   },
   beforeUnmount() {
+    this._annulerAncreEnAttente();
+    this._resizeObserver = null;
     clearTimeout(this.timerEmission);
     clearTimeout(this.timerResetPan);
     this.$refs.infobulle?.fermer();
@@ -381,9 +400,103 @@ export default {
         return null;
       }
     },
+    _annulerAncreEnAttente() {
+      this.ancreEnAttente = null;
+      if (this.rafAncre !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(this.rafAncre);
+      }
+      this.rafAncre = null;
+      clearTimeout(this.timerAncre);
+      this.timerAncre = null;
+      if (this._resizeObserver) {
+        this._resizeObserver.disconnect();
+      }
+    },
+    _appliquerAncreEnAttente() {
+      const cible = this.ancreEnAttente;
+      const el = this.$refs.scrollEl;
+      if (!cible || !el || !el.isConnected || !this.debut) return false;
+      const nbJours = Number(this.nb_jours) || 0;
+      const diff = diffJours(cible.jour, this.debut);
+      if (!Number.isFinite(diff) || diff < 0 || diff >= nbJours) return false;
+      const colPx = Number(this.col_px) || 88;
+      const cibleX = Math.max(0, diff * colPx + (Number(cible.offsetPx) || 0));
+      const cibleY = Math.max(0, Number(cible.haut) || 0);
+      const maxScrollX = Math.max(0, el.scrollWidth - el.clientWidth);
+      const maxScrollY = Math.max(0, el.scrollHeight - el.clientHeight);
+      const style = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? window.getComputedStyle(el)
+        : null;
+      const scrollableX = !style || style.overflowX !== "visible";
+      el.dataset.ignoreScrollUntil = String(Date.now() + 120);
+      el.scrollLeft = cibleX;
+      if (cibleY > 0) {
+        el.scrollTop = cibleY;
+      }
+      const xAtteint = cibleX === 0
+        ? el.scrollLeft <= 2
+        : (scrollableX && el.clientWidth > 0 && maxScrollX >= cibleX - 2 && Math.abs(el.scrollLeft - cibleX) <= 2);
+      const yAtteint = cibleY === 0 || maxScrollY === 0 || Math.abs(el.scrollTop - Math.min(cibleY, maxScrollY)) <= 2;
+      if (xAtteint || cibleX === 0 || el.scrollLeft > 0) {
+        this.positionCourante = this.positionVisible();
+      }
+      if (xAtteint && yAtteint) {
+        this._annulerAncreEnAttente();
+        return true;
+      }
+      return false;
+    },
+    _observerLayoutPourAncre() {
+      const el = this.$refs.scrollEl;
+      const grilleEl = this.$refs.gridEl;
+      if (!el) return;
+      if (typeof ResizeObserver === "function") {
+        if (!this._resizeObserver) {
+          this._resizeObserver = new ResizeObserver(() => {
+            this._appliquerAncreEnAttente();
+          });
+        } else {
+          this._resizeObserver.disconnect();
+        }
+        this._resizeObserver.observe(el);
+        if (grilleEl) {
+          this._resizeObserver.observe(grilleEl);
+        }
+      }
+      if (typeof requestAnimationFrame === "function") {
+        let restants = 2;
+        const tenterRaf = () => {
+          this.rafAncre = null;
+          if (!this.ancreEnAttente || this._appliquerAncreEnAttente()) return;
+          restants -= 1;
+          if (restants > 0) {
+            this.rafAncre = requestAnimationFrame(tenterRaf);
+          }
+        };
+        this.rafAncre = requestAnimationFrame(tenterRaf);
+      }
+      this.timerAncre = setTimeout(() => {
+        this.timerAncre = null;
+        if (!this.ancreEnAttente) return;
+        this._appliquerAncreEnAttente();
+        this._annulerAncreEnAttente();
+      }, 2500);
+    },
+    _planifierAncre(jour, offsetPx = 0, haut = 0) {
+      this._annulerAncreEnAttente();
+      if (!jour) return;
+      this.ancreEnAttente = {
+        jour,
+        offsetPx: Number(offsetPx) || 0,
+        haut: Number(haut) || 0,
+      };
+      if (!this._appliquerAncreEnAttente()) {
+        this._observerLayoutPourAncre();
+      }
+    },
     _synchroniserScrollInitial() {
       const el = this.$refs.scrollEl;
-      if (!el) return;
+      if (!el || !this.debut) return;
       const colPx = Number(this.col_px) || 88;
       let index = Number(this.ancre_index) || 0;
       let offsetPx = Number(this.ancre_offset) || 0;
@@ -405,12 +518,13 @@ export default {
           }
         }
       }
-      el.dataset.ignoreScrollUntil = String(Date.now() + 120);
-      el.scrollLeft = Math.max(0, index * colPx + offsetPx);
-      el.scrollTop = haut;
-      this.positionCourante = this.positionVisible();
+      const nbJours = Math.max(1, Number(this.nb_jours) || 1);
+      const indexBorne = Math.max(0, Math.min(nbJours - 1, index));
+      const jourCible = ajouterJours(this.debut, indexBorne).toISOString().slice(0, 10);
+      this._planifierAncre(jourCible, offsetPx, haut);
     },
     scrollToDayIndex(index, offsetPx = 0, smooth = false, colPxOverride = null) {
+      this._annulerAncreEnAttente();
       const el = this.$refs.scrollEl;
       if (!el) return;
       const colPx = Number(colPxOverride) || Number(this.col_px) || 88;
@@ -442,6 +556,7 @@ export default {
       this.$refs.infobulle?.fermer();
       this.positionCourante = this.positionVisible();
       if (Number(el.dataset.ignoreScrollUntil || 0) > Date.now()) return;
+      this._annulerAncreEnAttente();
       const colPx = Number(this.col_px) || 88;
       const largeur = Number(this.largeur_chambre) || LARGEUR_CHAMBRE_DEFAUT;
       const nbVisibles = Math.max(1, Math.round(Math.max(colPx, el.clientWidth - largeur) / colPx));
@@ -459,6 +574,7 @@ export default {
         && (e.shiftKey || el.scrollHeight <= el.clientHeight + 2);
       const delta = defilerHorizontalement ? e.deltaY : e.deltaX;
       if (!delta) return;
+      this._annulerAncreEnAttente();
       if ((delta < 0 && el.scrollLeft <= 0)
         || (delta > 0 && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1)) {
         e.preventDefault();
@@ -470,6 +586,9 @@ export default {
         e.preventDefault();
         el.scrollLeft += delta;
       }
+    },
+    onTouchStart() {
+      this._annulerAncreEnAttente();
     },
     onMouseDown(e) {
       this.$refs.infobulle?.fermer();

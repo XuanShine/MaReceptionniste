@@ -143,6 +143,26 @@ _CSS_PLANNING = """
   background-color: #f7efe3 !important;
   box-shadow: inset 0 1px 0 0 var(--q-accent, #c08a3e), inset 0 -1px 0 0 var(--q-accent, #c08a3e);
 }
+.nicegui-column:has(> .planning-carte) {
+  width: 100%;
+  min-width: 0;
+}
+.planning-carte {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+}
+[data-planning-scroll="1"] {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: calc(100vh - 5.5rem);
+}
+[data-planning-scroll="1"] > .planning-grille-interne {
+  display: grid;
+}
 [data-planning-scroll="1"][data-delogement="0"] {
   cursor: grab;
 }
@@ -884,7 +904,7 @@ async def planning() -> None:
     with page("/", "Planning", afficher_entete=False, pleine_largeur=True, menu_masquable=True):
         props_initiaux = _preparer_props_et_etat(data_initiale, saut_ancre=False)
         barre_outils()
-        with ui.card().props("flat bordered").classes("w-full p-0 overflow-hidden rounded-lg"):
+        with ui.card().props("flat bordered").classes("planning-carte w-full p-0 overflow-hidden rounded-lg"):
             if not data_initiale["chambres"]:
                 etat_vide(
                     "bed",

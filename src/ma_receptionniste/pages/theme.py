@@ -1504,6 +1504,68 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 .carte-sejour-fantome-nom {
   text-decoration: line-through;
 }
+.recettes-conteneur { container-type: inline-size; container-name: recettes; }
+.recettes-kpi-grille,
+.recettes-grille-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+@container recettes (min-width: 360px) {
+  .recettes-kpi-grille { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container recettes (min-width: 820px) {
+  .recettes-kpi-grille { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container recettes (min-width: 860px) {
+  .recettes-grille-duo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.recettes-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.recettes-table th {
+  text-align: left;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #64748b;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+.recettes-table th.recettes-droite,
+.recettes-table td.recettes-droite {
+  text-align: right;
+  white-space: nowrap;
+}
+.recettes-table td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+.recettes-table tr.recettes-total td {
+  font-weight: 600;
+  background-color: #f3f8f9;
+  border-top: 1px solid #cbd5e1;
+  border-bottom: 0;
+  color: #1f4e5f;
+}
+.recettes-ligne-cliquable {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.recettes-ligne-cliquable:hover {
+  background-color: #f3f8f9;
+}
+.recettes-cell-cliquable {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.recettes-cell-cliquable:hover {
+  background-color: #e4eef1;
+}
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

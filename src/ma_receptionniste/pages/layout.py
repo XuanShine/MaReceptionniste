@@ -28,6 +28,7 @@ ACTIF_DETAIL = "detail"
 CHEMIN_EVENEMENTS = "/evenements"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
+CHEMIN_RECETTES = "/recettes"
 CHEMIN_PARAMETRES = "/parametres"
 CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
 CHEMIN_FACTURATION = "/parametres/facturation"
@@ -172,6 +173,7 @@ def _entrees_principales() -> tuple[_Entree, ...]:
             ACTIF_DETAIL,
         ),
         (CHEMIN_DEVIS_FACTURES, "Devis/Facture", "receipt_long", CHEMIN_DEVIS_FACTURES),
+        (CHEMIN_RECETTES, "Recettes", "euro", CHEMIN_RECETTES),
         (
             CHEMIN_RESERVATIONS_INTERNET,
             "Réservations Internet",

@@ -85,6 +85,10 @@ def test_theme_contient_les_regles_responsive(user: User) -> None:
         "@container fiche (max-width: 1059px)",
         "@container fiche (max-width: 899px)",
         "@container fiche (max-width: 679px)",
+        ".recettes-conteneur",
+        ".recettes-kpi-grille",
+        "@container recettes (min-width: 820px)",
+        "@container recettes (min-width: 860px)",
     ):
         assert regle in CSS
 

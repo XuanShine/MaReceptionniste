@@ -127,6 +127,7 @@ def main(reload: bool = False) -> None:
     from ma_receptionniste.pages.composants.releve import enregistrer_controle_evenements
     from ma_receptionniste.pages.parametres import enregistrer_routes_modeles
     from ma_receptionniste.pages.planning import _CSS_PLANNING, enregistrer_routes_planning
+    from ma_receptionniste.pages.recettes import enregistrer_routes_recettes
     from ma_receptionniste.pages.theme import appliquer_theme
 
     appliquer_theme()
@@ -135,6 +136,7 @@ def main(reload: bool = False) -> None:
     enregistrer_routes_pdf()
     enregistrer_routes_modeles()
     enregistrer_routes_planning()
+    enregistrer_routes_recettes()
     enregistrer_routes_api()
 
     with suppress(Exception):

@@ -5,6 +5,7 @@ from contextlib import suppress
 from fastapi.responses import JSONResponse
 from nicegui import app, ui
 
+from ma_receptionniste.analyses.previsions import arreter_snapshots_otb_auto, demarrer_snapshots_otb_auto
 from ma_receptionniste.api import enregistrer_routes_api
 from ma_receptionniste.auth import AuthMiddleware
 from ma_receptionniste.cache_redis import arreter_ecoute_redis, demarrer_ecoute_redis, sante_redis
@@ -122,6 +123,7 @@ def main(reload: bool = False) -> None:
     # Importer les pages enregistre leurs routes. Le faire ici, et non à l'import du paquet,
     # laisse la simulation de test de NiceGUI les réenregistrer après avoir vidé le routeur.
     from ma_receptionniste import pages  # noqa: F401
+    from ma_receptionniste.pages.analyses_communs import enregistrer_routes_analyses
     from ma_receptionniste.pages.composants.facture import enregistrer_routes_pdf
     from ma_receptionniste.pages.composants.logo import FAVICON_SVG
     from ma_receptionniste.pages.composants.releve import enregistrer_controle_evenements
@@ -137,6 +139,7 @@ def main(reload: bool = False) -> None:
     enregistrer_routes_modeles()
     enregistrer_routes_planning()
     enregistrer_routes_recettes()
+    enregistrer_routes_analyses()
     enregistrer_routes_api()
 
     with suppress(Exception):
@@ -144,6 +147,8 @@ def main(reload: bool = False) -> None:
         app.on_shutdown(arreter_ecoute_redis)
     app.on_startup(demarrer_sync_auto_disponibilites)
     app.on_shutdown(arreter_sync_auto_disponibilites)
+    app.on_startup(demarrer_snapshots_otb_auto)
+    app.on_shutdown(arreter_snapshots_otb_auto)
     app.add_middleware(AuthMiddleware)
     enregistrer_controle_evenements()
 

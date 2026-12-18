@@ -1,5 +1,10 @@
 from ma_receptionniste.pages import (
     admin_hotels,
+    analyse_pilotage,
+    analyse_previsions,
+    analyse_statistiques,
+    analyse_tresorerie,
+    analyse_veille,
     api_admin,
     auth_pages,
     clients,
@@ -19,6 +24,11 @@ from ma_receptionniste.pages import (
 
 __all__ = [
     "admin_hotels",
+    "analyse_pilotage",
+    "analyse_previsions",
+    "analyse_statistiques",
+    "analyse_tresorerie",
+    "analyse_veille",
     "api_admin",
     "auth_pages",
     "clients",

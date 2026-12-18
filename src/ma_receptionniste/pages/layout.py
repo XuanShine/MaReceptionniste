@@ -29,6 +29,11 @@ CHEMIN_EVENEMENTS = "/evenements"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
 CHEMIN_RECETTES = "/recettes"
+CHEMIN_ANALYSE_PILOTAGE = "/analyse/pilotage"
+CHEMIN_ANALYSE_PREVISIONS = "/analyse/previsions"
+CHEMIN_ANALYSE_STATISTIQUES = "/analyse/statistiques"
+CHEMIN_ANALYSE_TRESORERIE = "/analyse/tresorerie"
+CHEMIN_ANALYSE_VEILLE = "/analyse/veille-tarifaire"
 CHEMIN_PARAMETRES = "/parametres"
 CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
 CHEMIN_FACTURATION = "/parametres/facturation"
@@ -182,8 +187,15 @@ def _entrees_principales() -> tuple[_Entree, ...]:
     )
 
 
-def _entrees_comptabilite() -> tuple[_Entree, ...]:
-    return ((CHEMIN_RECETTES, "Recettes", "euro", CHEMIN_RECETTES),)
+def _entrees_analyse() -> tuple[_Entree, ...]:
+    return (
+        (CHEMIN_ANALYSE_PILOTAGE, "Pilotage", "insights", CHEMIN_ANALYSE_PILOTAGE),
+        (CHEMIN_ANALYSE_PREVISIONS, "Prévisions & Pick-up", "trending_up", CHEMIN_ANALYSE_PREVISIONS),
+        (CHEMIN_ANALYSE_STATISTIQUES, "Statistiques", "bar_chart", CHEMIN_ANALYSE_STATISTIQUES),
+        (CHEMIN_RECETTES, "Recettes", "euro", CHEMIN_RECETTES),
+        (CHEMIN_ANALYSE_TRESORERIE, "Trésorerie & Audit", "account_balance_wallet", CHEMIN_ANALYSE_TRESORERIE),
+        (CHEMIN_ANALYSE_VEILLE, "Veille tarifaire", "radar", CHEMIN_ANALYSE_VEILLE),
+    )
 
 
 def _entrees_donnees() -> tuple[_Entree, ...]:
@@ -373,10 +385,10 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                     )
                 if admin_hotel:
                     if est_reduit:
-                        for cible, libelle, icone, cle in _entrees_comptabilite():
+                        for cible, libelle, icone, cle in _entrees_analyse():
                             _entree_menu(cible, libelle, icone, courant=cle == actif, reduit=True)
                     else:
-                        _groupe("Comptabilité", "calculate", _entrees_comptabilite(), actif)
+                        _groupe("Analyse", "analytics", _entrees_analyse(), actif)
                     _entree_menu(
                         CHEMIN_UTILISATEURS,
                         "Utilisateurs",

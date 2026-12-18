@@ -59,6 +59,7 @@ def _produit_dict(produit) -> dict:
         "recurrent": bool(produit.recurrent),
         "wubook_addon_id": produit.wubook_addon_id,
         "wubook_quantite_par_jour": bool(produit.wubook_quantite_par_jour),
+        "categorie": produit.categorie.value if hasattr(produit.categorie, "value") else produit.categorie,
     }
 
 
@@ -102,6 +103,7 @@ def creer_produit_api(
         recurrent=corps.recurrent,
         wubook_addon_id=corps.wubook_addon_id,
         wubook_quantite_par_jour=corps.wubook_quantite_par_jour,
+        categorie=corps.categorie,
     )
     return _produit_dict(next(p for p in lister_produits() if p.id == produit_id))
 
@@ -124,6 +126,7 @@ def modifier_produit_api(
         recurrent=corps.recurrent,
         wubook_addon_id=corps.wubook_addon_id if "wubook_addon_id" in corps.model_fields_set else INCHANGE,
         wubook_quantite_par_jour=corps.wubook_quantite_par_jour,
+        categorie=corps.categorie if "categorie" in corps.model_fields_set else INCHANGE,
     )
     return _produit_dict(next(p for p in lister_produits() if p.id == produit_id))
 

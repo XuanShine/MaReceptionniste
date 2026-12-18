@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ma_receptionniste.models import (
+    CategorieProduit,
     EtatChambre,
     FormeJuridique,
     HauteurPlanning,
@@ -227,6 +228,7 @@ class ProduitIn(SchemaBase):
     recurrent: bool = False
     wubook_addon_id: int | None = None
     wubook_quantite_par_jour: bool = False
+    categorie: CategorieProduit | None = None
 
 
 class ActifIn(SchemaBase):

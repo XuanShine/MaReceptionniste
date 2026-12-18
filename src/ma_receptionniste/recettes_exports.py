@@ -1082,16 +1082,8 @@ def _feuille_restes(rapport: RapportRecettes) -> _FeuilleExcel:
     return f
 
 
-def generer_excel_recettes(rapport: RapportRecettes) -> bytes:
-    """Produit un classeur Excel (.xlsx) multi-feuilles du rapport des recettes."""
-    feuilles = [
-        _feuille_synthese(rapport),
-        _feuille_reservations(rapport),
-        _feuille_prestations(rapport),
-        _feuille_reglements(rapport),
-        _feuille_restes(rapport),
-    ]
-
+def construire_classeur_xlsx(feuilles: list[_FeuilleExcel]) -> bytes:
+    """Assemble un classeur Excel (.xlsx) multi-feuilles OOXML à partir de feuilles typées."""
     content_types = (
         _XML_HEADER
         + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -1152,3 +1144,16 @@ def generer_excel_recettes(rapport: RapportRecettes) -> bytes:
         for idx, feuille in enumerate(feuilles, start=1):
             archive.writestr(f"xl/worksheets/sheet{idx}.xml", feuille.to_xml().encode("utf-8"))
     return tampon.getvalue()
+
+
+def generer_excel_recettes(rapport: RapportRecettes) -> bytes:
+    """Produit un classeur Excel (.xlsx) multi-feuilles du rapport des recettes."""
+    return construire_classeur_xlsx(
+        [
+            _feuille_synthese(rapport),
+            _feuille_reservations(rapport),
+            _feuille_prestations(rapport),
+            _feuille_reglements(rapport),
+            _feuille_restes(rapport),
+        ]
+    )

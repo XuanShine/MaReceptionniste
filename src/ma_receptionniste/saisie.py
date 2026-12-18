@@ -40,6 +40,7 @@ from ma_receptionniste.facturation import (
 from ma_receptionniste.models import (
     LIBELLES_MODES_PAR_DEFAUT,
     STATUTS_INACTIFS,
+    CategorieProduit,
     Chambre,
     ChambreVirtuelle,
     Client,
@@ -1371,6 +1372,17 @@ def ajouter_consommation(
         return consommation.id
 
 
+def _exiger_categorie_produit(categorie: CategorieProduit | str | None) -> CategorieProduit | None:
+    if categorie is None or categorie == "":
+        return None
+    if isinstance(categorie, CategorieProduit):
+        return categorie
+    try:
+        return CategorieProduit(str(categorie).strip())
+    except ValueError as erreur:
+        raise ProduitInvalide("Catégorie de produit invalide") from erreur
+
+
 def creer_produit(
     nom: str,
     prix_unitaire_centimes: int,
@@ -1379,11 +1391,13 @@ def creer_produit(
     recurrent: bool = False,
     wubook_addon_id: int | str | None = None,
     wubook_quantite_par_jour: bool = False,
+    categorie: CategorieProduit | str | None = None,
 ) -> int:
     propre = _exiger_nom_produit(nom)
     prix = _exiger_centimes(prix_unitaire_centimes)
     taux = _exiger_taux_tva(taux_tva_pour_mille)
     addon_id = _exiger_id_supplement_wubook(wubook_addon_id)
+    cat = _exiger_categorie_produit(categorie)
     with get_session() as session:
         if _produit_nom_pris(session, propre):
             raise ProduitInvalide("Ce produit existe déjà")
@@ -1395,6 +1409,7 @@ def creer_produit(
             recurrent=bool(recurrent),
             wubook_addon_id=addon_id,
             wubook_quantite_par_jour=wubook_quantite_par_jour,
+            categorie=cat,
         )
         session.add(produit)
         _commit_produit(session)
@@ -1410,6 +1425,7 @@ def modifier_produit(
     recurrent: bool | None = None,
     wubook_addon_id: Any = INCHANGE,
     wubook_quantite_par_jour: bool | None = None,
+    categorie: Any = INCHANGE,
 ) -> bool:
     propre = _exiger_nom_produit(nom)
     prix = _exiger_centimes(prix_unitaire_centimes)
@@ -1424,6 +1440,7 @@ def modifier_produit(
             produit.wubook_addon_id if wubook_addon_id is INCHANGE else _exiger_id_supplement_wubook(wubook_addon_id)
         )
         par_jour = produit.wubook_quantite_par_jour if wubook_quantite_par_jour is None else wubook_quantite_par_jour
+        cat = produit.categorie if categorie is INCHANGE else _exiger_categorie_produit(categorie)
         if (
             produit.nom == propre
             and produit.prix_unitaire_centimes == prix
@@ -1431,6 +1448,7 @@ def modifier_produit(
             and bool(produit.recurrent) == voulu
             and produit.wubook_addon_id == addon_id
             and produit.wubook_quantite_par_jour == par_jour
+            and produit.categorie == cat
         ):
             return False
         if produit.nom != propre and _produit_nom_pris(session, propre, sauf=produit_id):
@@ -1441,6 +1459,7 @@ def modifier_produit(
         produit.recurrent = voulu
         produit.wubook_addon_id = addon_id
         produit.wubook_quantite_par_jour = par_jour
+        produit.categorie = cat
         session.add(produit)
         _commit_produit(session)
         return True

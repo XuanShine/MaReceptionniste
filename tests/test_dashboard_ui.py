@@ -6,6 +6,7 @@ from sqlmodel import Session
 
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import fiche_sejour
+from ma_receptionniste.dashboard import charger_dashboard_pilotage
 from ma_receptionniste.db import get_session
 from ma_receptionniste.evenements import creer_evenement
 from ma_receptionniste.models import (
@@ -20,7 +21,6 @@ from ma_receptionniste.models import (
     Reservation,
     Sejour,
     StatutReservation,
-    TypeChambre,
 )
 
 EMAIL = "dashboard@hotel-panorama.fr"
@@ -325,47 +325,12 @@ async def test_dashboard_prestations_alertes_evenements_wubook_et_caisse(user: U
     await user.should_see("35,00\u00a0€")
 
 
-async def test_dashboard_onglet_pilotage_accessible_et_filtrable(user: User, base) -> None:
-    aujourd_hui = date.today()
-    with Session(base) as session:
-        t_double = TypeChambre(libelle="Double")
-        session.add(t_double)
-        session.flush()
-        ch1 = Chambre(nom="401", position=1, type_chambre_id=t_double.id)
-        session.add(ch1)
-        session.flush()
-        res = Reservation(nom_occupant="Client Stats", partenaire="Booking.com")
-        session.add(res)
-        session.flush()
-        session.add(
-            Sejour(
-                reservation_id=res.id,
-                chambre_id=ch1.id,
-                type_chambre_id=t_double.id,
-                date_debut=aujourd_hui,
-                date_fin=aujourd_hui + timedelta(days=2),
-                prix_nuit_centimes=12000,
-            )
-        )
-        session.commit()
-
-    # Non-admin (est_admin=False) doit pouvoir consulter l'onglet Pilotage / Stats
+async def test_dashboard_sans_onglet_pilotage(user: User, base) -> None:
     await _connecter_dashboard(user, base, "nonadmin@hotel-panorama.fr", est_admin=False)
     await user.open("/dashboard")
-    user.find(marker="onglet-pilotage").click()
-
-    await user.should_see("Taux d'occupation", retries=20)
-    await user.should_see("Prix moyen (ADR)")
-    await user.should_see("RevPAR")
-    await user.should_see("CA Total TTC")
-    await user.should_see("Répartition par canal")
-    await user.should_see("Booking.com")
-    await user.should_see("Performance par type de chambre")
-    await user.should_see(kind=ui.echart)
-
-    select_periode = next(iter(user.find(marker="select-periode-pilotage").elements))
-    select_periode.set_value("7_derniers_jours")
-    await user.should_see("7 derniers jours", retries=10)
+    await user.should_see("Exploitation / Jour J", retries=20)
+    await user.should_not_see("Pilotage / Stats")
+    await user.should_not_see(marker="onglet-pilotage")
 
 
 async def test_dashboard_menage_recharge_localement_sans_reconstruire_la_vue(user: User, base) -> None:
@@ -508,13 +473,6 @@ async def test_dashboard_structure_responsive(user: User, base) -> None:
     assert "@click.stop=\"$parent.$emit('checkout', props.row)\"" in corps_dep
     assert "rowClick" in corps_dep
 
-    user.find(marker="onglet-pilotage").click()
-    await user.should_see(kind=ui.echart, retries=20)
-    echart = next(iter(user.find(ui.echart).elements))
-    options = echart.options
-    assert options["tooltip"].get("confine") is True
-    assert options["xAxis"]["axisLabel"].get("hideOverlap") is True
-
 
 async def test_dashboard_raccourci_no_show_alerte_et_compteur_pilotage(user: User, base) -> None:
     aujourd_hui = date.today()
@@ -549,8 +507,6 @@ async def test_dashboard_raccourci_no_show_alerte_et_compteur_pilotage(user: Use
     await user.should_see("No-show déclaré", retries=20)
     await user.should_not_see(marker=f"alerte-no-show-{res_id}")
     assert fiche_sejour(res_id)["reservation"]["statut"] == StatutReservation.no_show
-
-    user.find(marker="onglet-pilotage").click()
-    await user.should_see("No-show (7 derniers jours)", retries=20)
-    badge = next(iter(user.find(marker="badge-no-shows-7j").elements))
-    assert badge.text == "1"
+    assert charger_dashboard_pilotage("7_derniers_jours", aujourd_hui=aujourd_hui)["pickup"]["derniers_7j"][
+        "no_shows"
+    ] == 1

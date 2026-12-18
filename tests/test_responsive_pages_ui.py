@@ -89,6 +89,10 @@ def test_theme_contient_les_regles_responsive(user: User) -> None:
         ".recettes-kpi-grille",
         "@container recettes (min-width: 820px)",
         "@container recettes (min-width: 860px)",
+        ".analyse-conteneur",
+        ".analyse-kpi-grille",
+        "@container analyse (min-width: 820px)",
+        "@container analyse (min-width: 860px)",
     ):
         assert regle in CSS
 

@@ -2,7 +2,7 @@ from nicegui import ui
 
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.facturation import centimes, format_euros
-from ma_receptionniste.models import Produit
+from ma_receptionniste.models import LIBELLES_CATEGORIE_PRODUIT, CategorieProduit, Produit
 from ma_receptionniste.pages.layout import badge, etat_vide, page
 from ma_receptionniste.saisie import (
     TAUX_TVA_DEFAUT,
@@ -55,6 +55,26 @@ def _taux_saisi(valeur: int | None) -> int | None:
     if isinstance(valeur, bool) or not isinstance(valeur, int):
         return None
     return valeur
+
+
+def _champ_categorie(valeur: str | None = None, *, classes: str = "w-full min-w-0") -> ui.select:
+    options = {"": "Aucune"} | {cat.value: lib for cat, lib in LIBELLES_CATEGORIE_PRODUIT.items()}
+    return ui.select(options, label="Catégorie", value=valeur or "").classes(classes)
+
+
+def _categorie_saisie(valeur: str | None) -> str | None:
+    propre = (valeur or "").strip()
+    return propre or None
+
+
+def _libelle_categorie(categorie: CategorieProduit | str | None) -> str | None:
+    if not categorie:
+        return None
+    try:
+        cat = categorie if isinstance(categorie, CategorieProduit) else CategorieProduit(str(categorie))
+    except ValueError:
+        return None
+    return LIBELLES_CATEGORIE_PRODUIT[cat]
 
 
 @ui.page("/produits")
@@ -116,7 +136,11 @@ async def produits() -> None:
             .classes("w-full border-b border-slate-100 text-sm produits-ligne")
             .mark(f"ligne-produit-{produit.id}")
         ):
-            ui.label(produit.nom).classes("prod-cell-nom").mark(f"nom-produit-{produit.id}")
+            with ui.element("div").classes("prod-cell-nom flex items-center gap-2 flex-wrap"):
+                ui.label(produit.nom).mark(f"nom-produit-{produit.id}")
+                lib_cat = _libelle_categorie(produit.categorie)
+                if lib_cat:
+                    badge(lib_cat, "ardoise")
             ui.label(format_euros(produit.prix_unitaire_centimes)).classes("prod-cell-prix")
             ui.label(_libelle_taux(produit.taux_tva_pour_mille)).classes("prod-cell-tva").mark(
                 f"tva-produit-{produit.id}"
@@ -166,6 +190,10 @@ async def produits() -> None:
         recurrent_edition.set_value(bool(produit.recurrent))
         wubook_edition.set_value(str(produit.wubook_addon_id or ""))
         wubook_par_jour_edition.set_value(produit.wubook_quantite_par_jour)
+        cat_val = (
+            produit.categorie.value if isinstance(produit.categorie, CategorieProduit) else (produit.categorie or "")
+        )
+        categorie_edition.set_value(str(cat_val))
         dialogue.open()
 
     async def ajouter() -> None:
@@ -194,6 +222,7 @@ async def produits() -> None:
                 recurrent=bool(recurrent.value),
                 wubook_addon_id=wubook.value,
                 wubook_quantite_par_jour=bool(wubook_par_jour.value),
+                categorie=_categorie_saisie(categorie.value),
             )
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
@@ -204,6 +233,7 @@ async def produits() -> None:
             recurrent.set_value(False)
             wubook.set_value("")
             wubook_par_jour.set_value(False)
+            categorie.set_value("")
             await recharger_catalogue()
             ui.notify("Produit ajouté", type="positive")
         finally:
@@ -237,6 +267,7 @@ async def produits() -> None:
                 recurrent=bool(recurrent_edition.value),
                 wubook_addon_id=wubook_edition.value,
                 wubook_quantite_par_jour=bool(wubook_par_jour_edition.value),
+                categorie=_categorie_saisie(categorie_edition.value),
             )
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
@@ -313,6 +344,7 @@ async def produits() -> None:
                 .classes("w-full")
                 .mark("wubook-edition")
             )
+            categorie_edition = _champ_categorie(classes="w-full").mark("categorie-edition")
             wubook_par_jour_edition = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-edition")
             recurrent_edition = ui.checkbox("Récurrent").mark("recurrent-edition")
             with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
@@ -343,6 +375,7 @@ async def produits() -> None:
                     )
                 with ui.element("div").classes("w-full produits-form-action"):
                     with ui.row().classes("items-center gap-x-4 gap-y-1 flex-wrap"):
+                        categorie = _champ_categorie(classes="w-full sm:w-48 min-w-0").mark("categorie-produit")
                         recurrent = ui.checkbox("Récurrent").mark("recurrent-produit")
                         wubook_par_jour = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-produit")
                     bouton_creer = (

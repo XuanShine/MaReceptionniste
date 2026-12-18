@@ -1566,6 +1566,22 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 .recettes-cell-cliquable:hover {
   background-color: #e4eef1;
 }
+.analyse-conteneur { container-type: inline-size; container-name: analyse; }
+.analyse-kpi-grille,
+.analyse-grille-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+@container analyse (min-width: 360px) {
+  .analyse-kpi-grille { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container analyse (min-width: 820px) {
+  .analyse-kpi-grille { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container analyse (min-width: 860px) {
+  .analyse-grille-duo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

@@ -21,6 +21,7 @@ from ma_receptionniste.auth import (
 from ma_receptionniste.db import get_session, get_session_globale, initialiser_donnees_hotel
 from ma_receptionniste.envoi_email import ErreurConfigurationEmail, ErreurEnvoiEmail
 from ma_receptionniste.models import (
+    CategorieProduit,
     Chambre,
     ChambreChambreVirtuelle,
     ChambreVirtuelle,
@@ -549,6 +550,7 @@ def _cloner_donnees_template(
                 recurrent=item["recurrent"],
                 wubook_addon_id=None,
                 wubook_quantite_par_jour=item["wubook_quantite_par_jour"],
+                categorie=item.get("categorie"),
             )
         )
 
@@ -1057,6 +1059,7 @@ def initialiser_hotel_template(
                 prix_unitaire_centimes=1400,
                 taux_tva_pour_mille=100,
                 recurrent=True,
+                categorie=CategorieProduit.petit_dejeuner,
             ),
             Produit(
                 hotel_id=hotel.id,
@@ -1064,6 +1067,7 @@ def initialiser_hotel_template(
                 prix_unitaire_centimes=1000,
                 taux_tva_pour_mille=200,
                 recurrent=True,
+                categorie=CategorieProduit.parking,
             ),
             Produit(
                 hotel_id=hotel.id,
@@ -1071,6 +1075,7 @@ def initialiser_hotel_template(
                 prix_unitaire_centimes=1200,
                 taux_tva_pour_mille=100,
                 recurrent=True,
+                categorie=CategorieProduit.divers,
             ),
             Produit(
                 hotel_id=hotel.id,
@@ -1078,6 +1083,7 @@ def initialiser_hotel_template(
                 prix_unitaire_centimes=650,
                 taux_tva_pour_mille=200,
                 recurrent=False,
+                categorie=CategorieProduit.bar_restaurant,
             ),
             Produit(
                 hotel_id=hotel.id,
@@ -1085,6 +1091,7 @@ def initialiser_hotel_template(
                 prix_unitaire_centimes=1500,
                 taux_tva_pour_mille=100,
                 recurrent=False,
+                categorie=CategorieProduit.divers,
             ),
             Produit(
                 hotel_id=hotel.id,
@@ -1092,6 +1099,7 @@ def initialiser_hotel_template(
                 prix_unitaire_centimes=450,
                 taux_tva_pour_mille=55,
                 recurrent=False,
+                categorie=CategorieProduit.bar_restaurant,
             ),
         ]
         for prod in produits_def:

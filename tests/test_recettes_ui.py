@@ -116,15 +116,15 @@ async def test_page_recettes_sections_navigation_details_et_exports(user: User, 
 
     await _connecter(user, base)
 
-    # Lien dans le menu du bas sous « Comptabilité »
+    # Lien dans le menu du bas sous « Analyse »
     menu_bas = next(iter(user.find(marker="menu-bas").elements))
-    groupe_compta = next(
+    groupe_analyse = next(
         el
         for el in menu_bas.descendants()
-        if isinstance(el, ui.expansion) and el.props.get("label") == "Comptabilité"
+        if isinstance(el, ui.expansion) and el.props.get("label") == "Analyse"
     )
-    hrefs_compta = {el.props.get("href") for el in groupe_compta.descendants() if isinstance(el, ui.link)}
-    assert "/recettes" in hrefs_compta
+    hrefs_analyse = {el.props.get("href") for el in groupe_analyse.descendants() if isinstance(el, ui.link)}
+    assert "/recettes" in hrefs_analyse
 
     await user.open("/recettes")
     await user.should_see("Détail des recettes", retries=20)
@@ -270,7 +270,7 @@ async def test_page_recettes_sections_navigation_details_et_exports(user: User, 
 
 async def test_acces_recettes_interdit_aux_non_admins(user: User, base) -> None:
     await _connecter(user, base, email="employe-recettes@hotel-panorama.fr", est_admin=False)
-    await user.should_not_see("Comptabilité")
+    await user.should_not_see("Analyse")
     hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}
     assert "/recettes" not in hrefs
 

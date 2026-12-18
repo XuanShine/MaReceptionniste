@@ -5,11 +5,7 @@ from datetime import date, timedelta
 
 from nicegui import app, ui
 
-from ma_receptionniste.dashboard import (
-    PERIODES_PILOTAGE,
-    charger_dashboard_exploitation,
-    charger_dashboard_pilotage,
-)
+from ma_receptionniste.dashboard import charger_dashboard_exploitation
 from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros
 from ma_receptionniste.models import StatutReservation
 from ma_receptionniste.pages.evenements import formater_periode_incluse
@@ -751,13 +747,11 @@ async def dashboard() -> None:
     if aujourd_hui is None or ui.context.client.is_deleted:
         return
     etat: dict = {
-        "onglet": "exploitation",
         "jour": aujourd_hui,
         "sous_onglet": "arrivees",
         "recherche": "",
         "filtre_menage": "toutes",
         "onglet_prestations": "jour",
-        "periode": "mois_en_cours",
     }
     verrou_action = asyncio.Lock()
     checkout_cible: dict = {"ligne": None}
@@ -819,21 +813,14 @@ async def dashboard() -> None:
 
         conteneur_dashboard = ui.column().classes("w-full gap-4 min-w-0 dashboard-conteneur")
         with conteneur_dashboard:
-            # Barre d'onglets principaux et contrôles contextuels
+            # Barre de contrôles du jour
             with ui.card().props("flat bordered").classes("w-full rounded-lg px-3 py-2 sm:px-4 min-w-0 max-w-full"):
                 with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
-                    with (
-                        ui.tabs(value="exploitation")
-                        .props(
-                            "dense no-caps inline-label outside-arrows mobile-arrows "
-                            "active-color=primary indicator-color=primary"
-                        )
-                        .classes("max-w-full") as onglets_principaux
-                    ):
-                        ui.tab("exploitation", "Exploitation / Jour J", icon="today").mark("onglet-exploitation")
-                        ui.tab("pilotage", "Pilotage / Stats", icon="insights").mark("onglet-pilotage")
+                    with ui.row().classes("items-center gap-2 no-wrap"):
+                        ui.icon("today", size="1.15rem").classes("text-primary")
+                        ui.label("Exploitation / Jour J").classes("text-sm font-semibold text-slate-800")
 
-                    with ui.row().classes("items-center gap-2 flex-wrap max-w-full") as barre_exploitation:
+                    with ui.row().classes("items-center gap-2 flex-wrap max-w-full"):
                         with ui.row().classes("items-center gap-1.5 flex-wrap"):
                             btn_hier = (
                                 ui.button("Hier", on_click=lambda: changer_jour(aujourd_hui - timedelta(days=1)))
@@ -871,21 +858,6 @@ async def dashboard() -> None:
                                 "flat round dense color=ardoise"
                             ).tooltip("Actualiser").mark("actualiser-exploitation")
 
-                    with (
-                        ui.row().classes("items-center gap-2 sm:gap-3 flex-wrap w-full sm:w-auto max-w-full")
-                        as barre_pilotage
-                    ):
-                        ui.select(
-                            PERIODES_PILOTAGE,
-                            value=etat["periode"],
-                            on_change=lambda e: changer_periode(e.value),
-                        ).classes("w-full sm:w-52 max-w-full").mark("select-periode-pilotage")
-                        libelle_plage_pilotage = ui.label("").classes("text-sm text-ardoise")
-                        ui.button(icon="refresh", on_click=lambda: vue_pilotage.refresh()).props(
-                            "flat round dense color=ardoise"
-                        ).tooltip("Actualiser").mark("actualiser-pilotage")
-                    barre_pilotage.set_visibility(False)
-
         def _maj_controles_jour() -> None:
             j = etat["jour"]
             btn_calendrier.set_text(date_longue(j))
@@ -919,13 +891,6 @@ async def dashboard() -> None:
             await changer_jour(nouveau_jour)
 
         calendrier_jour.on_value_change(_sur_calendrier)
-
-        async def changer_periode(nouvelle_periode: str) -> None:
-            if not nouvelle_periode or etat["periode"] == nouvelle_periode:
-                return
-            etat["periode"] = nouvelle_periode
-            if etat["onglet"] == "pilotage":
-                await vue_pilotage.refresh()
 
         async def _executer_checkout(reservation_id: int) -> None:
             async with verrou_action:
@@ -977,25 +942,18 @@ async def dashboard() -> None:
                     libelle = "Prête" if nouvel_etat.value == "pret" else "Non prête"
                     ui.notify(f"Chambre passée en « {libelle} »", type="positive")
                 maj = maj_exploitation_menage["fn"]
-                if maj is not None and etat["onglet"] == "exploitation":
+                if maj is not None:
                     jour_cible = etat["jour"]
                     nouvelles_donnees = await run_io(charger_dashboard_exploitation, jour_cible)
                     if nouvelles_donnees is None or ui.context.client.is_deleted:
                         return
-                    if (
-                        maj_exploitation_menage["fn"] is maj
-                        and etat["onglet"] == "exploitation"
-                        and etat["jour"] == jour_cible
-                    ):
+                    if maj_exploitation_menage["fn"] is maj and etat["jour"] == jour_cible:
                         await maj(nouvelles_donnees)
                         return
             await vue_exploitation.refresh()
 
         @ui.refreshable
         async def vue_exploitation() -> None:
-            if etat["onglet"] != "exploitation":
-                maj_exploitation_menage["fn"] = None
-                return
             donnees = await run_io(charger_dashboard_exploitation, etat["jour"])
             if donnees is None or ui.context.client.is_deleted:
                 return
@@ -1092,40 +1050,8 @@ async def dashboard() -> None:
 
             maj_exploitation_menage["fn"] = _appliquer_maj_menage
 
-        @ui.refreshable
-        async def vue_pilotage() -> None:
-            if etat["onglet"] != "pilotage":
-                return
-            donnees = await run_io(charger_dashboard_pilotage, etat["periode"])
-            if donnees is None or ui.context.client.is_deleted:
-                return
-            libelle_plage_pilotage.set_text(
-                f"Du {date_courte(donnees['debut'])} au {date_courte(donnees['fin_incluse'])}"
-            )
-            _rendre_pilotage(donnees)
-
-        async def _changer_onglet_principal(evenement) -> None:
-            nouveau = evenement.value or "exploitation"
-            if etat["onglet"] == nouveau:
-                return
-            etat["onglet"] = nouveau
-            barre_exploitation.set_visibility(nouveau == "exploitation")
-            barre_pilotage.set_visibility(nouveau == "pilotage")
-            if nouveau == "exploitation":
-                await vue_exploitation.refresh()
-            else:
-                await vue_pilotage.refresh()
-
-        onglets_principaux.on_value_change(_changer_onglet_principal)
-
         with conteneur_dashboard:
-            with ui.tab_panels(onglets_principaux, value="exploitation", animated=False).classes(
-                "w-full bg-transparent p-0"
-            ):
-                with ui.tab_panel("exploitation").classes("p-0 w-full flex flex-col gap-4 min-w-0"):
-                    await vue_exploitation()
-                with ui.tab_panel("pilotage").classes("p-0 w-full flex flex-col gap-4 min-w-0"):
-                    await vue_pilotage()
+            await vue_exploitation()
 
 
 def _section_reservations(
@@ -1926,279 +1852,3 @@ def _section_caisse(caisse: dict) -> None:
                 ui.label(
                     f"{caisse['factures_emises_nb']} · {format_euros(caisse['factures_emises_centimes'])}"
                 ).classes("font-medium text-slate-700 tabular-nums")
-
-
-def _badge_delta(texte: str, valeur: float | int) -> None:
-    if valeur > 0:
-        couleur, prefixe = "positive", "+"
-    elif valeur < 0:
-        couleur, prefixe = "negative", ""
-    else:
-        couleur, prefixe = "ardoise", ""
-    ui.badge(f"{prefixe}{texte}").props(f"color={couleur}-soft text-color={couleur}").classes(
-        "px-2 py-0.5 text-[11px] font-semibold tabular-nums"
-    )
-
-
-def _rendre_pilotage(donnees: dict) -> None:
-    ind = donnees["indicateurs"]
-    deltas = ind["deltas"]
-
-    # Ligne 1 : 5 KPIs
-    with ui.element("div").classes("w-full grid gap-2.5 sm:gap-3 dashboard-kpi-pilotage"):
-        for titre, valeur, delta_txt, delta_val, sous_texte, icone, couleur in (
-            (
-                "Taux d'occupation",
-                _format_pourcent(ind["taux_occupation"]),
-                f"{deltas['taux_occupation_pts']:+.1f} pts".replace(".", ","),
-                deltas["taux_occupation_pts"],
-                f"{ind['nuits_occupees']}/{ind['nuits_vendables']} nuits",
-                "bed",
-                "primary",
-            ),
-            (
-                "Prix moyen (ADR)",
-                format_euros(ind["adr_centimes"]),
-                format_euros(deltas["adr_centimes"]),
-                deltas["adr_centimes"],
-                f"{ind['nuits_vendues']} nuits vendues",
-                "euro",
-                "accent",
-            ),
-            (
-                "RevPAR",
-                format_euros(ind["revpar_centimes"]),
-                format_euros(deltas["revpar_centimes"]),
-                deltas["revpar_centimes"],
-                "Héb. / nuits vendables",
-                "trending_up",
-                "secondary",
-            ),
-            (
-                "CA Total TTC",
-                format_euros(ind["ca_total_centimes"]),
-                format_euros(deltas["ca_total_centimes"]),
-                deltas["ca_total_centimes"],
-                f"Héb. {format_euros(ind['ca_hebergement_centimes'])} · "
-                f"Consos {format_euros(ind['ca_consommations_centimes'])}",
-                "payments",
-                "positive",
-            ),
-            (
-                "Durée moyenne",
-                f"{ind['duree_moyenne_sejour']:.1f} nuits".replace(".", ","),
-                f"{ind['nb_reservations']} résa{'s' if ind['nb_reservations'] > 1 else ''}",
-                0,
-                f"Taxe séjour : {format_euros(ind['ca_taxe_sejour_centimes'])}",
-                "nights_stay",
-                "ardoise",
-            ),
-        ):
-            with ui.card().props("flat bordered").classes("p-3 sm:p-3.5 rounded-lg gap-1.5 min-w-0 w-full"):
-                with ui.row().classes("w-full items-center justify-between gap-1.5 flex-wrap"):
-                    with ui.row().classes("items-center gap-1.5 min-w-0"):
-                        ui.icon(icone, size="1.1rem").classes(f"text-{couleur} shrink-0")
-                        ui.label(titre).classes("text-xs font-medium text-ardoise leading-tight")
-                    if delta_val != 0 or titre == "Durée moyenne":
-                        _badge_delta(delta_txt, delta_val)
-                ui.label(valeur).classes(
-                    "text-xl sm:text-2xl font-semibold text-slate-800 tabular-nums truncate w-full"
-                )
-                ui.label(sous_texte).classes("text-[11px] text-ardoise truncate w-full")
-
-    # Ligne 2 : graphique occupation et CA hébergement
-    serie = donnees["serie"]
-    with (
-        ui.card()
-        .props("flat bordered")
-        .classes("w-full max-w-full rounded-lg p-3 sm:p-4 gap-2 min-w-0 overflow-hidden")
-        .mark("carte-graphique-pilotage")
-    ):
-        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-            ui.label("Occupation et chiffre d'affaires hébergement").classes("font-medium")
-            ui.label(donnees["periode_libelle"]).classes("text-xs text-ardoise")
-        ui.echart(
-            {
-                "tooltip": {"trigger": "axis", "confine": True},
-                "legend": {"data": ["CA hébergement (€)", "Occupation (%)"], "bottom": 0, "type": "scroll"},
-                "grid": {"left": 8, "right": 8, "top": 36, "bottom": 34, "containLabel": True},
-                "xAxis": {
-                    "type": "category",
-                    "data": [p["label"] for p in serie],
-                    "axisLabel": {"hideOverlap": True},
-                },
-                "yAxis": [
-                    {"type": "value", "name": "CA (€)"},
-                    {"type": "value", "name": "TO (%)", "min": 0, "max": 100},
-                ],
-                "series": [
-                    {
-                        "name": "CA hébergement (€)",
-                        "type": "bar",
-                        "itemStyle": {"color": "#1f4e5f", "borderRadius": [4, 4, 0, 0]},
-                        "data": [round(p["ca_hebergement_centimes"] / 100, 2) for p in serie],
-                    },
-                    {
-                        "name": "Occupation (%)",
-                        "type": "line",
-                        "yAxisIndex": 1,
-                        "smooth": True,
-                        "itemStyle": {"color": "#c08a3e"},
-                        "data": [p["taux_occupation"] for p in serie],
-                    },
-                ],
-            }
-        ).classes("w-full h-60 sm:h-72 min-w-0")
-
-    # Ligne 3 : Canaux & Types
-    with ui.element("div").classes("w-full grid gap-4 dashboard-grille-duo"):
-        with (
-            ui.card()
-            .props("flat bordered")
-            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
-            .mark("carte-canaux")
-        ):
-            with ui.row().classes(
-                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
-            ):
-                ui.label("Répartition par canal").classes("font-medium")
-                ui.label(f"{len(donnees['par_canal'])} canaux").classes("text-xs text-ardoise")
-            if not donnees["par_canal"]:
-                etat_vide("public", "Aucune réservation sur cette période.")
-            else:
-                with ui.column().classes("w-full p-3 sm:p-4 gap-3"):
-                    for item in donnees["par_canal"]:
-                        with ui.column().classes("w-full gap-1"):
-                            with ui.row().classes(
-                                "w-full items-center justify-between text-sm gap-x-2 gap-y-0.5 flex-wrap"
-                            ):
-                                ui.label(item["canal"]).classes("font-medium text-slate-800 [overflow-wrap:anywhere]")
-                                ui.label(
-                                    f"{item['reservations']} résa · {item['nuits']} nuits · "
-                                    f"{format_euros(item['ca_hebergement_centimes'])} · "
-                                    f"ADR {format_euros(item['adr_centimes'])}"
-                                ).classes("text-xs text-ardoise tabular-nums")
-                            with ui.row().classes("w-full items-center gap-2 no-wrap"):
-                                with ui.element("div").classes("flex-1 h-2 bg-slate-100 rounded-full overflow-hidden"):
-                                    ui.element("div").classes("h-full bg-primary rounded-full").style(
-                                        f"width: {min(max(item['part_ca_pct'], 0.0), 100.0):.0f}%"
-                                    )
-                                ui.label(_format_pourcent(item["part_ca_pct"])).classes(
-                                    "w-14 text-right text-xs font-medium text-slate-700 tabular-nums shrink-0"
-                                )
-
-        with (
-            ui.card()
-            .props("flat bordered")
-            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
-            .mark("carte-types-chambre")
-        ):
-            with ui.row().classes(
-                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
-            ):
-                ui.label("Performance par type de chambre").classes("font-medium")
-                ui.label(f"{len(donnees['par_type'])} types").classes("text-xs text-ardoise")
-            if not donnees["par_type"]:
-                etat_vide("bed", "Aucune chambre sur cette période.")
-            else:
-                with ui.column().classes("w-full divide-y divide-slate-100"):
-                    for item in donnees["par_type"]:
-                        with ui.row().classes(
-                            "w-full items-center justify-between px-3 sm:px-4 py-2.5 text-sm gap-2 flex-wrap"
-                        ):
-                            with ui.column().classes("gap-0 min-w-0 flex-1"):
-                                ui.label(item["type_chambre"]).classes(
-                                    "font-medium text-slate-800 [overflow-wrap:anywhere]"
-                                )
-                                ui.label(f"{item['nuits_vendues']}/{item['nuits_vendables']} nuits").classes(
-                                    "text-xs text-ardoise tabular-nums"
-                                )
-                            with ui.row().classes("items-center gap-2 sm:gap-3 text-xs tabular-nums flex-wrap"):
-                                ui.badge(_format_pourcent(item["taux_occupation"])).props(
-                                    "color=primary-soft text-color=primary"
-                                ).classes("px-2 py-0.5 font-semibold")
-                                ui.label(format_euros(item["ca_hebergement_centimes"])).classes(
-                                    "font-semibold text-slate-800 whitespace-nowrap"
-                                )
-                                ui.label(f"ADR {format_euros(item['adr_centimes'])}").classes(
-                                    "text-ardoise whitespace-nowrap"
-                                )
-
-    # Ligne 4 : Encaissements & Pick-up
-    enc = donnees["encaissements"]
-    pickup = donnees["pickup"]
-    with ui.element("div").classes("w-full grid gap-4 dashboard-grille-duo"):
-        with (
-            ui.card()
-            .props("flat bordered")
-            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
-            .mark("carte-encaissements-periode")
-        ):
-            with ui.row().classes(
-                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
-            ):
-                ui.label("Encaissements de la période").classes("font-medium")
-                ui.label(f"{enc['nb_reglements']} règlement{'s' if enc['nb_reglements'] > 1 else ''}").classes(
-                    "text-xs text-ardoise"
-                )
-            with ui.column().classes("w-full p-3 sm:p-4 gap-2.5"):
-                ui.label(format_euros(enc["total_centimes"])).classes(
-                    "text-xl sm:text-2xl font-semibold text-primary tabular-nums"
-                )
-                if enc["par_mode"]:
-                    with ui.column().classes("w-full gap-1"):
-                        for mode in enc["par_mode"]:
-                            with ui.row().classes("w-full items-center justify-between gap-2 text-sm flex-wrap"):
-                                ui.label(f"{mode['libelle']} ({mode['nb']})").classes("text-slate-700")
-                                ui.label(format_euros(mode["montant_centimes"])).classes("font-medium tabular-nums")
-                else:
-                    ui.label("Aucun règlement enregistré sur cette période.").classes("text-xs text-ardoise")
-                ui.separator()
-                with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
-                    ui.label("Factures émises sur la période").classes("text-ardoise")
-                    ui.label(f"{enc['factures_emises_nb']} · {format_euros(enc['factures_emises_centimes'])}").classes(
-                        "font-semibold text-slate-700 tabular-nums"
-                    )
-
-        with (
-            ui.card()
-            .props("flat bordered")
-            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
-            .mark("carte-pickup")
-        ):
-            with ui.row().classes(
-                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
-            ):
-                ui.label("Pick-up & Annulations récentes").classes("font-medium")
-                ui.label("Prises de réservations").classes("text-xs text-ardoise")
-            with ui.column().classes("w-full p-3 sm:p-4 gap-3"):
-                for titre_bloc, bloc in (
-                    ("Dernières 24 heures", pickup["dernieres_24h"]),
-                    ("7 derniers jours", pickup["derniers_7j"]),
-                ):
-                    with ui.row().classes(
-                        "w-full items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 flex-wrap"
-                    ):
-                        with ui.column().classes("gap-0"):
-                            ui.label(titre_bloc).classes("text-xs font-semibold text-slate-700")
-                            ui.label(
-                                f"{bloc['reservations']} nouvelle{'s' if bloc['reservations'] > 1 else ''} · "
-                                f"{bloc['nuits']} nuit{'s' if bloc['nuits'] > 1 else ''}"
-                            ).classes("text-xs text-ardoise")
-                        ui.label(format_euros(bloc["ca_hebergement_centimes"])).classes(
-                            "text-sm font-semibold text-primary tabular-nums"
-                        )
-                with ui.row().classes("w-full items-center justify-between gap-2 text-xs pt-1 flex-wrap"):
-                    ui.label("Annulations (7 derniers jours)").classes("text-ardoise")
-                    nb_annul = pickup["derniers_7j"]["annulations"]
-                    ui.badge(str(nb_annul)).props(
-                        f"color={'negative-soft' if nb_annul > 0 else 'ardoise-soft'} "
-                        f"text-color={'negative' if nb_annul > 0 else 'ardoise'}"
-                    ).classes("px-2 py-0.5 font-semibold")
-                with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
-                    ui.label("No-show (7 derniers jours)").classes("text-ardoise")
-                    nb_ns = pickup["derniers_7j"].get("no_shows", 0)
-                    ui.badge(str(nb_ns)).props(
-                        f"color={'secondary-soft' if nb_ns > 0 else 'ardoise-soft'} "
-                        f"text-color={'secondary' if nb_ns > 0 else 'ardoise'}"
-                    ).classes("px-2 py-0.5 font-semibold").mark("badge-no-shows-7j")

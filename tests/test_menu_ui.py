@@ -134,7 +134,7 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     await user.should_not_see(marker="menu-bas")
     hrefs_employe = {lien.props.get("href") for lien in user.find(ui.link).elements}
     assert "/recettes" not in hrefs_employe
-    await user.should_not_see("Comptabilité")
+    await user.should_not_see("Analyse")
     assert "/parametres/utilisateurs" not in hrefs_employe
     assert "/parametres/api" not in hrefs_employe
 
@@ -144,15 +144,24 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
 
     menu_bas = next(iter(user.find(marker="menu-bas").elements))
     assert menu_bas.visible
-    groupe_compta = next(
+    groupe_analyse = next(
         el
         for el in menu_bas.descendants()
-        if isinstance(el, ui.expansion) and el.props.get("label") == "Comptabilité"
+        if isinstance(el, ui.expansion) and el.props.get("label") == "Analyse"
     )
     lien_recettes = next(
-        el for el in groupe_compta.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
+        el for el in groupe_analyse.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
     )
     assert any(isinstance(el, ui.label) and el.text == "Recettes" for el in lien_recettes.descendants())
+    hrefs_analyse = {el.props.get("href") for el in groupe_analyse.descendants() if isinstance(el, ui.link)}
+    assert hrefs_analyse == {
+        "/analyse/pilotage",
+        "/analyse/previsions",
+        "/analyse/statistiques",
+        "/recettes",
+        "/analyse/tresorerie",
+        "/analyse/veille-tarifaire",
+    }
     descendants_menu_bas = set(menu_bas.descendants())
     hrefs_hors_bas = {
         lien.props.get("href") for lien in user.find(ui.link).elements if lien not in descendants_menu_bas
@@ -187,7 +196,7 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     user.find(marker="reduire-menu").click()
     menu_bas = next(iter(user.find(marker="menu-bas").elements))
     assert menu_bas.visible
-    await user.should_not_see("Comptabilité")
+    await user.should_not_see("Analyse")
     lien_recettes_reduit = next(
         el for el in menu_bas.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
     )
@@ -215,14 +224,14 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     await user.open("/recettes")
     await user.should_see("Détail des recettes", retries=20)
     menu_bas = next(iter(user.find(marker="menu-bas").elements))
-    groupe_compta = next(
+    groupe_analyse = next(
         el
         for el in menu_bas.descendants()
-        if isinstance(el, ui.expansion) and el.props.get("label") == "Comptabilité"
+        if isinstance(el, ui.expansion) and el.props.get("label") == "Analyse"
     )
-    assert "menu-groupe-actif" in groupe_compta.classes
+    assert "menu-groupe-actif" in groupe_analyse.classes
     lien_recettes_actif = next(
-        el for el in groupe_compta.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
+        el for el in groupe_analyse.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
     )
     assert "bg-primary-soft" in lien_recettes_actif.classes
     assert "text-primary" in lien_recettes_actif.classes

@@ -75,6 +75,11 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "ligne_facture",
     "ventilation_tva",
     "reglement_facture",
+    "commission_canal",
+    "objectif_mensuel",
+    "concurrent_hotel",
+    "releve_tarif_concurrent",
+    "snapshot_otb",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -186,6 +191,23 @@ LIBELLES_STATUT_TAXE: dict[StatutCollecteTaxe, str] = {
 class NatureReglement(StrEnum):
     paiement = "paiement"
     remboursement = "remboursement"
+
+
+class CategorieProduit(StrEnum):
+    petit_dejeuner = "petit_dejeuner"
+    bar_restaurant = "bar_restaurant"
+    parking = "parking"
+    spa = "spa"
+    divers = "divers"
+
+
+LIBELLES_CATEGORIE_PRODUIT: dict[CategorieProduit, str] = {
+    CategorieProduit.petit_dejeuner: "Petit-déjeuner",
+    CategorieProduit.bar_restaurant: "Bar & Restaurant",
+    CategorieProduit.parking: "Parking",
+    CategorieProduit.spa: "Spa & Bien-être",
+    CategorieProduit.divers: "Divers",
+}
 
 
 class ImportanceEvenement(StrEnum):
@@ -766,6 +788,7 @@ class Produit(SQLModel, table=True):
     recurrent: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     wubook_addon_id: int | None = None
     wubook_quantite_par_jour: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    categorie: CategorieProduit | None = Field(default=None, sa_type=AutoString)
 
 
 class ConsommationDate(SQLModel, table=True):
@@ -1057,3 +1080,101 @@ class ReglementFacture(SQLModel, table=True):
     nature: NatureReglement = Field(sa_type=AutoString)
 
     facture: Facture = Relationship(back_populates="reglements_figes")
+
+
+class CommissionCanal(SQLModel, table=True):
+    __tablename__ = "commission_canal"
+    __table_args__ = (UniqueConstraint("hotel_id", "cle_partenaire", name="uq_commission_canal_hotel_cle"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    partenaire: str = Field(max_length=120)
+    cle_partenaire: str = Field(max_length=120)
+    taux_pour_mille: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+
+
+class ObjectifMensuel(SQLModel, table=True):
+    __tablename__ = "objectif_mensuel"
+    __table_args__ = (UniqueConstraint("hotel_id", "annee", "mois", name="uq_objectif_mensuel_hotel_annee_mois"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    annee: int
+    mois: int
+    ca_hebergement_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    ca_total_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    taux_occupation_cible_dixiemes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    adr_cible_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+
+
+class ConcurrentHotel(SQLModel, table=True):
+    __tablename__ = "concurrent_hotel"
+    __table_args__ = (UniqueConstraint("hotel_id", "cle_nom", name="uq_concurrent_hotel_hotel_cle_nom"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    nom: str = Field(max_length=120)
+    cle_nom: str = Field(max_length=120)
+    etoiles: int | None = None
+    distance_km_dixiemes: int | None = None
+    url_reference: str | None = Field(default=None, max_length=500)
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+
+    releves: list["ReleveTarifConcurrent"] = Relationship(
+        back_populates="concurrent", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+
+
+class ReleveTarifConcurrent(SQLModel, table=True):
+    __tablename__ = "releve_tarif_concurrent"
+    __table_args__ = (
+        UniqueConstraint(
+            "hotel_id",
+            "concurrent_id",
+            "date_sejour",
+            "date_releve",
+            "type_chambre",
+            "remboursable",
+            name="uq_releve_tarif_concurrent_cle",
+        ),
+        Index("ix_releve_tarif_hotel_date_sejour", "hotel_id", "date_sejour", "date_releve"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    concurrent_id: int = Field(foreign_key="concurrent_hotel.id", ondelete="CASCADE", index=True)
+    date_sejour: date = Field(index=True)
+    date_releve: date = Field(index=True)
+    type_chambre: str = Field(
+        default="Standard",
+        max_length=120,
+        sa_column_kwargs={"server_default": sa.text("'Standard'")},
+    )
+    prix_centimes: int | None = None
+    complet: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    remboursable: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    source: str = Field(
+        default="Manuel",
+        max_length=60,
+        sa_column_kwargs={"server_default": sa.text("'Manuel'")},
+    )
+
+    concurrent: ConcurrentHotel = Relationship(back_populates="releves")
+
+
+class SnapshotOtb(SQLModel, table=True):
+    __tablename__ = "snapshot_otb"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "date_snapshot", "date_sejour", name="uq_snapshot_otb_hotel_dates"),
+        Index("ix_snapshot_otb_hotel_snapshot_sejour", "hotel_id", "date_snapshot", "date_sejour"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    date_snapshot: date = Field(index=True)
+    date_sejour: date = Field(index=True)
+    nuits_vendables: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    nuits_confirmees: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    nuits_options: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    ca_hebergement_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    ca_options_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})

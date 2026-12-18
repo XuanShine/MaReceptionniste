@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi.responses import PlainTextResponse, Response
 from nicegui import app, ui
 
@@ -19,6 +21,8 @@ from ma_receptionniste.auth import est_admin_hotel_courant
 from ma_receptionniste.facturation import aujourd_hui_hotel, centimes, format_euros
 from ma_receptionniste.pages.analyses_communs import (
     carte_kpi_analyse,
+    etat_chargement,
+    etat_erreur_analyse,
     executer_route_admin,
     format_pourcent,
     options_echart_base,
@@ -28,6 +32,8 @@ from ma_receptionniste.pages.analyses_communs import (
 from ma_receptionniste.pages.layout import CHEMIN_ANALYSE_PILOTAGE, page
 from ma_receptionniste.recettes_exports import MIME_EXCEL
 from ma_receptionniste.tenant import run_io
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _export_pilotage_xlsx(
@@ -63,7 +69,7 @@ def enregistrer_routes_pilotage() -> None:
 enregistrer_routes_pilotage()
 
 
-@ui.page(CHEMIN_ANALYSE_PILOTAGE)
+@ui.page(CHEMIN_ANALYSE_PILOTAGE, response_timeout=15.0)
 async def analyse_pilotage() -> PlainTextResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
@@ -73,19 +79,16 @@ async def analyse_pilotage() -> PlainTextResponse | None:
     aujourd_hui = await run_io(aujourd_hui_hotel)
     if aujourd_hui is None or ui.context.client.is_deleted:
         return None
-    rapport_init = await run_io(
-        charger_pilotage, periode="mois_en_cours", comparaison="n_moins_1", aujourd_hui=aujourd_hui
-    )
-    if rapport_init is None or ui.context.client.is_deleted:
-        return None
 
     etat: dict = {
         "periode": "mois_en_cours",
         "comparaison": "n_moins_1",
         "debut": None,
         "fin": None,
-        "rapport": rapport_init,
+        "rapport": None,
+        "erreur": None,
         "annee_obj": aujourd_hui.year,
+        "objectifs_charges": False,
     }
 
     with page(CHEMIN_ANALYSE_PILOTAGE, "Pilotage", responsive=True):
@@ -155,6 +158,8 @@ async def analyse_pilotage() -> PlainTextResponse | None:
 
             @ui.refreshable
             async def liste_objectifs() -> None:
+                if not etat["objectifs_charges"]:
+                    return
                 objs = await run_io(lister_objectifs_annee, int(select_annee_obj.value))
                 if objs is None or ui.context.client.is_deleted:
                     return
@@ -203,12 +208,18 @@ async def analyse_pilotage() -> PlainTextResponse | None:
                                         )
 
             async def _changer_annee_obj() -> None:
-                await liste_objectifs.refresh()
+                if etat["objectifs_charges"]:
+                    await liste_objectifs.refresh()
 
             select_annee_obj.on_value_change(_changer_annee_obj)
             await liste_objectifs()
             with ui.row().classes("w-full justify-end"):
                 ui.button("Fermer", on_click=dialogue_obj.close).props("flat color=ardoise")
+
+        async def _ouvrir_objectifs() -> None:
+            etat["objectifs_charges"] = True
+            await liste_objectifs.refresh()
+            dialogue_obj.open()
 
         with ui.column().classes("w-full gap-4 min-w-0 analyse-conteneur"):
             # Barre de filtres
@@ -239,7 +250,7 @@ async def analyse_pilotage() -> PlainTextResponse | None:
                             "outline dense color=primary"
                         ).mark("pilotage-appliquer")
                     with ui.row().classes("items-center gap-2 flex-wrap"):
-                        ui.button("Objectifs", icon="flag", on_click=dialogue_obj.open).props(
+                        ui.button("Objectifs", icon="flag", on_click=_ouvrir_objectifs).props(
                             "outline dense color=primary"
                         ).mark("btn-gerer-objectifs")
                         btn_xlsx = (
@@ -252,16 +263,25 @@ async def analyse_pilotage() -> PlainTextResponse | None:
                 if not await run_io(est_admin_hotel_courant):
                     ui.navigate.to("/login")
                     return
-                rapport = await run_io(
-                    charger_pilotage,
-                    etat["debut"],
-                    etat["fin"],
-                    periode=etat["periode"],
-                    comparaison=etat["comparaison"],
-                    aujourd_hui=aujourd_hui,
-                )
+                try:
+                    rapport = await run_io(
+                        charger_pilotage,
+                        etat["debut"],
+                        etat["fin"],
+                        periode=etat["periode"],
+                        comparaison=etat["comparaison"],
+                        aujourd_hui=aujourd_hui,
+                    )
+                except Exception:
+                    _LOGGER.exception("Erreur lors du chargement de la page Pilotage")
+                    if not ui.context.client.is_deleted:
+                        etat["erreur"] = "Impossible de charger les données de pilotage."
+                        etat["rapport"] = None
+                        await contenu.refresh()
+                    return
                 if rapport is None or ui.context.client.is_deleted:
                     return
+                etat["erreur"] = None
                 etat["rapport"] = rapport
                 await contenu.refresh()
 
@@ -292,6 +312,9 @@ async def analyse_pilotage() -> PlainTextResponse | None:
                 await _recharger()
 
             async def _telecharger() -> None:
+                if etat["rapport"] is None:
+                    ui.notify("Chargement des données en cours…", type="info")
+                    return
                 btn_xlsx.props("loading")
                 try:
                     if not await run_io(est_admin_hotel_courant):
@@ -310,7 +333,13 @@ async def analyse_pilotage() -> PlainTextResponse | None:
 
             @ui.refreshable
             def contenu() -> None:
-                r: RapportPilotage = etat["rapport"]
+                if etat["erreur"]:
+                    etat_erreur_analyse(etat["erreur"], _recharger)
+                    return
+                r: RapportPilotage | None = etat["rapport"]
+                if r is None:
+                    etat_chargement("Chargement du pilotage…")
+                    return
                 ind = r.indicateurs
                 obj = r.objectif
                 ui.label(f"{r.libelle_periode} · Comparé à : {r.libelle_comp}").classes("text-xs text-ardoise")
@@ -602,4 +631,8 @@ async def analyse_pilotage() -> PlainTextResponse | None:
                                             )
 
             contenu()
+    await ui.context.client.connected()
+    if ui.context.client.is_deleted:
+        return None
+    await _recharger()
     return None

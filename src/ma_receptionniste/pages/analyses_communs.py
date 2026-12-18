@@ -52,7 +52,8 @@ def executer_route_admin(callback: Callable[[], Response]) -> Response:
 
 def badge_delta(texte: str, valeur: float | int) -> None:
     if valeur > 0:
-        couleur, prefixe = "positive", "+"
+        couleur = "positive"
+        prefixe = "" if texte.startswith("+") else "+"
     elif valeur < 0:
         couleur, prefixe = "negative", ""
     else:
@@ -60,6 +61,19 @@ def badge_delta(texte: str, valeur: float | int) -> None:
     ui.badge(f"{prefixe}{texte}").props(f"color={couleur}-soft text-color={couleur}").classes(
         "px-2 py-0.5 text-[11px] font-semibold tabular-nums"
     )
+
+
+def etat_chargement(texte: str = "Chargement des données…") -> None:
+    with ui.card().props("flat bordered").classes("w-full rounded-lg py-12 px-4 items-center justify-center gap-3"):
+        ui.spinner(size="lg", color="primary")
+        ui.label(texte).classes("text-sm text-ardoise")
+
+
+def etat_erreur_analyse(message: str, on_retry: Callable) -> None:
+    with ui.card().props("flat bordered").classes("w-full rounded-lg py-10 px-4 items-center justify-center gap-3"):
+        ui.icon("error_outline", size="2.2rem").classes("text-negative")
+        ui.label(message).classes("text-sm text-slate-700 text-center")
+        ui.button("Réessayer", icon="refresh", on_click=on_retry).props("outline color=primary")
 
 
 def carte_kpi_analyse(

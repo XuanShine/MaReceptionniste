@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi.responses import PlainTextResponse, Response
 from nicegui import app, ui
 
@@ -19,6 +21,8 @@ from ma_receptionniste.auth import est_admin_hotel_courant
 from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros
 from ma_receptionniste.pages.analyses_communs import (
     carte_kpi_analyse,
+    etat_chargement,
+    etat_erreur_analyse,
     executer_route_admin,
     format_pourcent,
     options_echart_base,
@@ -29,6 +33,8 @@ from ma_receptionniste.pages.layout import CHEMIN_ANALYSE_STATISTIQUES, etat_vid
 from ma_receptionniste.pages.theme import date_courte
 from ma_receptionniste.recettes_exports import MIME_EXCEL
 from ma_receptionniste.tenant import run_io
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _export_statistiques_xlsx(
@@ -79,7 +85,7 @@ def _entetes(colonnes: tuple[tuple[str, bool], ...]) -> None:
                     ui.label(lib)
 
 
-@ui.page(CHEMIN_ANALYSE_STATISTIQUES)
+@ui.page(CHEMIN_ANALYSE_STATISTIQUES, response_timeout=15.0)
 async def analyse_statistiques() -> PlainTextResponse | None:
     from datetime import timedelta
 
@@ -93,15 +99,14 @@ async def analyse_statistiques() -> PlainTextResponse | None:
         return None
     _, deb_init, fin_ex_init = bornes_periode("mois_en_cours", aujourd_hui)
     fin_init = fin_ex_init - timedelta(days=1)
-    rapport_init = await run_io(charger_statistiques, deb_init, fin_init, aujourd_hui=aujourd_hui)
-    if rapport_init is None or ui.context.client.is_deleted:
-        return None
 
     etat: dict = {
         "periode": "mois_en_cours",
         "debut": deb_init,
         "fin": fin_init,
-        "rapport": rapport_init,
+        "rapport": None,
+        "erreur": None,
+        "commissions_chargees": False,
     }
 
     with page(CHEMIN_ANALYSE_STATISTIQUES, "Statistiques", responsive=True):
@@ -141,6 +146,8 @@ async def analyse_statistiques() -> PlainTextResponse | None:
 
             @ui.refreshable
             async def liste_commissions() -> None:
+                if not etat["commissions_chargees"]:
+                    return
                 lignes = await run_io(lister_commissions)
                 if lignes is None or ui.context.client.is_deleted:
                     return
@@ -170,6 +177,11 @@ async def analyse_statistiques() -> PlainTextResponse | None:
             with ui.row().classes("w-full justify-end"):
                 ui.button("Fermer", on_click=dialogue_comm.close).props("flat color=ardoise")
 
+        async def _ouvrir_commissions() -> None:
+            etat["commissions_chargees"] = True
+            await liste_commissions.refresh()
+            dialogue_comm.open()
+
         with ui.column().classes("w-full gap-4 min-w-0 analyse-conteneur"):
             with ui.card().props("flat bordered").classes("w-full rounded-lg p-3 sm:p-4 gap-3 min-w-0 max-w-full"):
                 with ui.row().classes("w-full items-end justify-between gap-2 flex-wrap"):
@@ -189,7 +201,7 @@ async def analyse_statistiques() -> PlainTextResponse | None:
                             "outline dense color=primary"
                         )
                     with ui.row().classes("items-center gap-2 flex-wrap"):
-                        ui.button("Commissions", icon="percent", on_click=dialogue_comm.open).props(
+                        ui.button("Commissions", icon="percent", on_click=_ouvrir_commissions).props(
                             "outline dense color=primary"
                         ).mark("btn-gerer-commissions")
                         btn_xlsx = (
@@ -202,9 +214,18 @@ async def analyse_statistiques() -> PlainTextResponse | None:
                 if not await run_io(est_admin_hotel_courant):
                     ui.navigate.to("/login")
                     return
-                r = await run_io(charger_statistiques, etat["debut"], etat["fin"], aujourd_hui=aujourd_hui)
+                try:
+                    r = await run_io(charger_statistiques, etat["debut"], etat["fin"], aujourd_hui=aujourd_hui)
+                except Exception:
+                    _LOGGER.exception("Erreur lors du chargement de la page Statistiques")
+                    if not ui.context.client.is_deleted:
+                        etat["erreur"] = "Impossible de charger les statistiques."
+                        etat["rapport"] = None
+                        await contenu.refresh()
+                    return
                 if r is None or ui.context.client.is_deleted:
                     return
+                etat["erreur"] = None
                 etat["rapport"] = r
                 await contenu.refresh()
 
@@ -232,6 +253,9 @@ async def analyse_statistiques() -> PlainTextResponse | None:
                 await _recharger()
 
             async def _telecharger() -> None:
+                if etat["rapport"] is None:
+                    ui.notify("Chargement des données en cours…", type="info")
+                    return
                 btn_xlsx.props("loading")
                 try:
                     if not await run_io(est_admin_hotel_courant):
@@ -249,7 +273,13 @@ async def analyse_statistiques() -> PlainTextResponse | None:
 
             @ui.refreshable
             def contenu() -> None:
-                r: RapportStatistiques = etat["rapport"]
+                if etat["erreur"]:
+                    etat_erreur_analyse(etat["erreur"], _recharger)
+                    return
+                r: RapportStatistiques | None = etat["rapport"]
+                if r is None:
+                    etat_chargement("Chargement des statistiques…")
+                    return
                 with ui.element("div").classes("w-full analyse-kpi-grille"):
                     carte_kpi_analyse(
                         "CA Hébergement brut",
@@ -811,4 +841,8 @@ async def analyse_statistiques() -> PlainTextResponse | None:
                                                         ui.label(format_pourcent(p.part_pct))
 
             contenu()
+    await ui.context.client.connected()
+    if ui.context.client.is_deleted:
+        return None
+    await _recharger()
     return None

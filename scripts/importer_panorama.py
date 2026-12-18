@@ -65,7 +65,7 @@ from ma_receptionniste.models import (
 PARIS_TZ = ZoneInfo("Europe/Paris")
 DATE_BASCULE_EN_COURS = date(2026, 11, 27)
 BATCH_SIZE = 1000
-VERSION_SCHEMA_ATTENDUE = "0006"
+VERSION_SCHEMA_ATTENDUE = "0007"
 
 # Catalogue WuBook connu pour Hôtel Panorama : (libelle, nom_raccourci, prix_defaut, prix_mini)
 TYPES_CHAMBRE_WUBOOK: dict[int, tuple[str, str, float, float]] = {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 from fastapi.responses import PlainTextResponse, Response
@@ -25,6 +26,8 @@ from ma_receptionniste.facturation import aujourd_hui_hotel, centimes, format_eu
 from ma_receptionniste.pages.analyses_communs import (
     MIME_CSV,
     carte_kpi_analyse,
+    etat_chargement,
+    etat_erreur_analyse,
     executer_route_admin,
     format_pourcent,
     options_echart_base,
@@ -34,6 +37,8 @@ from ma_receptionniste.pages.layout import CHEMIN_ANALYSE_VEILLE, etat_vide, pag
 from ma_receptionniste.pages.theme import date_courte
 from ma_receptionniste.recettes_exports import MIME_EXCEL
 from ma_receptionniste.tenant import run_io
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _export_veille_xlsx(horizon: int = 60, type_chambre: str | None = None) -> Response:
@@ -84,7 +89,7 @@ _COULEUR_SIGNAL = {
 }
 
 
-@ui.page(CHEMIN_ANALYSE_VEILLE)
+@ui.page(CHEMIN_ANALYSE_VEILLE, response_timeout=15.0)
 async def analyse_veille() -> PlainTextResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
@@ -94,15 +99,14 @@ async def analyse_veille() -> PlainTextResponse | None:
     aujourd_hui = await run_io(aujourd_hui_hotel)
     if aujourd_hui is None or ui.context.client.is_deleted:
         return None
-    rapport_init = await run_io(charger_veille_tarifaire, 60, aujourd_hui=aujourd_hui)
-    if rapport_init is None or ui.context.client.is_deleted:
-        return None
 
     etat: dict = {
         "horizon": 60,
         "type_chambre": "",
         "remboursable": "tous",
-        "rapport": rapport_init,
+        "rapport": None,
+        "erreur": None,
+        "compset_charge": False,
     }
 
     with page(CHEMIN_ANALYSE_VEILLE, "Veille tarifaire", responsive=True):
@@ -140,6 +144,8 @@ async def analyse_veille() -> PlainTextResponse | None:
 
             @ui.refreshable
             async def liste_conc() -> None:
+                if not etat["compset_charge"]:
+                    return
                 concs = await run_io(lister_concurrents)
                 if concs is None or ui.context.client.is_deleted:
                     return
@@ -196,6 +202,11 @@ async def analyse_veille() -> PlainTextResponse | None:
             await liste_conc()
             with ui.row().classes("w-full justify-end"):
                 ui.button("Fermer", on_click=dialogue_compset.close).props("flat color=ardoise")
+
+        async def _ouvrir_compset() -> None:
+            etat["compset_charge"] = True
+            await liste_conc.refresh()
+            dialogue_compset.open()
 
         # Dialogue Saisie manuelle d'un relevé
         with (
@@ -323,7 +334,7 @@ async def analyse_veille() -> PlainTextResponse | None:
                             value=etat["remboursable"],
                         ).classes("w-44")
                     with ui.row().classes("items-center gap-2 flex-wrap"):
-                        ui.button("Compset", icon="hotel", on_click=dialogue_compset.open).props(
+                        ui.button("Compset", icon="hotel", on_click=_ouvrir_compset).props(
                             "outline dense color=primary"
                         ).mark("btn-gerer-compset")
                         ui.button("Saisir un relevé", icon="add", on_click=_ouvrir_releve).props(
@@ -343,15 +354,24 @@ async def analyse_veille() -> PlainTextResponse | None:
                     ui.navigate.to("/login")
                     return
                 remb_param = None if etat["remboursable"] == "tous" else (etat["remboursable"] == "oui")
-                r = await run_io(
-                    charger_veille_tarifaire,
-                    int(etat["horizon"]),
-                    type_chambre=etat["type_chambre"] or None,
-                    remboursable=remb_param,
-                    aujourd_hui=aujourd_hui,
-                )
+                try:
+                    r = await run_io(
+                        charger_veille_tarifaire,
+                        int(etat["horizon"]),
+                        type_chambre=etat["type_chambre"] or None,
+                        remboursable=remb_param,
+                        aujourd_hui=aujourd_hui,
+                    )
+                except Exception:
+                    _LOGGER.exception("Erreur lors du chargement de la page Veille tarifaire")
+                    if not ui.context.client.is_deleted:
+                        etat["erreur"] = "Impossible de charger la veille tarifaire."
+                        etat["rapport"] = None
+                        await contenu.refresh()
+                    return
                 if r is None or ui.context.client.is_deleted:
                     return
+                etat["erreur"] = None
                 etat["rapport"] = r
                 await contenu.refresh()
 
@@ -366,6 +386,9 @@ async def analyse_veille() -> PlainTextResponse | None:
                     await _recharger()
 
             async def _telecharger() -> None:
+                if etat["rapport"] is None:
+                    ui.notify("Chargement des données en cours…", type="info")
+                    return
                 btn_xlsx.props("loading")
                 try:
                     if not await run_io(est_admin_hotel_courant):
@@ -386,7 +409,13 @@ async def analyse_veille() -> PlainTextResponse | None:
 
             @ui.refreshable
             def contenu() -> None:
-                r: RapportVeille = etat["rapport"]
+                if etat["erreur"]:
+                    etat_erreur_analyse(etat["erreur"], _recharger)
+                    return
+                r: RapportVeille | None = etat["rapport"]
+                if r is None:
+                    etat_chargement("Chargement de la veille tarifaire…")
+                    return
                 actifs = [c for c in r.concurrents if c.actif and c.id is not None]
 
                 with ui.element("div").classes("w-full analyse-kpi-grille"):
@@ -544,4 +573,8 @@ async def analyse_veille() -> PlainTextResponse | None:
                                                         ui.label(format_euros(tarif.prix_centimes or 0))
 
             contenu()
+    await ui.context.client.connected()
+    if ui.context.client.is_deleted:
+        return None
+    await _recharger()
     return None

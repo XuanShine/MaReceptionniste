@@ -160,3 +160,96 @@ def test_pilotage_isolation_rls(base, hotel_defaut_id: int) -> None:
     )
     with contexte_hotel(autre.hotel.id):
         assert lister_objectifs_annee(2026) == []
+
+
+def test_pilotage_taxes_forfait_nuitee_et_saisonnalite_volume(base) -> None:
+    from datetime import timedelta
+
+    from ma_receptionniste.models import (
+        ModeCalculTaxeSejour,
+        SejourTaxeSejour,
+        SejourTaxeSejourDate,
+        StatutCollecteTaxe,
+    )
+    from ma_receptionniste.taxes_sejour import creer_taxe_sejour
+
+    taxe_id = creer_taxe_sejour("Taxe séjour test", 200, par_defaut=False)
+
+    with Session(base) as session:
+        ch = Chambre(nom="201", position=1)
+        session.add(ch)
+        session.flush()
+
+        # Séjour à cheval sur fin novembre / début décembre avec taxe forfait + taxe par nuit datée
+        r_tax = Reservation(nom_occupant="Client Taxe", statut=StatutReservation.parti)
+        session.add(r_tax)
+        session.flush()
+        s_tax = Sejour(
+            reservation_id=r_tax.id,
+            chambre_id=ch.id,
+            date_debut=date(2026, 11, 29),
+            date_fin=date(2026, 12, 3),  # 4 nuits : 2 en nov, 2 en déc
+            adultes=2,
+            prix_nuit_centimes=10000,
+            montant_total_centimes=40001,  # reste 1 centime réparti sur 1re nuit (nov)
+        )
+        session.add(s_tax)
+        session.flush()
+        t_nuit = SejourTaxeSejour(
+            sejour_id=s_tax.id,
+            taxe_sejour_id=taxe_id,
+            libelle="Taxe nuit",
+            prix_unitaire_centimes=200,
+            mode_calcul=ModeCalculTaxeSejour.par_adulte_et_nuit,
+            quantite_par_nuit=2,
+            quantite=8,
+            statut_collecte=StatutCollecteTaxe.a_collecter,
+        )
+        t_forfait = SejourTaxeSejour(
+            sejour_id=s_tax.id,
+            taxe_sejour_id=taxe_id,
+            libelle="Taxe forfait",
+            prix_unitaire_centimes=1000,
+            mode_calcul=ModeCalculTaxeSejour.forfait_sejour,
+            quantite_par_nuit=0,
+            quantite=1,
+            statut_collecte=StatutCollecteTaxe.a_collecter,
+        )
+        session.add_all([t_nuit, t_forfait])
+        session.flush()
+        # 1 seule nuit datée en décembre sur t_nuit
+        session.add(SejourTaxeSejourDate(sejour_taxe_sejour_id=t_nuit.id, date=date(2026, 12, 1)))
+
+        # Volume multi-années (180 séjours sur 2025-2026)
+        for i in range(180):
+            d_arr = date(2025, 1, 1) + timedelta(days=i * 4)
+            if date(2026, 11, 25) <= d_arr <= date(2026, 12, 5):
+                continue
+            r_b = Reservation(nom_occupant=f"Sais {i}", statut=StatutReservation.parti)
+            session.add(r_b)
+            session.flush()
+            session.add(
+                Sejour(
+                    reservation_id=r_b.id,
+                    chambre_id=ch.id,
+                    date_debut=d_arr,
+                    date_fin=d_arr + timedelta(days=1),
+                    prix_nuit_centimes=9000,
+                )
+            )
+        session.commit()
+
+    rapport = charger_pilotage(
+        date(2026, 12, 1),
+        date(2026, 12, 2),
+        comparaison="n_moins_1",
+        aujourd_hui=date(2026, 12, 18),
+    )
+    # 2 nuits en déc : 2 × 10000 = 20000 (le reste de 1 centime était sur la nuit du 29/11)
+    assert rapport.indicateurs.ca_hebergement_centimes == 20000
+    # Taxe forfait proratisée (1000 * 2/4 = 500) + 1 nuit datée (2 * 200 = 400) = 900
+    assert rapport.indicateurs.ca_taxe_sejour_centimes == 900
+    # Vérifier la saisonnalité 2026 vs 2025 sur décembre
+    dec = next(m for m in rapport.saisonnalite_annuelle if m.mois == 12)
+    assert dec.ca_hebergement_centimes > 0
+    assert dec.ca_hebergement_n1_centimes > 0

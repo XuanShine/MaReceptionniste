@@ -9,10 +9,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from ma_receptionniste.facturation import (
-    montant_consommation,
-    nuits,
-)
+from ma_receptionniste.facturation import nuits
 from ma_receptionniste.models import (
     LIBELLES_CATEGORIE_PRODUIT,
     STATUTS_INACTIFS,
@@ -46,6 +43,7 @@ __all__ = [
     "mois_precedent",
     "mois_suivant",
     "montants_par_nuit_sejour",
+    "montants_par_nuit_valeurs",
     "nom_client_reservation",
     "noms_chambres_tries",
     "periode_comparaison",
@@ -184,27 +182,46 @@ def noms_chambres_tries(sejours: list[Sejour]) -> str:
     return ", ".join(noms) if noms else "—"
 
 
-def montants_par_nuit_sejour(sejour: Sejour, debut: date, fin_exclue: date) -> list[tuple[date, int]]:
-    """Répartit exactement le montant hébergement du séjour sur les nuits de [debut, fin_exclue)."""
-    n_total = nuits(sejour.date_debut, sejour.date_fin)
+def montants_par_nuit_valeurs(
+    date_debut: date,
+    date_fin: date,
+    prix_nuit_centimes: int,
+    montant_total_centimes: int | None,
+    debut: date,
+    fin_exclue: date,
+) -> list[tuple[date, int]]:
+    """Répartit exactement le montant hébergement d'un séjour sur les nuits de [debut, fin_exclue)."""
+    n_total = nuits(date_debut, date_fin)
     if n_total <= 0:
         return []
-    chevauche_debut = max(sejour.date_debut, debut)
-    chevauche_fin = min(sejour.date_fin, fin_exclue)
+    chevauche_debut = max(date_debut, debut)
+    chevauche_fin = min(date_fin, fin_exclue)
     if chevauche_debut >= chevauche_fin:
         return []
-    if sejour.montant_total_centimes is None:
+    if montant_total_centimes is None:
         return [
-            (chevauche_debut + timedelta(days=i), sejour.prix_nuit_centimes)
+            (chevauche_debut + timedelta(days=i), prix_nuit_centimes)
             for i in range((chevauche_fin - chevauche_debut).days)
         ]
-    base, reste = divmod(sejour.montant_total_centimes, n_total)
+    base, reste = divmod(montant_total_centimes, n_total)
     resultat: list[tuple[date, int]] = []
     for idx in range(n_total):
-        jour = sejour.date_debut + timedelta(days=idx)
+        jour = date_debut + timedelta(days=idx)
         if chevauche_debut <= jour < chevauche_fin:
             resultat.append((jour, base + (1 if idx < reste else 0)))
     return resultat
+
+
+def montants_par_nuit_sejour(sejour: Sejour, debut: date, fin_exclue: date) -> list[tuple[date, int]]:
+    """Répartit exactement le montant hébergement du séjour sur les nuits de [debut, fin_exclue)."""
+    return montants_par_nuit_valeurs(
+        sejour.date_debut,
+        sejour.date_fin,
+        sejour.prix_nuit_centimes,
+        sejour.montant_total_centimes,
+        debut,
+        fin_exclue,
+    )
 
 
 def bloquees_par_jour(
@@ -301,17 +318,17 @@ def consommations_ttc_periode(session: Session, debut: date, fin_exclue: date, t
 
     borne_debut, borne_fin = bornes_utc_jours(debut, fin_exclue)
     ponctuelles = session.exec(
-        select(Consommation)
+        select(Consommation.date, Consommation.quantite, Consommation.prix_unitaire_centimes)
         .join(Reservation, Reservation.id == Consommation.reservation_id)
         .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Consommation.quantite_par_jour.is_(None))
         .where(Consommation.date >= borne_debut)
         .where(Consommation.date < borne_fin)
     ).all()
-    for conso in ponctuelles:
-        jour = en_local(conso.date, tz).date()
+    for date_conso, qte, pu in ponctuelles:
+        jour = en_local(date_conso, tz).date()
         if debut <= jour < fin_exclue:
-            montant = montant_consommation(conso)
+            montant = int(qte) * int(pu)
             par_jour[jour] += montant
             total += montant
     return total, par_jour

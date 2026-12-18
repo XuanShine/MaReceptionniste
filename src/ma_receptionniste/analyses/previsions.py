@@ -23,6 +23,7 @@ from ma_receptionniste.analyses.communs import (
     en_local,
     mois_suivant,
     montants_par_nuit_sejour,
+    montants_par_nuit_valeurs,
     nom_client_reservation,
     noms_chambres_tries,
 )
@@ -240,7 +241,13 @@ def _calculer_otb_par_jour(
     evenements = evenements_visibles_en_session(session, debut, fin_exclue)
     bloquees = bloquees_par_jour(evenements, chambres_ids, debut, fin_exclue)
     sejours = session.exec(
-        select(Sejour, Reservation)
+        select(
+            Sejour.date_debut,
+            Sejour.date_fin,
+            Sejour.prix_nuit_centimes,
+            Sejour.montant_total_centimes,
+            Reservation.statut,
+        )
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Sejour.date_debut < fin_exclue)
@@ -261,9 +268,11 @@ def _calculer_otb_par_jour(
         }
         courant += timedelta(days=1)
 
-    for sejour, res in sejours:
-        est_option = res.statut == StatutReservation.option_devis
-        for jour_nuit, montant_nuit in montants_par_nuit_sejour(sejour, debut, fin_exclue):
+    for d_deb, d_fin, prix_nuit, montant_tot, statut in sejours:
+        est_option = statut == StatutReservation.option_devis
+        for jour_nuit, montant_nuit in montants_par_nuit_valeurs(
+            d_deb, d_fin, prix_nuit, montant_tot, debut, fin_exclue
+        ):
             slot = par_jour.get(jour_nuit)
             if slot is None:
                 continue
@@ -410,7 +419,14 @@ def _stly_par_jour(
     limite_local = datetime.combine(as_of + timedelta(days=1), time.min, tzinfo=tz)
     limite_utc = limite_local.astimezone(UTC)
     sejours = session.exec(
-        select(Sejour, Reservation)
+        select(
+            Sejour.date_debut,
+            Sejour.date_fin,
+            Sejour.prix_nuit_centimes,
+            Sejour.montant_total_centimes,
+            Reservation.statut,
+            Reservation.annulee_le,
+        )
         .join(Reservation, Reservation.id == Sejour.reservation_id)
         .where(Reservation.statut != StatutReservation.option_devis)
         .where(Reservation.date_creation < limite_utc)
@@ -419,12 +435,14 @@ def _stly_par_jour(
     ).all()
 
     agg: dict[date, list[int]] = defaultdict(lambda: [0, 0])
-    for sejour, res in sejours:
-        est_inactif = res.statut in STATUTS_INACTIFS
+    for d_deb, d_fin, prix_nuit, montant_tot, statut, annulee_le in sejours:
+        est_inactif = statut in STATUTS_INACTIFS
         if est_inactif:
-            if res.annulee_le is None or en_local(res.annulee_le, tz) < limite_local:
+            if annulee_le is None or en_local(annulee_le, tz) < limite_local:
                 continue
-        for jour_nuit, montant_nuit in montants_par_nuit_sejour(sejour, debut_n1, fin_n1_exclue):
+        for jour_nuit, montant_nuit in montants_par_nuit_valeurs(
+            d_deb, d_fin, prix_nuit, montant_tot, debut_n1, fin_n1_exclue
+        ):
             agg[jour_nuit][0] += 1
             agg[jour_nuit][1] += montant_nuit
     del chambres
@@ -678,21 +696,22 @@ def charger_previsions(
         fin_horizon = ref + timedelta(days=horizon)
         fin_calcul = max(fin_12m, fin_horizon)
 
-        otb_map = _calculer_otb_par_jour(session, debut_horizon, fin_calcul, chambres)
-        # N-1 sur même plage
+        debut_m0_n1 = decaler_annee(debut_m0, -1)
         debut_n1 = decaler_annee(debut_horizon, -1)
         fin_n1 = decaler_annee(fin_calcul, -1)
         as_of = decaler_annee(ref, -1)
+
+        otb_complet = _calculer_otb_par_jour(session, debut_m0, fin_calcul, chambres)
         stly_map, stly_depuis_snapshot = _stly_par_jour(session, debut_n1, fin_n1, as_of, chambres, tz)
-        final_n1_map = _calculer_otb_par_jour(session, debut_n1, fin_n1, chambres)
+        fn1_complet = _calculer_otb_par_jour(session, debut_m0_n1, fin_n1, chambres)
 
         # Synthèse sur l'horizon choisi
-        nv_h = sum(otb_map[debut_horizon + timedelta(days=i)]["vendables"] for i in range(horizon))
-        bl_h = sum(otb_map[debut_horizon + timedelta(days=i)]["bloquees"] for i in range(horizon))
-        cf_h = sum(otb_map[debut_horizon + timedelta(days=i)]["confirmees"] for i in range(horizon))
-        op_h = sum(otb_map[debut_horizon + timedelta(days=i)]["options"] for i in range(horizon))
-        ca_h = sum(otb_map[debut_horizon + timedelta(days=i)]["ca_conf"] for i in range(horizon))
-        ca_op_h = sum(otb_map[debut_horizon + timedelta(days=i)]["ca_opt"] for i in range(horizon))
+        nv_h = sum(otb_complet[debut_horizon + timedelta(days=i)]["vendables"] for i in range(horizon))
+        bl_h = sum(otb_complet[debut_horizon + timedelta(days=i)]["bloquees"] for i in range(horizon))
+        cf_h = sum(otb_complet[debut_horizon + timedelta(days=i)]["confirmees"] for i in range(horizon))
+        op_h = sum(otb_complet[debut_horizon + timedelta(days=i)]["options"] for i in range(horizon))
+        ca_h = sum(otb_complet[debut_horizon + timedelta(days=i)]["ca_conf"] for i in range(horizon))
+        ca_op_h = sum(otb_complet[debut_horizon + timedelta(days=i)]["ca_opt"] for i in range(horizon))
 
         horizon_n1_jours = (decaler_annee(fin_horizon, -1) - debut_n1).days
         stly_n = 0
@@ -705,7 +724,7 @@ def charger_previsions(
             sn, sca = stly_map.get(dn1, (0, 0))
             stly_n += sn
             stly_ca += sca
-            fslot = final_n1_map.get(dn1)
+            fslot = fn1_complet.get(dn1)
             if fslot is not None:
                 fn1_n += fslot["confirmees"]
                 fn1_ca += fslot["ca_conf"]
@@ -744,16 +763,6 @@ def charger_previsions(
             for o in session.exec(select(ObjectifMensuel).where(ObjectifMensuel.annee.in_(annees_fc))).all()
         }
         forecast: list[LigneForecastMois] = []
-        # Pour le mois en cours, ajouter aussi le réalisé passé du début du mois jusqu'à ref
-        otb_debut_mois = _calculer_otb_par_jour(session, debut_m0, ref, chambres) if debut_m0 < ref else {}
-        otb_complet = {**otb_debut_mois, **otb_map}
-        fn1_debut_mois = (
-            _calculer_otb_par_jour(session, decaler_annee(debut_m0, -1), decaler_annee(ref, -1), chambres)
-            if debut_m0 < ref
-            else {}
-        )
-        fn1_complet = {**fn1_debut_mois, **final_n1_map}
-
         cur_m = debut_m0
         for _ in range(12):
             next_m = mois_suivant(cur_m)
@@ -859,7 +868,7 @@ def charger_previsions(
         tension: list[LigneTensionJour] = []
         for i in range(horizon):
             d = debut_horizon + timedelta(days=i)
-            slot = otb_map[d]
+            slot = otb_complet[d]
             ev_jour = tuple(
                 EvenementTension(
                     note=ev.get("note") or "",

@@ -15,7 +15,7 @@ from sqlmodel import select
 from ma_receptionniste.analyses.communs import (
     bloquees_par_jour,
     cle_normalisee,
-    montants_par_nuit_sejour,
+    montants_par_nuit_valeurs,
 )
 from ma_receptionniste.db import get_session
 from ma_receptionniste.evenements import evenements_visibles_en_session
@@ -455,7 +455,12 @@ def charger_veille_tarifaire(
         evenements = evenements_visibles_en_session(session, ref, fin)
         bloquees = bloquees_par_jour(evenements, chambres_ids, ref, fin)
         sejours = session.exec(
-            select(Sejour, Reservation)
+            select(
+                Sejour.date_debut,
+                Sejour.date_fin,
+                Sejour.prix_nuit_centimes,
+                Sejour.montant_total_centimes,
+            )
             .join(Reservation, Reservation.id == Sejour.reservation_id)
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Reservation.statut != StatutReservation.option_devis)
@@ -463,8 +468,8 @@ def charger_veille_tarifaire(
             .where(Sejour.date_fin > ref)
         ).all()
         occ_jour: dict[date, list[int]] = defaultdict(lambda: [0, 0])  # [nuits, ca]
-        for sejour, _ in sejours:
-            for j_nuit, m_nuit in montants_par_nuit_sejour(sejour, ref, fin):
+        for d_deb, d_fin, prix_nuit, montant_tot in sejours:
+            for j_nuit, m_nuit in montants_par_nuit_valeurs(d_deb, d_fin, prix_nuit, montant_tot, ref, fin):
                 occ_jour[j_nuit][0] += 1
                 occ_jour[j_nuit][1] += m_nuit
 

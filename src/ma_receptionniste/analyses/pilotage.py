@@ -15,18 +15,26 @@ from ma_receptionniste.analyses.communs import (
     bloquees_par_jour,
     bornes_periode,
     charger_commissions_map,
-    charger_sejours_periode,
     cle_normalisee,
     consommations_ttc_periode,
     libelle_plage,
-    montants_par_nuit_sejour,
+    montants_par_nuit_valeurs,
     periode_comparaison,
-    taxe_sejour_periode,
+    prorata_taxe_sejour,
 )
 from ma_receptionniste.db import get_session
 from ma_receptionniste.evenements import evenements_visibles_en_session
 from ma_receptionniste.facturation import aujourd_hui_hotel, fuseau_hotel, nuits
-from ma_receptionniste.models import Chambre, ObjectifMensuel
+from ma_receptionniste.models import (
+    STATUTS_INACTIFS,
+    Chambre,
+    ModeCalculTaxeSejour,
+    ObjectifMensuel,
+    Reservation,
+    Sejour,
+    SejourTaxeSejour,
+    SejourTaxeSejourDate,
+)
 
 __all__ = [
     "ErreurObjectif",
@@ -225,6 +233,66 @@ def supprimer_objectif_mensuel(annee: int, mois: int) -> bool:
         return True
 
 
+def _calculer_taxe_sejours_scalaires(
+    session: Session,
+    sejours_info: dict[int, tuple[int, int]],
+    debut: date,
+    fin_exclue: date,
+) -> int:
+    """Calcule la taxe de séjour sur [debut, fin_exclue) sans charger les graphes ORM Sejour."""
+    if not sejours_info:
+        return 0
+    ids = sorted(sejours_info)
+    lignes_taxe: list[tuple[int, ModeCalculTaxeSejour, int, int, int, int]] = []
+    ids_non_forfait: list[int] = []
+    for i in range(0, len(ids), 1000):
+        lot = ids[i : i + 1000]
+        for tid, sid, mode_raw, qte, qte_nuit, pu in session.exec(
+            select(
+                SejourTaxeSejour.id,
+                SejourTaxeSejour.sejour_id,
+                SejourTaxeSejour.mode_calcul,
+                SejourTaxeSejour.quantite,
+                SejourTaxeSejour.quantite_par_nuit,
+                SejourTaxeSejour.prix_unitaire_centimes,
+            ).where(SejourTaxeSejour.sejour_id.in_(lot))
+        ).all():
+            mode = (
+                mode_raw
+                if isinstance(mode_raw, ModeCalculTaxeSejour)
+                else ModeCalculTaxeSejour(str(mode_raw))
+            )
+            lignes_taxe.append((int(tid), int(sid), mode, int(qte), int(qte_nuit), int(pu)))
+            if mode is not ModeCalculTaxeSejour.forfait_sejour:
+                ids_non_forfait.append(int(tid))
+
+    if not lignes_taxe:
+        return 0
+
+    dates_par_ligne: dict[int, list[date]] = defaultdict(list)
+    for i in range(0, len(ids_non_forfait), 1000):
+        lot = ids_non_forfait[i : i + 1000]
+        for tid, jour in session.exec(
+            select(SejourTaxeSejourDate.sejour_taxe_sejour_id, SejourTaxeSejourDate.date).where(
+                SejourTaxeSejourDate.sejour_taxe_sejour_id.in_(lot)
+            )
+        ).all():
+            dates_par_ligne[int(tid)].append(jour)
+
+    total = 0
+    for tid, sid, mode, qte, qte_nuit, pu in lignes_taxe:
+        n_periode, n_total = sejours_info[sid]
+        if mode is ModeCalculTaxeSejour.forfait_sejour:
+            total += prorata_taxe_sejour(qte * pu, n_periode, n_total)
+        else:
+            dates_ligne = dates_par_ligne.get(tid)
+            nb_nuits_periode = (
+                sum(1 for jour in dates_ligne if debut <= jour < fin_exclue) if dates_ligne else n_periode
+            )
+            total += qte_nuit * nb_nuits_periode * pu
+    return total
+
+
 def _calculer_bloc(
     session: Session,
     debut: date,
@@ -243,51 +311,73 @@ def _calculer_bloc(
     nuits_vendables_jour = {d: max(len(chambres) - len(bloquees[d]), 0) for d in jours}
     nuits_vendables = sum(nuits_vendables_jour.values())
 
-    lignes = charger_sejours_periode(session, debut, fin_exclue) if nb_jours > 0 else []
+    lignes = (
+        session.exec(
+            select(
+                Sejour.id,
+                Sejour.reservation_id,
+                Sejour.chambre_id,
+                Sejour.date_debut,
+                Sejour.date_fin,
+                Sejour.prix_nuit_centimes,
+                Sejour.montant_total_centimes,
+                Sejour.adultes,
+                Sejour.enfants,
+                Reservation.partenaire,
+            )
+            .join(Reservation, Reservation.id == Sejour.reservation_id)
+            .where(Reservation.statut.notin_(STATUTS_INACTIFS))
+            .where(Sejour.date_debut < fin_exclue)
+            .where(Sejour.date_fin > debut)
+        ).all()
+        if nb_jours > 0
+        else []
+    )
     paires_occupees: set[tuple[date, int]] = set()
     occupees_par_jour: dict[date, set[int]] = defaultdict(set)
     ca_heb_par_jour: dict[date, int] = defaultdict(int)
     vendues_par_jour: dict[date, int] = defaultdict(int)
     nuits_vendues = 0
     ca_heb = 0
-    ca_taxe = 0
     commissions = 0
     personnes_nuits = 0
     reservations_actives: set[int] = set()
     bornes_res: dict[int, tuple[date, date]] = {}
+    sejours_taxe_info: dict[int, tuple[int, int]] = {}
 
-    for sejour, reservation in lignes:
-        n_total = nuits(sejour.date_debut, sejour.date_fin)
+    for sej_id, res_id, chambre_id, d_deb, d_fin, prix_nuit, montant_tot, adultes, enfants, partenaire in lignes:
+        n_total = nuits(d_deb, d_fin)
         if n_total <= 0:
             continue
-        repartition = montants_par_nuit_sejour(sejour, debut, fin_exclue)
+        repartition = montants_par_nuit_valeurs(d_deb, d_fin, prix_nuit, montant_tot, debut, fin_exclue)
         if not repartition:
             continue
         n_periode = len(repartition)
         heb = sum(m for _, m in repartition)
-        taxe = taxe_sejour_periode(sejour, debut, fin_exclue, n_periode, n_total)
-        taux_comm = commissions_map.get(cle_normalisee(reservation.partenaire), 0)
+        taux_comm = commissions_map.get(cle_normalisee(partenaire), 0)
         commissions += round(heb * taux_comm / 1000)
 
         nuits_vendues += n_periode
         ca_heb += heb
-        ca_taxe += taxe
-        personnes_nuits += max((sejour.adultes or 0) + (sejour.enfants or 0), 0) * n_periode
+        personnes_nuits += max((adultes or 0) + (enfants or 0), 0) * n_periode
+        if sej_id is not None:
+            sejours_taxe_info[int(sej_id)] = (n_periode, n_total)
 
-        if reservation.id is not None:
-            reservations_actives.add(reservation.id)
-            prec = bornes_res.get(reservation.id)
+        if res_id is not None:
+            reservations_actives.add(int(res_id))
+            prec = bornes_res.get(int(res_id))
             if prec is None:
-                bornes_res[reservation.id] = (sejour.date_debut, sejour.date_fin)
+                bornes_res[int(res_id)] = (d_deb, d_fin)
             else:
-                bornes_res[reservation.id] = (min(prec[0], sejour.date_debut), max(prec[1], sejour.date_fin))
+                bornes_res[int(res_id)] = (min(prec[0], d_deb), max(prec[1], d_fin))
 
         for jour_nuit, montant_nuit in repartition:
-            paires_occupees.add((jour_nuit, sejour.chambre_id))
-            occupees_par_jour[jour_nuit].add(sejour.chambre_id)
+            paires_occupees.add((jour_nuit, chambre_id))
+            occupees_par_jour[jour_nuit].add(chambre_id)
             ca_heb_par_jour[jour_nuit] += montant_nuit
             vendues_par_jour[jour_nuit] += 1
 
+    ca_taxe = _calculer_taxe_sejours_scalaires(session, sejours_taxe_info, debut, fin_exclue) if nb_jours > 0 else 0
     ca_conso, ca_conso_par_jour = consommations_ttc_periode(session, debut, fin_exclue, tz) if nb_jours > 0 else (0, {})
 
     nuits_occupees = len(paires_occupees)
@@ -497,34 +587,59 @@ def _construire_saisonnalite(
     session: Session,
     annee: int,
     chambres: list[Chambre],
-    commissions_map: dict[str, int],
-    tz,
 ) -> tuple[LigneSaisonnalite, ...]:
-    bloc_n = _calculer_bloc(session, date(annee, 1, 1), date(annee + 1, 1, 1), chambres, commissions_map, tz)
-    bloc_n1 = _calculer_bloc(session, date(annee - 1, 1, 1), date(annee, 1, 1), chambres, commissions_map, tz)
+    deb_2ans = date(annee - 1, 1, 1)
+    fin_2ans = date(annee + 1, 1, 1)
+    chambres_ids = [ch.id for ch in chambres if ch.id is not None]
+    nb_ch = len(chambres)
+    evenements = evenements_visibles_en_session(session, deb_2ans, fin_2ans)
+    bloquees = bloquees_par_jour(evenements, chambres_ids, deb_2ans, fin_2ans)
+
+    stats: dict[tuple[int, int], dict] = {
+        (a, m): {"nv": 0, "occ": set(), "sold": 0, "ca_h": 0}
+        for a in (annee - 1, annee)
+        for m in range(1, 13)
+    }
+    courant = deb_2ans
+    while courant < fin_2ans:
+        stats[(courant.year, courant.month)]["nv"] += max(nb_ch - len(bloquees[courant]), 0)
+        courant += timedelta(days=1)
+
+    lignes_sej = session.exec(
+        select(
+            Sejour.chambre_id,
+            Sejour.date_debut,
+            Sejour.date_fin,
+            Sejour.prix_nuit_centimes,
+            Sejour.montant_total_centimes,
+        )
+        .join(Reservation, Reservation.id == Sejour.reservation_id)
+        .where(Reservation.statut.notin_(STATUTS_INACTIFS))
+        .where(Sejour.date_debut < fin_2ans)
+        .where(Sejour.date_fin > deb_2ans)
+    ).all()
+    for chambre_id, d_deb, d_fin, prix_nuit, montant_tot in lignes_sej:
+        for jour_nuit, montant_nuit in montants_par_nuit_valeurs(
+            d_deb, d_fin, prix_nuit, montant_tot, deb_2ans, fin_2ans
+        ):
+            s = stats[(jour_nuit.year, jour_nuit.month)]
+            s["occ"].add((jour_nuit, chambre_id))
+            s["sold"] += 1
+            s["ca_h"] += montant_nuit
+
     objectifs = {
         obj.mois: obj.ca_hebergement_centimes
         for obj in session.exec(select(ObjectifMensuel).where(ObjectifMensuel.annee == annee)).all()
     }
 
-    def _agg_mois(bloc: dict) -> dict[int, dict]:
-        res = {m: {"nv": 0, "no": 0, "sold": 0, "ca_h": 0} for m in range(1, 13)}
-        for d in bloc["jours"]:
-            s = res[d.month]
-            s["nv"] += bloc["nuits_vendables_jour"].get(d, 0)
-            s["no"] += len(bloc["occupees_par_jour"].get(d, set()))
-            s["sold"] += bloc["vendues_par_jour"].get(d, 0)
-            s["ca_h"] += bloc["ca_heb_par_jour"].get(d, 0)
-        return res
-
-    m_n = _agg_mois(bloc_n)
-    m_n1 = _agg_mois(bloc_n1)
     lignes: list[LigneSaisonnalite] = []
     for mois in range(1, 13):
-        a = m_n[mois]
-        b = m_n1[mois]
-        to_n = round(a["no"] / a["nv"] * 100, 1) if a["nv"] > 0 else 0.0
-        to_b = round(b["no"] / b["nv"] * 100, 1) if b["nv"] > 0 else 0.0
+        a = stats[(annee, mois)]
+        b = stats[(annee - 1, mois)]
+        no_a = len(a["occ"])
+        no_b = len(b["occ"])
+        to_n = round(no_a / a["nv"] * 100, 1) if a["nv"] > 0 else 0.0
+        to_b = round(no_b / b["nv"] * 100, 1) if b["nv"] > 0 else 0.0
         obj_ca = objectifs.get(mois, 0)
         lignes.append(
             LigneSaisonnalite(
@@ -580,7 +695,7 @@ def charger_pilotage(
         serie = _construire_serie(bloc, bloc_comp, mode_mensuel=mode_mensuel)
         par_jour, sem_vs_wk = _construire_jours_semaine(bloc)
         annee_sais = d_deb.year
-        saisonnalite = _construire_saisonnalite(session, annee_sais, chambres, commissions_map, tz)
+        saisonnalite = _construire_saisonnalite(session, annee_sais, chambres)
 
     ind = bloc["indicateurs"]
     ind_c = bloc_comp["indicateurs"]

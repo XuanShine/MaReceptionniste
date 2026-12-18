@@ -6,6 +6,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+import sqlalchemy as sa
+from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
@@ -19,7 +21,7 @@ from ma_receptionniste.analyses.communs import (
     prorata_taxe_sejour,
 )
 from ma_receptionniste.db import get_session
-from ma_receptionniste.facturation import aujourd_hui_hotel, fuseau_hotel, montant_consommation, montant_sejour, nuits
+from ma_receptionniste.facturation import aujourd_hui_hotel, fuseau_hotel, montant_consommation, nuits
 from ma_receptionniste.models import (
     LIBELLES_STATUT_TAXE,
     STATUTS_INACTIFS,
@@ -229,13 +231,6 @@ def _libelle_statut(statut: StatutReservation) -> str:
     }.get(statut, str(statut))
 
 
-def _taxe_sejour_montant_total(sejour: Sejour) -> int:
-    total = 0
-    for ligne in sejour.taxes_sejour or []:
-        total += int(ligne.quantite) * int(ligne.prix_unitaire_centimes)
-    return total
-
-
 def _categorie_historique(description: str) -> str | None:
     for prefixe, lib in _PREFIXES_AUDIT:
         if description.startswith(prefixe):
@@ -263,12 +258,17 @@ def charger_tresorerie(
         codes_ota = {m.code for m in modes_liste if m.ota}
 
         # 1. Encaissements par date réelle de paiement
+        sej_arr_subq = (
+            select(Sejour.reservation_id.label("reservation_id"), func.min(Sejour.date_debut).label("d_arr"))
+            .group_by(Sejour.reservation_id)
+            .subquery()
+        )
         b_deb, b_fin = bornes_utc_jours(debut, fin_exclue)
         reglements_periode = session.exec(
-            select(Reglement)
+            select(Reglement.date, Reglement.montant_centimes, Reglement.mode, sej_arr_subq.c.d_arr)
+            .outerjoin(sej_arr_subq, sej_arr_subq.c.reservation_id == Reglement.reservation_id)
             .where(Reglement.date >= b_deb)
             .where(Reglement.date < b_fin)
-            .options(selectinload(Reglement.reservation).selectinload(Reservation.sejours))
         ).all()
 
         total_enc = pos_enc = remb_enc = acomptes_enc = nb_regl = nb_remb = 0
@@ -277,11 +277,11 @@ def charger_tresorerie(
         mode_mensuel = (fin_exclue - debut).days > 62
         par_mois_enc: dict[tuple[int, int], list[int]] = defaultdict(lambda: [0, 0, 0])
 
-        for regl in reglements_periode:
-            j_regl = en_local(regl.date, tz).date()
+        for date_regl, montant_brut, mode_regl, d_arr in reglements_periode:
+            j_regl = en_local(date_regl, tz).date()
             if not (debut <= j_regl < fin_exclue):
                 continue
-            montant = int(regl.montant_centimes)
+            montant = int(montant_brut)
             total_enc += montant
             nb_regl += 1
             if montant >= 0:
@@ -289,10 +289,9 @@ def charger_tresorerie(
             else:
                 remb_enc += montant
                 nb_remb += 1
-            d_arr = min((s.date_debut for s in regl.reservation.sejours), default=None) if regl.reservation else None
             if montant > 0 and d_arr is not None and j_regl < d_arr:
                 acomptes_enc += montant
-            pm = par_mode_agg[regl.mode]
+            pm = par_mode_agg[mode_regl]
             pm["nb"] += 1
             pm["montant"] += montant
             if mode_mensuel:
@@ -361,56 +360,131 @@ def charger_tresorerie(
             serie=tuple(serie_enc),
         )
 
-        # 2. Acomptes détenus & Balance âgée au jour J (sur toutes réservations pertinentes)
-        toutes_res = session.exec(
-            select(Reservation).options(
-                selectinload(Reservation.client),
-                selectinload(Reservation.sejours).selectinload(Sejour.chambre),
-                selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour),
-                selectinload(Reservation.consommations),
-                selectinload(Reservation.reglements),
-                selectinload(Reservation.factures),
+        # 2. Acomptes détenus & Balance âgée au jour J (agrégats SQL ciblés)
+        regl_sum_subq = (
+            select(
+                Reglement.reservation_id.label("reservation_id"),
+                func.sum(sa.cast(Reglement.montant_centimes, sa.BigInteger)).label("regle"),
             )
+            .group_by(Reglement.reservation_id)
+            .subquery()
+        )
+        acomptes_rows = session.exec(
+            select(Reservation.id, regl_sum_subq.c.regle)
+            .join(sej_arr_subq, sej_arr_subq.c.reservation_id == Reservation.id)
+            .join(regl_sum_subq, regl_sum_subq.c.reservation_id == Reservation.id)
+            .where(Reservation.statut.in_((StatutReservation.option_devis, StatutReservation.confirmee)))
+            .where(sej_arr_subq.c.d_arr > ref)
+            .where(regl_sum_subq.c.regle > 0)
         ).all()
+        acomptes_map: dict[int, int] = {int(rid): int(regle) for rid, regle in acomptes_rows if rid is not None}
+
+        montant_sej_expr = sa.case(
+            (Sejour.montant_total_centimes.is_not(None), sa.cast(Sejour.montant_total_centimes, sa.BigInteger)),
+            else_=sa.cast(Sejour.date_fin - Sejour.date_debut, sa.BigInteger)
+            * sa.cast(Sejour.prix_nuit_centimes, sa.BigInteger),
+        )
+        heb_subq = (
+            select(
+                Sejour.reservation_id.label("reservation_id"),
+                func.coalesce(func.sum(montant_sej_expr), 0).label("heb"),
+            )
+            .group_by(Sejour.reservation_id)
+            .subquery()
+        )
+        taxe_subq = (
+            select(
+                Sejour.reservation_id.label("reservation_id"),
+                func.coalesce(
+                    func.sum(
+                        sa.cast(SejourTaxeSejour.quantite, sa.BigInteger)
+                        * sa.cast(SejourTaxeSejour.prix_unitaire_centimes, sa.BigInteger)
+                    ),
+                    0,
+                ).label("taxe"),
+            )
+            .join(Sejour, Sejour.id == SejourTaxeSejour.sejour_id)
+            .group_by(Sejour.reservation_id)
+            .subquery()
+        )
+        conso_subq = (
+            select(
+                Consommation.reservation_id.label("reservation_id"),
+                func.coalesce(
+                    func.sum(
+                        sa.cast(Consommation.quantite, sa.BigInteger)
+                        * sa.cast(Consommation.prix_unitaire_centimes, sa.BigInteger)
+                    ),
+                    0,
+                ).label("conso"),
+            )
+            .group_by(Consommation.reservation_id)
+            .subquery()
+        )
+        has_fac_exists = select(Facture.id).where(Facture.reservation_id == Reservation.id).exists()
+        du_expr = heb_subq.c.heb + func.coalesce(taxe_subq.c.taxe, 0) + func.coalesce(conso_subq.c.conso, 0)
+        regle_expr = func.coalesce(regl_sum_subq.c.regle, 0)
+        creances_rows = session.exec(
+            select(Reservation.id, du_expr.label("du"), regle_expr.label("regle"))
+            .join(heb_subq, heb_subq.c.reservation_id == Reservation.id)
+            .outerjoin(taxe_subq, taxe_subq.c.reservation_id == Reservation.id)
+            .outerjoin(conso_subq, conso_subq.c.reservation_id == Reservation.id)
+            .outerjoin(regl_sum_subq, regl_sum_subq.c.reservation_id == Reservation.id)
+            .where(Reservation.statut != StatutReservation.option_devis)
+            .where(sa.or_(Reservation.statut.notin_(STATUTS_INACTIFS), has_fac_exists))
+            .where(du_expr > regle_expr)
+        ).all()
+        creances_map: dict[int, tuple[int, int]] = {
+            int(rid): (int(du), int(regle)) for rid, du, regle in creances_rows if rid is not None
+        }
+
+        ids_cibles = sorted(set(acomptes_map) | set(creances_map))
+        reservations_cibles: dict[int, Reservation] = {}
+        for i in range(0, len(ids_cibles), 500):
+            lot = ids_cibles[i : i + 500]
+            for res in session.exec(
+                select(Reservation)
+                .where(Reservation.id.in_(lot))
+                .options(
+                    selectinload(Reservation.client),
+                    selectinload(Reservation.sejours).selectinload(Sejour.chambre),
+                    selectinload(Reservation.factures),
+                )
+            ).all():
+                if res.id is not None:
+                    reservations_cibles[int(res.id)] = res
 
         acomptes_liste: list[DetailAcompteDetenu] = []
-        creances_liste: list[DetailCreance] = []
-        tranches_agg: dict[str, dict] = {cle: {"lib": lib, "nb": 0, "montant": 0} for cle, lib in _TRANCHES_BALANCE}
-
-        for res in toutes_res:
-            if not res.sejours:
+        for rid, regle in acomptes_map.items():
+            res = reservations_cibles.get(rid)
+            if res is None or not res.sejours:
                 continue
             d_arr = min(s.date_debut for s in res.sejours)
-            d_dep = max(s.date_fin for s in res.sejours)
-            regle = sum(int(r.montant_centimes) for r in res.reglements)
-            statut = res.statut
-
-            # Acomptes détenus : réservation active future (Option ou Confirmée) avec encaissement net > 0
-            if statut in (StatutReservation.option_devis, StatutReservation.confirmee) and d_arr > ref and regle > 0:
-                acomptes_liste.append(
-                    DetailAcompteDetenu(
-                        reservation_id=res.id or 0,
-                        reservation_uuid=res.uuid,
-                        client=nom_client_reservation(res),
-                        chambres=noms_chambres_tries(res.sejours),
-                        statut_libelle=_libelle_statut(statut),
-                        date_arrivee=d_arr,
-                        montant_acompte_centimes=regle,
-                    )
+            acomptes_liste.append(
+                DetailAcompteDetenu(
+                    reservation_id=rid,
+                    reservation_uuid=res.uuid,
+                    client=nom_client_reservation(res),
+                    chambres=noms_chambres_tries(res.sejours),
+                    statut_libelle=_libelle_statut(res.statut),
+                    date_arrivee=d_arr,
+                    montant_acompte_centimes=regle,
                 )
-
-            # Balance âgée : réservations non-option (actives ou inactives facturées) avec solde > 0
-            if statut == StatutReservation.option_devis:
-                continue
-            factures_act = factures_actives_reservation(res.factures)
-            est_inactif = statut in STATUTS_INACTIFS
-            if est_inactif and not factures_act:
-                continue
-            du = sum(montant_sejour(s) + _taxe_sejour_montant_total(s) for s in res.sejours) + sum(
-                montant_consommation(c) for c in res.consommations
             )
+
+        creances_liste: list[DetailCreance] = []
+        tranches_agg: dict[str, dict] = {cle: {"lib": lib, "nb": 0, "montant": 0} for cle, lib in _TRANCHES_BALANCE}
+        for rid, (du, regle) in creances_map.items():
+            res = reservations_cibles.get(rid)
+            if res is None or not res.sejours:
+                continue
             solde = du - regle
             if solde <= 0:
+                continue
+            d_dep = max(s.date_fin for s in res.sejours)
+            factures_act = factures_actives_reservation(res.factures)
+            est_inactif = res.statut in STATUTS_INACTIFS
+            if est_inactif and not factures_act:
                 continue
 
             fac_ref = max(factures_act, key=lambda f: f.numero) if factures_act else None
@@ -436,7 +510,7 @@ def charger_tresorerie(
             tranches_agg[tr_cle]["montant"] += solde
             creances_liste.append(
                 DetailCreance(
-                    reservation_id=res.id or 0,
+                    reservation_id=rid,
                     reservation_uuid=res.uuid,
                     client=nom_client_reservation(res),
                     chambres=noms_chambres_tries(res.sejours),
@@ -555,6 +629,7 @@ def charger_tresorerie(
             select(Historique)
             .where(Historique.date >= b_deb)
             .where(Historique.date < b_fin)
+            .where(sa.or_(*(Historique.description.like(f"{p}%") for p, _ in _PREFIXES_AUDIT)))
             .options(selectinload(Historique.user), selectinload(Historique.reservation))
             .order_by(Historique.date.desc())
         ).all()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 from fastapi.responses import PlainTextResponse, Response
@@ -14,6 +15,8 @@ from ma_receptionniste.auth import est_admin_hotel_courant
 from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros
 from ma_receptionniste.pages.analyses_communs import (
     carte_kpi_analyse,
+    etat_chargement,
+    etat_erreur_analyse,
     executer_route_admin,
     format_pourcent,
     options_echart_base,
@@ -24,6 +27,9 @@ from ma_receptionniste.pages.layout import CHEMIN_ANALYSE_TRESORERIE, etat_vide,
 from ma_receptionniste.pages.theme import date_courte
 from ma_receptionniste.recettes_exports import MIME_EXCEL
 from ma_receptionniste.tenant import run_io
+
+_LOGGER = logging.getLogger(__name__)
+_PAS_PAGINATION = 100
 
 
 def _export_balance_xlsx(destinataire: str = "tous") -> Response:
@@ -90,7 +96,7 @@ def _entetes(colonnes: tuple[tuple[str, bool], ...]) -> None:
                     ui.label(lib)
 
 
-@ui.page(CHEMIN_ANALYSE_TRESORERIE)
+@ui.page(CHEMIN_ANALYSE_TRESORERIE, response_timeout=15.0)
 async def analyse_tresorerie() -> PlainTextResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
@@ -102,19 +108,17 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
         return None
     _, deb_init, fin_ex_init = bornes_periode("mois_en_cours", aujourd_hui)
     fin_init = fin_ex_init - timedelta(days=1)
-    rapport_init = await run_io(
-        charger_tresorerie, deb_init, fin_init, aujourd_hui=aujourd_hui, filtre_destinataire="tous"
-    )
-    if rapport_init is None or ui.context.client.is_deleted:
-        return None
 
     etat: dict = {
         "periode": "mois_en_cours",
         "debut": deb_init,
         "fin": fin_init,
         "destinataire": "tous",
-        "rapport": rapport_init,
+        "rapport": None,
+        "erreur": None,
         "filtre_audit": "Toutes",
+        "limite_acomptes": _PAS_PAGINATION,
+        "limite_creances": _PAS_PAGINATION,
     }
 
     with page(CHEMIN_ANALYSE_TRESORERIE, "Trésorerie & Audit", responsive=True):
@@ -151,16 +155,27 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
                 if not await run_io(est_admin_hotel_courant):
                     ui.navigate.to("/login")
                     return
-                r = await run_io(
-                    charger_tresorerie,
-                    etat["debut"],
-                    etat["fin"],
-                    aujourd_hui=aujourd_hui,
-                    filtre_destinataire=etat["destinataire"],
-                )
+                try:
+                    r = await run_io(
+                        charger_tresorerie,
+                        etat["debut"],
+                        etat["fin"],
+                        aujourd_hui=aujourd_hui,
+                        filtre_destinataire=etat["destinataire"],
+                    )
+                except Exception:
+                    _LOGGER.exception("Erreur lors du chargement de la page Trésorerie & Audit")
+                    if not ui.context.client.is_deleted:
+                        etat["erreur"] = "Impossible de charger les données de trésorerie."
+                        etat["rapport"] = None
+                        await contenu.refresh()
+                    return
                 if r is None or ui.context.client.is_deleted:
                     return
+                etat["erreur"] = None
                 etat["rapport"] = r
+                etat["limite_acomptes"] = _PAS_PAGINATION
+                etat["limite_creances"] = _PAS_PAGINATION
                 await contenu.refresh()
 
             async def _changer_periode(e) -> None:
@@ -192,6 +207,9 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
                 await _recharger()
 
             async def _dl_balance() -> None:
+                if etat["rapport"] is None:
+                    ui.notify("Chargement des données en cours…", type="info")
+                    return
                 btn_bal.props("loading")
                 try:
                     if not await run_io(est_admin_hotel_courant):
@@ -205,6 +223,9 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
                     ui.download.content(data, filename=f"balance-agee-{aujourd_hui:%Y%m%d}.xlsx", media_type=MIME_EXCEL)
 
             async def _dl_taxe() -> None:
+                if etat["rapport"] is None:
+                    ui.notify("Chargement des données en cours…", type="info")
+                    return
                 btn_taxe.props("loading")
                 try:
                     if not await run_io(est_admin_hotel_courant):
@@ -226,7 +247,13 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
 
             @ui.refreshable
             def contenu() -> None:
-                r: RapportTresorerie = etat["rapport"]
+                if etat["erreur"]:
+                    etat_erreur_analyse(etat["erreur"], _recharger)
+                    return
+                r: RapportTresorerie | None = etat["rapport"]
+                if r is None:
+                    etat_chargement("Chargement de la trésorerie et de l'audit…")
+                    return
                 enc = r.encaissements
                 aud = r.audit
                 with ui.tabs().props("dense no-caps active-color=primary indicator-color=primary") as tabs:
@@ -321,30 +348,57 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
                                 if not r.acomptes_detenus:
                                     etat_vide("savings", "Aucun acompte en attente de séjour.")
                                 else:
-                                    with ui.element("div").classes("w-full overflow-x-auto"):
-                                        with ui.element("table").classes("recettes-table"):
-                                            _entetes(
-                                                (
-                                                    ("Réservation", False),
-                                                    ("Arrivée", False),
-                                                    ("Statut", False),
-                                                    ("Acompte", True),
+
+                                    @ui.refreshable
+                                    def table_acomptes() -> None:
+                                        limite = etat["limite_acomptes"]
+                                        visibles = r.acomptes_detenus[:limite]
+                                        with ui.element("div").classes("w-full overflow-x-auto"):
+                                            with ui.element("table").classes("recettes-table"):
+                                                _entetes(
+                                                    (
+                                                        ("Réservation", False),
+                                                        ("Arrivée", False),
+                                                        ("Statut", False),
+                                                        ("Acompte", True),
+                                                    )
                                                 )
-                                            )
-                                            with ui.element("tbody"):
-                                                for a in r.acomptes_detenus:
-                                                    with ui.element("tr"):
-                                                        with ui.element("td"):
-                                                            ui.link(
-                                                                f"#{a.reservation_id} · {a.client}",
-                                                                f"/reservations/{a.reservation_uuid}",
-                                                            ).classes("text-primary no-underline hover:underline")
-                                                        with ui.element("td").classes("whitespace-nowrap"):
-                                                            ui.label(date_courte(a.date_arrivee))
-                                                        with ui.element("td"):
-                                                            ui.label(a.statut_libelle)
-                                                        with ui.element("td").classes("recettes-droite font-medium"):
-                                                            ui.label(format_euros(a.montant_acompte_centimes))
+                                                with ui.element("tbody"):
+                                                    for a in visibles:
+                                                        with ui.element("tr"):
+                                                            with ui.element("td"):
+                                                                ui.link(
+                                                                    f"#{a.reservation_id} · {a.client}",
+                                                                    f"/reservations/{a.reservation_uuid}",
+                                                                ).classes("text-primary no-underline hover:underline")
+                                                            with ui.element("td").classes("whitespace-nowrap"):
+                                                                ui.label(date_courte(a.date_arrivee))
+                                                            with ui.element("td"):
+                                                                ui.label(a.statut_libelle)
+                                                            with ui.element("td").classes(
+                                                                "recettes-droite font-medium"
+                                                            ):
+                                                                ui.label(format_euros(a.montant_acompte_centimes))
+                                        if len(r.acomptes_detenus) > limite:
+
+                                            def _plus_acomptes() -> None:
+                                                etat["limite_acomptes"] += _PAS_PAGINATION
+                                                table_acomptes.refresh()
+
+                                            with ui.row().classes(
+                                                "w-full items-center justify-between px-4 py-2"
+                                                " border-t border-slate-200"
+                                            ):
+                                                ui.label(
+                                                    f"Affichage de {len(visibles)} sur"
+                                                    f" {len(r.acomptes_detenus)} acomptes"
+                                                ).classes("text-xs text-ardoise")
+                                                ui.button(
+                                                    f"Afficher {_PAS_PAGINATION} de plus",
+                                                    on_click=_plus_acomptes,
+                                                ).props("flat dense no-caps color=primary")
+
+                                    table_acomptes()
 
                     # 2. Balance âgée
                     with ui.tab_panel("balance").classes("p-0 flex flex-col gap-4"):
@@ -369,44 +423,68 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
                             if not r.creances:
                                 etat_vide("check_circle", "Aucune créance impayée.")
                             else:
-                                with ui.element("div").classes("w-full overflow-x-auto"):
-                                    with ui.element("table").classes("recettes-table"):
-                                        _entetes(
-                                            (
-                                                ("Réservation", False),
-                                                ("Type", False),
-                                                ("Échéance", False),
-                                                ("Retard", True),
-                                                ("Tranche", False),
-                                                ("Dû", True),
-                                                ("Réglé", True),
-                                                ("Solde", True),
+
+                                @ui.refreshable
+                                def table_creances() -> None:
+                                    limite = etat["limite_creances"]
+                                    visibles = r.creances[:limite]
+                                    with ui.element("div").classes("w-full overflow-x-auto"):
+                                        with ui.element("table").classes("recettes-table"):
+                                            _entetes(
+                                                (
+                                                    ("Réservation", False),
+                                                    ("Type", False),
+                                                    ("Échéance", False),
+                                                    ("Retard", True),
+                                                    ("Tranche", False),
+                                                    ("Dû", True),
+                                                    ("Réglé", True),
+                                                    ("Solde", True),
+                                                )
                                             )
-                                        )
-                                        with ui.element("tbody"):
-                                            for c in r.creances:
-                                                with ui.element("tr"):
-                                                    with ui.element("td"):
-                                                        ui.link(
-                                                            f"#{c.reservation_id} · {c.client}",
-                                                            f"/reservations/{c.reservation_uuid}",
-                                                        ).classes("text-primary no-underline hover:underline")
-                                                    with ui.element("td"):
-                                                        ui.label(c.destinataire_type)
-                                                    with ui.element("td").classes("whitespace-nowrap"):
-                                                        ui.label(date_courte(c.date_echeance))
-                                                    with ui.element("td").classes("recettes-droite"):
-                                                        ui.label(f"{c.jours_retard} j" if c.jours_retard > 0 else "—")
-                                                    with ui.element("td"):
-                                                        ui.label(c.tranche_libelle)
-                                                    with ui.element("td").classes("recettes-droite"):
-                                                        ui.label(format_euros(c.montant_du_centimes))
-                                                    with ui.element("td").classes("recettes-droite"):
-                                                        ui.label(format_euros(c.montant_regle_centimes))
-                                                    with ui.element("td").classes(
-                                                        "recettes-droite font-semibold text-negative"
-                                                    ):
-                                                        ui.label(format_euros(c.solde_centimes))
+                                            with ui.element("tbody"):
+                                                for c in visibles:
+                                                    with ui.element("tr"):
+                                                        with ui.element("td"):
+                                                            ui.link(
+                                                                f"#{c.reservation_id} · {c.client}",
+                                                                f"/reservations/{c.reservation_uuid}",
+                                                            ).classes("text-primary no-underline hover:underline")
+                                                        with ui.element("td"):
+                                                            ui.label(c.destinataire_type)
+                                                        with ui.element("td").classes("whitespace-nowrap"):
+                                                            ui.label(date_courte(c.date_echeance))
+                                                        with ui.element("td").classes("recettes-droite"):
+                                                            txt_ret = f"{c.jours_retard} j" if c.jours_retard else "—"
+                                                            ui.label(txt_ret)
+                                                        with ui.element("td"):
+                                                            ui.label(c.tranche_libelle)
+                                                        with ui.element("td").classes("recettes-droite"):
+                                                            ui.label(format_euros(c.montant_du_centimes))
+                                                        with ui.element("td").classes("recettes-droite"):
+                                                            ui.label(format_euros(c.montant_regle_centimes))
+                                                        with ui.element("td").classes(
+                                                            "recettes-droite font-semibold text-negative"
+                                                        ):
+                                                            ui.label(format_euros(c.solde_centimes))
+                                    if len(r.creances) > limite:
+
+                                        def _plus_creances() -> None:
+                                            etat["limite_creances"] += _PAS_PAGINATION
+                                            table_creances.refresh()
+
+                                        with ui.row().classes(
+                                            "w-full items-center justify-between px-4 py-2 border-t border-slate-200"
+                                        ):
+                                            ui.label(
+                                                f"Affichage de {len(visibles)} sur {len(r.creances)} créances"
+                                            ).classes("text-xs text-ardoise")
+                                            ui.button(
+                                                f"Afficher {_PAS_PAGINATION} de plus",
+                                                on_click=_plus_creances,
+                                            ).props("flat dense no-caps color=primary")
+
+                                table_creances()
 
                     # 3. Taxe de séjour
                     with ui.tab_panel("taxe").classes("p-0 flex flex-col gap-4"):
@@ -591,4 +669,8 @@ async def analyse_tresorerie() -> PlainTextResponse | None:
                             table_journal()
 
             contenu()
+    await ui.context.client.connected()
+    if ui.context.client.is_deleted:
+        return None
+    await _recharger()
     return None

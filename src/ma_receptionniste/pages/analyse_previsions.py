@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi.responses import PlainTextResponse, Response
 from nicegui import app, ui
 
@@ -16,6 +18,8 @@ from ma_receptionniste.auth import est_admin_hotel_courant
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.pages.analyses_communs import (
     carte_kpi_analyse,
+    etat_chargement,
+    etat_erreur_analyse,
     executer_route_admin,
     format_pourcent,
     options_echart_base,
@@ -25,6 +29,8 @@ from ma_receptionniste.pages.layout import CHEMIN_ANALYSE_PREVISIONS, etat_vide,
 from ma_receptionniste.pages.theme import date_courte
 from ma_receptionniste.recettes_exports import MIME_EXCEL
 from ma_receptionniste.tenant import run_io
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _export_previsions_xlsx(horizon: int = 90, pickup: int = 7) -> Response:
@@ -51,22 +57,20 @@ def enregistrer_routes_previsions() -> None:
 enregistrer_routes_previsions()
 
 
-@ui.page(CHEMIN_ANALYSE_PREVISIONS)
+@ui.page(CHEMIN_ANALYSE_PREVISIONS, response_timeout=15.0)
 async def analyse_previsions() -> PlainTextResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
         return refus
     if ui.context.client.is_deleted:
         return None
-    rapport_init = await run_io(charger_previsions, 90, fenetre_pickup_jours=7)
-    if rapport_init is None or ui.context.client.is_deleted:
-        return None
 
     etat: dict = {
         "horizon": 90,
         "pickup": 7,
         "filtre_tension": "tous",
-        "rapport": rapport_init,
+        "rapport": None,
+        "erreur": None,
     }
 
     with page(CHEMIN_ANALYSE_PREVISIONS, "Prévisions & Pick-up", responsive=True):
@@ -172,13 +176,22 @@ async def analyse_previsions() -> PlainTextResponse | None:
                 if not await run_io(est_admin_hotel_courant):
                     ui.navigate.to("/login")
                     return
-                rapport = await run_io(
-                    charger_previsions,
-                    int(etat["horizon"]),
-                    fenetre_pickup_jours=int(etat["pickup"]),
-                )
+                try:
+                    rapport = await run_io(
+                        charger_previsions,
+                        int(etat["horizon"]),
+                        fenetre_pickup_jours=int(etat["pickup"]),
+                    )
+                except Exception:
+                    _LOGGER.exception("Erreur lors du chargement de la page Prévisions")
+                    if not ui.context.client.is_deleted:
+                        etat["erreur"] = "Impossible de charger les prévisions."
+                        etat["rapport"] = None
+                        await contenu.refresh()
+                    return
                 if rapport is None or ui.context.client.is_deleted:
                     return
+                etat["erreur"] = None
                 etat["rapport"] = rapport
                 await contenu.refresh()
 
@@ -197,6 +210,9 @@ async def analyse_previsions() -> PlainTextResponse | None:
                     await _recharger()
 
             async def _telecharger() -> None:
+                if etat["rapport"] is None:
+                    ui.notify("Chargement des données en cours…", type="info")
+                    return
                 btn_xlsx.props("loading")
                 try:
                     if not await run_io(est_admin_hotel_courant):
@@ -225,7 +241,13 @@ async def analyse_previsions() -> PlainTextResponse | None:
 
             @ui.refreshable
             def contenu() -> None:
-                r: RapportPrevisions = etat["rapport"]
+                if etat["erreur"]:
+                    etat_erreur_analyse(etat["erreur"], _recharger)
+                    return
+                r: RapportPrevisions | None = etat["rapport"]
+                if r is None:
+                    etat_chargement("Chargement des prévisions…")
+                    return
                 syn = r.synthese
                 source_stly = "Snapshot OTB" if syn.stly_depuis_snapshot else "Historique reconstruit"
                 snap_info = (
@@ -653,4 +675,8 @@ async def analyse_previsions() -> PlainTextResponse | None:
                                                             ui.label(format_euros(d.ca_centimes))
 
             contenu()
+    await ui.context.client.connected()
+    if ui.context.client.is_deleted:
+        return None
+    await _recharger()
     return None

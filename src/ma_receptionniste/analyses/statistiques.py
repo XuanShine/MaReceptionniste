@@ -6,6 +6,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from sqlalchemy import func
+from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from ma_receptionniste.analyses.communs import (
@@ -13,16 +15,16 @@ from ma_receptionniste.analyses.communs import (
     bloquees_par_jour,
     bornes_utc_jours,
     charger_commissions_map,
-    charger_sejours_periode,
     cle_normalisee,
     en_local,
     factures_actives_reservation,
     libelle_plage,
     montants_par_nuit_sejour,
+    montants_par_nuit_valeurs,
 )
 from ma_receptionniste.db import get_session
 from ma_receptionniste.evenements import evenements_visibles_en_session
-from ma_receptionniste.facturation import fuseau_hotel, montant_consommation, nuits
+from ma_receptionniste.facturation import fuseau_hotel, nuits
 from ma_receptionniste.models import (
     STATUTS_INACTIFS,
     CategorieProduit,
@@ -378,12 +380,35 @@ def charger_statistiques(
         evenements = evenements_visibles_en_session(session, debut, fin_exclue)
         bloquees = bloquees_par_jour(evenements, chambres_ids, debut, fin_exclue)
 
-        # Tous les séjours chevauchant la période (actifs)
-        lignes_actives = charger_sejours_periode(session, debut, fin_exclue)
+        # Tous les séjours chevauchant la période (actifs) — sans taxes ni chambre inutiles
+        lignes_actives = list(
+            session.exec(
+                select(Sejour, Reservation)
+                .join(Reservation, Reservation.id == Sejour.reservation_id)
+                .options(
+                    selectinload(Sejour.etiquettes),
+                    selectinload(Reservation.client),
+                )
+                .where(Reservation.statut.notin_(STATUTS_INACTIFS))
+                .where(Sejour.date_debut < fin_exclue)
+                .where(Sejour.date_fin > debut)
+            ).all()
+        )
 
-        # Réservations annulées/no-show dont le séjour chevauche la période
+        # Réservations annulées/no-show dont le séjour chevauche la période (scalaire)
         lignes_inactives = session.exec(
-            select(Sejour, Reservation)
+            select(
+                Sejour.date_debut,
+                Sejour.date_fin,
+                Sejour.prix_nuit_centimes,
+                Sejour.montant_total_centimes,
+                Reservation.id,
+                Reservation.partenaire,
+                Reservation.statut,
+                Reservation.date_creation,
+                Reservation.annulee_le,
+                Reservation.motif_annulation,
+            )
             .join(Reservation, Reservation.id == Sejour.reservation_id)
             .where(Reservation.statut.in_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < fin_exclue)
@@ -540,22 +565,33 @@ def charger_statistiques(
 
         # Réservations annulées/no-show sur la période
         inactives_par_res: dict[int, dict] = {}
-        for sejour, res in lignes_inactives:
-            repartition = montants_par_nuit_sejour(sejour, debut, fin_exclue)
+        for d_deb, d_fin, prix_nuit, montant_tot, res_id, partenaire, statut, date_cree, annulee_le, motif_ann in (
+            lignes_inactives
+        ):
+            repartition = montants_par_nuit_valeurs(d_deb, d_fin, prix_nuit, montant_tot, debut, fin_exclue)
             if not repartition:
                 continue
             n_p = len(repartition)
             heb = sum(m for _, m in repartition)
-            canal = res.partenaire or "Non renseigné"
-            if res.id is None:
+            canal = partenaire or "Non renseigné"
+            if res_id is None:
                 continue
             slot_in = inactives_par_res.setdefault(
-                res.id,
-                {"res": res, "canal": canal, "nuits": 0, "ca": 0, "d_min": sejour.date_debut},
+                int(res_id),
+                {
+                    "statut": statut,
+                    "date_creation": date_cree,
+                    "annulee_le": annulee_le,
+                    "motif_annulation": motif_ann,
+                    "canal": canal,
+                    "nuits": 0,
+                    "ca": 0,
+                    "d_min": d_deb,
+                },
             )
             slot_in["nuits"] += n_p
             slot_in["ca"] += heb
-            slot_in["d_min"] = min(slot_in["d_min"], sejour.date_debut)
+            slot_in["d_min"] = min(slot_in["d_min"], d_deb)
 
         # Consommations de la période (récurrentes via ConsommationDate + ponctuelles)
         produits_cat: dict[str, CategorieProduit] = {}
@@ -583,7 +619,13 @@ def charger_statistiques(
         ca_conso_total = 0
 
         consos_rec = session.exec(
-            select(Consommation, ConsommationDate.date)
+            select(
+                Consommation.libelle,
+                Consommation.reservation_id,
+                Consommation.importee_wubook,
+                Consommation.quantite_par_jour,
+                Consommation.prix_unitaire_centimes,
+            )
             .join(ConsommationDate, ConsommationDate.consommation_id == Consommation.id)
             .join(Reservation, Reservation.id == Consommation.reservation_id)
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
@@ -591,31 +633,38 @@ def charger_statistiques(
             .where(ConsommationDate.date >= debut)
             .where(ConsommationDate.date < fin_exclue)
         ).all()
-        for conso, _ in consos_rec:
-            qte = int(conso.quantite_par_jour or 0)
-            montant = qte * int(conso.prix_unitaire_centimes)
-            _cumuler_produit(prod_agg, cat_agg, produits_cat, conso, qte, montant)
+        for libelle_c, res_id_c, importee_wb, qte_pj, pu_c in consos_rec:
+            qte = int(qte_pj or 0)
+            montant = qte * int(pu_c)
+            _cumuler_produit(prod_agg, cat_agg, produits_cat, libelle_c, res_id_c, importee_wb, qte, montant)
             ca_conso_total += montant
-            if conso.reservation_id in res_info:
-                res_info[conso.reservation_id]["ca_conso"] += montant
+            if res_id_c in res_info:
+                res_info[res_id_c]["ca_conso"] += montant
 
         b_deb, b_fin = bornes_utc_jours(debut, fin_exclue)
         consos_ponc = session.exec(
-            select(Consommation)
+            select(
+                Consommation.libelle,
+                Consommation.reservation_id,
+                Consommation.importee_wubook,
+                Consommation.quantite,
+                Consommation.prix_unitaire_centimes,
+                Consommation.date,
+            )
             .join(Reservation, Reservation.id == Consommation.reservation_id)
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Consommation.quantite_par_jour.is_(None))
             .where(Consommation.date >= b_deb)
             .where(Consommation.date < b_fin)
         ).all()
-        for conso in consos_ponc:
-            if debut <= en_local(conso.date, tz).date() < fin_exclue:
-                qte = int(conso.quantite)
-                montant = montant_consommation(conso)
-                _cumuler_produit(prod_agg, cat_agg, produits_cat, conso, qte, montant)
+        for libelle_c, res_id_c, importee_wb, qte_raw, pu_c, date_c in consos_ponc:
+            if debut <= en_local(date_c, tz).date() < fin_exclue:
+                qte = int(qte_raw)
+                montant = qte * int(pu_c)
+                _cumuler_produit(prod_agg, cat_agg, produits_cat, libelle_c, res_id_c, importee_wb, qte, montant)
                 ca_conso_total += montant
-                if conso.reservation_id in res_info:
-                    res_info[conso.reservation_id]["ca_conso"] += montant
+                if res_id_c in res_info:
+                    res_info[res_id_c]["ca_conso"] += montant
 
         for info in res_info.values():
             for nom_e in info["etiquettes"]:
@@ -653,42 +702,41 @@ def charger_statistiques(
         nuits_perdues = 0
         ca_perdu = 0
         for rid, s_in in inactives_par_res.items():
-            res: Reservation = s_in["res"]
             canal = s_in["canal"]
             c_slot = canaux[canal]
             c_slot["ca_ann"] += s_in["ca"]
             nuits_perdues += s_in["nuits"]
             ca_perdu += s_in["ca"]
-            if res.statut == StatutReservation.no_show:
+            if s_in["statut"] == StatutReservation.no_show:
                 nb_ns += 1
                 c_slot["ns"].add(rid)
             else:
                 nb_annul += 1
                 c_slot["ann"].add(rid)
-            d_cree = en_local(res.date_creation, tz).date()
+            d_cree = en_local(s_in["date_creation"], tz).date()
             lead = max((s_in["d_min"] - d_cree).days, 0)
             lt_agg[_tranche_lead_time(lead)]["ann"] += 1
-            if res.annulee_le is not None:
-                delai = max((s_in["d_min"] - en_local(res.annulee_le, tz).date()).days, 0)
+            if s_in["annulee_le"] is not None:
+                delai = max((s_in["d_min"] - en_local(s_in["annulee_le"], tz).date()).days, 0)
                 tr_delai = _tranche_delai_annulation(delai)
                 delai_annul_agg[tr_delai]["res"] += 1
                 delai_annul_agg[tr_delai]["nuits"] += s_in["nuits"]
                 delai_annul_agg[tr_delai]["ca"] += s_in["ca"]
-            motif = (res.motif_annulation or "").strip() or "Non précisé"
+            motif = (s_in["motif_annulation"] or "").strip() or "Non précisé"
             motifs[(motif, 0)] += 1
             motifs_ca[motif] += s_in["ca"]
 
-        # Clientèle : récurrents sur tout l'historique actif
+        # Clientèle : récurrents sur tout l'historique actif (GROUP BY SQL)
         client_ids_periode = {info["res"].client_id for info in res_info.values() if info["res"].client_id is not None}
         compteur_hist: dict[int, int] = {}
         if client_ids_periode:
             rows_hist = session.exec(
-                select(Reservation.client_id)
+                select(Reservation.client_id, func.count(Reservation.id))
                 .where(Reservation.client_id.in_(client_ids_periode))
                 .where(Reservation.statut.notin_(STATUTS_INACTIFS))
+                .group_by(Reservation.client_id)
             ).all()
-            c_hist = Counter(int(cid) for cid in rows_hist if cid is not None)
-            compteur_hist = dict(c_hist)
+            compteur_hist = {int(cid): int(nb) for cid, nb in rows_hist if cid is not None}
 
         clients_stats: dict[str, dict] = {}
         pays_stats: dict[str, dict] = defaultdict(lambda: {"clients": set(), "nuits": 0, "ca": 0, "durees": []})
@@ -1006,19 +1054,21 @@ def _cumuler_produit(
     prod_agg: dict[str, dict],
     cat_agg: dict[str, dict],
     produits_cat: dict[str, CategorieProduit],
-    conso: Consommation,
+    libelle: str,
+    reservation_id: int,
+    importee_wubook: bool | None,
     qte: int,
     montant: int,
 ) -> None:
-    cle = cle_normalisee(conso.libelle)
+    cle = cle_normalisee(libelle)
     slot = prod_agg[cle]
     if not slot["libelle"]:
-        slot["libelle"] = conso.libelle
-        slot["cat"] = _resoudre_categorie(conso.libelle, produits_cat)
+        slot["libelle"] = libelle
+        slot["cat"] = _resoudre_categorie(libelle, produits_cat)
     slot["qte"] += qte
     slot["ca"] += montant
-    slot["res"].add(conso.reservation_id)
-    if conso.importee_wubook:
+    slot["res"].add(reservation_id)
+    if importee_wubook:
         slot["ota"] += qte
     else:
         slot["sp"] += qte

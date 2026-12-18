@@ -921,7 +921,6 @@ async def recettes() -> None:
                                         with ui.element("tr"):
                                             for lib, droite in (
                                                 ("Mode de règlement", False),
-                                                ("Nombre", True),
                                                 ("Montant", True),
                                             ):
                                                 th = ui.element("th")
@@ -945,8 +944,6 @@ async def recettes() -> None:
                                             with ligne:
                                                 with ui.element("td").classes("font-medium text-slate-800"):
                                                     ui.label(mode.libelle)
-                                                with ui.element("td").classes("recettes-droite"):
-                                                    ui.label(str(mode.nombre))
                                                 with ui.element("td").classes("recettes-droite font-medium"):
                                                     ui.label(format_euros(mode.montant_centimes))
                                         ligne_tot_regl = (
@@ -965,8 +962,6 @@ async def recettes() -> None:
                                         with ligne_tot_regl:
                                             with ui.element("td"):
                                                 ui.label("Total réglé")
-                                            with ui.element("td").classes("recettes-droite"):
-                                                ui.label(str(rapport.total_reglements_nombre))
                                             with ui.element("td").classes("recettes-droite"):
                                                 ui.label(format_euros(rapport.total_reglements_centimes))
 

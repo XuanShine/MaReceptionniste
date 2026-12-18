@@ -17,6 +17,7 @@ from ma_receptionniste.facturation import (
     annuler_facture_par_avoir,
     destinataire_de_sejour,
     emettre_facture,
+    format_euros,
     preparer_apercu,
 )
 from ma_receptionniste.models import (
@@ -45,7 +46,7 @@ from ma_receptionniste.recettes import (
     periode_mois_precedent,
     slug_periode,
 )
-from ma_receptionniste.recettes_exports import generer_excel_recettes, generer_pdf_recettes
+from ma_receptionniste.recettes_exports import _odt_content_xml, generer_excel_recettes, generer_pdf_recettes
 from ma_receptionniste.taxes_sejour import creer_taxe_sejour
 from ma_receptionniste.tenant import contexte_hotel
 
@@ -719,6 +720,44 @@ def _textes_feuille_xlsx(archive: ZipFile, idx: int) -> tuple[list[str], list[st
     return textes, valeurs
 
 
+def _lignes_feuille_xlsx(archive: ZipFile, idx: int) -> list[list[str]]:
+    racine = ElementTree.fromstring(archive.read(f"xl/worksheets/sheet{idx}.xml"))
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    lignes: list[list[str]] = []
+    for row in racine.iter(f"{ns}row"):
+        valeurs_ligne: list[str] = []
+        for cell in row.findall(f"{ns}c"):
+            texte_el = cell.find(f"{ns}is/{ns}t")
+            val_el = cell.find(f"{ns}v")
+            if texte_el is not None and texte_el.text is not None:
+                valeurs_ligne.append(texte_el.text)
+            elif val_el is not None and val_el.text is not None:
+                valeurs_ligne.append(val_el.text)
+        lignes.append(valeurs_ligne)
+    return lignes
+
+
+def _lignes_table_odt(xml_contenu: str, nom_table: str) -> tuple[list[str], list[list[str]]]:
+    racine = ElementTree.fromstring(xml_contenu)
+    ns_table = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+    ns_text = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+    table = next(
+        t for t in racine.iter(f"{ns_table}table") if t.attrib.get(f"{ns_table}name") == nom_table
+    )
+    colonnes = [
+        col.attrib[f"{ns_table}style-name"] for col in table.findall(f"{ns_table}table-column")
+    ]
+    lignes = [
+        [
+            "".join(p.itertext())
+            for cell in row.findall(f"{ns_table}table-cell")
+            if (p := cell.find(f"{ns_text}p")) is not None
+        ]
+        for row in table.iter(f"{ns_table}table-row")
+    ]
+    return colonnes, lignes
+
+
 def test_exports_excel_et_pdf(base, monkeypatch: pytest.MonkeyPatch) -> None:
     with Session(base) as session:
         _preparer_identite(session, taux_heb=100)
@@ -753,8 +792,36 @@ def test_exports_excel_et_pdf(base, monkeypatch: pytest.MonkeyPatch) -> None:
         textes_s1, valeurs_s1 = _textes_feuille_xlsx(archive, 1)
         assert "Rapport généré le 17/12/2026 à 14h35" in textes_s1
         assert "Impayés des années antérieures" not in textes_s1
+        assert "Nombre" not in textes_s1
         assert "220.00" in valeurs_s1
         assert "70.00" in valeurs_s1
+        lignes_s1 = _lignes_feuille_xlsx(archive, 1)
+        idx_mode = lignes_s1.index(["Mode de règlement", "Montant"])
+        assert lignes_s1[idx_mode : idx_mode + 3] == [
+            ["Mode de règlement", "Montant"],
+            ["Carte bancaire", "150.00"],
+            ["Total réglé", "150.00"],
+        ]
+
+    colonnes_odt, lignes_odt = _lignes_table_odt(_odt_content_xml(rapport_sans_ant), "Reglements")
+    assert colonnes_odt == ["Col124", "Col50"]
+    assert all(len(ligne) == 2 for ligne in lignes_odt)
+    assert lignes_odt == [
+        ["Mode de règlement", "Montant"],
+        ["Carte bancaire", format_euros(15000)],
+        ["Total réglé", format_euros(15000)],
+    ]
+
+    rapport_vide = charger_rapport_recettes(
+        date(2026, 1, 1), date(2026, 1, 31), maintenant=datetime(2026, 12, 17, 14, 35)
+    )
+    colonnes_odt_vide, lignes_odt_vide = _lignes_table_odt(_odt_content_xml(rapport_vide), "Reglements")
+    assert colonnes_odt_vide == ["Col124", "Col50"]
+    assert all(len(ligne) == 2 for ligne in lignes_odt_vide)
+    assert lignes_odt_vide == [
+        ["Mode de règlement", "Montant"],
+        ["Aucun règlement sur cette période.", format_euros(0)],
+    ]
 
     pdf_bytes = generer_pdf_recettes(rapport_sans_ant)
     assert pdf_bytes.startswith(b"%PDF")

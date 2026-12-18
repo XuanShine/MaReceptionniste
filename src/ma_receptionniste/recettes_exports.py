@@ -175,9 +175,6 @@ def _odt_auto_styles() -> str:
         "Col40": "4cm",
         "Col124": "12.4cm",
         "Col50": "5cm",
-        "Col104": "10.4cm",
-        "Col25": "2.5cm",
-        "Col45": "4.5cm",
         "Col94": "9.4cm",
         "Col134": "13.4cm",
     }
@@ -362,7 +359,6 @@ def _odt_content_xml(rapport: RapportRecettes) -> str:
         "<table:table-header-rows>"
         + _ligne(
             _cellule(_p("Mode de règlement", "EnteteCol"), "Entete"),
-            _cellule(_p("Nombre", "EnteteColDroite"), "Entete"),
             _cellule(_p("Montant", "EnteteColDroite"), "Entete"),
         )
         + "</table:table-header-rows>"
@@ -371,23 +367,20 @@ def _odt_content_xml(rapport: RapportRecettes) -> str:
         corps_e = "".join(
             _ligne(
                 _cellule(_p(m.libelle, "TexteCellule"), "Donnee"),
-                _cellule(_p(str(m.nombre), "Chiffre"), "Donnee"),
                 _cellule(_p(format_euros(m.montant_centimes), "Chiffre"), "Donnee"),
             )
             for m in rapport.reglements_par_mode
         ) + _ligne(
             _cellule(_p("Total réglé", "TexteGras"), "Total"),
-            _cellule(_p(str(rapport.total_reglements_nombre), "ChiffreGras"), "Total"),
             _cellule(_p(format_euros(rapport.total_reglements_centimes), "ChiffreGras"), "Total"),
         )
     else:
         corps_e = _ligne(
             _cellule(_p("Aucun règlement sur cette période.", "Discret"), "Donnee"),
-            _cellule(_p("0", "Chiffre"), "Donnee"),
             _cellule(_p(format_euros(0), "Chiffre"), "Donnee"),
         )
     sec_e = _p("E. Règlements par mode de paiement", "Section") + _tableau(
-        "Reglements", ("Col104", "Col25", "Col45"), entete_e + corps_e
+        "Reglements", ("Col124", "Col50"), entete_e + corps_e
     )
 
     # F. Restes à encaisser
@@ -777,7 +770,6 @@ def _feuille_synthese(rapport: RapportRecettes) -> _FeuilleExcel:
     f.ajouter_ligne(
         [
             ("Mode de règlement", _STYLE_HEADER_L, "str"),
-            ("Nombre", _STYLE_HEADER_R, "str"),
             ("Montant", _STYLE_HEADER_R, "str"),
         ]
     )
@@ -785,14 +777,12 @@ def _feuille_synthese(rapport: RapportRecettes) -> _FeuilleExcel:
         f.ajouter_ligne(
             [
                 (m.libelle, _STYLE_CELL_TEXT, "str"),
-                (m.nombre, _STYLE_CELL_INT, "int"),
                 (m.montant_centimes, _STYLE_CELL_EUR, "eur"),
             ]
         )
     f.ajouter_ligne(
         [
             ("Total réglé", _STYLE_TOTAL_TEXT, "str"),
-            (rapport.total_reglements_nombre, _STYLE_TOTAL_INT, "int"),
             (rapport.total_reglements_centimes, _STYLE_TOTAL_EUR, "eur"),
         ]
     )

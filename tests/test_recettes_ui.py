@@ -10,6 +10,7 @@ from nicegui.testing import User
 from sqlmodel import Session, select
 
 from ma_receptionniste.auth import register_user
+from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import (
     Chambre,
     Consommation,
@@ -127,6 +128,20 @@ async def test_page_recettes_sections_navigation_details_et_exports(user: User, 
     await user.should_see("Restes à encaisser")
     await user.should_see("Rapport généré le")
     await user.should_not_see("Soldes actualisés")
+    await user.should_not_see("Nombre")
+
+    ligne_carte = next(iter(user.find(marker="recettes-mode-carte").elements))
+    cellules_carte = list(ligne_carte.default_slot.children)
+    assert [c.default_slot.children[0].text for c in cellules_carte] == [
+        "Carte bancaire",
+        format_euros(10000),
+    ]
+    ligne_tot_regl = next(iter(user.find(marker="recettes-reglements-total").elements))
+    cellules_tot_regl = list(ligne_tot_regl.default_slot.children)
+    assert [c.default_slot.children[0].text for c in cellules_tot_regl] == [
+        "Total réglé",
+        format_euros(10000),
+    ]
 
     # Période par défaut = mois précédent
     lib_periode = next(iter(user.find(marker="recettes-libelle-periode").elements)).text

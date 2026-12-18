@@ -173,7 +173,6 @@ def _entrees_principales() -> tuple[_Entree, ...]:
             ACTIF_DETAIL,
         ),
         (CHEMIN_DEVIS_FACTURES, "Devis/Facture", "receipt_long", CHEMIN_DEVIS_FACTURES),
-        (CHEMIN_RECETTES, "Recettes", "euro", CHEMIN_RECETTES),
         (
             CHEMIN_RESERVATIONS_INTERNET,
             "Réservations Internet",
@@ -181,6 +180,10 @@ def _entrees_principales() -> tuple[_Entree, ...]:
             CHEMIN_RESERVATIONS_INTERNET,
         ),
     )
+
+
+def _entrees_comptabilite() -> tuple[_Entree, ...]:
+    return ((CHEMIN_RECETTES, "Recettes", "euro", CHEMIN_RECETTES),)
 
 
 def _entrees_donnees() -> tuple[_Entree, ...]:
@@ -369,6 +372,11 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                         reduit=est_reduit,
                     )
                 if admin_hotel:
+                    if est_reduit:
+                        for cible, libelle, icone, cle in _entrees_comptabilite():
+                            _entree_menu(cible, libelle, icone, courant=cle == actif, reduit=True)
+                    else:
+                        _groupe("Comptabilité", "calculate", _entrees_comptabilite(), actif)
                     _entree_menu(
                         CHEMIN_UTILISATEURS,
                         "Utilisateurs",

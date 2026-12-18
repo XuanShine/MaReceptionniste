@@ -67,7 +67,7 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     await user.should_see("Clients")
     hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}
     assert "/evenements" in hrefs
-    assert "/recettes" in hrefs
+    assert "/recettes" not in hrefs
     assert "/clients" in hrefs
     assert "/parametres/chambres" in hrefs
 
@@ -133,6 +133,8 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     await _ouvrir(user, base)
     await user.should_not_see(marker="menu-bas")
     hrefs_employe = {lien.props.get("href") for lien in user.find(ui.link).elements}
+    assert "/recettes" not in hrefs_employe
+    await user.should_not_see("Comptabilité")
     assert "/parametres/utilisateurs" not in hrefs_employe
     assert "/parametres/api" not in hrefs_employe
 
@@ -142,6 +144,20 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
 
     menu_bas = next(iter(user.find(marker="menu-bas").elements))
     assert menu_bas.visible
+    groupe_compta = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.expansion) and el.props.get("label") == "Comptabilité"
+    )
+    lien_recettes = next(
+        el for el in groupe_compta.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
+    )
+    assert any(isinstance(el, ui.label) and el.text == "Recettes" for el in lien_recettes.descendants())
+    descendants_menu_bas = set(menu_bas.descendants())
+    hrefs_hors_bas = {
+        lien.props.get("href") for lien in user.find(ui.link).elements if lien not in descendants_menu_bas
+    }
+    assert "/recettes" not in hrefs_hors_bas
     lien_utilisateurs = next(
         el
         for el in menu_bas.descendants()
@@ -158,6 +174,7 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     groupe_parametres = next(el for el in user.find(ui.expansion).elements if el.props.get("label") == "Paramètres")
     hrefs_parametres = {el.props.get("href") for el in groupe_parametres.descendants() if isinstance(el, ui.link)}
     assert "/parametres/chambres" in hrefs_parametres
+    assert "/recettes" not in hrefs_parametres
     assert "/parametres/utilisateurs" not in hrefs_parametres
     assert "/parametres/api" not in hrefs_parametres
 
@@ -170,6 +187,16 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     user.find(marker="reduire-menu").click()
     menu_bas = next(iter(user.find(marker="menu-bas").elements))
     assert menu_bas.visible
+    await user.should_not_see("Comptabilité")
+    lien_recettes_reduit = next(
+        el for el in menu_bas.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
+    )
+    assert any(
+        isinstance(el, ui.tooltip)
+        and el.text == "Recettes"
+        and el.props.get("target") == f"#{lien_recettes_reduit.html_id}"
+        for el in menu_bas.descendants()
+    )
     lien_reduit = next(
         el
         for el in menu_bas.descendants()
@@ -185,6 +212,23 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     )
 
     user.find(marker="reduire-menu").click()
+    await user.open("/recettes")
+    await user.should_see("Détail des recettes", retries=20)
+    menu_bas = next(iter(user.find(marker="menu-bas").elements))
+    groupe_compta = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.expansion) and el.props.get("label") == "Comptabilité"
+    )
+    assert "menu-groupe-actif" in groupe_compta.classes
+    lien_recettes_actif = next(
+        el for el in groupe_compta.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/recettes"
+    )
+    assert "bg-primary-soft" in lien_recettes_actif.classes
+    assert "text-primary" in lien_recettes_actif.classes
+    groupe_parametres = next(el for el in user.find(ui.expansion).elements if el.props.get("label") == "Paramètres")
+    assert "menu-groupe-actif" not in groupe_parametres.classes
+
     await user.open("/parametres/utilisateurs")
     await user.should_see("Créer un compte", retries=20)
     menu_bas = next(iter(user.find(marker="menu-bas").elements))

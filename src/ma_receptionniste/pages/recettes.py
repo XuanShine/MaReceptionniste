@@ -8,7 +8,7 @@ from datetime import date
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from nicegui import app, ui
 
-from ma_receptionniste.auth import lire_session
+from ma_receptionniste.auth import est_admin_hotel_courant, lire_session
 from ma_receptionniste.facturation import PdfIndisponible, aujourd_hui_hotel, format_euros, libelle_taux
 from ma_receptionniste.pages.layout import CHEMIN_RECETTES, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte
@@ -34,6 +34,8 @@ from ma_receptionniste.recettes_exports import (
     generer_pdf_recettes,
 )
 from ma_receptionniste.tenant import contexte_hotel, run_io
+
+_MSG_ACCES_REFUSE = "Accès réservé aux administrateurs actifs."
 
 _RACCOURCIS: tuple[tuple[str, str, Callable[[date], tuple[date, date]], str], ...] = (
     ("mois_precedent", "Mois précédent", periode_mois_precedent, "recettes-raccourci-mois-precedent"),
@@ -62,11 +64,13 @@ def _exporter_route(debut: str | None, fin: str | None, *, format_export: str) -
     etat = lire_session()
     if etat is None or etat.hotel_id is None:
         return RedirectResponse("/login", status_code=303)
-    try:
-        d_debut, d_fin = _parser_bornes(debut, fin)
-    except ValueError as erreur:
-        return PlainTextResponse(str(erreur), status_code=400)
     with contexte_hotel(etat.hotel_id):
+        if not est_admin_hotel_courant():
+            return PlainTextResponse(_MSG_ACCES_REFUSE, status_code=403)
+        try:
+            d_debut, d_fin = _parser_bornes(debut, fin)
+        except ValueError as erreur:
+            return PlainTextResponse(str(erreur), status_code=400)
         try:
             rapport = charger_rapport_recettes(d_debut, d_fin)
         except ValueError as erreur:
@@ -115,14 +119,18 @@ enregistrer_routes_recettes()
 
 
 @ui.page(CHEMIN_RECETTES)
-async def recettes() -> None:
+async def recettes() -> PlainTextResponse | None:
+    if not await run_io(est_admin_hotel_courant):
+        return PlainTextResponse(_MSG_ACCES_REFUSE, status_code=403)
+    if ui.context.client.is_deleted:
+        return None
     aujourd_hui = await run_io(aujourd_hui_hotel)
     if aujourd_hui is None or ui.context.client.is_deleted:
-        return
+        return None
     debut_defaut, fin_defaut = periode_mois_precedent(aujourd_hui)
     rapport_initial = await run_io(charger_rapport_recettes, debut_defaut, fin_defaut)
     if rapport_initial is None or ui.context.client.is_deleted:
-        return
+        return None
 
     etat: dict = {
         "debut": debut_defaut,
@@ -551,6 +559,11 @@ async def recettes() -> None:
                         btn.props("outline color=ardoise", remove="unelevated")
 
             async def _charger_et_rafraichir(nouveau_debut: date, nouvelle_fin: date) -> None:
+                if not await run_io(est_admin_hotel_courant):
+                    ui.navigate.to("/login")
+                    return
+                if ui.context.client.is_deleted:
+                    return
                 rapport = await run_io(charger_rapport_recettes, nouveau_debut, nouvelle_fin)
                 if rapport is None or ui.context.client.is_deleted:
                     return
@@ -582,28 +595,40 @@ async def recettes() -> None:
             async def _telecharger_pdf() -> None:
                 btn_pdf.props("loading")
                 try:
+                    if not await run_io(est_admin_hotel_courant):
+                        ui.navigate.to("/login")
+                        return
+                    if ui.context.client.is_deleted:
+                        return
                     rapport: RapportRecettes = etat["rapport"]
                     contenu = await run_io(generer_pdf_recettes, rapport)
                 except PdfIndisponible as erreur:
                     ui.notify(str(erreur), type="warning")
                 else:
-                    if contenu is not None:
+                    if contenu is not None and not ui.context.client.is_deleted:
                         ui.download.content(
                             contenu,
                             filename=f"recettes-{rapport.slug_periode}.pdf",
                             media_type=MIME_PDF,
                         )
                 finally:
-                    btn_pdf.props(remove="loading")
+                    if not btn_pdf.is_deleted:
+                        btn_pdf.props(remove="loading")
 
             async def _telecharger_excel() -> None:
                 btn_excel.props("loading")
                 try:
+                    if not await run_io(est_admin_hotel_courant):
+                        ui.navigate.to("/login")
+                        return
+                    if ui.context.client.is_deleted:
+                        return
                     rapport: RapportRecettes = etat["rapport"]
                     contenu = await run_io(generer_excel_recettes, rapport)
                 finally:
-                    btn_excel.props(remove="loading")
-                if contenu is not None:
+                    if not btn_excel.is_deleted:
+                        btn_excel.props(remove="loading")
+                if contenu is not None and not ui.context.client.is_deleted:
                     ui.download.content(
                         contenu,
                         filename=f"recettes-{rapport.slug_periode}.xlsx",
@@ -1094,3 +1119,4 @@ async def recettes() -> None:
                 )
 
             contenu_rapport()
+    return None

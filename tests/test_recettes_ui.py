@@ -32,9 +32,9 @@ EMAIL = "recettes-ui@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-recettes"
 
 
-async def _connecter(user: User, base) -> None:
+async def _connecter(user: User, base, *, email: str = EMAIL, est_admin: bool = True) -> None:
     with Session(base) as session:
-        register_user(session, EMAIL, "Réception", MOT_DE_PASSE)
+        register_user(session, email, "Réception", MOT_DE_PASSE, est_admin=est_admin)
         identite = session.exec(select(IdentiteFacturation)).one()
         identite.nom_commercial = "Hôtel Panorama"
         identite.denomination = "Hôtel Panorama SAS"
@@ -46,7 +46,7 @@ async def _connecter(user: User, base) -> None:
         session.add(identite)
         session.commit()
     await user.open("/login")
-    user.find("Email").type(EMAIL)
+    user.find("Email").type(email)
     user.find("Mot de passe").type(MOT_DE_PASSE)
     user.find("Se connecter").click()
     await user.should_see("Aujourd'hui", retries=30)
@@ -116,9 +116,15 @@ async def test_page_recettes_sections_navigation_details_et_exports(user: User, 
 
     await _connecter(user, base)
 
-    # Lien dans le menu principal
-    hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}
-    assert "/recettes" in hrefs
+    # Lien dans le menu du bas sous « Comptabilité »
+    menu_bas = next(iter(user.find(marker="menu-bas").elements))
+    groupe_compta = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.expansion) and el.props.get("label") == "Comptabilité"
+    )
+    hrefs_compta = {el.props.get("href") for el in groupe_compta.descendants() if isinstance(el, ui.link)}
+    assert "/recettes" in hrefs_compta
 
     await user.open("/recettes")
     await user.should_see("Détail des recettes", retries=20)
@@ -260,3 +266,14 @@ async def test_page_recettes_sections_navigation_details_et_exports(user: User, 
     rep_anon = await user.http_client.get("/recettes/export.xlsx", follow_redirects=False)
     assert rep_anon.is_redirect
     assert "/login" in rep_anon.headers["location"]
+
+
+async def test_acces_recettes_interdit_aux_non_admins(user: User, base) -> None:
+    await _connecter(user, base, email="employe-recettes@hotel-panorama.fr", est_admin=False)
+    await user.should_not_see("Comptabilité")
+    hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}
+    assert "/recettes" not in hrefs
+
+    for chemin in ("/recettes", "/recettes/export.xlsx", "/recettes/export.pdf"):
+        rep = await user.http_client.get(chemin)
+        assert rep.status_code == 403

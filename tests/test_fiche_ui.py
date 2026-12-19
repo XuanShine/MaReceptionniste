@@ -2568,7 +2568,7 @@ async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
     )
     from ma_receptionniste.pages.composants import echanges as echanges_ui
 
-    appels_liste: list[tuple[str | None, str | None, bool]] = []
+    appels_liste: list[tuple[str | None, str | None, bool, int]] = []
     appels_detail: list[str] = []
 
     msg_ancien = ResumeEchangeEmail(
@@ -2582,6 +2582,7 @@ async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
         cc=(),
         objet="Demande d'arrivée tardive",
         apercu="Nous arriverons vers 22h.",
+        apercu_tronque=False,
         a_pieces_jointes=False,
         non_lu=True,
         sources=(SourceAdresseEmail.reservation,),
@@ -2596,14 +2597,15 @@ async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
         destinataires=("client@example.com",),
         cc=(),
         objet="Confirmation facture",
-        apercu="Veuillez trouver votre facture.",
+        apercu="Veuillez trouver votre facture…",
+        apercu_tronque=True,
         a_pieces_jointes=True,
         non_lu=False,
         sources=(SourceAdresseEmail.client,),
     )
 
-    def faux_lister(email_resa, email_client, *, hotel_id=None, forcer_rafraichissement=False, max_resultats=50):
-        appels_liste.append((email_resa, email_client, forcer_rafraichissement))
+    def faux_lister(email_resa, email_client, *, hotel_id=None, forcer_rafraichissement=False, max_resultats=10):
+        appels_liste.append((email_resa, email_client, forcer_rafraichissement, max_resultats))
         emails = []
         adresses = []
         if email_resa == "resa@example.com":
@@ -2615,10 +2617,12 @@ async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
         if email_resa == "nouveau@example.com":
             adresses.append(AdresseRecherchee("nouveau@example.com", SourceAdresseEmail.reservation))
         emails.sort(key=lambda e: e.date, reverse=True)
+        tronque = max_resultats <= 10 and email_resa == "resa@example.com" and email_client == "client@example.com"
         return ResultatEchangesEmail(
             etat=EtatEchangesEmail.ok,
             emails=tuple(emails),
             adresses_recherchees=tuple(adresses),
+            tronque=tronque,
         )
 
     def faux_detail(identifiant: str, *, hotel_id=None) -> DetailEchangeEmail:
@@ -2646,39 +2650,53 @@ async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
     enregistrer_fiche(reservation_id, None, {"email_occupant": "resa@example.com"})
 
     await user.open(url_reservation(reservation_id))
-    # Chargement strictement paresseux : aucun appel tant que l'onglet Notes est affiché.
-    assert appels_liste == []
+    # Préchargement asynchrone dès l'ouverture : la fiche reste sur Notes mais l'onglet Échanges se met à jour seul.
+    for _ in range(40):
+        if _champ(user, "onglet-echanges")._props.get("label") == "Échanges (2+)":
+            break
+        await asyncio.sleep(0.05)
+    assert _champ(user, "onglets-contacts").value == "notes"
+    assert appels_liste == [("resa@example.com", "client@example.com", False, 10)]
+    assert _champ(user, "onglet-echanges")._props.get("alert") == "accent"
+    assert _champ(user, "onglet-echanges")._props["label"] == "Échanges (2+)"
 
+    # Cliquer sur l'onglet n'émet aucun appel supplémentaire (déjà préchargé).
     user.find(marker="onglet-echanges").click()
     await user.should_see("Confirmation facture", retries=20)
     await user.should_see("Demande d'arrivée tardive")
+    await user.should_see("Nous arriverons vers 22h.")
+    await user.should_see("Veuillez trouver votre facture…")
+    await user.should_see(marker="echange-voir-plus-1")
     assert len(appels_liste) == 1
-    assert appels_liste[0] == ("resa@example.com", "client@example.com", False)
+
+    # Ordre naturel WhatsApp/SMS : plus ancien en haut (gauche), plus récent en bas (droite) + séparateurs de date.
+    bulle_0 = _champ(user, "echange-item-0")
+    bulle_1 = _champ(user, "echange-item-1")
+    assert "justify-start" in bulle_0.parent_slot.parent._classes
+    assert "justify-end" in bulle_1.parent_slot.parent._classes
+    assert any(getattr(e, "text", "") == "Demande d'arrivée tardive" for e in bulle_0.descendants())
+    assert any(getattr(e, "text", "") == "Confirmation facture" for e in bulle_1.descendants())
+    assert len(list(user.find(marker="echange-separateur-date").elements)) == 2
+
+    # Bouton "Charger les échanges plus anciens" passe la limite de 10 à 20.
+    user.find(marker="echanges-charger-plus").click()
+    for _ in range(40):
+        if len(appels_liste) >= 2:
+            break
+        await asyncio.sleep(0.05)
+    assert appels_liste[-1] == ("resa@example.com", "client@example.com", False, 20)
+    await user.should_not_see(marker="echanges-charger-plus", retries=15)
     assert _champ(user, "onglet-echanges")._props["label"] == "Échanges (2)"
-
-    # Vérifie l'ordre par défaut : plus récent en premier.
-    liste = _champ(user, "liste-echanges")
-    enfants = list(liste.default_slot.children)
-    assert len(enfants) == 2
-    assert "echange-item-0" in enfants[0]._markers
-    assert any(getattr(e, "text", "") == "Confirmation facture" for e in enfants[0].descendants())
-
-    # Inversion du tri : plus anciens d'abord.
-    user.find(marker="echanges-trier").click()
-    await user.should_see("Plus anciens", retries=15)
-    enfants_asc = list(_champ(user, "liste-echanges").default_slot.children)
-    assert any(getattr(e, "text", "") == "Demande d'arrivée tardive" for e in enfants_asc[0].descendants())
 
     # Filtre par source : Email résa uniquement.
     _champ(user, "echanges-filtre-source").set_value("reservation")
     await user.should_not_see("Confirmation facture", retries=15)
-    assert len(list(_champ(user, "liste-echanges").default_slot.children)) == 1
+    assert len(list(user.find(marker="echange-separateur-date").elements)) == 1
 
     # Retour sur Tous puis ouverture de la modale de détail + bascule HTML sandboxée.
     _champ(user, "echanges-filtre-source").set_value("tous")
-    user.find(marker="echanges-trier").click()
-    await user.should_see("Plus récents", retries=15)
-    user.find(marker="echange-item-0").click()
+    await user.should_see("Confirmation facture", retries=15)
+    user.find(marker="echange-item-1").click()
     await user.should_see(marker="dialogue-detail-echange", retries=20)
     await user.should_see("Bonjour, voici la facture.", retries=20)
     await user.should_see("facture-1.pdf (2,0 Ko)")
@@ -2695,27 +2713,28 @@ async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
     # Actualisation forcée.
     user.find(marker="echanges-actualiser").click()
     for _ in range(40):
-        if len(appels_liste) >= 2:
+        if any(a[2] is True for a in appels_liste):
             break
         await asyncio.sleep(0.05)
-    assert appels_liste[-1] == ("resa@example.com", "client@example.com", True)
+    assert appels_liste[-1] == ("resa@example.com", "client@example.com", True, 20)
     await user.should_see("Confirmation facture", retries=15)
 
-    # Édition de email-reservation pendant que l'onglet Échanges est ouvert -> rafraîchissement auto.
+    # Édition de email-reservation avec Échanges ouvert -> rafraîchissement auto (limite réinitialisée).
     _champ(user, "email-reservation").set_value("nouveau@example.com")
     user.find(marker="email-reservation").trigger("blur")
     for _ in range(40):
         if any(a[0] == "nouveau@example.com" for a in appels_liste):
             break
         await asyncio.sleep(0.05)
-    assert any(a[0] == "nouveau@example.com" for a in appels_liste)
+    assert appels_liste[-1] == ("nouveau@example.com", "client@example.com", False, 10)
     for _ in range(40):
         if _champ(user, "onglet-echanges")._props["label"] == "Échanges (1)":
             break
         await asyncio.sleep(0.05)
     assert _champ(user, "onglet-echanges")._props["label"] == "Échanges (1)"
+    assert _champ(user, "onglet-echanges")._props.get("alert") == "accent"
 
-    # Déliaison du client -> rafraîchissement auto sans email client.
+    # Déliaison du client -> rafraîchissement auto sans email client, pastille retirée quand 0 échange.
     user.find(marker="delier-client").click()
     await user.should_see("Délier le client ?", retries=15)
     with user.scope(kind=ui.dialog, marker="confirmation-delier-client"):
@@ -2726,6 +2745,8 @@ async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
         await asyncio.sleep(0.05)
     assert appels_liste[-1][:2] == ("nouveau@example.com", None)
     await user.should_see("Aucun e-mail trouvé pour ces adresses.", retries=15)
+    assert _champ(user, "onglet-echanges")._props["label"] == "Échanges"
+    assert not _champ(user, "onglet-echanges")._props.get("alert")
 
 
 async def test_onglet_echanges_etats_sans_adresse_non_configure_et_erreur_reessayer(
@@ -2773,15 +2794,19 @@ async def test_onglet_echanges_etats_sans_adresse_non_configure_et_erreur_reessa
     await user.should_see(
         "Renseignez un email sur la réservation ou la fiche client pour afficher les échanges.", retries=20
     )
+    assert not _champ(user, "onglet-echanges")._props.get("alert")
 
     # Réouvre la même réservation pour vérifier l'état lecture_non_configuree.
     await user.open(url_reservation(reservation_id))
     user.find(marker="onglet-echanges").click()
     await user.should_see("La réception IMAP n’est pas configurée sur ce compte e-mail (envoi seul).", retries=20)
+    assert not _champ(user, "onglet-echanges")._props.get("alert")
 
     # Réouvre pour vérifier l'état erreur_lecture + bouton Réessayer.
     await user.open(url_reservation(reservation_id))
     user.find(marker="onglet-echanges").click()
     await user.should_see("Serveur IMAP temporairement indisponible.", retries=20)
+    assert not _champ(user, "onglet-echanges")._props.get("alert")
     user.find(marker="echanges-reessayer").click()
     await user.should_see("Aucun e-mail trouvé pour ces adresses.", retries=20)
+    assert not _champ(user, "onglet-echanges")._props.get("alert")

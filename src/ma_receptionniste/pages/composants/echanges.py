@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from nicegui import ui
 
 from ma_receptionniste.echanges_email import (
+    NB_ECHANGES_INITIAL,
+    NB_ECHANGES_MAX,
+    PAS_CHARGEMENT_ECHANGES,
     AdresseRecherchee,
     DetailEchangeEmail,
     DirectionEmail,
@@ -23,6 +26,21 @@ from ma_receptionniste.echanges_email import (
 from ma_receptionniste.pages.layout import CHEMIN_EMAIL, badge
 from ma_receptionniste.tenant import run_io
 
+_MOIS_COURTS = (
+    "janv.",
+    "févr.",
+    "mars",
+    "avr.",
+    "mai",
+    "juin",
+    "juil.",
+    "août",
+    "sept.",
+    "oct.",
+    "nov.",
+    "déc.",
+)
+
 _LIBELLES_FILTRE_SOURCE = {
     "tous": "Tous",
     "reservation": "Email résa",
@@ -32,6 +50,18 @@ _LIBELLES_FILTRE_SOURCE = {
 
 def _formater_dt(dt: datetime, fuseau: ZoneInfo) -> str:
     return dt.astimezone(fuseau).strftime("%d/%m/%Y %H:%M")
+
+
+def _formater_heure(dt: datetime, fuseau: ZoneInfo) -> str:
+    return dt.astimezone(fuseau).strftime("%H:%M")
+
+
+def _libelle_jour(jour: date, aujourd_hui: date) -> str:
+    if jour == aujourd_hui:
+        return "Aujourd’hui"
+    if jour == aujourd_hui - timedelta(days=1):
+        return "Hier"
+    return f"{jour.day} {_MOIS_COURTS[jour.month - 1]} {jour.year}"
 
 
 def _formater_taille(octets: int | None) -> str:
@@ -82,8 +112,8 @@ def _libelle_adresses(adresses: tuple[AdresseRecherchee, ...]) -> str:
 def _libelle_correspondant(resume: ResumeEchangeEmail) -> str:
     if resume.direction == DirectionEmail.envoye:
         if resume.destinataires:
-            return f"À : {', '.join(resume.destinataires)}"
-        return "Envoyé"
+            return f"Vous → {', '.join(resume.destinataires)}"
+        return "Vous"
     if resume.expediteur_nom and resume.expediteur_email:
         return f"{resume.expediteur_nom} <{resume.expediteur_email}>"
     return resume.expediteur_nom or resume.expediteur_email or "Inconnu"
@@ -125,36 +155,60 @@ class ControleurEchanges:
         self.ouvert = False
         self.charge = False
         self.chargement_en_cours = False
-        self.ordre_decroissant = True
+        self.limite = NB_ECHANGES_INITIAL
         self.filtre_source = "tous"
         self.resultat: ResultatEchangesEmail | None = None
         self.signature_adresses: tuple[str, str] | None = None
         self._numero_requete = 0
+        self._requete_en_cours_cle: tuple[tuple[str, str], int] | None = None
+        self._scroller_en_bas = True
+        self._conteneur_liste: ui.element | None = None
 
         self.vue = ui.refreshable(self._dessiner_vue)
 
-    def _maj_libelle_onglet(self) -> None:
+    def _maj_onglet(self) -> None:
         onglet = self._obtenir_onglet()
         if onglet is None or onglet.is_deleted:
             return
-        if (
+        a_echanges = bool(
             self.charge
             and self.resultat is not None
             and self.resultat.etat == EtatEchangesEmail.ok
             and self.resultat.emails
-        ):
-            onglet.set_label(f"Échanges ({len(self.resultat.emails)})")
+        )
+        onglet.props.set_optional("alert", "accent" if a_echanges else None)
+        if a_echanges and self.resultat is not None:
+            nb = len(self.resultat.emails)
+            onglet.set_label(f"Échanges ({nb}+)" if self.resultat.tronque else f"Échanges ({nb})")
         else:
             onglet.set_label("Échanges")
 
-    def _basculer_ordre(self) -> None:
-        self.ordre_decroissant = not self.ordre_decroissant
-        self.vue.refresh()
+    def _declencher_scroll_bas(self) -> None:
+        if not self.ouvert or self._client.is_deleted:
+            return
+        conteneur = self._conteneur_liste
+        if conteneur is None or conteneur.is_deleted:
+            return
+        try:
+            self._client.run_javascript(
+                "requestAnimationFrame(() => {"
+                f" const el = document.getElementById('{conteneur.html_id}');"
+                " if (el) { el.scrollTop = el.scrollHeight; }"
+                "});"
+            )
+        except Exception:
+            pass
 
     def _changer_filtre_source(self, valeur: object) -> None:
         choix = str(valeur or "tous")
         self.filtre_source = choix if choix in _LIBELLES_FILTRE_SOURCE else "tous"
         self.vue.refresh()
+        self._declencher_scroll_bas()
+
+    async def precharger(self) -> None:
+        if self._client.is_deleted or self.charge or self.chargement_en_cours:
+            return
+        await self.charger(depuis_prechargement=True)
 
     async def sur_changement_onglet(self, onglet: str) -> None:
         self.ouvert = onglet == "echanges"
@@ -162,17 +216,41 @@ class ControleurEchanges:
             return
         email_resa, email_client = self._lire_adresses()
         sig = _normaliser_signature(email_resa, email_client)
+        if self.chargement_en_cours and self._requete_en_cours_cle == (sig, self.limite):
+            self.vue.refresh()
+            return
         if not self.charge or sig != self.signature_adresses:
             await self.charger()
+        else:
+            self._declencher_scroll_bas()
 
-    async def charger(self, *, forcer: bool = False) -> None:
+    async def charger_plus(self) -> None:
+        if self.limite >= NB_ECHANGES_MAX:
+            return
+        self.limite = min(self.limite + PAS_CHARGEMENT_ECHANGES, NB_ECHANGES_MAX)
+        await self.charger(forcer=False, scroller_en_bas=False)
+
+    async def charger(
+        self,
+        *,
+        forcer: bool = False,
+        depuis_prechargement: bool = False,
+        scroller_en_bas: bool = True,
+    ) -> None:
         email_resa, email_client = self._lire_adresses()
         sig = _normaliser_signature(email_resa, email_client)
+        cle_requete = (sig, self.limite)
+        if not forcer and self.chargement_en_cours and self._requete_en_cours_cle == cle_requete:
+            return
+
         self._numero_requete += 1
         requete_id = self._numero_requete
         self.signature_adresses = sig
+        self._requete_en_cours_cle = cle_requete
+        self._scroller_en_bas = scroller_en_bas
         self.chargement_en_cours = True
-        self.vue.refresh()
+        if not (depuis_prechargement and not self.ouvert):
+            self.vue.refresh()
 
         try:
             resultat = await run_io(
@@ -180,6 +258,7 @@ class ControleurEchanges:
                 email_resa,
                 email_client,
                 forcer_rafraichissement=forcer,
+                max_resultats=self.limite,
             )
         except Exception as erreur:
             resultat = ResultatEchangesEmail(
@@ -195,21 +274,29 @@ class ControleurEchanges:
         self.resultat = resultat
         self.charge = True
         self.chargement_en_cours = False
+        self._requete_en_cours_cle = None
         if not _deux_adresses_distinctes(resultat.adresses_recherchees):
             self.filtre_source = "tous"
-        self._maj_libelle_onglet()
+        self._maj_onglet()
         self.vue.refresh()
+        if self.ouvert and self._scroller_en_bas:
+            self._declencher_scroll_bas()
 
     async def invalider(self, *, forcer_si_ouvert: bool = False) -> None:
         self._numero_requete += 1
+        self.limite = NB_ECHANGES_INITIAL
         self.charge = False
         self.chargement_en_cours = False
+        self._requete_en_cours_cle = None
         if self.ouvert:
             await self.charger(forcer=forcer_si_ouvert)
             return
         self.resultat = None
-        self._maj_libelle_onglet()
+        self._maj_onglet()
         self.vue.refresh()
+        if not self._client.is_deleted:
+            with self._client:
+                ui.timer(0, self.precharger, once=True)
 
     def _lien_config_email(self, libelle: str = "Configurer un compte e-mail") -> None:
         if not self._est_admin:
@@ -219,6 +306,7 @@ class ControleurEchanges:
         )
 
     def _dessiner_vue(self) -> None:
+        self._conteneur_liste = None
         if self.resultat is None:
             if self.chargement_en_cours:
                 with ui.row().classes("w-full items-center gap-2 py-2 text-sm text-ardoise").mark(
@@ -312,19 +400,12 @@ class ControleurEchanges:
                             .mark("echanges-filtre-source")
                         )
                     ui.button(
-                        "Plus récents" if self.ordre_decroissant else "Plus anciens",
-                        icon="swap_vert",
-                        on_click=self._basculer_ordre,
-                    ).props("flat dense color=ardoise").mark("echanges-trier")
-                    ui.button(
                         "Actualiser",
                         icon="refresh",
                         on_click=lambda: self.charger(forcer=True),
                     ).props("flat dense color=primary").mark("echanges-actualiser")
 
-            visibles = _filtrer_emails(res.emails, self.filtre_source)
-            if not self.ordre_decroissant:
-                visibles.reverse()
+            visibles = list(reversed(_filtrer_emails(res.emails, self.filtre_source)))
 
             if not visibles:
                 ui.label("Aucun e-mail trouvé pour ces adresses.").classes("text-sm text-ardoise py-2").mark(
@@ -332,33 +413,59 @@ class ControleurEchanges:
                 )
                 return
 
-            with ui.column().classes(
-                "w-full max-h-80 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg"
-            ).mark("liste-echanges"):
+            with (
+                ui.column()
+                .classes(
+                    "w-full max-h-96 overflow-y-auto flex flex-col gap-2 p-3 "
+                    "rounded-lg bg-slate-50 border border-slate-200"
+                )
+                .mark("liste-echanges") as conteneur_liste
+            ):
+                if res.tronque and self.limite < NB_ECHANGES_MAX:
+                    ui.button(
+                        "Charger les échanges plus anciens",
+                        icon="history",
+                        on_click=self.charger_plus,
+                    ).props("flat dense no-caps size=sm color=primary").classes("self-center").mark(
+                        "echanges-charger-plus"
+                    )
+                elif res.tronque:
+                    ui.label("Affichage limité aux 50 échanges les plus récents.").classes(
+                        "text-[11px] text-ardoise text-center w-full"
+                    )
+
+                aujourd_hui = datetime.now(self._fuseau).date()
+                dernier_jour: date | None = None
                 for idx, resume in enumerate(visibles):
-                    self._dessiner_ligne(idx, resume, deux_adresses=deux_adresses)
+                    jour_msg = resume.date.astimezone(self._fuseau).date()
+                    if jour_msg != dernier_jour:
+                        dernier_jour = jour_msg
+                        with ui.row().classes("w-full justify-center py-0.5"):
+                            ui.label(_libelle_jour(jour_msg, aujourd_hui)).classes(
+                                "px-2.5 py-0.5 rounded-full bg-white border border-slate-200 "
+                                "text-[11px] font-medium text-ardoise"
+                            ).mark("echange-separateur-date")
+                    self._dessiner_bulle(idx, resume, deux_adresses=deux_adresses)
+            self._conteneur_liste = conteneur_liste
 
-            if res.tronque:
-                ui.label("Affichage limité aux 50 échanges les plus récents.").classes("text-[11px] text-ardoise")
-
-    def _dessiner_ligne(self, idx: int, resume: ResumeEchangeEmail, *, deux_adresses: bool) -> None:
+    def _dessiner_bulle(self, idx: int, resume: ResumeEchangeEmail, *, deux_adresses: bool) -> None:
         async def _ouvrir() -> None:
             await self.ouvrir_detail(resume)
 
-        with (
-            ui.column()
-            .classes("w-full gap-0.5 px-3 py-2 cursor-pointer hover:bg-primary-pale transition-colors")
-            .on("click", _ouvrir)
-            .mark(f"echange-item-{idx}")
-        ):
-            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                with ui.row().classes("items-center gap-1.5 min-w-0 flex-1"):
-                    if resume.direction == DirectionEmail.envoye:
-                        badge("Envoyé", "positive")
-                    else:
-                        badge("Reçu", "primary")
+        est_envoye = resume.direction == DirectionEmail.envoye
+        classes_align = "w-full flex justify-end" if est_envoye else "w-full flex justify-start"
+        classes_bulle = (
+            "max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2 gap-1 bg-primary-soft "
+            "border border-primary/20 cursor-pointer hover:shadow-sm transition-shadow"
+            if est_envoye
+            else "max-w-[85%] rounded-2xl rounded-bl-sm px-3 py-2 gap-1 bg-white "
+            "border border-slate-200 cursor-pointer hover:shadow-sm transition-shadow"
+        )
+        with ui.element("div").classes(classes_align):
+            with ui.column().classes(classes_bulle).on("click", _ouvrir).mark(f"echange-item-{idx}"):
+                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                     ui.label(_libelle_correspondant(resume)).classes(
-                        "text-xs text-slate-700 truncate min-w-0"
+                        "text-[11px] font-medium text-ardoise [overflow-wrap:anywhere] min-w-0"
                     )
                     if deux_adresses:
                         if (
@@ -370,18 +477,32 @@ class ControleurEchanges:
                             badge("Résa", "ardoise")
                         elif SourceAdresseEmail.client in resume.sources:
                             badge("Client", "ardoise")
-                with ui.row().classes("items-center gap-1.5 shrink-0"):
-                    if resume.a_pieces_jointes:
-                        ui.icon("attach_file", size="0.95rem").classes("text-ardoise")
-                    ui.label(_formater_dt(resume.date, self._fuseau)).classes(
-                        "text-xs text-ardoise tabular-nums whitespace-nowrap"
+                classes_objet = (
+                    "text-xs font-bold text-slate-900 [overflow-wrap:anywhere]"
+                    if resume.non_lu
+                    else "text-xs font-semibold text-slate-700 [overflow-wrap:anywhere]"
+                )
+                ui.label(resume.objet).classes(classes_objet)
+                if resume.apercu:
+                    ui.label(resume.apercu).classes(
+                        "text-sm text-slate-800 whitespace-pre-line [overflow-wrap:anywhere]"
                     )
-            classes_objet = "text-sm font-semibold text-slate-900 truncate w-full" if resume.non_lu else (
-                "text-sm font-medium text-slate-800 truncate w-full"
-            )
-            ui.label(resume.objet).classes(classes_objet)
-            if resume.apercu:
-                ui.label(resume.apercu).classes("text-xs text-ardoise truncate w-full")
+                else:
+                    ui.label("(Cliquer pour consulter le message)").classes("text-xs italic text-ardoise")
+                if resume.apercu_tronque:
+                    ui.label("Voir le message complet").classes("text-[11px] text-primary font-medium").mark(
+                        f"echange-voir-plus-{idx}"
+                    )
+                with ui.row().classes("w-full items-center justify-between gap-3 pt-0.5"):
+                    if resume.a_pieces_jointes:
+                        with ui.row().classes("items-center gap-1 text-[11px] text-ardoise"):
+                            ui.icon("attach_file", size="0.85rem").classes("text-ardoise")
+                            ui.label("Pièce jointe")
+                    else:
+                        ui.element("span")
+                    ui.label(_formater_heure(resume.date, self._fuseau)).classes(
+                        "text-[11px] text-ardoise tabular-nums whitespace-nowrap"
+                    )
 
     async def ouvrir_detail(self, resume: ResumeEchangeEmail) -> None:
         with (

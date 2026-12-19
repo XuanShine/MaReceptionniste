@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import imaplib
+import re
 import socket
 from datetime import UTC, datetime, timedelta
+from email import message_from_bytes, policy
 from email.message import EmailMessage
 
 import httpx
@@ -13,11 +15,13 @@ from ma_receptionniste.administration import creer_hotel_avec_admin
 from ma_receptionniste.auth import register_user
 from ma_receptionniste.chiffrement import chiffrer_secret
 from ma_receptionniste.echanges_email import (
+    NB_ECHANGES_INITIAL,
     DirectionEmail,
     EtatEchangesEmail,
     SourceAdresseEmail,
     lire_detail_echange_email,
     lister_echanges_reservation,
+    nettoyer_texte_discussion,
     resoudre_adresses_echanges,
 )
 from ma_receptionniste.email_hotel import (
@@ -192,13 +196,66 @@ class _FauxIMAP:
                     reponses.append(f"{uid_num} (UID {uid_num} RFC822.SIZE {len(raw)})".encode("ascii"))
                     continue
                 a_pj = b"Content-Disposition: attachment" in raw
-                bs = (
-                    b'((("text" "plain" NIL NIL NIL "7bit" 10 1) '
-                    b'("application" "pdf" ("name" "doc.pdf") NIL NIL "base64" 20 NIL '
-                    b'("attachment" ("filename" "doc.pdf")))) "mixed")'
-                    if a_pj
-                    else b'("text" "plain" NIL NIL NIL "7bit" 10 1)'
-                )
+                msg_parse = message_from_bytes(raw, policy=policy.default)
+                if msg_parse.is_multipart():
+                    parties_map: dict[str, bytes] = {}
+                    sous_bs: list[bytes] = []
+                    for idx_p, part in enumerate(msg_parse.get_payload(), start=1):
+                        sec = str(idx_p)
+                        mt = (part.get_content_maintype() or "text").lower()
+                        st = (part.get_content_subtype() or "plain").lower()
+                        cs = part.get_content_charset() or "utf-8"
+                        enc = (part.get("Content-Transfer-Encoding") or "7bit").lower()
+                        payload_brut = part.get_payload(decode=False)
+                        if isinstance(payload_brut, str):
+                            parties_map[sec] = payload_brut.encode("utf-8", errors="replace")
+                        else:
+                            parties_map[sec] = part.get_payload(decode=True) or b""
+                        disp = (part.get_content_disposition() or "").lower()
+                        if disp == "attachment":
+                            nom_f = part.get_filename() or "piece-jointe"
+                            sous_bs.append(
+                                f'("{mt}" "{st}" ("name" "{nom_f}") NIL NIL "{enc}" '
+                                f'{len(parties_map[sec])} NIL ("attachment" ("filename" "{nom_f}")))'.encode("latin-1")
+                            )
+                        else:
+                            sous_bs.append(
+                                f'("{mt}" "{st}" ("charset" "{cs}") NIL NIL "{enc}" '
+                                f'{len(parties_map[sec])} 1)'.encode("latin-1")
+                            )
+                    bs = b"(" + b" ".join(sous_bs) + b' "mixed")'
+                else:
+                    mt = (msg_parse.get_content_maintype() or "text").lower()
+                    st = (msg_parse.get_content_subtype() or "plain").lower()
+                    cs = msg_parse.get_content_charset() or "utf-8"
+                    enc = (msg_parse.get("Content-Transfer-Encoding") or "7bit").lower()
+                    payload_brut = msg_parse.get_payload(decode=False)
+                    octets_p = (
+                        payload_brut.encode("utf-8", errors="replace")
+                        if isinstance(payload_brut, str)
+                        else (msg_parse.get_payload(decode=True) or b"")
+                    )
+                    parties_map = {"1": octets_p}
+                    bs = f'("{mt}" "{st}" ("charset" "{cs}") NIL NIL "{enc}" {len(octets_p)} 1)'.encode("latin-1")
+
+                match_partiel = re.search(r"BODY\.PEEK\[(\d+(?:\.\d+)*)\](?:<0\.(\d+)>)?", spec, re.IGNORECASE)
+                if match_partiel is not None:
+                    section = match_partiel.group(1)
+                    limite = int(match_partiel.group(2)) if match_partiel.group(2) else None
+                    corps_part = parties_map.get(section, b"")
+                    if limite is not None:
+                        corps_part = corps_part[:limite]
+                    meta = f"{uid_num} (UID {uid_num} BODY[{section}]<0> {{{len(corps_part)}}})".encode("ascii")
+                    reponses.append((meta, corps_part))
+                    reponses.append(b")")
+                    continue
+
+                if a_pj and b'"attachment"' not in bs:
+                    bs = (
+                        b'((("text" "plain" NIL NIL NIL "7bit" 10 1) '
+                        b'("application" "pdf" ("name" "doc.pdf") NIL NIL "base64" 20 NIL '
+                        b'("attachment" ("filename" "doc.pdf")))) "mixed")'
+                    )
                 entetes = raw.split(b"\r\n\r\n", 1)[0]
                 if "\r\n\r\n" not in raw.decode("latin-1"):
                     entetes = raw.split(b"\n\n", 1)[0]
@@ -294,6 +351,54 @@ def test_decoder_utf7_imap_et_anti_ssrf() -> None:
         valider_hote_imap_reseau("postgres.internal", 993)
 
 
+def test_nettoyer_texte_discussion_citations_signatures_et_troncature() -> None:
+    extrait_fr, tronque_fr = nettoyer_texte_discussion(
+        "Bonjour,\nNous arrivons vers 18h.\n\n"
+        "Le 17 déc. 2026 à 10:00, Hôtel Panorama <contact@hotel.fr> a écrit :\n"
+        "> Bonjour, à quelle heure arrivez-vous ?\n"
+    )
+    assert extrait_fr == "Bonjour,\nNous arrivons vers 18h."
+    assert tronque_fr is False
+
+    extrait_en, _ = nettoyer_texte_discussion(
+        "Thank you!\nOn Thu, Dec 17, 2026 at 10:00 AM Hotel wrote:\n> See you soon\n"
+    )
+    assert extrait_en == "Thank you!"
+
+    extrait_outlook, _ = nettoyer_texte_discussion(
+        "Parfait, merci.\n"
+        "De : Client <client@example.com>\n"
+        "Envoyé : jeudi 17 décembre 2026 09:00\n"
+        "Objet : Réservation\n"
+        "Ancien message."
+    )
+    assert extrait_outlook == "Parfait, merci."
+
+    extrait_transfert, _ = nettoyer_texte_discussion(
+        "Voici l'info.\n-----Original Message-----\nTexte ancien"
+    )
+    assert extrait_transfert == "Voici l'info."
+
+    extrait_sig, _ = nettoyer_texte_discussion("Merci d'avance.\n-- \nJean Dupont\n06 00 00 00 00")
+    assert extrait_sig == "Merci d'avance."
+
+    extrait_lignes, tronque_lignes = nettoyer_texte_discussion(
+        "L1\nL2\nL3\nL4\nL5\nL6\nL7", max_lignes=5, max_caracteres=380
+    )
+    assert tronque_lignes is True
+    assert extrait_lignes.endswith("…")
+    assert "L6" not in extrait_lignes
+
+    extrait_chars, tronque_chars = nettoyer_texte_discussion("mot " * 120, max_lignes=10, max_caracteres=60)
+    assert tronque_chars is True
+    assert extrait_chars.endswith("…")
+    assert len(extrait_chars) <= 61
+
+    extrait_repli, _ = nettoyer_texte_discussion("> Message transféré uniquement\n> Seconde ligne")
+    assert "Message transféré uniquement" in extrait_repli
+    assert not extrait_repli.startswith(">")
+
+
 def test_imap_inbox_sent_utf7_readonly_filtrage_exact_dedup_et_detail(
     hotel_defaut_id: int,
     monkeypatch: pytest.MonkeyPatch,
@@ -305,7 +410,11 @@ def test_imap_inbox_sent_utf7_readonly_filtrage_exact_dedup_et_detail(
         objet="=?UTF-8?Q?Question_arriv=C3=A9e?=",
         date_rfc="Thu, 17 Dec 2026 10:00:00 +0100",
         message_id="<msg-1@example.com>",
-        corps_texte="Bonjour, arrivée prévue vers 18h.",
+        corps_texte=(
+            "Bonjour, arrivée prévue vers 18h.\n\n"
+            "Le 16 déc. 2026 à 09:00, Hôtel Panorama a écrit :\n"
+            "> À quelle heure arrivez-vous ?"
+        ),
     )
     msg_faux_positif = _construire_email(
         expediteur="faux-resa@example.com",
@@ -368,15 +477,20 @@ def test_imap_inbox_sent_utf7_readonly_filtrage_exact_dedup_et_detail(
         assert premier.direction == DirectionEmail.envoye
         assert premier.a_pieces_jointes is True
         assert premier.sources == (SourceAdresseEmail.reservation, SourceAdresseEmail.client)
+        assert "Bonjour Marie" in premier.apercu
+        assert "alert(1)" not in premier.apercu
         assert second.message_id == "msg-1@example.com"
         assert second.direction == DirectionEmail.recu
         assert second.objet == "Question arrivée"
         assert second.non_lu is True
         assert second.sources == (SourceAdresseEmail.reservation,)
+        assert second.apercu == "Bonjour, arrivée prévue vers 18h."
 
-        # Lecture strictement en readonly + BODY.PEEK.
+        # Lecture strictement en readonly + BODY.PEEK, sans BODY.PEEK[] complet ni téléchargement PDF au listage.
         assert instances[0].selects == [("INBOX", True), ("&AMk-l&AOk-ments envoy&AOk-s", True)]
         assert all("BODY.PEEK[" in cmd for cmd in instances[0].fetch_cmds)
+        assert all("BODY.PEEK[]" not in cmd.upper() for cmd in instances[0].fetch_cmds)
+        assert any("<0.16384>" in cmd for cmd in instances[0].fetch_cmds)
         assert instances[0].logged_out is True
 
         # Deuxième appel servi depuis le cache.
@@ -451,6 +565,38 @@ def test_imap_all_mail_exclut_draft_et_erreur_ne_casse_pas_statut(
         res_err = lister_echanges_reservation("client@example.com", None, forcer_rafraichissement=True)
         assert res_err.etat == EtatEchangesEmail.erreur_lecture
         assert etat_messagerie_hotel().statut == StatutCompteEmail.actif
+
+
+    # Vérifie aussi la limite par défaut à 10 échanges et tronque=True quand > 10 messages.
+    dossiers_12 = [b'(\\HasNoChildren) "/" "INBOX"']
+    messages_12 = {
+        "INBOX": {
+            idx: (
+                b"\\Seen",
+                f"{10 + idx:02d}-Dec-2026 10:00:00 +0000".encode("ascii"),
+                _construire_email(
+                    expediteur="client@example.com",
+                    destinataire="contact@hotel-panorama.fr",
+                    objet=f"Message {idx}",
+                    date_rfc=f"Fri, {10 + (idx % 18):02d} Dec 2026 {idx % 24:02d}:00:00 +0100",
+                    message_id=f"<m-{idx}@example.com>",
+                    corps_texte=f"Contenu {idx}",
+                ),
+            )
+            for idx in range(1, 13)
+        }
+    }
+    monkeypatch.setattr(
+        email_hotel.imaplib,
+        "IMAP4_SSL",
+        lambda *a, **kw: _FauxIMAP(dossiers=dossiers_12, messages_par_dossier=messages_12, instances=[]),
+    )
+    with contexte_hotel(hotel_defaut_id):
+        res_10 = lister_echanges_reservation("client@example.com", None, forcer_rafraichissement=True)
+        assert NB_ECHANGES_INITIAL == 10
+        assert res_10.etat == EtatEchangesEmail.ok
+        assert len(res_10.emails) == 10
+        assert res_10.tronque is True
 
 
 def test_imap_append_sent_ovh_gmail_et_erreur_non_bloquante(
@@ -606,6 +752,10 @@ def test_microsoft_graph_scope_retrocompat_lecture_et_403(
                             "internetMessageId": "<ok@m365>",
                             "subject": "Confirmation M365",
                             "bodyPreview": "Tout est confirmé",
+                            "body": {
+                                "contentType": "text",
+                                "content": "Tout est confirmé !\n\nOn Thu, Dec 17, 2026 wrote:\n> Ancien texte",
+                            },
                             "isDraft": False,
                             "isRead": False,
                             "hasAttachments": True,
@@ -647,6 +797,7 @@ def test_microsoft_graph_scope_retrocompat_lecture_et_403(
         res = lister_echanges_reservation("client@example.com", None)
         assert res.etat == EtatEchangesEmail.ok
         assert [e.objet for e in res.emails] == ["Confirmation M365"]
+        assert res.emails[0].apercu == "Tout est confirmé !"
         assert compteur["401"] == 0
 
         detail = lire_detail_echange_email(res.emails[0].identifiant)

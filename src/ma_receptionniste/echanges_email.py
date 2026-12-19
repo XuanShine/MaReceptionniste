@@ -8,6 +8,7 @@ import html
 import imaplib
 import json
 import logging
+import quopri
 import re
 import ssl
 import time
@@ -49,7 +50,11 @@ _LOGGER = logging.getLogger(__name__)
 _TTL_CACHE_ECHANGES_SECONDES = 90
 _TIMEOUT_HTTP_SECONDES = 15.0
 _TAILLE_MAX_EMAIL_OCTETS = 5 * 1024 * 1024
-_MAX_RESULTATS_DEFAUT = 50
+NB_ECHANGES_INITIAL = 10
+PAS_CHARGEMENT_ECHANGES = 10
+NB_ECHANGES_MAX = 50
+_MAX_RESULTATS_DEFAUT = NB_ECHANGES_INITIAL
+_TAILLE_MAX_APERCU_IMAP_OCTETS = 16384
 _HEADER_FIELDS_IMAP = "MESSAGE-ID DATE FROM TO CC REPLY-TO SUBJECT"
 
 _BALISES_HTML_IGNOREES = frozenset(
@@ -130,7 +135,235 @@ def _extraire_bodystructure(meta: bytes) -> bytes | None:
                     return meta[debut:i]
         i += 1
     return meta[debut:]
+_REGEX_SEPARATEUR_TRANSFERT = re.compile(
+    r"^-{2,}\s*(Original Message|Message d['’]origine|Forwarded message|Message transféré)\s*-{2,}\s*$",
+    re.IGNORECASE,
+)
+_REGEX_SOULIGNEMENT = re.compile(r"^_{5,}\s*$")
+_REGEX_A_ECRIT = re.compile(r"^Le\s+.+a écrit\s*:\s*$", re.IGNORECASE)
+_REGEX_WROTE = re.compile(r"^On\s+.+wrote:\s*$", re.IGNORECASE)
+_REGEX_INTRO_DEUX_LIGNES = re.compile(r"^(Le|On)\s+.+", re.IGNORECASE)
+_REGEX_SUITE_A_ECRIT = re.compile(r"(a écrit\s*:|wrote:)\s*$", re.IGNORECASE)
+_REGEX_ENTETE_FROM = re.compile(r"^(From|De)\s*:\s*.+$", re.IGNORECASE)
+_REGEX_ENTETE_SUITE = re.compile(r"^(Sent|Date|Envoyé|À|To|Subject|Objet)\s*:", re.IGNORECASE)
+_REGEX_SIGNATURE = re.compile(r"^--\s*$")
 _REGEX_SEPARATEURS_ADRESSES = re.compile(r"[,;]+")
+
+
+def nettoyer_texte_discussion(
+    texte: str,
+    *,
+    max_lignes: int = 5,
+    max_caracteres: int = 380,
+) -> tuple[str, bool]:
+    """Retire les citations et signatures d'un e-mail puis tronque l'extrait pour la vue discussion."""
+    brut = (texte or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not brut.strip():
+        return "", False
+
+    def _compacter(lignes_in: Sequence[str]) -> list[str]:
+        sortie: list[str] = []
+        for ligne_raw in lignes_in:
+            ligne = ligne_raw.strip()
+            if not ligne:
+                if sortie and sortie[-1] != "":
+                    sortie.append("")
+                continue
+            sortie.append(ligne)
+        while sortie and sortie[0] == "":
+            sortie.pop(0)
+        while sortie and sortie[-1] == "":
+            sortie.pop()
+        return sortie
+
+    lignes = brut.split("\n")
+    gardees: list[str] = []
+    i = 0
+    total = len(lignes)
+    a_coupe_citation = False
+
+    while i < total:
+        ligne = lignes[i]
+        propre = ligne.strip()
+
+        if propre.startswith(">"):
+            a_coupe_citation = True
+            i += 1
+            continue
+        if _REGEX_SEPARATEUR_TRANSFERT.match(propre) or _REGEX_SOULIGNEMENT.match(propre):
+            a_coupe_citation = True
+            break
+        if _REGEX_A_ECRIT.match(propre) or _REGEX_WROTE.match(propre):
+            a_coupe_citation = True
+            break
+        if (
+            _REGEX_INTRO_DEUX_LIGNES.match(propre)
+            and i + 1 < total
+            and _REGEX_SUITE_A_ECRIT.search(lignes[i + 1].strip())
+        ):
+            a_coupe_citation = True
+            break
+        if _REGEX_ENTETE_FROM.match(propre):
+            suivantes = lignes[i + 1 : i + 4]
+            if any(_REGEX_ENTETE_SUITE.match(s.strip()) for s in suivantes):
+                a_coupe_citation = True
+                break
+        if _REGEX_SIGNATURE.match(ligne) and any(item.strip() for item in gardees):
+            break
+
+        gardees.append(ligne)
+        i += 1
+
+    compactes = _compacter(gardees)
+    if not compactes:
+        sans_chevrons = [re.sub(r"^\s*>+\s?", "", item) for item in lignes]
+        compactes = _compacter(sans_chevrons)
+        if not compactes:
+            return "", False
+
+    est_tronque = False
+    if a_coupe_citation:
+        # La citation masquée n'empêche pas la bulle d'être considérée tronquée seulement si on coupe l'extrait utile
+        pass
+    if len(compactes) > max_lignes:
+        compactes = compactes[:max_lignes]
+        est_tronque = True
+
+    resultat = "\n".join(compactes).strip()
+    if len(resultat) > max_caracteres:
+        coupe = resultat[:max_caracteres].rstrip()
+        dernier_espace = max(coupe.rfind(" "), coupe.rfind("\n"))
+        if dernier_espace > max_caracteres // 2:
+            coupe = coupe[:dernier_espace].rstrip()
+        resultat = coupe
+        est_tronque = True
+
+    if est_tronque and not resultat.endswith("…"):
+        resultat = f"{resultat}…"
+
+    return resultat, est_tronque
+
+
+def _parser_sexp_imap(brut: bytes) -> list[Any]:
+    """Parseur minimal de S-expression RFC 3501 pour analyser IMAP BODYSTRUCTURE."""
+    tokens: list[bytes | str] = []
+    i = 0
+    longueur = len(brut)
+    while i < longueur:
+        octet = brut[i]
+        if octet in (32, 9, 13, 10):
+            i += 1
+            continue
+        if octet in (40, 41):
+            tokens.append(chr(octet))
+            i += 1
+            continue
+        if octet == 34:  # '"'
+            i += 1
+            tampon = bytearray()
+            while i < longueur:
+                c = brut[i]
+                if c == 92 and i + 1 < longueur:
+                    tampon.append(brut[i + 1])
+                    i += 2
+                    continue
+                if c == 34:
+                    i += 1
+                    break
+                tampon.append(c)
+                i += 1
+            tokens.append(tampon.decode("latin-1", errors="replace"))
+            continue
+        debut = i
+        while i < longueur and brut[i] not in (32, 9, 13, 10, 40, 41):
+            i += 1
+        atom = brut[debut:i].decode("latin-1", errors="replace")
+        tokens.append(atom)
+
+    pile: list[list[Any]] = [[]]
+    for tok in tokens:
+        if tok == "(":
+            nouvelle: list[Any] = []
+            pile[-1].append(nouvelle)
+            pile.append(nouvelle)
+        elif tok == ")":
+            if len(pile) > 1:
+                pile.pop()
+        else:
+            valeur = None if (isinstance(tok, str) and tok.upper() == "NIL") else tok
+            pile[-1].append(valeur)
+    return pile[0]
+
+
+def _est_disposition_attachment(noeud: list[Any]) -> bool:
+    for item in noeud[7:]:
+        if isinstance(item, list) and item and isinstance(item[0], str) and item[0].lower() == "attachment":
+            return True
+    return False
+
+
+def _extraire_charset_params(params: Any) -> str:
+    if isinstance(params, list):
+        for i in range(0, len(params) - 1, 2):
+            cle = params[i]
+            val = params[i + 1]
+            if isinstance(cle, str) and cle.lower() == "charset" and isinstance(val, str) and val.strip():
+                return val.strip()
+    return "utf-8"
+
+
+def _collecter_parties_texte_imap(noeud: list[Any], prefixe: str) -> list[tuple[str, str, str, str]]:
+    if not noeud:
+        return []
+    if isinstance(noeud[0], list):
+        trouves: list[tuple[str, str, str, str]] = []
+        for idx, enfant in enumerate(noeud, start=1):
+            if not isinstance(enfant, list):
+                break
+            sous_section = f"{prefixe}.{idx}" if prefixe else str(idx)
+            trouves.extend(_collecter_parties_texte_imap(enfant, sous_section))
+        return trouves
+    maintype = noeud[0].lower() if isinstance(noeud[0], str) else ""
+    subtype = noeud[1].lower() if len(noeud) > 1 and isinstance(noeud[1], str) else ""
+    if maintype != "text" or subtype not in ("plain", "html"):
+        return []
+    if _est_disposition_attachment(noeud):
+        return []
+    params = noeud[2] if len(noeud) > 2 else None
+    encoding = noeud[5].lower() if len(noeud) > 5 and isinstance(noeud[5], str) else "7bit"
+    charset = _extraire_charset_params(params)
+    return [(prefixe or "1", subtype, encoding, charset)]
+
+
+def _trouver_partie_texte_imap(bs: bytes) -> tuple[str, str, str, str] | None:
+    """Identifie la meilleure partie texte (text/plain prioritaire, sinon text/html) dans BODYSTRUCTURE."""
+    racine = _parser_sexp_imap(b"(" + bs + b")")
+    if not racine or not isinstance(racine[0], list):
+        return None
+    parties = _collecter_parties_texte_imap(racine[0], "")
+    for partie in parties:
+        if partie[1] == "plain":
+            return partie
+    return parties[0] if parties else None
+
+
+def _decoder_corps_imap_brut(brut: bytes, encoding: str, charset: str) -> str:
+    enc = (encoding or "7bit").lower()
+    donnees = brut
+    if enc == "quoted-printable":
+        try:
+            donnees = quopri.decodestring(brut)
+        except Exception:
+            donnees = brut
+    elif enc == "base64":
+        try:
+            donnees = base64.b64decode(re.sub(rb"\s+", b"", brut), validate=False)
+        except Exception:
+            donnees = brut
+    try:
+        return donnees.decode(charset or "utf-8", errors="replace")
+    except LookupError:
+        return donnees.decode("utf-8", errors="replace")
 
 
 class EtatEchangesEmail(StrEnum):
@@ -181,6 +414,7 @@ class ResumeEchangeEmail:
     a_pieces_jointes: bool
     non_lu: bool
     sources: tuple[SourceAdresseEmail, ...]
+    apercu_tronque: bool = False
 
 
 @dataclass(frozen=True)
@@ -515,7 +749,7 @@ def _lister_echanges_graph(
             "$search": requete_search,
             "$select": (
                 "id,internetMessageId,subject,receivedDateTime,sentDateTime,"
-                "from,toRecipients,ccRecipients,replyTo,bodyPreview,hasAttachments,isRead,isDraft"
+                "from,toRecipients,ccRecipients,replyTo,bodyPreview,body,hasAttachments,isRead,isDraft"
             ),
             "$top": str(max_par_adresse),
         }
@@ -529,6 +763,7 @@ def _lister_echanges_graph(
                     headers={
                         "Authorization": f"Bearer {jeton}",
                         "ConsistencyLevel": "eventual",
+                        "Prefer": 'outlook.body-content-type="text"',
                     },
                     timeout=_TIMEOUT_HTTP_SECONDES,
                 )
@@ -616,6 +851,14 @@ def _lister_echanges_graph(
             date_brut = (
                 msg.get("sentDateTime") if direction == DirectionEmail.envoye else msg.get("receivedDateTime")
             ) or msg.get("receivedDateTime") or msg.get("sentDateTime")
+            corps_graph = msg.get("body") if isinstance(msg.get("body"), dict) else None
+            if corps_graph and corps_graph.get("content") is not None:
+                contenu_brut = str(corps_graph.get("content") or "")
+                if str(corps_graph.get("contentType") or "text").lower() == "html":
+                    contenu_brut = _html_vers_texte(contenu_brut)
+            else:
+                contenu_brut = str(msg.get("bodyPreview") or "")
+            apercu, apercu_tronque = nettoyer_texte_discussion(contenu_brut)
             collectes.append(
                 ResumeEchangeEmail(
                     identifiant=f"graph:{msg_id}",
@@ -627,7 +870,8 @@ def _lister_echanges_graph(
                     destinataires=tuple(addr for _, addr in dest_liste),
                     cc=tuple(addr for _, addr in cc_liste),
                     objet=str(msg.get("subject") or "").strip() or "(Sans objet)",
-                    apercu=" ".join(str(msg.get("bodyPreview") or "").split()),
+                    apercu=apercu,
+                    apercu_tronque=apercu_tronque,
                     a_pieces_jointes=bool(msg.get("hasAttachments")),
                     non_lu=not bool(msg.get("isRead", True)),
                     sources=sources,
@@ -987,6 +1231,32 @@ def _lister_echanges_imap(
                     else DirectionEmail.recu
                 )
                 objet = " ".join(str(msg.get("Subject") or "").splitlines()).strip() or "(Sans objet)"
+                apercu = ""
+                apercu_tronque = False
+                partie_texte = _trouver_partie_texte_imap(bs) if bs else None
+                if partie_texte is not None:
+                    section, subtype, encoding, charset = partie_texte
+                    brut_texte = b""
+                    try:
+                        statut_txt, donnees_txt = client.uid(
+                            "FETCH",
+                            uid_str,
+                            f"(BODY.PEEK[{section}]<0.{_TAILLE_MAX_APERCU_IMAP_OCTETS}>)",
+                        )
+                        if statut_txt != "OK" or not donnees_txt:
+                            statut_txt, donnees_txt = client.uid("FETCH", uid_str, f"(BODY.PEEK[{section}])")
+                        if statut_txt == "OK" and donnees_txt:
+                            fragments_txt = _decomposer_fetch_imap(donnees_txt)
+                            if fragments_txt:
+                                brut_texte = fragments_txt[0][1]
+                    except (imaplib.IMAP4.error, OSError, ssl.SSLError):
+                        brut_texte = b""
+                    if brut_texte:
+                        texte_decode = _decoder_corps_imap_brut(brut_texte, encoding, charset)
+                        if subtype == "html":
+                            texte_decode = _html_vers_texte(texte_decode)
+                        apercu, apercu_tronque = nettoyer_texte_discussion(texte_decode)
+
                 collectes.append(
                     ResumeEchangeEmail(
                         identifiant=f"imap:{dossier_b64}:{uid_str}",
@@ -998,7 +1268,8 @@ def _lister_echanges_imap(
                         destinataires=tuple(addr for _, addr in dest_liste),
                         cc=tuple(addr for _, addr in cc_liste),
                         objet=objet,
-                        apercu="",
+                        apercu=apercu,
+                        apercu_tronque=apercu_tronque,
                         a_pieces_jointes=a_pj,
                         non_lu=non_lu,
                         sources=sources,
@@ -1167,7 +1438,10 @@ def _fusionner_resumes(existant: ResumeEchangeEmail, nouveau: ResumeEchangeEmail
         else existant.direction
     )
     objet = existant.objet if existant.objet != "(Sans objet)" else nouveau.objet
-    apercu = existant.apercu or nouveau.apercu
+    if existant.apercu:
+        apercu, apercu_tronque = existant.apercu, existant.apercu_tronque
+    else:
+        apercu, apercu_tronque = nouveau.apercu, nouveau.apercu_tronque
     return ResumeEchangeEmail(
         identifiant=existant.identifiant,
         message_id=existant.message_id or nouveau.message_id,
@@ -1179,6 +1453,7 @@ def _fusionner_resumes(existant: ResumeEchangeEmail, nouveau: ResumeEchangeEmail
         cc=existant.cc or nouveau.cc,
         objet=objet,
         apercu=apercu,
+        apercu_tronque=apercu_tronque,
         a_pieces_jointes=existant.a_pieces_jointes or nouveau.a_pieces_jointes,
         non_lu=existant.non_lu and nouveau.non_lu,
         sources=sources_fusionnees,
@@ -1220,6 +1495,7 @@ def _serialiser_resultat(res: ResultatEchangesEmail) -> dict[str, Any]:
                 "cc": list(e.cc),
                 "objet": e.objet,
                 "apercu": e.apercu,
+                "apercu_tronque": e.apercu_tronque,
                 "a_pieces_jointes": e.a_pieces_jointes,
                 "non_lu": e.non_lu,
                 "sources": [s.value for s in e.sources],
@@ -1251,6 +1527,7 @@ def _deserialiser_resultat(brut: dict[str, Any]) -> ResultatEchangesEmail:
                 cc=tuple(e.get("cc", [])),
                 objet=e.get("objet", "(Sans objet)"),
                 apercu=e.get("apercu", ""),
+                apercu_tronque=bool(e.get("apercu_tronque", False)),
                 a_pieces_jointes=bool(e.get("a_pieces_jointes", False)),
                 non_lu=bool(e.get("non_lu", False)),
                 sources=tuple(SourceAdresseEmail(s) for s in e.get("sources", [])),

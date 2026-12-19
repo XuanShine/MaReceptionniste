@@ -3121,6 +3121,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                         )
                     )
             actualiser_onglet_reservations_client()
+            ui.timer(0, echanges_ctrl.precharger, once=True)
             verrouiller_client()
 
             with ui.column().classes("w-full gap-0 border-t border-slate-200"):

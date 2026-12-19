@@ -673,9 +673,9 @@ def test_envoyer_document_par_email_facture_avoir_devis_et_historique(base, hote
     assert any(p.get_filename() == f"facture-{facture.numero}.pdf" for p in messages[-1].walk())
 
     envoyer_document_par_email(TypeDocument.avoir, avoir.id, "client-envoi@example.com")
-    assert any(p.get_filename() == f"facture-{avoir.numero}.pdf" for p in messages[-1].walk())
+    assert any(p.get_filename() == f"avoir-{avoir.numero}.pdf" for p in messages[-1].walk())
 
-    monkeypatch.setenv("APP_ENV", "staging")
+    monkeypatch.setattr(email_hotel, "est_staging", lambda: True)
     res_devis = envoyer_document_par_email(TypeDocument.devis, devis.id, "client-envoi@example.com")
     assert res_devis.resultat_envoi.redirige_staging is True
     assert messages[-1]["To"] == "admin-doc@hotel-panorama.fr"
@@ -719,10 +719,10 @@ async def test_envoi_direct_ui_facture_et_devis_avec_compte_connecte(
 
     user.find(marker="envoyer-facture").click()
     await user.should_see(marker="dialogue-envoi-email-facture", retries=20)
-    assert _champ(user, "envoi-destinataire-facture").value == email
+    assert _champ(user, "envoi-destinataire-facture").value == "client@hotel.fr"
     _champ(user, "envoi-sujet-facture").set_value(f"Envoi direct facture {facture.numero}")
     user.find(marker="confirmer-envoi-facture").click()
-    await user.should_see(f"Facture n° {facture.numero} envoyé par e-mail à {email}.", retries=20)
+    await user.should_see(f"Facture n° {facture.numero} envoyé par e-mail à client@hotel.fr.", retries=20)
     assert len(messages) == 1
     assert messages[0]["Subject"] == f"Envoi direct facture {facture.numero}"
     assert any(p.get_filename() == f"facture-{facture.numero}.pdf" for p in messages[0].walk())
@@ -743,6 +743,6 @@ async def test_envoi_direct_ui_facture_et_devis_avec_compte_connecte(
     user.find(marker="envoyer-devis").click()
     await user.should_see(marker="dialogue-envoi-email-devis", retries=20)
     user.find(marker="confirmer-envoi-devis").click()
-    await user.should_see(f"Devis n° {devis.numero} envoyé par e-mail à {email}.", retries=20)
+    await user.should_see(f"Devis n° {devis.numero} envoyé par e-mail à client@hotel.fr.", retries=20)
     assert len(messages) == 2
     assert any(p.get_filename() == devis.nom_pdf for p in messages[1].walk())

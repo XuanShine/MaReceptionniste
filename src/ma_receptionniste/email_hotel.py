@@ -5,14 +5,18 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import imaplib
 import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import smtplib
 import socket
 import ssl
+import time
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -58,17 +62,31 @@ URL_GOOGLE_SECURITE = "https://myaccount.google.com/security"
 URL_GOOGLE_APP_PASSWORDS = "https://myaccount.google.com/apppasswords"
 URL_GRAPH_ME = "https://graph.microsoft.com/v1.0/me"
 URL_GRAPH_SEND_MAIL = "https://graph.microsoft.com/v1.0/me/sendMail"
+URL_GRAPH_MESSAGES = "https://graph.microsoft.com/v1.0/me/messages"
 
 SCOPES_MICROSOFT_OAUTH = (
-    "offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.Send"
+    "offline_access openid profile email "
+    "https://graph.microsoft.com/User.Read "
+    "https://graph.microsoft.com/Mail.Send "
+    "https://graph.microsoft.com/Mail.Read"
 )
 TAILLE_MAX_PIECE_JOINTE_GRAPH = 3 * 1024 * 1024
 _SECURITES_SMTP_AUTORISEES = frozenset({"ssl", "starttls"})
+_SECURITES_IMAP_AUTORISEES = frozenset({"ssl", "starttls"})
+_HOTES_IMAP_AUTO_SENT = frozenset(
+    {
+        "imap.gmail.com",
+        "imap.googlemail.com",
+        "outlook.office365.com",
+        "imap-mail.outlook.com",
+    }
+)
 _TTL_STATE_OAUTH_SECONDES = 600
 _MARGE_RAFRAICHISSEMENT_TOKEN_SECONDES = 120
 _DEFAUT_RATE_LIMIT_PAR_HEURE = 100
 _TIMEOUT_HTTP_SECONDES = 15.0
 _TIMEOUT_SMTP_SECONDES = 15
+_TIMEOUT_IMAP_SECONDES = 15
 _LONGUEUR_MAX_ERREUR = 500
 
 
@@ -80,6 +98,9 @@ class PresetSMTP:
     port: int
     security: str
     aide: str
+    imap_host: str = ""
+    imap_port: int = 993
+    imap_security: str = "ssl"
 
 
 PRESET_GMAIL = PresetSMTP(
@@ -89,6 +110,9 @@ PRESET_GMAIL = PresetSMTP(
     port=465,
     security="ssl",
     aide="Utilisez un mot de passe d’application Google à 16 caractères (nécessite la validation en deux étapes).",
+    imap_host="imap.gmail.com",
+    imap_port=993,
+    imap_security="ssl",
 )
 
 PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
@@ -99,6 +123,9 @@ PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
         port=465,
         security="ssl",
         aide="Serveur SMTP sécurisé OVHcloud (SSL/TLS sur le port 465).",
+        imap_host="ssl0.ovh.net",
+        imap_port=993,
+        imap_security="ssl",
     ),
     PresetSMTP(
         code="infomaniak",
@@ -107,6 +134,9 @@ PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
         port=465,
         security="ssl",
         aide="Utilisez l’adresse e-mail complète comme identifiant.",
+        imap_host="mail.infomaniak.com",
+        imap_port=993,
+        imap_security="ssl",
     ),
     PresetSMTP(
         code="ionos",
@@ -115,6 +145,9 @@ PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
         port=587,
         security="starttls",
         aide="Utilisez l’adresse e-mail IONOS complète comme identifiant.",
+        imap_host="imap.ionos.fr",
+        imap_port=993,
+        imap_security="ssl",
     ),
     PresetSMTP(
         code="gandi",
@@ -123,6 +156,9 @@ PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
         port=465,
         security="ssl",
         aide="Utilisez votre adresse Gandi Mail complète.",
+        imap_host="mail.gandi.net",
+        imap_port=993,
+        imap_security="ssl",
     ),
     PresetSMTP(
         code="orange",
@@ -131,6 +167,9 @@ PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
         port=465,
         security="ssl",
         aide="Utilisez votre adresse Orange complète et un mot de passe d’application si activé.",
+        imap_host="imap.orange.fr",
+        imap_port=993,
+        imap_security="ssl",
     ),
     PresetSMTP(
         code="free",
@@ -139,6 +178,9 @@ PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
         port=465,
         security="ssl",
         aide="Utilisez votre identifiant Free et votre mot de passe de messagerie.",
+        imap_host="imap.free.fr",
+        imap_port=993,
+        imap_security="ssl",
     ),
     PresetSMTP(
         code="sfr",
@@ -147,6 +189,9 @@ PRESETS_SMTP_AUTRES: tuple[PresetSMTP, ...] = (
         port=465,
         security="ssl",
         aide="Utilisez votre adresse SFR complète.",
+        imap_host="imap.sfr.fr",
+        imap_port=993,
+        imap_security="ssl",
     ),
     PresetSMTP(
         code="brevo",
@@ -224,6 +269,8 @@ class EtatMessagerieHotel:
     preset_smtp: str | None
     adresse_email: str | None
     nom_expediteur: str | None
+    lecture_disponible: bool = False
+    raison_lecture_indisponible: str | None = None
 
 
 @dataclass(frozen=True)
@@ -247,6 +294,13 @@ class ResumeCompteEmail:
     dernier_test_le: datetime | None
     dernier_envoi_le: datetime | None
     derniere_erreur: str | None
+    imap_host: str | None = None
+    imap_port: int | None = None
+    imap_security: str | None = None
+    imap_user: str | None = None
+    imap_password_configure: bool = False
+    lecture_disponible: bool = False
+    raison_lecture_indisponible: str | None = None
 
 
 @dataclass(frozen=True)
@@ -368,13 +422,13 @@ def _ip_non_publique(valeur: str) -> bool:
     )
 
 
-def valider_hote_smtp_reseau(host: str, port: int) -> None:
-    """Valide le nom d'hôte SMTP et bloque les adresses internes/privées (anti-SSRF)."""
+def valider_hote_reseau(host: str, port: int, *, libelle: str = "SMTP") -> None:
+    """Valide un nom d'hôte SMTP/IMAP et bloque les adresses internes/privées (anti-SSRF)."""
     hote = (host or "").strip()
     if not hote or any(car.isspace() for car in hote) or any(ord(car) < 32 for car in hote):
-        raise ConfigurationEmailHotelInvalide("Le serveur SMTP est invalide.")
+        raise ConfigurationEmailHotelInvalide(f"Le serveur {libelle} est invalide.")
     if not (1 <= port <= 65535):
-        raise ConfigurationEmailHotelInvalide("Le port SMTP doit être compris entre 1 et 65535.")
+        raise ConfigurationEmailHotelInvalide(f"Le port {libelle} doit être compris entre 1 et 65535.")
 
     autoriser_local = (
         not est_deploiement_serveur() and (os.environ.get("EMAIL_AUTORISER_SMTP_LOCAL") or "").strip() == "1"
@@ -386,7 +440,7 @@ def valider_hote_smtp_reseau(host: str, port: int) -> None:
         or hote_min.endswith(".local")
         or hote_min.endswith(".internal")
     ):
-        raise ConfigurationEmailHotelInvalide("Ce serveur SMTP n’est pas autorisé (adresse locale ou interne).")
+        raise ConfigurationEmailHotelInvalide(f"Ce serveur {libelle} n’est pas autorisé (adresse locale ou interne).")
 
     try:
         ip_directe = ipaddress.ip_address(hote.strip("[]"))
@@ -394,15 +448,17 @@ def valider_hote_smtp_reseau(host: str, port: int) -> None:
         ip_directe = None
     if ip_directe is not None:
         if not autoriser_local and _ip_non_publique(str(ip_directe)):
-            raise ConfigurationEmailHotelInvalide("Ce serveur SMTP n’est pas autorisé (adresse IP privée ou locale).")
+            raise ConfigurationEmailHotelInvalide(
+                f"Ce serveur {libelle} n’est pas autorisé (adresse IP privée ou locale)."
+            )
         return
 
     try:
         infos = socket.getaddrinfo(hote, port, type=socket.SOCK_STREAM)
     except OSError as erreur:
-        raise ConnexionEmailHotelImpossible(f"Impossible de résoudre le serveur SMTP « {hote} ».") from erreur
+        raise ConnexionEmailHotelImpossible(f"Impossible de résoudre le serveur {libelle} « {hote} ».") from erreur
     if not infos:
-        raise ConnexionEmailHotelImpossible(f"Impossible de résoudre le serveur SMTP « {hote} ».")
+        raise ConnexionEmailHotelImpossible(f"Impossible de résoudre le serveur {libelle} « {hote} ».")
 
     if autoriser_local:
         return
@@ -415,8 +471,18 @@ def valider_hote_smtp_reseau(host: str, port: int) -> None:
             interdite = True
         if interdite:
             raise ConfigurationEmailHotelInvalide(
-                "Ce serveur SMTP n’est pas autorisé (résolution vers une adresse IP privée ou locale)."
+                f"Ce serveur {libelle} n’est pas autorisé (résolution vers une adresse IP privée ou locale)."
             )
+
+
+def valider_hote_smtp_reseau(host: str, port: int) -> None:
+    """Valide le nom d'hôte SMTP et bloque les adresses internes/privées (anti-SSRF)."""
+    valider_hote_reseau(host, port, libelle="SMTP")
+
+
+def valider_hote_imap_reseau(host: str, port: int) -> None:
+    """Valide le nom d'hôte IMAP et bloque les adresses internes/privées (anti-SSRF)."""
+    valider_hote_reseau(host, port, libelle="IMAP")
 
 
 def valider_configuration_microsoft_oauth() -> ConfigOAuthMicrosoft | None:
@@ -497,6 +563,32 @@ def email_redirection_staging(hotel_id: int | None = None) -> str | None:
     return _resoudre_email_admin_staging(hid, connecte_par)
 
 
+def compte_a_scope_lecture_microsoft(compte: CompteEmail) -> bool:
+    """Indique si les scopes OAuth Microsoft consentis incluent Mail.Read."""
+    scopes = (compte.oauth_scopes or "").lower().split()
+    return any(scope == "mail.read" or scope.endswith("/mail.read") for scope in scopes)
+
+
+def _etat_lecture_compte(compte: CompteEmail | None) -> tuple[bool, str | None]:
+    if compte is None:
+        return False, "non_connecte"
+    if compte.statut == StatutCompteEmail.desactive:
+        return False, "desactive"
+    if compte.statut == StatutCompteEmail.erreur_auth:
+        return False, "erreur_auth"
+    if compte.fournisseur == FournisseurEmail.microsoft_oauth:
+        return (True, None) if compte_a_scope_lecture_microsoft(compte) else (False, "scope_lecture_manquant")
+    if compte.fournisseur == FournisseurEmail.smtp:
+        imap_ok = (
+            bool((compte.imap_host or "").strip())
+            and compte.imap_port is not None
+            and 1 <= int(compte.imap_port) <= 65535
+            and (compte.imap_security or "").strip().lower() in _SECURITES_IMAP_AUTORISEES
+        )
+        return (True, None) if imap_ok else (False, "imap_non_configure")
+    return False, "non_connecte"
+
+
 def _construire_resume(compte: CompteEmail) -> ResumeCompteEmail:
     connecte_par_nom: str | None = None
     if compte.connecte_par_user_id is not None:
@@ -504,6 +596,7 @@ def _construire_resume(compte: CompteEmail) -> ResumeCompteEmail:
             auteur = session_g.get(User, compte.connecte_par_user_id)
             if auteur is not None:
                 connecte_par_nom = auteur.nom
+    lecture_ok, raison_lecture = _etat_lecture_compte(compte)
     return ResumeCompteEmail(
         fournisseur=compte.fournisseur,
         preset_smtp=compte.preset_smtp,
@@ -524,6 +617,13 @@ def _construire_resume(compte: CompteEmail) -> ResumeCompteEmail:
         dernier_test_le=_normaliser_datetime_utc(compte.dernier_test_le),
         dernier_envoi_le=_normaliser_datetime_utc(compte.dernier_envoi_le),
         derniere_erreur=compte.derniere_erreur,
+        imap_host=compte.imap_host,
+        imap_port=compte.imap_port,
+        imap_security=compte.imap_security,
+        imap_user=compte.imap_user,
+        imap_password_configure=bool((compte.imap_password_chiffre or "").strip()),
+        lecture_disponible=lecture_ok,
+        raison_lecture_indisponible=raison_lecture,
     )
 
 
@@ -547,7 +647,10 @@ def etat_messagerie_hotel(hotel_id: int | None = None) -> EtatMessagerieHotel:
                 preset_smtp=None,
                 adresse_email=None,
                 nom_expediteur=None,
+                lecture_disponible=False,
+                raison_lecture_indisponible="non_connecte",
             )
+        lecture_ok, raison_lecture = _etat_lecture_compte(compte)
         return EtatMessagerieHotel(
             connecte=True,
             actif=compte.statut == StatutCompteEmail.actif,
@@ -556,6 +659,8 @@ def etat_messagerie_hotel(hotel_id: int | None = None) -> EtatMessagerieHotel:
             preset_smtp=compte.preset_smtp,
             adresse_email=compte.adresse_email,
             nom_expediteur=compte.nom_expediteur,
+            lecture_disponible=lecture_ok,
+            raison_lecture_indisponible=raison_lecture,
         )
 
 
@@ -633,6 +738,213 @@ def tester_connexion_smtp(
         ) from erreur
 
 
+_REGEX_LIST_IMAP = re.compile(r'^\((?P<flags>[^)]*)\)\s+(?P<delim>"(?:\\.|[^"])*"|NIL)\s+(?P<name>.*)$')
+_NOMS_DOSSIER_SENT = frozenset(
+    {
+        "sent",
+        "inbox.sent",
+        "sent items",
+        "sent messages",
+        "envoyes",
+        "elements envoyes",
+        "messages envoyes",
+        "[gmail]/sent mail",
+        "[gmail]/messages envoyes",
+    }
+)
+
+
+def decoder_utf7_imap(nom: str) -> str:
+    """Décode un nom de dossier IMAP encodé en Modified UTF-7 (RFC 3501 §5.1.3)."""
+    if "&" not in nom:
+        return nom
+    resultat: list[str] = []
+    i = 0
+    longueur = len(nom)
+    while i < longueur:
+        car = nom[i]
+        if car != "&":
+            resultat.append(car)
+            i += 1
+            continue
+        fin = nom.find("-", i + 1)
+        if fin == -1:
+            resultat.append(nom[i:])
+            break
+        segment = nom[i + 1 : fin]
+        if not segment:
+            resultat.append("&")
+        else:
+            b64 = segment.replace(",", "/")
+            b64 += "=" * (-len(b64) % 4)
+            try:
+                resultat.append(base64.b64decode(b64.encode("ascii")).decode("utf-16-be"))
+            except (ValueError, UnicodeDecodeError):
+                resultat.append(nom[i : fin + 1])
+        i = fin + 1
+    return "".join(resultat)
+
+
+def _normaliser_nom_dossier_imap(nom: str) -> str:
+    decode = decoder_utf7_imap(nom)
+    sans_accents = "".join(
+        car for car in unicodedata.normalize("NFKD", decode) if not unicodedata.combining(car)
+    )
+    return " ".join(sans_accents.replace("\\", "/").lower().split())
+
+
+def citer_dossier_imap(nom: str) -> str:
+    """Valide et entoure un nom de dossier IMAP de guillemets échappés."""
+    if not nom or any(ord(car) < 32 for car in nom):
+        raise ConfigurationEmailHotelInvalide("Nom de dossier IMAP invalide.")
+    echappe = nom.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{echappe}"'
+
+
+def parser_ligne_list_imap(ligne: bytes | str | tuple[bytes, bytes]) -> tuple[frozenset[str], str, str] | None:
+    """Extrait (flags_lower, delimiteur, nom_brut) d'une ligne de réponse IMAP LIST."""
+    if isinstance(ligne, tuple):
+        if len(ligne) < 2:
+            return None
+        entete = ligne[0].decode("latin-1", errors="ignore") if isinstance(ligne[0], bytes) else str(ligne[0])
+        nom_literal = ligne[1].decode("latin-1", errors="ignore") if isinstance(ligne[1], bytes) else str(ligne[1])
+        correspondance = _REGEX_LIST_IMAP.match(entete.strip())
+        if correspondance is None:
+            return None
+        flags = frozenset(flag.lower() for flag in correspondance.group("flags").split() if flag)
+        delim = correspondance.group("delim")
+        if delim == "NIL":
+            delim = ""
+        elif delim.startswith('"') and delim.endswith('"'):
+            delim = delim[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        return flags, delim, nom_literal
+
+    texte = ligne.decode("latin-1", errors="ignore") if isinstance(ligne, bytes) else str(ligne)
+    correspondance = _REGEX_LIST_IMAP.match(texte.strip())
+    if correspondance is None:
+        return None
+    flags = frozenset(flag.lower() for flag in correspondance.group("flags").split() if flag)
+    delim = correspondance.group("delim")
+    if delim == "NIL":
+        delim = ""
+    elif delim.startswith('"') and delim.endswith('"'):
+        delim = delim[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    nom_brut = correspondance.group("name").strip()
+    if nom_brut.startswith('"') and nom_brut.endswith('"') and len(nom_brut) >= 2:
+        nom_brut = nom_brut[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    if not nom_brut:
+        return None
+    return flags, delim, nom_brut
+
+
+def trouver_dossier_sent_imap(client: imaplib.IMAP4) -> str | None:
+    """Identifie le dossier des messages envoyés (flag RFC 6154 \\Sent puis noms usuels FR/EN)."""
+    statut, lignes = client.list('""', "*")
+    if statut != "OK" or not lignes:
+        return None
+    candidats_nom: list[str] = []
+    for ligne in lignes:
+        if not ligne:
+            continue
+        parse = parser_ligne_list_imap(ligne)
+        if parse is None:
+            continue
+        flags, _, nom_brut = parse
+        if "\\noselect" in flags or "\\drafts" in flags or "\\trash" in flags or "\\junk" in flags:
+            continue
+        if "\\sent" in flags:
+            return nom_brut
+        nom_norm = _normaliser_nom_dossier_imap(nom_brut)
+        if "boite d'envoi" in nom_norm or nom_norm == "outbox":
+            continue
+        if nom_norm in _NOMS_DOSSIER_SENT:
+            candidats_nom.append(nom_brut)
+    return candidats_nom[0] if candidats_nom else None
+
+
+def _message_erreur_auth_imap(preset_smtp: str | None) -> str:
+    if preset_smtp == PRESET_GMAIL.code:
+        return (
+            "Authentification IMAP Gmail refusée. Vérifiez que l’accès IMAP est activé "
+            "et utilisez un mot de passe d’application Google à 16 caractères."
+        )
+    return "Authentification IMAP refusée. Vérifiez votre identifiant et votre mot de passe IMAP."
+
+
+def _fermer_imap_silencieux(client: imaplib.IMAP4 | None) -> None:
+    if client is None:
+        return
+    try:
+        client.logout()
+    except Exception:
+        pass
+
+
+def ouvrir_client_imap(
+    *,
+    host: str,
+    port: int,
+    security: str,
+    user: str,
+    password: str,
+    timeout: int = _TIMEOUT_IMAP_SECONDES,
+    preset_smtp: str | None = None,
+) -> imaplib.IMAP4:
+    """Ouvre et authentifie une connexion IMAP sécurisée (SSL/TLS ou STARTTLS)."""
+    securite = (security or "").strip().lower()
+    if securite not in _SECURITES_IMAP_AUTORISEES:
+        raise ConfigurationEmailHotelInvalide("Le chiffrement IMAP doit être SSL/TLS ou STARTTLS.")
+    if not (user or "").strip() or not password:
+        raise ConfigurationEmailHotelInvalide("Renseignez l’identifiant et le mot de passe IMAP.")
+    valider_hote_imap_reseau(host, port)
+
+    contexte_tls = ssl.create_default_context()
+    client: imaplib.IMAP4 | None = None
+    try:
+        if securite == "ssl":
+            client = imaplib.IMAP4_SSL(host, port, timeout=timeout, ssl_context=contexte_tls)
+        else:
+            client = imaplib.IMAP4(host, port, timeout=timeout)
+            client.starttls(ssl_context=contexte_tls)
+        client.login(user, password)
+        return client
+    except imaplib.IMAP4.error as erreur:
+        _fermer_imap_silencieux(client)
+        texte = str(erreur).lower()
+        if any(mot in texte for mot in ("auth", "login", "credential", "password", "invalid", "failed")):
+            raise ConnexionEmailHotelImpossible(_message_erreur_auth_imap(preset_smtp), code="auth") from erreur
+        raise ConnexionEmailHotelImpossible(f"Impossible d’accéder au serveur IMAP : {erreur}") from erreur
+    except (OSError, ssl.SSLError) as erreur:
+        _fermer_imap_silencieux(client)
+        raise ConnexionEmailHotelImpossible(f"Impossible de joindre le serveur IMAP : {erreur}") from erreur
+
+
+def tester_connexion_imap(
+    *,
+    host: str,
+    port: int,
+    security: str,
+    user: str,
+    password: str,
+    timeout: int = _TIMEOUT_IMAP_SECONDES,
+    preset_smtp: str | None = None,
+) -> None:
+    """Vérifie la connexion et l'authentification IMAP sans modifier la boîte mail."""
+    client = ouvrir_client_imap(
+        host=host,
+        port=port,
+        security=security,
+        user=user,
+        password=password,
+        timeout=timeout,
+        preset_smtp=preset_smtp,
+    )
+    try:
+        client.noop()
+    finally:
+        _fermer_imap_silencieux(client)
+
+
 def tester_et_enregistrer_compte_smtp(
     *,
     adresse_email: str,
@@ -644,8 +956,15 @@ def tester_et_enregistrer_compte_smtp(
     preset_smtp: str = "autre",
     nom_expediteur: str | None = None,
     adresse_reponse: str | None = None,
+    activer_imap: bool | None = None,
+    imap_host: str | None = None,
+    imap_port: int | None = None,
+    imap_security: str | None = None,
+    imap_user: str | None = None,
+    imap_mot_de_passe: str | None = None,
+    tester_imap: bool = False,
 ) -> ResumeCompteEmail:
-    """Valide, teste puis enregistre un compte SMTP (Gmail Voie Rapide ou autre fournisseur)."""
+    """Valide, teste puis enregistre un compte SMTP (et IMAP optionnel) pour l'établissement."""
     admin, hid = _exiger_admin_hotel()
     email_addr = _parser_email_strict(adresse_email, "L’adresse e-mail").addr_spec
     code_preset = (preset_smtp or "autre").strip().lower()
@@ -696,6 +1015,11 @@ def tester_et_enregistrer_compte_smtp(
             if existant is not None and existant.fournisseur == FournisseurEmail.smtp
             else None
         )
+        imap_mdp_existant_chiffre = (
+            existant.imap_password_chiffre
+            if existant is not None and existant.fournisseur == FournisseurEmail.smtp
+            else None
+        )
         nom_existant = existant.nom_expediteur if existant is not None else None
 
     if mdp_nettoye:
@@ -714,6 +1038,62 @@ def tester_et_enregistrer_compte_smtp(
             else "Saisissez le mot de passe SMTP."
         )
 
+    imap_host_final: str | None = None
+    imap_port_final: int | None = None
+    imap_security_final: str | None = None
+    imap_user_final: str | None = None
+    imap_password_chiffre_final: str | None = None
+    imap_password_test: str | None = None
+
+    imap_desactive_explicite = activer_imap is False or (
+        code_preset != PRESET_GMAIL.code
+        and activer_imap is None
+        and imap_host is not None
+        and not imap_host.strip()
+    )
+    if not imap_desactive_explicite:
+        if code_preset == PRESET_GMAIL.code:
+            imap_host_final = PRESET_GMAIL.imap_host
+            imap_port_final = PRESET_GMAIL.imap_port
+            imap_security_final = PRESET_GMAIL.imap_security
+            imap_user_final = None
+            imap_password_chiffre_final = None
+            imap_password_test = password_test
+        else:
+            candidat_imap = (imap_host or "").strip() or preset.imap_host
+            if activer_imap is True and not candidat_imap:
+                raise ConfigurationEmailHotelInvalide("Saisissez l’adresse du serveur IMAP.")
+            if candidat_imap:
+                imap_host_final = candidat_imap
+                if imap_port is None:
+                    imap_port_final = preset.imap_port
+                else:
+                    try:
+                        imap_port_final = int(imap_port)
+                    except (TypeError, ValueError) as erreur:
+                        raise ConfigurationEmailHotelInvalide("Le port IMAP doit être un nombre entier.") from erreur
+                if not (1 <= imap_port_final <= 65535):
+                    raise ConfigurationEmailHotelInvalide("Le port IMAP doit être compris entre 1 et 65535.")
+                imap_security_final = (imap_security or "").strip().lower() or preset.imap_security
+                if imap_security_final not in _SECURITES_IMAP_AUTORISEES:
+                    raise ConfigurationEmailHotelInvalide("Le chiffrement IMAP doit être SSL/TLS ou STARTTLS.")
+                imap_user_final = (imap_user or "").strip() or None
+                imap_mdp_saisi = imap_mot_de_passe or ""
+                if imap_mdp_saisi:
+                    imap_password_test = imap_mdp_saisi
+                    imap_password_chiffre_final = chiffrer_secret(imap_mdp_saisi)
+                elif imap_user_final and imap_user_final != user_final and imap_mdp_existant_chiffre:
+                    try:
+                        imap_password_test = dechiffrer_secret(imap_mdp_existant_chiffre)
+                    except ErreurChiffrement as erreur:
+                        raise ConfigurationEmailHotelInvalide(
+                            "Le mot de passe IMAP enregistré est illisible. Saisissez-le à nouveau."
+                        ) from erreur
+                    imap_password_chiffre_final = imap_mdp_existant_chiffre
+                else:
+                    imap_password_test = password_test
+                    imap_password_chiffre_final = None
+
     tester_connexion_smtp(
         host=host_final,
         port=port_final,
@@ -722,6 +1102,19 @@ def tester_et_enregistrer_compte_smtp(
         password=password_test,
         preset_smtp=code_preset,
     )
+
+    if imap_host_final and imap_port_final is not None and imap_security_final is not None:
+        if tester_imap:
+            tester_connexion_imap(
+                host=imap_host_final,
+                port=imap_port_final,
+                security=imap_security_final,
+                user=imap_user_final or user_final,
+                password=imap_password_test or password_test,
+                preset_smtp=code_preset,
+            )
+        elif imap_host is not None and imap_host.strip():
+            valider_hote_imap_reseau(imap_host_final, imap_port_final)
 
     maintenant = datetime.now(UTC)
     nom_exp_final = nom_exp if nom_expediteur is not None else (nom_existant or _nom_hotel(hid) or None)
@@ -745,6 +1138,11 @@ def tester_et_enregistrer_compte_smtp(
                 smtp_security=security_final,
                 smtp_user=user_final,
                 smtp_password_chiffre=password_chiffre,
+                imap_host=imap_host_final,
+                imap_port=imap_port_final,
+                imap_security=imap_security_final,
+                imap_user=imap_user_final,
+                imap_password_chiffre=imap_password_chiffre_final,
                 oauth_subject=None,
                 oauth_scopes=None,
                 oauth_access_token_chiffre=None,
@@ -772,6 +1170,11 @@ def tester_et_enregistrer_compte_smtp(
             compte.smtp_security = security_final
             compte.smtp_user = user_final
             compte.smtp_password_chiffre = password_chiffre
+            compte.imap_host = imap_host_final
+            compte.imap_port = imap_port_final
+            compte.imap_security = imap_security_final
+            compte.imap_user = imap_user_final
+            compte.imap_password_chiffre = imap_password_chiffre_final
             compte.oauth_subject = None
             compte.oauth_scopes = None
             compte.oauth_access_token_chiffre = None
@@ -785,6 +1188,7 @@ def tester_et_enregistrer_compte_smtp(
         session.commit()
         session.refresh(compte)
         session.expunge(compte)
+    cache_redis.incrementer_version_echanges_email(hid)
     return _construire_resume(compte)
 
 
@@ -967,6 +1371,11 @@ def finaliser_oauth_microsoft(
                 smtp_security=None,
                 smtp_user=None,
                 smtp_password_chiffre=None,
+                imap_host=None,
+                imap_port=None,
+                imap_security=None,
+                imap_user=None,
+                imap_password_chiffre=None,
                 oauth_subject=oauth_subject,
                 oauth_scopes=scopes_recus,
                 oauth_access_token_chiffre=access_chiffre,
@@ -991,6 +1400,11 @@ def finaliser_oauth_microsoft(
             compte.smtp_security = None
             compte.smtp_user = None
             compte.smtp_password_chiffre = None
+            compte.imap_host = None
+            compte.imap_port = None
+            compte.imap_security = None
+            compte.imap_user = None
+            compte.imap_password_chiffre = None
             compte.oauth_subject = oauth_subject
             compte.oauth_scopes = scopes_recus
             compte.oauth_access_token_chiffre = access_chiffre
@@ -1004,6 +1418,7 @@ def finaliser_oauth_microsoft(
         session.commit()
         session.refresh(compte)
         session.expunge(compte)
+    cache_redis.incrementer_version_echanges_email(hid)
     return _construire_resume(compte)
 
 
@@ -1030,6 +1445,7 @@ def _rafraichir_token_microsoft(hotel_id: int, *, forcer: bool = False) -> str:
             access_chiffre = compte.oauth_access_token_chiffre or ""
             refresh_chiffre = compte.oauth_refresh_token_chiffre or ""
             expire_le = _normaliser_datetime_utc(compte.oauth_expire_le)
+            oauth_scopes = (compte.oauth_scopes or "").strip() or SCOPES_MICROSOFT_OAUTH
 
         maintenant = datetime.now(UTC)
         if (
@@ -1070,7 +1486,7 @@ def _rafraichir_token_microsoft(hotel_id: int, *, forcer: bool = False) -> str:
                     "client_secret": config.client_secret,
                     "grant_type": "refresh_token",
                     "refresh_token": refresh_token,
-                    "scope": SCOPES_MICROSOFT_OAUTH,
+                    "scope": oauth_scopes,
                 },
                 timeout=_TIMEOUT_HTTP_SECONDES,
             )
@@ -1166,6 +1582,7 @@ def definir_compte_email_actif(actif: bool) -> ResumeCompteEmail:
         session.commit()
         session.refresh(compte)
         session.expunge(compte)
+    cache_redis.incrementer_version_echanges_email(hid)
     return _construire_resume(compte)
 
 
@@ -1176,6 +1593,7 @@ def deconnecter_compte_email() -> None:
         if compte is not None:
             session.delete(compte)
             session.commit()
+    cache_redis.incrementer_version_echanges_email(hid)
 
 
 def _preparer_contenu_staging(
@@ -1281,6 +1699,63 @@ def _envoyer_via_smtp(
         raise ConnexionEmailHotelImpossible(
             _formater_erreur_smtp(erreur, port, fallback="Impossible d’envoyer l’e-mail via SMTP")
         ) from erreur
+
+    _copier_dans_envoyes_imap(compte, message)
+
+
+def _copier_dans_envoyes_imap(compte: CompteEmail, message: EmailMessage) -> bool:
+    """Copie un e-mail envoyé en SMTP dans le dossier \\Sent via IMAP (best-effort, non bloquant)."""
+    imap_host = (compte.imap_host or "").strip()
+    if not imap_host:
+        return False
+    if compte.preset_smtp == PRESET_GMAIL.code or imap_host.lower() in _HOTES_IMAP_AUTO_SENT:
+        return False
+
+    imap_port = int(compte.imap_port or 993)
+    imap_security = (compte.imap_security or "ssl").strip().lower()
+    imap_user = (compte.imap_user or "").strip() or (compte.smtp_user or "").strip() or compte.adresse_email
+    secret_chiffre = compte.imap_password_chiffre or compte.smtp_password_chiffre or ""
+    if not secret_chiffre:
+        return False
+
+    client: imaplib.IMAP4 | None = None
+    try:
+        password = dechiffrer_secret(secret_chiffre)
+        if not password:
+            return False
+        client = ouvrir_client_imap(
+            host=imap_host,
+            port=imap_port,
+            security=imap_security,
+            user=imap_user,
+            password=password,
+            preset_smtp=compte.preset_smtp,
+        )
+        dossier_sent = trouver_dossier_sent_imap(client)
+        if not dossier_sent:
+            _LOGGER.warning("Dossier IMAP \\Sent introuvable pour l’hôtel %s (%s)", compte.hotel_id, imap_host)
+            return False
+        statut, _ = client.append(
+            citer_dossier_imap(dossier_sent),
+            r"(\Seen)",
+            imaplib.Time2Internaldate(time.time()),
+            message.as_bytes(),
+        )
+        if statut != "OK":
+            _LOGGER.warning(
+                "Échec IMAP APPEND dans %s pour l’hôtel %s (statut=%s)", dossier_sent, compte.hotel_id, statut
+            )
+            return False
+        return True
+    except Exception as erreur:
+        _LOGGER.warning(
+            "Impossible de copier l’e-mail envoyé dans IMAP \\Sent pour l’hôtel %s : %s",
+            compte.hotel_id,
+            erreur,
+        )
+        return False
+    finally:
+        _fermer_imap_silencieux(client)
 
 
 def _envoyer_via_microsoft_graph(
@@ -1441,6 +1916,7 @@ def envoyer_email_hotel(
             session.add(courant)
             session.commit()
 
+    cache_redis.incrementer_version_echanges_email(hid)
     return ResultatEnvoiEmailHotel(
         destinataires_effectifs=tuple(addr.addr_spec for addr in dest_effectifs),
         redirige_staging=redirige,

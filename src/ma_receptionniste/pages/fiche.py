@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from nicegui import app, background_tasks, ui
 
+from ma_receptionniste.auth import est_admin_hotel_courant, hotel_courant_info
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, jours_du_sejour, jours_par_chambre
 from ma_receptionniste.consultations import (
     STATUT_SEJOUR,
@@ -54,6 +56,7 @@ from ma_receptionniste.models import (
     TypeFacture,
 )
 from ma_receptionniste.pages.clients import PAYS_COURANTS
+from ma_receptionniste.pages.composants.echanges import ControleurEchanges
 from ma_receptionniste.pages.composants.facture import (
     afficher_facture,
     bouton_devis,
@@ -446,6 +449,32 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     purgeurs_reglements: list[Callable[[bool], Awaitable[None]]] = []
     suivis_ouverts: set[int] = set()
     produits_vente = await run_io(lister_produits, actifs_seulement=True) or []
+    requete_http = getattr(ui.context.client, "request", None)
+    auth_ctx = getattr(requete_http.state, "auth_context", None) if requete_http is not None else None
+    if auth_ctx is not None:
+        est_admin_echanges = bool(auth_ctx.est_admin_hotel)
+        hotel_echanges = auth_ctx.hotel
+    else:
+        est_admin_echanges = await run_io(est_admin_hotel_courant)
+        hotel_echanges = await run_io(hotel_courant_info)
+    try:
+        fuseau_echanges = ZoneInfo(hotel_echanges.timezone if hotel_echanges is not None else "Europe/Paris")
+    except Exception:
+        fuseau_echanges = ZoneInfo("Europe/Paris")
+
+    def _lire_adresses_echanges() -> tuple[str | None, str | None]:
+        synchroniser_valeurs_depuis_champs(("email_occupant", "email"))
+        return (
+            str(valeurs.get("email_occupant") or "").strip() or None,
+            str(valeurs.get("email") or "").strip() or None,
+        )
+
+    echanges_ctrl = ControleurEchanges(
+        _lire_adresses_echanges,
+        est_admin=est_admin_echanges,
+        fuseau=fuseau_echanges,
+        obtenir_onglet=lambda: champs.get("onglet_echanges"),
+    )
 
     def estimer_taxe_locale(debut: date, fin: date, adultes: int, enfants: int = 0) -> int:
         return _estimer_taxe_depuis_catalogue(_taxes_defaut_modeles(taxes_catalogue), debut, fin, adultes, enfants)
@@ -613,6 +642,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                     await rafraichir_reservations_client()
                 await historique.refresh()
                 compter()
+            if "email_occupant" in modifies or "email" in modifies:
+                await echanges_ctrl.invalider()
             return True
 
     async def sauver_champ(cle: str) -> None:
@@ -645,6 +676,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if est_brouillon:
                 donnees["reservations_client"] = await run_io(lister_reservations_client, client_id)
                 await rafraichir_reservations_client()
+                await echanges_ctrl.invalider()
                 actualiser_entete()
                 return
             if client_id == enregistre_client_id:
@@ -668,6 +700,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             tracer("Client", "Fiche", transition)
             actualiser_entete()
             await rafraichir_reservations_client()
+            await echanges_ctrl.invalider()
             await historique.refresh()
             compter()
 
@@ -694,6 +727,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if est_brouillon:
                 donnees["reservations_client"] = []
                 await rafraichir_reservations_client()
+                await echanges_ctrl.invalider()
                 actualiser_entete()
                 return
             await run_io(delier_client, reservation_id, user_id)
@@ -703,6 +737,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             tracer("Client", "Fiche", f"{ancien_nom} -> Aucun client")
             actualiser_entete()
             await rafraichir_reservations_client()
+            await echanges_ctrl.invalider()
             await historique.refresh()
             compter()
             ui.notify("Client délié", type="positive")
@@ -896,6 +931,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         actualiser_pastille_facturation()
         await infos_facture.refresh()
         await rafraichir_reservations_client()
+        await echanges_ctrl.invalider(forcer_si_ouvert=True)
         verrouiller_client()
         await actions.refresh()
         await historique.refresh()
@@ -1185,6 +1221,8 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if champ is not None and not champ.is_deleted:
                 champ.set_value(valeur)
         if est_brouillon:
+            if "email" in a_copier:
+                await echanges_ctrl.invalider()
             ui.notify("Coordonnées copiées dans la fiche client", type="positive")
             return
         if deja_identiques:
@@ -3066,13 +3104,18 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
 
                         section_client()
                 with ui.column().classes("gap-0 fiche-col-onglets"):
+                    async def sur_changement_onglet_contacts(evenement) -> None:
+                        await sauver_champs_modifies()
+                        await echanges_ctrl.sur_changement_onglet(str(getattr(evenement, "value", "") or ""))
+
                     champs.update(
                         _onglets_contacts(
                             valeurs,
                             sauver_champ,
-                            lambda _: sauver_champs_modifies(),
+                            sur_changement_onglet_contacts,
                             rcode=donnees["reservation"]["rcode"],
                             notes_internes=donnees["reservation"]["notes_internes"],
+                            echanges_vue=echanges_ctrl.vue,
                             reservations_client_vue=reservations_client_vue,
                             aide_checkin=aide_checkin,
                         )
@@ -3853,6 +3896,7 @@ def _onglets_contacts(
     *,
     rcode: int | None,
     notes_internes: str | None,
+    echanges_vue: Callable[[], None],
     reservations_client_vue: Callable[[], None],
     aide_checkin: _AideCheckIn | None = None,
 ) -> dict[str, ui.element]:
@@ -3870,7 +3914,7 @@ def _onglets_contacts(
             onglet_info = ui.tab("info", "Info").mark("onglet-info")
             with ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes") as onglet_notes:
                 _pastille_checkin(aide_checkin, 3, classes="ml-1.5")
-            ui.tab("echanges", "Échanges").mark("onglet-echanges")
+            onglet_echanges = ui.tab("echanges", "Échanges").mark("onglet-echanges")
             onglet_reservations_client = ui.tab("reservations_client", "Anciennes Réservations").mark(
                 "onglet-reservations-client"
             )
@@ -3966,8 +4010,8 @@ def _onglets_contacts(
                 notes_client.on_value_change(_actualiser_pastille_notes)
                 notes.on_value_change(_actualiser_pastille_notes)
                 _actualiser_pastille_notes()
-            with ui.tab_panel("echanges").classes("p-4"):
-                ui.label("Aucun échange pour l'instant.").classes("text-sm text-ardoise").mark("echanges-vide")
+            with ui.tab_panel("echanges").classes("p-3"):
+                echanges_vue()
             with ui.tab_panel("reservations_client").classes("p-3"):
                 reservations_client_vue()
     return {
@@ -3977,6 +4021,7 @@ def _onglets_contacts(
         "notes": notes,
         "notes_informatiques": notes_informatiques,
         "notes_internes": notes_internes_zone,
+        "onglet_echanges": onglet_echanges,
         "onglet_reservations_client": onglet_reservations_client,
     }
 

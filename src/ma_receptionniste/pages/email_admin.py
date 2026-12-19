@@ -227,6 +227,18 @@ async def messagerie_admin(oauth_statut: str = "", oauth_erreur: str = "") -> Pl
                 if compte.fournisseur == FournisseurEmail.smtp:
                     securite_txt = "SSL/TLS" if compte.smtp_security == "ssl" else "STARTTLS"
                     _champ_resume("Serveur SMTP", f"{compte.smtp_host}:{compte.smtp_port} ({securite_txt})")
+                    if compte.imap_host and compte.imap_port:
+                        sec_imap = "SSL/TLS" if compte.imap_security == "ssl" else "STARTTLS"
+                        libelle_lecture = f"IMAP · {compte.imap_host}:{compte.imap_port} ({sec_imap})"
+                    else:
+                        libelle_lecture = "Non configurée (envoi seul)"
+                else:
+                    libelle_lecture = (
+                        "Microsoft Graph (Mail.Read)"
+                        if compte.lecture_disponible
+                        else "Non autorisée (reconnectez le compte Microsoft)"
+                    )
+                _champ_resume("Lecture des échanges", libelle_lecture)
                 _champ_resume(
                     "Connecté le",
                     _formater_dt(compte.connecte_le, tz)
@@ -234,6 +246,25 @@ async def messagerie_admin(oauth_statut: str = "", oauth_erreur: str = "") -> Pl
                 )
                 _champ_resume("Dernier test réussi", _formater_dt(compte.dernier_test_le, tz))
                 _champ_resume("Dernier envoi", _formater_dt(compte.dernier_envoi_le, tz))
+
+            if (
+                compte.fournisseur == FournisseurEmail.microsoft_oauth
+                and compte.statut == StatutCompteEmail.actif
+                and compte.raison_lecture_indisponible == "scope_lecture_manquant"
+            ):
+                with (
+                    ui.row()
+                    .classes(
+                        "w-full items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 "
+                        "px-3 py-2 text-amber-900 text-sm"
+                    )
+                    .mark("alerte-scope-lecture-email")
+                ):
+                    ui.icon("info_outline", size="1.1rem").classes("mt-0.5 shrink-0")
+                    ui.label(
+                        "Reconnectez ce compte Microsoft pour autoriser la lecture des échanges (Mail.Read) "
+                        "dans les fiches de réservation."
+                    ).classes("flex-1 [overflow-wrap:anywhere]")
 
             if compte.derniere_erreur:
                 with (
@@ -496,6 +527,13 @@ def _dialogue_gmail(
             .classes("w-full")
             .mark("gmail-reply-to")
         )
+        activer_imap = (
+            ui.checkbox(
+                "Activer la lecture des échanges (IMAP)",
+                value=bool(existant.imap_host) if existant else True,
+            )
+            .mark("gmail-activer-imap")
+        )
         message_erreur = ui.label("").classes("text-sm text-negative hidden [overflow-wrap:anywhere]")
 
         async def valider() -> None:
@@ -509,6 +547,8 @@ def _dialogue_gmail(
                     preset_smtp=PRESET_GMAIL.code,
                     nom_expediteur=nom_exp.value,
                     adresse_reponse=reply_to.value,
+                    activer_imap=bool(activer_imap.value),
+                    tester_imap=bool(activer_imap.value),
                 )
             except (AccesEmailAdminRefuse, ErreurEmailHotel) as erreur:
                 message_erreur.set_text(str(erreur))
@@ -619,6 +659,73 @@ def _dialogue_smtp_autre(
             .classes("w-full")
             .mark("smtp-reply-to")
         )
+        ui.separator()
+        imap_active_init = bool(existant.imap_host) if existant else bool(info_initiale.imap_host)
+        activer_imap = (
+            ui.checkbox("Activer la lecture des échanges (IMAP)", value=imap_active_init)
+            .mark("smtp-activer-imap")
+        )
+        with ui.column().classes("w-full gap-2") as section_imap:
+            with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-3 gap-3"):
+                imap_host = (
+                    ui.input(
+                        "Serveur IMAP",
+                        value=existant.imap_host or info_initiale.imap_host if existant else info_initiale.imap_host,
+                    )
+                    .props("outlined dense")
+                    .classes("w-full sm:col-span-2")
+                    .mark("imap-host")
+                )
+                imap_port = (
+                    ui.number(
+                        "Port IMAP",
+                        value=existant.imap_port or info_initiale.imap_port if existant else info_initiale.imap_port,
+                        min=1,
+                        max=65535,
+                        precision=0,
+                        step=1,
+                    )
+                    .props("outlined dense")
+                    .classes("w-full")
+                    .mark("imap-port")
+                )
+            imap_securite = (
+                ui.select(
+                    {"ssl": "SSL/TLS (recommandé, port 993)", "starttls": "STARTTLS (port 143)"},
+                    label="Chiffrement IMAP",
+                    value=(
+                        existant.imap_security or info_initiale.imap_security
+                        if existant
+                        else info_initiale.imap_security
+                    ),
+                )
+                .props("outlined dense")
+                .classes("w-full")
+                .mark("imap-security")
+            )
+            imap_user = (
+                ui.input(
+                    "Identifiant IMAP (optionnel — par défaut : identifiant SMTP)",
+                    value=existant.imap_user or "" if existant else "",
+                )
+                .props("outlined dense")
+                .classes("w-full")
+                .mark("imap-user")
+            )
+            libelle_imap_mdp = (
+                "Nouveau mot de passe IMAP (optionnel — laisser vide pour conserver)"
+                if existant and existant.imap_password_configure
+                else "Mot de passe IMAP (optionnel — par défaut : mot de passe SMTP)"
+            )
+            imap_mdp = (
+                ui.input(libelle_imap_mdp, password=True, password_toggle_button=True)
+                .props("outlined dense autocomplete=new-password")
+                .classes("w-full")
+                .mark("imap-mot-de-passe")
+            )
+        section_imap.set_visibility(imap_active_init)
+        activer_imap.on_value_change(lambda e: section_imap.set_visibility(bool(e.value)))
+
         message_erreur = ui.label("").classes("text-sm text-negative hidden [overflow-wrap:anywhere]")
 
         def appliquer_preset(e) -> None:
@@ -633,6 +740,18 @@ def _dialogue_smtp_autre(
                 host.set_value("")
             port.set_value(preset.port)
             securite.set_value(preset.security)
+            if preset.imap_host:
+                activer_imap.set_value(True)
+                imap_host.set_value(preset.imap_host)
+                imap_port.set_value(preset.imap_port)
+                imap_securite.set_value(preset.imap_security)
+                section_imap.set_visibility(True)
+            else:
+                activer_imap.set_value(False)
+                imap_host.set_value("")
+                imap_port.set_value(preset.imap_port)
+                imap_securite.set_value(preset.imap_security)
+                section_imap.set_visibility(False)
 
         selecteur_preset.on_value_change(appliquer_preset)
 
@@ -643,6 +762,11 @@ def _dialogue_smtp_autre(
                 port_val = int(port.value) if port.value is not None else None
             except (TypeError, ValueError):
                 port_val = None
+            try:
+                imap_port_val = int(imap_port.value) if imap_port.value is not None else None
+            except (TypeError, ValueError):
+                imap_port_val = None
+            imap_actif = bool(activer_imap.value)
             try:
                 await run_io(
                     tester_et_enregistrer_compte_smtp,
@@ -655,6 +779,13 @@ def _dialogue_smtp_autre(
                     preset_smtp=str(selecteur_preset.value or "autre"),
                     nom_expediteur=nom_exp.value,
                     adresse_reponse=reply_to.value,
+                    activer_imap=imap_actif,
+                    imap_host=imap_host.value if imap_actif else None,
+                    imap_port=imap_port_val if imap_actif else None,
+                    imap_security=imap_securite.value if imap_actif else None,
+                    imap_user=imap_user.value if imap_actif else None,
+                    imap_mot_de_passe=imap_mdp.value or None if imap_actif else None,
+                    tester_imap=imap_actif,
                 )
             except (AccesEmailAdminRefuse, ErreurEmailHotel) as erreur:
                 message_erreur.set_text(str(erreur))

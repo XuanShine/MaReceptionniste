@@ -976,6 +976,7 @@ async def test_produit_et_consommation_a_prix_negatif_sur_fiche_ui(user: User) -
     else:
         raise AssertionError(fiche_sejour(reservation_id)["consommations"])
 
+    await user.should_see(marker=f"prix-ligne-{id_cafe}", retries=20)
     prix_cafe = await _champ_actif(user, f"prix-ligne-{id_cafe}")
     assert "min" not in prix_cafe._props
     prix_cafe.set_value(-3.25)
@@ -2549,3 +2550,238 @@ async def test_dialogue_sejour_enrichit_les_options_de_chambre(user: User) -> No
     assert opts[ch_virtuelle]["type_compatible"] is True
     assert opts[ch_autre_resa]["occupee"] is True
     assert opts[ch_meme_resa]["occupee"] is True
+
+
+async def test_onglet_echanges_paresseux_tri_filtre_detail_et_rafraichissement(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ma_receptionniste.echanges_email import (
+        AdresseRecherchee,
+        DetailEchangeEmail,
+        DirectionEmail,
+        EtatEchangesEmail,
+        PieceJointeResume,
+        ResultatEchangesEmail,
+        ResumeEchangeEmail,
+        SourceAdresseEmail,
+    )
+    from ma_receptionniste.pages.composants import echanges as echanges_ui
+
+    appels_liste: list[tuple[str | None, str | None, bool]] = []
+    appels_detail: list[str] = []
+
+    msg_ancien = ResumeEchangeEmail(
+        identifiant="imap:SU5CT1g=:1",
+        message_id="m1@example.com",
+        date=datetime(2026, 12, 16, 9, 0, tzinfo=UTC),
+        direction=DirectionEmail.recu,
+        expediteur_nom="Jean Dupont",
+        expediteur_email="resa@example.com",
+        destinataires=("contact@hotel-panorama.fr",),
+        cc=(),
+        objet="Demande d'arrivée tardive",
+        apercu="Nous arriverons vers 22h.",
+        a_pieces_jointes=False,
+        non_lu=True,
+        sources=(SourceAdresseEmail.reservation,),
+    )
+    msg_recent = ResumeEchangeEmail(
+        identifiant="imap:SU5CT1g=:2",
+        message_id="m2@example.com",
+        date=datetime(2026, 12, 17, 15, 30, tzinfo=UTC),
+        direction=DirectionEmail.envoye,
+        expediteur_nom="Hôtel Panorama",
+        expediteur_email="contact@hotel-panorama.fr",
+        destinataires=("client@example.com",),
+        cc=(),
+        objet="Confirmation facture",
+        apercu="Veuillez trouver votre facture.",
+        a_pieces_jointes=True,
+        non_lu=False,
+        sources=(SourceAdresseEmail.client,),
+    )
+
+    def faux_lister(email_resa, email_client, *, hotel_id=None, forcer_rafraichissement=False, max_resultats=50):
+        appels_liste.append((email_resa, email_client, forcer_rafraichissement))
+        emails = []
+        adresses = []
+        if email_resa == "resa@example.com":
+            adresses.append(AdresseRecherchee("resa@example.com", SourceAdresseEmail.reservation))
+            emails.append(msg_ancien)
+        if email_client == "client@example.com":
+            adresses.append(AdresseRecherchee("client@example.com", SourceAdresseEmail.client))
+            emails.append(msg_recent)
+        if email_resa == "nouveau@example.com":
+            adresses.append(AdresseRecherchee("nouveau@example.com", SourceAdresseEmail.reservation))
+        emails.sort(key=lambda e: e.date, reverse=True)
+        return ResultatEchangesEmail(
+            etat=EtatEchangesEmail.ok,
+            emails=tuple(emails),
+            adresses_recherchees=tuple(adresses),
+        )
+
+    def faux_detail(identifiant: str, *, hotel_id=None) -> DetailEchangeEmail:
+        appels_detail.append(identifiant)
+        return DetailEchangeEmail(
+            identifiant=identifiant,
+            date=msg_recent.date,
+            direction=DirectionEmail.envoye,
+            expediteur_nom="Hôtel Panorama",
+            expediteur_email="contact@hotel-panorama.fr",
+            destinataires=("client@example.com",),
+            cc=("direction@hotel-panorama.fr",),
+            objet="Confirmation facture",
+            texte="Bonjour, voici la facture.",
+            html_sanitise="<p>Bonjour, voici la <b>facture</b>.</p>",
+            pieces_jointes=(PieceJointeResume("facture-1.pdf", "application/pdf", 2048),),
+        )
+
+    monkeypatch.setattr(echanges_ui, "lister_echanges_reservation", faux_lister)
+    monkeypatch.setattr(echanges_ui, "lire_detail_echange_email", faux_detail)
+
+    await _ouvrir_session(user, "echanges-ui@hotel-panorama.fr")
+    client_id = creer_client("DUPONT ECHANGES", email="client@example.com")
+    reservation_id = creer_reservation(client_id)
+    enregistrer_fiche(reservation_id, None, {"email_occupant": "resa@example.com"})
+
+    await user.open(url_reservation(reservation_id))
+    # Chargement strictement paresseux : aucun appel tant que l'onglet Notes est affiché.
+    assert appels_liste == []
+
+    user.find(marker="onglet-echanges").click()
+    await user.should_see("Confirmation facture", retries=20)
+    await user.should_see("Demande d'arrivée tardive")
+    assert len(appels_liste) == 1
+    assert appels_liste[0] == ("resa@example.com", "client@example.com", False)
+    assert _champ(user, "onglet-echanges")._props["label"] == "Échanges (2)"
+
+    # Vérifie l'ordre par défaut : plus récent en premier.
+    liste = _champ(user, "liste-echanges")
+    enfants = list(liste.default_slot.children)
+    assert len(enfants) == 2
+    assert "echange-item-0" in enfants[0]._markers
+    assert any(getattr(e, "text", "") == "Confirmation facture" for e in enfants[0].descendants())
+
+    # Inversion du tri : plus anciens d'abord.
+    user.find(marker="echanges-trier").click()
+    await user.should_see("Plus anciens", retries=15)
+    enfants_asc = list(_champ(user, "liste-echanges").default_slot.children)
+    assert any(getattr(e, "text", "") == "Demande d'arrivée tardive" for e in enfants_asc[0].descendants())
+
+    # Filtre par source : Email résa uniquement.
+    _champ(user, "echanges-filtre-source").set_value("reservation")
+    await user.should_not_see("Confirmation facture", retries=15)
+    assert len(list(_champ(user, "liste-echanges").default_slot.children)) == 1
+
+    # Retour sur Tous puis ouverture de la modale de détail + bascule HTML sandboxée.
+    _champ(user, "echanges-filtre-source").set_value("tous")
+    user.find(marker="echanges-trier").click()
+    await user.should_see("Plus récents", retries=15)
+    user.find(marker="echange-item-0").click()
+    await user.should_see(marker="dialogue-detail-echange", retries=20)
+    await user.should_see("Bonjour, voici la facture.", retries=20)
+    await user.should_see("facture-1.pdf (2,0 Ko)")
+    assert appels_detail == ["imap:SU5CT1g=:2"]
+
+    user.find(marker="detail-echange-bascule-html").click()
+    await user.should_see("Afficher le texte brut", retries=15)
+    iframe = _champ(user, "detail-echange-iframe-html")
+    assert iframe._props["sandbox"] == ""
+    assert iframe._props["referrerpolicy"] == "no-referrer"
+    assert "<b>facture</b>" in iframe._props["srcdoc"]
+    user.find("Fermer").click()
+
+    # Actualisation forcée.
+    user.find(marker="echanges-actualiser").click()
+    for _ in range(40):
+        if len(appels_liste) >= 2:
+            break
+        await asyncio.sleep(0.05)
+    assert appels_liste[-1] == ("resa@example.com", "client@example.com", True)
+    await user.should_see("Confirmation facture", retries=15)
+
+    # Édition de email-reservation pendant que l'onglet Échanges est ouvert -> rafraîchissement auto.
+    _champ(user, "email-reservation").set_value("nouveau@example.com")
+    user.find(marker="email-reservation").trigger("blur")
+    for _ in range(40):
+        if any(a[0] == "nouveau@example.com" for a in appels_liste):
+            break
+        await asyncio.sleep(0.05)
+    assert any(a[0] == "nouveau@example.com" for a in appels_liste)
+    for _ in range(40):
+        if _champ(user, "onglet-echanges")._props["label"] == "Échanges (1)":
+            break
+        await asyncio.sleep(0.05)
+    assert _champ(user, "onglet-echanges")._props["label"] == "Échanges (1)"
+
+    # Déliaison du client -> rafraîchissement auto sans email client.
+    user.find(marker="delier-client").click()
+    await user.should_see("Délier le client ?", retries=15)
+    with user.scope(kind=ui.dialog, marker="confirmation-delier-client"):
+        user.find(kind=ui.button, content="Délier").click()
+    for _ in range(40):
+        if appels_liste[-1][:2] == ("nouveau@example.com", None):
+            break
+        await asyncio.sleep(0.05)
+    assert appels_liste[-1][:2] == ("nouveau@example.com", None)
+    await user.should_see("Aucun e-mail trouvé pour ces adresses.", retries=15)
+
+
+async def test_onglet_echanges_etats_sans_adresse_non_configure_et_erreur_reessayer(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ma_receptionniste.echanges_email import EtatEchangesEmail, ResultatEchangesEmail
+    from ma_receptionniste.pages.composants import echanges as echanges_ui
+
+    scenarios = iter(
+        [
+            ResultatEchangesEmail(
+                etat=EtatEchangesEmail.aucune_adresse,
+                emails=(),
+                adresses_recherchees=(),
+                message="Renseignez un email sur la réservation ou la fiche client pour afficher les échanges.",
+            ),
+            ResultatEchangesEmail(
+                etat=EtatEchangesEmail.lecture_non_configuree,
+                emails=(),
+                adresses_recherchees=(),
+                message="La réception IMAP n’est pas configurée sur ce compte e-mail (envoi seul).",
+            ),
+            ResultatEchangesEmail(
+                etat=EtatEchangesEmail.erreur_lecture,
+                emails=(),
+                adresses_recherchees=(),
+                message="Serveur IMAP temporairement indisponible.",
+            ),
+            ResultatEchangesEmail(
+                etat=EtatEchangesEmail.ok,
+                emails=(),
+                adresses_recherchees=(),
+            ),
+        ]
+    )
+
+    monkeypatch.setattr(echanges_ui, "lister_echanges_reservation", lambda *a, **kw: next(scenarios))
+
+    await _ouvrir_session(user, "echanges-etats@hotel-panorama.fr")
+    reservation_id = creer_reservation()
+    await user.open(url_reservation(reservation_id))
+
+    user.find(marker="onglet-echanges").click()
+    await user.should_see(
+        "Renseignez un email sur la réservation ou la fiche client pour afficher les échanges.", retries=20
+    )
+
+    # Réouvre la même réservation pour vérifier l'état lecture_non_configuree.
+    await user.open(url_reservation(reservation_id))
+    user.find(marker="onglet-echanges").click()
+    await user.should_see("La réception IMAP n’est pas configurée sur ce compte e-mail (envoi seul).", retries=20)
+
+    # Réouvre pour vérifier l'état erreur_lecture + bouton Réessayer.
+    await user.open(url_reservation(reservation_id))
+    user.find(marker="onglet-echanges").click()
+    await user.should_see("Serveur IMAP temporairement indisponible.", retries=20)
+    user.find(marker="echanges-reessayer").click()
+    await user.should_see("Aucun e-mail trouvé pour ces adresses.", retries=20)

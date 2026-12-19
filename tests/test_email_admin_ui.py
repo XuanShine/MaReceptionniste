@@ -43,6 +43,24 @@ class _FauxSMTP:
         self.messages.append(message)
 
 
+class _FauxIMAP:
+    def __init__(self, *args, **kwargs) -> None:
+        self.logins: list[tuple[str, str]] = []
+
+    def starttls(self, *, ssl_context=None) -> None:
+        return None
+
+    def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+        self.logins.append((user, password))
+        return "OK", [b"Logged in"]
+
+    def noop(self) -> tuple[str, list[bytes]]:
+        return "OK", [b"NOOP completed"]
+
+    def logout(self) -> tuple[str, list[bytes]]:
+        return "BYE", [b"Logging out"]
+
+
 def _dns_public(host: str, port: int, *args, **kwargs):
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
 
@@ -82,6 +100,8 @@ async def test_parcours_gmail_options_desactivation_et_deconnexion(
     monkeypatch.setattr(email_hotel.socket, "getaddrinfo", _dns_public)
     monkeypatch.setattr(email_hotel.smtplib, "SMTP_SSL", _FauxSMTP)
     monkeypatch.setattr(email_hotel.smtplib, "SMTP", _FauxSMTP)
+    monkeypatch.setattr(email_hotel.imaplib, "IMAP4_SSL", _FauxIMAP)
+    monkeypatch.setattr(email_hotel.imaplib, "IMAP4", _FauxIMAP)
 
     await _connecter(user, base, "admin.mail@hotel-panorama.fr", "Admin Mail", est_admin=True)
     await user.open("/parametres/email")
@@ -110,6 +130,7 @@ async def test_parcours_gmail_options_desactivation_et_deconnexion(
     await user.should_see("Connecté")
     await user.should_see("hotel.demo@gmail.com")
     await user.should_see("contact@hotel-panorama.fr")
+    await user.should_see("IMAP · imap.gmail.com:993 (SSL/TLS)")
 
     # Envoi de test.
     user.find(marker="btn-tester-email").click()
@@ -146,6 +167,8 @@ async def test_smtp_autre_preset_preremplit_champs(
     monkeypatch.setattr(email_hotel.socket, "getaddrinfo", _dns_public)
     monkeypatch.setattr(email_hotel.smtplib, "SMTP_SSL", _FauxSMTP)
     monkeypatch.setattr(email_hotel.smtplib, "SMTP", _FauxSMTP)
+    monkeypatch.setattr(email_hotel.imaplib, "IMAP4_SSL", _FauxIMAP)
+    monkeypatch.setattr(email_hotel.imaplib, "IMAP4", _FauxIMAP)
 
     await _connecter(user, base, "admin.smtp@hotel-panorama.fr", "Admin SMTP", est_admin=True)
     await user.open("/parametres/email")
@@ -154,11 +177,17 @@ async def test_smtp_autre_preset_preremplit_champs(
     assert _par_marque(user, "smtp-host").value == "ssl0.ovh.net"
     assert _par_marque(user, "smtp-port").value == 465
     assert _par_marque(user, "smtp-security").value == "ssl"
+    assert _par_marque(user, "smtp-activer-imap").value is True
+    assert _par_marque(user, "imap-host").value == "ssl0.ovh.net"
+    assert _par_marque(user, "imap-port").value == 993
+    assert _par_marque(user, "imap-security").value == "ssl"
 
     _par_marque(user, "smtp-preset").set_value("brevo")
     assert _par_marque(user, "smtp-host").value == "smtp-relay.brevo.com"
     assert _par_marque(user, "smtp-port").value == 587
     assert _par_marque(user, "smtp-security").value == "starttls"
+    assert _par_marque(user, "smtp-activer-imap").value is False
+    await user.should_not_see(marker="imap-host")
 
     _par_marque(user, "smtp-adresse").set_value("resa@hotel-panorama.fr")
     _par_marque(user, "smtp-mot-de-passe").set_value("cle-brevo-ui")
@@ -166,6 +195,19 @@ async def test_smtp_autre_preset_preremplit_champs(
     await user.should_see("Compte SMTP vérifié et connecté.", retries=15)
     await user.should_see("SMTP · Brevo")
     await user.should_see("resa@hotel-panorama.fr")
+    await user.should_see("Non configurée (envoi seul)")
+
+    # Activer un IMAP personnalisé sur le compte Brevo existant.
+    user.find(marker="btn-modifier-email").click()
+    await user.should_see("Configurer un compte SMTP", retries=15)
+    _par_marque(user, "smtp-activer-imap").set_value(True)
+    assert _par_marque(user, "imap-host").value == ""
+    _par_marque(user, "imap-host").set_value("imap.mon-hebergeur.fr")
+    _par_marque(user, "imap-port").set_value(993)
+    _par_marque(user, "imap-user").set_value("boite@hotel-panorama.fr")
+    _par_marque(user, "imap-mot-de-passe").set_value("secret-imap")
+    user.find(marker="btn-valider-smtp").click()
+    await user.should_see("IMAP · imap.mon-hebergeur.fr:993 (SSL/TLS)", retries=15)
 
 
 async def test_callback_oauth_microsoft_et_bandeau_staging(

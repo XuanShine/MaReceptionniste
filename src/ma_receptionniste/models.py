@@ -1213,6 +1213,11 @@ class CompteEmail(SQLModel, table=True):
     smtp_security: str | None = Field(default=None, max_length=16)
     smtp_user: str | None = Field(default=None, max_length=254)
     smtp_password_chiffre: str | None = None
+    imap_host: str | None = Field(default=None, max_length=255)
+    imap_port: int | None = None
+    imap_security: str | None = Field(default=None, max_length=16)
+    imap_user: str | None = Field(default=None, max_length=254)
+    imap_password_chiffre: str | None = None
     oauth_subject: str | None = Field(default=None, max_length=255)
     oauth_scopes: str | None = None
     oauth_access_token_chiffre: str | None = None

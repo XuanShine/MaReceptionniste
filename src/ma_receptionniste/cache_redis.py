@@ -84,6 +84,7 @@ _MEMOIRE_QUOTAS: dict[str, tuple[int, int]] = {}
 _MEMOIRE_APERCUS: dict[str, tuple[int, int, bytes, float]] = {}
 _MEMOIRE_JSON: dict[str, tuple[str, float | None]] = {}
 _MEMOIRE_VERSIONS_PLANNING: dict[int, int] = {}
+_MEMOIRE_VERSIONS_ECHANGES: dict[int, int] = {}
 _MEMOIRE_SNAPSHOTS_PLANNING: dict[str, tuple[str, float]] = {}
 _MAX_SNAPSHOTS_PLANNING = 128
 _DERNIER_TTL_NICEGUI: dict[str, float] = {}
@@ -163,6 +164,7 @@ def reinitialiser_cache_tests() -> None:
         _MEMOIRE_APERCUS.clear()
         _MEMOIRE_JSON.clear()
         _MEMOIRE_VERSIONS_PLANNING.clear()
+        _MEMOIRE_VERSIONS_ECHANGES.clear()
         _MEMOIRE_SNAPSHOTS_PLANNING.clear()
         _DERNIER_TTL_NICEGUI.clear()
     client = _client_texte()
@@ -401,6 +403,35 @@ def incrementer_version_planning(hotel_id: int) -> None:
         obsoletes = [cle for cle in _MEMOIRE_SNAPSHOTS_PLANNING if cle.startswith(prefixe_hotel)]
         for cle in obsoletes:
             _MEMOIRE_SNAPSHOTS_PLANNING.pop(cle, None)
+
+
+def version_echanges_email(hotel_id: int) -> int:
+    """Retourne la version courante du cache des échanges e-mail d'un hôtel."""
+    client = _client_texte()
+    if client is not None:
+        try:
+            brut = client.get(_cle(f"email:echanges:v:{hotel_id}"))
+            return 0 if brut is None else int(brut)
+        except Exception:
+            _LOGGER.warning("Lecture version_echanges_email Redis échouée (hotel_id=%s)", hotel_id, exc_info=True)
+            return 0
+    with _MEMOIRE_VERROU:
+        return _MEMOIRE_VERSIONS_ECHANGES.get(hotel_id, 0)
+
+
+def incrementer_version_echanges_email(hotel_id: int) -> None:
+    """Incrémente la version du cache des échanges e-mail d'un hôtel."""
+    client = _client_texte()
+    if client is not None:
+        try:
+            client.incr(_cle(f"email:echanges:v:{hotel_id}"))
+        except Exception:
+            _LOGGER.warning(
+                "Incrémentation version_echanges_email Redis échouée (hotel_id=%s)", hotel_id, exc_info=True
+            )
+        return
+    with _MEMOIRE_VERROU:
+        _MEMOIRE_VERSIONS_ECHANGES[hotel_id] = _MEMOIRE_VERSIONS_ECHANGES.get(hotel_id, 0) + 1
 
 
 def lire_snapshot_planning(hotel_id: int, cle_cache: str) -> Any | None:

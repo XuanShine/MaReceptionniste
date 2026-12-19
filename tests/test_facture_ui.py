@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import subprocess
 from datetime import UTC, date, datetime, timedelta
 from email import policy
@@ -9,14 +10,16 @@ from zipfile import ZipFile
 
 from nicegui import ui
 from nicegui.testing import User
+from sqlmodel import select
 
-from ma_receptionniste import facturation
+from ma_receptionniste import email_hotel, facturation
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
     MESSAGE_SOLDE_NEGATIF_REGLEMENT,
     IdentiteFacturation,
+    annuler_facture_par_avoir,
     destinataire_de_sejour,
     emettre_facture,
     enregistrer_identite,
@@ -25,7 +28,7 @@ from ma_receptionniste.facturation import (
     lister_factures,
     preparer_apercu,
 )
-from ma_receptionniste.facturation_email import enregistrer_modele_email
+from ma_receptionniste.facturation_email import enregistrer_modele_email, envoyer_document_par_email
 from ma_receptionniste.facturation_pdf import (
     TYPE_MIME_ODT,
     archiver_devis,
@@ -36,6 +39,7 @@ from ma_receptionniste.facturation_pdf import (
 from ma_receptionniste.models import (
     CompteurFacture,
     FormeJuridique,
+    Historique,
     ModeReglement,
     RegimeTVA,
     Reservation,
@@ -595,3 +599,150 @@ async def test_parametres_enregistrent_l_identite_incomplete(user: User) -> None
     await user.should_see("Informations de facturation de l'hôtel", retries=20)
     assert _champ(user, "nom-hotel").value == "Panorama Brest"
     assert _champ(user, "informations-supplementaires-hotel").value == ""
+
+
+class _FauxSMTPSend:
+    def __init__(self, messages: list[object]) -> None:
+        self.messages = messages
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> None:
+        return None
+
+    def ehlo(self) -> None:
+        return None
+
+    def starttls(self, *, context=None) -> None:
+        return None
+
+    def login(self, user: str, password: str) -> None:
+        return None
+
+    def send_message(self, message) -> None:
+        self.messages.append(message)
+
+
+def _brancher_smtp_et_compte(monkeypatch, hotel_defaut_id: int, email_admin: str) -> list[object]:
+    messages: list[object] = []
+    monkeypatch.setattr(
+        email_hotel.socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
+    monkeypatch.setattr(email_hotel.smtplib, "SMTP_SSL", lambda *a, **kw: _FauxSMTPSend(messages))
+    monkeypatch.setattr(email_hotel.smtplib, "SMTP", lambda *a, **kw: _FauxSMTPSend(messages))
+    with get_session() as session:
+        admin = register_user(
+            session, email_admin, "Admin Email", MOT_DE_PASSE, hotel_id=hotel_defaut_id, est_admin=True
+        )
+        session.refresh(admin)
+        session.expunge(admin)
+    with monkeypatch.context() as mp:
+        mp.setattr(email_hotel, "current_user", lambda: admin)
+        email_hotel.tester_et_enregistrer_compte_smtp(
+            adresse_email="facturation@hotel-panorama.fr",
+            mot_de_passe="abcd efgh ijkl mnop",
+            preset_smtp="gmail",
+            nom_expediteur="Hôtel Panorama",
+        )
+    return messages
+
+
+def test_envoyer_document_par_email_facture_avoir_devis_et_historique(base, hotel_defaut_id: int, monkeypatch) -> None:
+    _identite()
+    messages = _brancher_smtp_et_compte(monkeypatch, hotel_defaut_id, "admin-doc@hotel-panorama.fr")
+    reservation_id = _sejour("CLIENT ENVOI", "client-envoi@example.com")
+    destinataire = destinataire_de_sejour(reservation_id)
+    facture = emettre_facture(preparer_apercu(reservation_id, destinataire), uuid4())
+    generer_pdf(facture.id)
+    avoir = annuler_facture_par_avoir(facture.id, uuid4())
+    generer_pdf(avoir.id)
+    devis = archiver_devis(reservation_id)
+
+    res_fac = envoyer_document_par_email(
+        TypeDocument.facture,
+        facture.id,
+        "client-envoi@example.com",
+        sujet="Facture personnalisée",
+        message="Merci pour votre séjour.",
+    )
+    assert res_fac.destinataire == "client-envoi@example.com"
+    assert messages[-1]["Subject"] == "Facture personnalisée"
+    assert any(p.get_filename() == f"facture-{facture.numero}.pdf" for p in messages[-1].walk())
+
+    envoyer_document_par_email(TypeDocument.avoir, avoir.id, "client-envoi@example.com")
+    assert any(p.get_filename() == f"facture-{avoir.numero}.pdf" for p in messages[-1].walk())
+
+    monkeypatch.setenv("APP_ENV", "staging")
+    res_devis = envoyer_document_par_email(TypeDocument.devis, devis.id, "client-envoi@example.com")
+    assert res_devis.resultat_envoi.redirige_staging is True
+    assert messages[-1]["To"] == "admin-doc@hotel-panorama.fr"
+    assert any(p.get_filename() == devis.nom_pdf for p in messages[-1].walk())
+
+    with get_session() as session:
+        descriptions = [
+            h.description
+            for h in session.exec(select(Historique).where(Historique.reservation_id == reservation_id)).all()
+        ]
+    assert any(f"Facture n° {facture.numero} envoyée par e-mail à client-envoi@example.com" in d for d in descriptions)
+    assert any(f"Avoir n° {avoir.numero} envoyé par e-mail à client-envoi@example.com" in d for d in descriptions)
+    assert any(
+        f"Devis n° {devis.numero} envoyé par e-mail à client-envoi@example.com" in d and "redirigé" in d
+        for d in descriptions
+    )
+
+
+async def test_envoi_direct_ui_facture_et_devis_avec_compte_connecte(
+    base,
+    hotel_defaut_id: int,
+    user: User,
+    monkeypatch,
+) -> None:
+    _identite()
+    messages = _brancher_smtp_et_compte(monkeypatch, hotel_defaut_id, "admin-ui-doc@hotel-panorama.fr")
+    email = "employe-ui-doc@hotel-panorama.fr"
+    reservation_id = _sejour("CLIENT DIRECT UI", email)
+    destinataire = destinataire_de_sejour(reservation_id)
+    facture = emettre_facture(preparer_apercu(reservation_id, destinataire), uuid4())
+    generer_pdf(facture.id)
+    devis = archiver_devis(reservation_id)
+
+    await _ouvrir(user, email, reservation_id)
+
+    # 1. Facture : le bouton "Envoyer par email" ouvre le dialogue d'envoi direct (pas de .eml).
+    user.find(marker=f"voir-facture-{facture.id}").click()
+    await user.should_see(marker="envoyer-facture", retries=30)
+    await user.should_see("Envoi direct via facturation@hotel-panorama.fr")
+    await user.should_see(marker="brouillon-facture")
+
+    user.find(marker="envoyer-facture").click()
+    await user.should_see(marker="dialogue-envoi-email-facture", retries=20)
+    assert _champ(user, "envoi-destinataire-facture").value == email
+    _champ(user, "envoi-sujet-facture").set_value(f"Envoi direct facture {facture.numero}")
+    user.find(marker="confirmer-envoi-facture").click()
+    await user.should_see(f"Facture n° {facture.numero} envoyé par e-mail à {email}.", retries=20)
+    assert len(messages) == 1
+    assert messages[0]["Subject"] == f"Envoi direct facture {facture.numero}"
+    assert any(p.get_filename() == f"facture-{facture.numero}.pdf" for p in messages[0].walk())
+
+    # Le bouton secondaire "Brouillon .eml" reste fonctionnel.
+    user.find(marker="brouillon-facture").click()
+    brouillon = BytesParser(policy=policy.default).parsebytes((await user.download.next(timeout=5)).content)
+    assert brouillon["X-Unsent"] == "1"
+    user.find("Fermer").click()
+
+    # 2. Devis depuis /devis-factures : envoi direct opérationnel aussi.
+    await user.open("/devis-factures")
+    tableau = _champ(user, "documents-facturation")
+    ligne_devis = next(ligne for ligne in tableau.rows if ligne["type"] == "Devis")
+    consulter = next(e for e in tableau._event_listeners.values() if e.type == "consulter")
+    tableau._handle_event({"listener_id": consulter.id, "args": ligne_devis["id"]})
+    await user.should_see(marker="envoyer-devis", retries=20)
+    user.find(marker="envoyer-devis").click()
+    await user.should_see(marker="dialogue-envoi-email-devis", retries=20)
+    user.find(marker="confirmer-envoi-devis").click()
+    await user.should_see(f"Devis n° {devis.numero} envoyé par e-mail à {email}.", retries=20)
+    assert len(messages) == 2
+    assert any(p.get_filename() == devis.nom_pdf for p in messages[1].walk())

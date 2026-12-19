@@ -43,6 +43,8 @@ from ma_receptionniste.models import (
     Devis,
     EtatChambre,
     Etiquette,
+    Evenement,
+    EvenementChambre,
     Facture,
     Historique,
     ImportanceEvenement,
@@ -182,6 +184,7 @@ def _chambre_dict(chambre: Chambre) -> dict:
             ),
             key=str.casefold,
         ),
+        "types_virtuels_ids": sorted({v.type_chambre_id for v in chambre.chambres_virtuelles}),
     }
 
 
@@ -1842,3 +1845,51 @@ def conflits_sejours(periodes: Sequence[tuple[int, date, date]]) -> list[dict]:
                 )
             vues.append((debut, fin))
     return conflits
+
+
+def chambres_occupees(
+    date_debut: date,
+    date_fin: date,
+    *,
+    sejour_exclu_id: int | None = None,
+    reservation_exclue_id: int | None = None,
+) -> set[int]:
+    """Retourne les identifiants des chambres occupées ou bloquées sur [date_debut, date_fin)."""
+    if date_fin <= date_debut:
+        return set()
+    with get_session() as session:
+        requete_sejours = (
+            select(Sejour.chambre_id)
+            .join(Reservation, Reservation.id == Sejour.reservation_id)
+            .where(Reservation.statut.notin_(STATUTS_INACTIFS))
+            .where(Sejour.date_debut < date_fin)
+            .where(Sejour.date_fin > date_debut)
+            .distinct()
+        )
+        if sejour_exclu_id is not None:
+            requete_sejours = requete_sejours.where(Sejour.id != sejour_exclu_id)
+        if reservation_exclue_id is not None:
+            requete_sejours = requete_sejours.where(Sejour.reservation_id != reservation_exclue_id)
+        occupees = set(session.exec(requete_sejours).all())
+
+        blocage_global = session.exec(
+            select(Evenement.id)
+            .where(Evenement.bloquer_reservations.is_(True))
+            .where(Evenement.toutes_chambres.is_(True))
+            .where(Evenement.date_debut < date_fin)
+            .where(Evenement.date_fin >= date_debut)
+            .limit(1)
+        ).first()
+        if blocage_global is not None:
+            occupees.update(session.exec(select(Chambre.id)).all())
+        else:
+            bloquees = session.exec(
+                select(EvenementChambre.chambre_id)
+                .join(Evenement, Evenement.id == EvenementChambre.evenement_id)
+                .where(Evenement.bloquer_reservations.is_(True))
+                .where(Evenement.date_debut < date_fin)
+                .where(Evenement.date_fin >= date_debut)
+                .distinct()
+            ).all()
+            occupees.update(bloquees)
+    return occupees

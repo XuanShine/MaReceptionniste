@@ -593,3 +593,42 @@ def test_staging_redirige_vers_admin_et_quota_horaire(
         # 3e envoi dans la même heure -> quota dépassé.
         with pytest.raises(QuotaEmailHotelDepasse):
             envoyer_email_hotel("autre@example.com", "Trop", "Corps")
+
+
+@pytest.mark.parametrize(
+    ("port", "erreur_brute"),
+    [
+        (
+            993,
+            smtplib.SMTPConnectError(
+                -1,
+                b"[CAPABILITY IMAP4rev1 SASL-IR LOGIN-REFERRALS ID ENABLE IDLE LITERAL+ "
+                b"AUTH=PLAIN AUTH=LOGIN] Dovecot on host 115 ready",
+            ),
+        ),
+        (143, smtplib.SMTPConnectError(-1, b"OK [CAPABILITY IMAP4rev1] ready")),
+        (465, smtplib.SMTPConnectError(-1, b"Dovecot IMAP4rev1 ready")),
+    ],
+)
+def test_erreur_imap_dovecot_affiche_message_pedagogique(
+    monkeypatch: pytest.MonkeyPatch,
+    port: int,
+    erreur_brute: smtplib.SMTPException,
+) -> None:
+    def lever_connect(*args, **kwargs):
+        raise erreur_brute
+
+    monkeypatch.setattr(email_hotel.socket, "getaddrinfo", _dns_public)
+    monkeypatch.setattr(email_hotel.smtplib, "SMTP_SSL", lever_connect)
+    monkeypatch.setattr(email_hotel.smtplib, "SMTP", lever_connect)
+
+    securite = "ssl" if port in (465, 993) else "starttls"
+    with pytest.raises(ConnexionEmailHotelImpossible, match="IMAP/POP3.*465.*587"):
+        email_hotel.tester_connexion_smtp(
+            host="mail.example.com",
+            port=port,
+            security=securite,
+            user="contact@example.com",
+            password="secret",
+        )
+

@@ -10,6 +10,14 @@ from nicegui import app, context, ui
 
 from ma_receptionniste.auth import lire_session
 from ma_receptionniste.cache_redis import lire_apercu_pdf, stocker_apercu_pdf
+from ma_receptionniste.chiffrement import est_staging
+from ma_receptionniste.email_hotel import (
+    CompteEmailIndisponible,
+    ErreurEmailHotel,
+    EtatMessagerieHotel,
+    email_redirection_staging,
+    etat_messagerie_hotel,
+)
 from ma_receptionniste.facturation import (
     LIBELLES_REGIME_TVA,
     MESSAGE_SOLDE_NEGATIF_REGLEMENT,
@@ -33,7 +41,13 @@ from ma_receptionniste.facturation import (
     numero_sans_archive,
     preparer_apercu,
 )
-from ma_receptionniste.facturation_email import BrouillonIndisponible, preparer_brouillon
+from ma_receptionniste.facturation_email import (
+    BrouillonIndisponible,
+    ContenuEmailDocument,
+    envoyer_document_par_email,
+    preparer_brouillon,
+    preparer_contenu_email_document,
+)
 from ma_receptionniste.facturation_pdf import (
     archiver_devis,
     generer_pdf,
@@ -42,7 +56,7 @@ from ma_receptionniste.facturation_pdf import (
     lire_devis_par_uuid,
     lire_pdf_devis,
 )
-from ma_receptionniste.models import Devis, RegimeTVA, TypeDocument, TypeFacture
+from ma_receptionniste.models import Devis, RegimeTVA, StatutCompteEmail, TypeDocument, TypeFacture
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant, run_io
 
 
@@ -144,11 +158,20 @@ async def afficher_devis(devis_id: int) -> None:
 
 async def _contenu_devis(devis: Devis) -> None:
     email = await run_io(email_du_sejour, devis.reservation_id)
+    etat_email = await run_io(etat_messagerie_hotel)
+    user_id = app.storage.user.get("user_id")
     source_pdf = f"/devis/{devis.uuid}.pdf"
     with context.client.layout, ui.dialog() as dialogue, ui.card().classes("w-full max-w-3xl gap-3 p-4 sm:p-5"):
         ui.label(f"Devis n° {devis.numero}").classes("text-lg font-semibold")
         _afficher_pdf(ui.column().classes("w-full"), source_pdf, marker="pdf-devis")
-        _actions_document(TypeDocument.devis, devis.id, source_pdf, email)
+        _actions_document(
+            TypeDocument.devis,
+            devis.id,
+            source_pdf,
+            email,
+            etat_email=etat_email,
+            user_id=user_id,
+        )
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button(
                 "Télécharger le PDF",
@@ -270,14 +293,24 @@ async def afficher_facture(facture_id: int, *, apres=None) -> None:
         erreur_pdf = str(erreur)
     historique = await run_io(lister_factures, facture.sejour_id)
     email = facture.destinataire.email or await run_io(email_du_sejour, facture.sejour_id)
+    etat_email = await run_io(etat_messagerie_hotel)
     user_id = app.storage.user.get("user_id")
     page = context.client
 
     with page.layout:
-        _contenu_facture(facture, historique, email, user_id, apres, erreur_pdf)
+        _contenu_facture(facture, historique, email, user_id, apres, erreur_pdf, etat_email=etat_email)
 
 
-def _contenu_facture(facture, historique, email: str, user_id: int | None, apres, erreur_pdf: str | None) -> None:
+def _contenu_facture(
+    facture,
+    historique,
+    email: str,
+    user_id: int | None,
+    apres,
+    erreur_pdf: str | None,
+    *,
+    etat_email: EtatMessagerieHotel | None = None,
+) -> None:
     """Fenêtre de consultation d'une facture émise ou d'un avoir."""
     est_avoir = facture.type_facture is TypeFacture.avoir
     type_document = TypeDocument.avoir if est_avoir else TypeDocument.facture
@@ -313,7 +346,15 @@ def _contenu_facture(facture, historique, email: str, user_id: int | None, apres
             ui.label("Cette facture a été annulée par un avoir.").classes("text-sm text-ardoise")
         elif not est_avoir and not facture.courante:
             ui.label("Cette version est conservée.").classes("text-sm text-ardoise")
-        _actions_document(type_document, facture.id, f"/factures/{facture.uuid}.pdf", email)
+        _actions_document(
+            type_document,
+            facture.id,
+            f"/factures/{facture.uuid}.pdf",
+            email,
+            etat_email=etat_email,
+            user_id=user_id,
+            apres=apres,
+        )
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             if not est_avoir and not facture.est_annulee and facture.courante:
                 ui.button(
@@ -736,11 +777,127 @@ async def _reessayer_pdf(conteneur: ui.column, facture_id: int, facture_uuid: st
     ui.notify("PDF produit", type="positive")
 
 
-def _actions_document(type_document: TypeDocument, document_id: int, source_pdf: str, email: str) -> None:
+def _dialogue_envoi_email(
+    type_document: TypeDocument,
+    document_id: int,
+    contenu: ContenuEmailDocument,
+    etat_email: EtatMessagerieHotel,
+    cible_staging: str | None,
+    *,
+    user_id: int | None = None,
+    apres=None,
+) -> None:
+    suffixe = type_document.name
+    libelle_doc = type_document.value
+    with (
+        context.client.layout,
+        ui.dialog().props("persistent").mark(f"dialogue-envoi-email-{suffixe}") as dialogue,
+        ui.card().classes("w-[36rem] max-w-[95vw] max-h-[90vh] overflow-y-auto gap-3 p-4 sm:p-5"),
+    ):
+        ui.label(f"Envoyer {libelle_doc.lower()} n° {contenu.numero} par e-mail").classes("text-base font-semibold")
+        ui.label(f"Expéditeur : {etat_email.adresse_email}").classes("text-xs text-ardoise")
+        if est_staging():
+            texte_staging = (
+                f"Environnement de test : cet e-mail sera redirigé vers l’administrateur ({cible_staging})."
+                if cible_staging
+                else "Environnement de test : cet e-mail sera redirigé vers un administrateur actif."
+            )
+            with ui.row().classes(
+                "w-full items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 "
+                "px-3 py-2 text-amber-900 text-xs"
+            ):
+                ui.icon("science", size="1rem").classes("mt-0.5 shrink-0")
+                ui.label(texte_staging).classes("flex-1 [overflow-wrap:anywhere]")
+        champ_dest = (
+            ui.input("Destinataire", value=contenu.destinataire)
+            .props("type=email outlined dense")
+            .classes("w-full")
+            .mark(f"envoi-destinataire-{suffixe}")
+        )
+        champ_cc = (
+            ui.input("Copie (Cc, optionnel — adresses séparées par des virgules)")
+            .props("outlined dense")
+            .classes("w-full")
+            .mark(f"envoi-cc-{suffixe}")
+        )
+        champ_sujet = (
+            ui.input("Objet", value=contenu.sujet)
+            .props("outlined dense")
+            .classes("w-full")
+            .mark(f"envoi-sujet-{suffixe}")
+        )
+        champ_message = (
+            ui.textarea("Message", value=contenu.message)
+            .props("rows=7 outlined")
+            .classes("w-full")
+            .mark(f"envoi-message-{suffixe}")
+        )
+        with ui.row().classes("items-center gap-1.5 text-xs text-ardoise"):
+            ui.icon("attach_file", size="1rem")
+            ui.label(f"Pièce jointe : {contenu.nom_pdf}")
+        message_erreur = ui.label("").classes("text-sm text-negative hidden [overflow-wrap:anywhere]")
+
+        async def confirmer() -> None:
+            message_erreur.classes(add="hidden")
+            bouton_envoyer.disable()
+            liste_cc = [
+                morceau.strip() for morceau in (champ_cc.value or "").replace(";", ",").split(",") if morceau.strip()
+            ]
+            try:
+                resultat = await run_io(
+                    partial(
+                        envoyer_document_par_email,
+                        type_document,
+                        document_id,
+                        champ_dest.value or "",
+                        sujet=champ_sujet.value or "",
+                        message=champ_message.value or "",
+                        cc=liste_cc,
+                        user_id=user_id,
+                    )
+                )
+            except (BrouillonIndisponible, PdfIndisponible, ErreurEmailHotel) as erreur:
+                message_erreur.set_text(str(erreur))
+                message_erreur.classes(remove="hidden")
+                bouton_envoyer.enable()
+                return
+            dialogue.delete()
+            if resultat.resultat_envoi.redirige_staging:
+                cibles = ", ".join(resultat.resultat_envoi.destinataires_effectifs)
+                ui.notify(
+                    f"{libelle_doc} n° {resultat.numero} envoyé (redirigé vers {cibles} en test).",
+                    type="positive",
+                )
+            else:
+                ui.notify(
+                    f"{libelle_doc} n° {resultat.numero} envoyé par e-mail à {resultat.destinataire}.",
+                    type="positive",
+                )
+            if apres is not None:
+                await apres()
+
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+            ui.button("Annuler", on_click=dialogue.delete).props("flat")
+            bouton_envoyer = ui.button("Envoyer", icon="send", on_click=confirmer).mark(f"confirmer-envoi-{suffixe}")
+    dialogue.open()
+
+
+def _actions_document(
+    type_document: TypeDocument,
+    document_id: int,
+    source_pdf: str,
+    email: str,
+    *,
+    etat_email: EtatMessagerieHotel | None = None,
+    user_id: int | None = None,
+    apres=None,
+) -> None:
+    envoi_direct = etat_email is not None and etat_email.actif
+
     async def creer_brouillon() -> None:
-        if not bouton.enabled:
+        if not bouton_brouillon.enabled:
             return
-        bouton.disable()
+        bouton_brouillon.disable()
         try:
             nom, brouillon = await run_io(preparer_brouillon, type_document, document_id, champ.value or "")
         except (BrouillonIndisponible, PdfIndisponible) as erreur:
@@ -749,21 +906,73 @@ def _actions_document(type_document: TypeDocument, document_id: int, source_pdf:
             ui.download.content(brouillon, filename=nom, media_type="message/rfc822")
             ui.notify("Ouvrez le brouillon .eml depuis les téléchargements du navigateur.", type="positive")
         finally:
-            bouton.enable()
+            bouton_brouillon.enable()
+
+    async def ouvrir_envoi_direct() -> None:
+        assert etat_email is not None
+        if not bouton_direct.enabled:
+            return
+        bouton_direct.disable()
+        try:
+            contenu = await run_io(preparer_contenu_email_document, type_document, document_id, champ.value or "")
+            cible_staging: str | None = None
+            if est_staging():
+                try:
+                    cible_staging = await run_io(email_redirection_staging)
+                except CompteEmailIndisponible:
+                    cible_staging = None
+        except (BrouillonIndisponible, PdfIndisponible) as erreur:
+            ui.notify(str(erreur), type="warning")
+        else:
+            _dialogue_envoi_email(
+                type_document,
+                document_id,
+                contenu,
+                etat_email,
+                cible_staging,
+                user_id=user_id,
+                apres=apres,
+            )
+        finally:
+            bouton_direct.enable()
 
     suffixe = type_document.name
-    with ui.row().classes("w-full items-end gap-2 flex-wrap"):
-        ui.button("Imprimer", icon="print", on_click=lambda: ui.navigate.to(source_pdf, new_tab=True)).mark(
-            f"imprimer-{suffixe}"
-        )
-        champ = (
-            ui.input("Email", value=email)
-            .props("type=email")
-            .classes("flex-1 min-w-[12rem]")
-            .mark(f"email-{suffixe}")
-        )
-        bouton = ui.button("Envoyer par email", on_click=creer_brouillon).mark(f"envoyer-{suffixe}")
-        bouton.tooltip("Préparer un brouillon avec le PDF en pièce jointe")
+    with ui.column().classes("w-full gap-1"):
+        with ui.row().classes("w-full items-end gap-2 flex-wrap"):
+            ui.button("Imprimer", icon="print", on_click=lambda: ui.navigate.to(source_pdf, new_tab=True)).mark(
+                f"imprimer-{suffixe}"
+            )
+            champ = (
+                ui.input("Email", value=email)
+                .props("type=email")
+                .classes("flex-1 min-w-[12rem]")
+                .mark(f"email-{suffixe}")
+            )
+            if envoi_direct:
+                bouton_direct = ui.button("Envoyer par email", icon="send", on_click=ouvrir_envoi_direct).mark(
+                    f"envoyer-{suffixe}"
+                )
+                bouton_direct.tooltip(f"Envoyer directement via {etat_email.adresse_email}")
+                bouton_brouillon = (
+                    ui.button("Brouillon .eml", icon="drafts", on_click=creer_brouillon)
+                    .props("flat dense")
+                    .mark(f"brouillon-{suffixe}")
+                )
+                bouton_brouillon.tooltip("Télécharger un brouillon .eml avec le PDF en pièce jointe")
+            else:
+                bouton_brouillon = ui.button("Envoyer par email", on_click=creer_brouillon).mark(f"envoyer-{suffixe}")
+                bouton_brouillon.tooltip("Préparer un brouillon avec le PDF en pièce jointe")
+        if envoi_direct:
+            ui.label(f"Envoi direct via {etat_email.adresse_email}").classes("text-xs text-ardoise")
+        elif etat_email is not None and etat_email.connecte:
+            etat_txt = (
+                "désactivé"
+                if etat_email.statut == StatutCompteEmail.desactive
+                else "à reconnecter"
+            )
+            ui.label(f"Compte e-mail {etat_txt} : téléchargement d’un brouillon .eml utilisé.").classes(
+                "text-xs text-warning"
+            )
 
 
 async def _rouvrir(dialogue, facture_id: int, apres) -> None:

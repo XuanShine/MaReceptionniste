@@ -573,6 +573,19 @@ def lire_compte_email_admin() -> ResumeCompteEmail | None:
     return _construire_resume(compte)
 
 
+_PORTS_RECEPTION_MAIL = frozenset({110, 143, 993, 995})
+
+
+def _formater_erreur_smtp(erreur: Exception, port: int, *, fallback: str) -> str:
+    texte = str(erreur).lower()
+    if port in _PORTS_RECEPTION_MAIL or any(mot in texte for mot in ("imap", "dovecot", "pop3")):
+        return (
+            "Le serveur a répondu en IMAP/POP3 (réception) au lieu de SMTP (envoi). "
+            "Utilisez le port SMTP d’envoi : 465 (SSL/TLS) ou 587 (STARTTLS)."
+        )
+    return f"{fallback} : {erreur}"
+
+
 def _message_erreur_auth_smtp(preset_smtp: str | None) -> str:
     if preset_smtp == PRESET_GMAIL.code:
         return (
@@ -615,7 +628,9 @@ def tester_connexion_smtp(
     except smtplib.SMTPAuthenticationError as erreur:
         raise ConnexionEmailHotelImpossible(_message_erreur_auth_smtp(preset_smtp), code="auth") from erreur
     except (OSError, smtplib.SMTPException) as erreur:
-        raise ConnexionEmailHotelImpossible(f"Impossible de joindre le serveur SMTP : {erreur}") from erreur
+        raise ConnexionEmailHotelImpossible(
+            _formater_erreur_smtp(erreur, port, fallback="Impossible de joindre le serveur SMTP")
+        ) from erreur
 
 
 def tester_et_enregistrer_compte_smtp(
@@ -1263,7 +1278,9 @@ def _envoyer_via_smtp(
         _marquer_erreur_auth(hotel_id, msg)
         raise AuthentificationEmailHotelExpiree(msg) from erreur
     except (OSError, smtplib.SMTPException) as erreur:
-        raise ConnexionEmailHotelImpossible(f"Impossible d’envoyer l’e-mail via SMTP : {erreur}") from erreur
+        raise ConnexionEmailHotelImpossible(
+            _formater_erreur_smtp(erreur, port, fallback="Impossible d’envoyer l’e-mail via SMTP")
+        ) from erreur
 
 
 def _envoyer_via_microsoft_graph(

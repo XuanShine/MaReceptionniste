@@ -1,7 +1,9 @@
-"""Modèles d'email et préparation de brouillons avec le PDF archivé."""
+"""Modèles d'email, préparation de brouillons .eml et envoi direct des documents PDF."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from email import policy
 from email.errors import HeaderParseError
 from email.headerregistry import Address
@@ -10,9 +12,14 @@ from email.message import EmailMessage
 from sqlalchemy.dialects.postgresql import insert
 
 from ma_receptionniste.db import get_session
+from ma_receptionniste.email_hotel import (
+    PieceJointeEmail,
+    ResultatEnvoiEmailHotel,
+    envoyer_email_hotel,
+)
 from ma_receptionniste.facturation import format_euros, lire_facture, lire_identite
 from ma_receptionniste.facturation_pdf import generer_pdf, lire_devis, lire_pdf_devis
-from ma_receptionniste.models import ModeleEmailFacturation, TypeDocument
+from ma_receptionniste.models import Historique, ModeleEmailFacturation, TypeDocument
 from ma_receptionniste.tenant import exiger_hotel_id
 
 VARIABLES_EMAIL = {
@@ -39,6 +46,28 @@ class ModeleEmail:
     message: str
 
 
+@dataclass(frozen=True)
+class ContenuEmailDocument:
+    type_document: TypeDocument
+    document_id: int
+    reservation_id: int
+    numero: str
+    destinataire: str
+    sujet: str
+    message: str
+    nom_pdf: str
+    pdf: bytes
+
+
+@dataclass(frozen=True)
+class ResultatEnvoiDocument:
+    resultat_envoi: ResultatEnvoiEmailHotel
+    type_document: TypeDocument
+    numero: str
+    nom_pdf: str
+    destinataire: str
+
+
 _MODELES_PAR_DEFAUT = {
     TypeDocument.facture: ModeleEmail(
         "Votre facture n° {{ numero_document }}",
@@ -58,6 +87,12 @@ _MODELES_PAR_DEFAUT = {
         "Vous trouverez en pièce jointe le devis pour votre séjour.\n\n"
         "Cordialement,\n{{ nom_hotel }}",
     ),
+}
+
+_LIBELLES_HISTORIQUE: dict[TypeDocument, tuple[str, str]] = {
+    TypeDocument.facture: ("Facture", "envoyée"),
+    TypeDocument.avoir: ("Avoir", "envoyé"),
+    TypeDocument.devis: ("Devis", "envoyé"),
 }
 
 
@@ -97,13 +132,22 @@ def enregistrer_modele_email(type_document: TypeDocument, sujet: str, message: s
         session.commit()
 
 
-def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str) -> tuple[str, bytes]:
+def _valider_destinataire(email: str) -> Address:
     try:
         destinataire = Address(addr_spec=email.strip())
         if not destinataire.username or "." not in destinataire.domain:
             raise ValueError
     except (HeaderParseError, ValueError) as erreur:
         raise BrouillonIndisponible("L’adresse email n’est pas valide.") from erreur
+    return destinataire
+
+
+def preparer_contenu_email_document(
+    type_document: TypeDocument,
+    document_id: int,
+    email: str,
+) -> ContenuEmailDocument:
+    destinataire = _valider_destinataire(email)
 
     if type_document in (TypeDocument.facture, TypeDocument.avoir):
         facture = lire_facture(document_id)
@@ -111,6 +155,7 @@ def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str
             raise BrouillonIndisponible("Facture introuvable.")
         archive = generer_pdf(document_id)
         nom_pdf, pdf = archive.nom, archive.contenu
+        reservation_id = facture.sejour_id
         nom_client = facture.destinataire.nom
         numero = str(facture.numero)
         date_emission = facture.date_emission
@@ -120,6 +165,7 @@ def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str
         if devis is None:
             raise BrouillonIndisponible("Devis introuvable.")
         nom_pdf, pdf = devis.nom_pdf, lire_pdf_devis(devis)
+        reservation_id = devis.reservation_id
         nom_client = devis.destinataire_nom
         numero = devis.numero
         date_emission = devis.date_emission
@@ -137,10 +183,89 @@ def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str
     def remplacer(variable: re.Match[str]) -> str:
         return valeurs[variable[1].strip()]
 
+    sujet = " ".join(_VARIABLE.sub(remplacer, modele.sujet).splitlines())
+    message = _VARIABLE.sub(remplacer, modele.message)
+    return ContenuEmailDocument(
+        type_document=type_document,
+        document_id=document_id,
+        reservation_id=reservation_id,
+        numero=numero,
+        destinataire=destinataire.addr_spec,
+        sujet=sujet,
+        message=message,
+        nom_pdf=nom_pdf,
+        pdf=pdf,
+    )
+
+
+def preparer_brouillon(type_document: TypeDocument, document_id: int, email: str) -> tuple[str, bytes]:
+    contenu = preparer_contenu_email_document(type_document, document_id, email)
     message = EmailMessage(policy=policy.SMTP)
     message["X-Unsent"] = "1"
-    message["To"] = destinataire
-    message["Subject"] = " ".join(_VARIABLE.sub(remplacer, modele.sujet).splitlines())
-    message.set_content(_VARIABLE.sub(remplacer, modele.message))
-    message.add_attachment(pdf, maintype="application", subtype="pdf", filename=nom_pdf)
-    return f"{type_document.name}-{numero}.eml", message.as_bytes()
+    message["To"] = Address(addr_spec=contenu.destinataire)
+    message["Subject"] = contenu.sujet
+    message.set_content(contenu.message)
+    message.add_attachment(contenu.pdf, maintype="application", subtype="pdf", filename=contenu.nom_pdf)
+    return f"{type_document.name}-{contenu.numero}.eml", message.as_bytes()
+
+
+def envoyer_document_par_email(
+    type_document: TypeDocument,
+    document_id: int,
+    email: str,
+    *,
+    sujet: str | None = None,
+    message: str | None = None,
+    cc: Sequence[str] = (),
+    user_id: int | None = None,
+) -> ResultatEnvoiDocument:
+    """Envoie une facture, un avoir ou un devis par e-mail via le compte connecté et trace l'action."""
+    contenu = preparer_contenu_email_document(type_document, document_id, email)
+
+    if sujet is None:
+        sujet_final = contenu.sujet
+    else:
+        sujet_final = " ".join(sujet.splitlines()).strip()
+        if not sujet_final:
+            raise BrouillonIndisponible("L’objet de l’e-mail est obligatoire.")
+
+    if message is None:
+        message_final = contenu.message
+    else:
+        message_final = message.strip()
+        if not message_final:
+            raise BrouillonIndisponible("Le message de l’e-mail est obligatoire.")
+
+    hotel_id = exiger_hotel_id()
+    resultat = envoyer_email_hotel(
+        contenu.destinataire,
+        sujet_final,
+        message_final,
+        cc=cc,
+        pieces_jointes=[PieceJointeEmail(nom=contenu.nom_pdf, contenu=contenu.pdf, type_mime="application/pdf")],
+        hotel_id=hotel_id,
+    )
+
+    libelle, participe = _LIBELLES_HISTORIQUE[type_document]
+    description = f"{libelle} n° {contenu.numero} {participe} par e-mail à {contenu.destinataire}"
+    if resultat.redirige_staging:
+        description += f" (redirigé vers {', '.join(resultat.destinataires_effectifs)} en test)"
+
+    with get_session(hotel_id) as session:
+        session.add(
+            Historique(
+                reservation_id=contenu.reservation_id,
+                user_id=user_id,
+                description=description,
+                date=datetime.now(UTC),
+            )
+        )
+        session.commit()
+
+    return ResultatEnvoiDocument(
+        resultat_envoi=resultat,
+        type_document=type_document,
+        numero=contenu.numero,
+        nom_pdf=contenu.nom_pdf,
+        destinataire=contenu.destinataire,
+    )

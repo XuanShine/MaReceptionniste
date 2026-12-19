@@ -4,12 +4,14 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
+from typing import Any
 
 from nicegui import app, background_tasks, ui
 
 from ma_receptionniste.consommation_recurrente import chambres_du_sejour, jours_du_sejour, jours_par_chambre
 from ma_receptionniste.consultations import (
     STATUT_SEJOUR,
+    chambres_occupees,
     conflits_sejours,
     fiche_sejour,
     fiche_sejour_par_uuid,
@@ -110,7 +112,7 @@ from ma_receptionniste.saisie import (
     supprimer_reglement,
     supprimer_sejour,
 )
-from ma_receptionniste.sejours import INCHANGE, SejourInvalide, verifier_dates_sejour
+from ma_receptionniste.sejours import INCHANGE, SejourInvalide, periodes_se_chevauchent, verifier_dates_sejour
 from ma_receptionniste.taxes_sejour import (
     TaxeSejourInvalide,
     ajouter_taxe_sejour_au_sejour,
@@ -2670,6 +2672,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             sur_enregistrer=modifier_ligne_brouillon if est_brouillon else modifier_ligne_existante,
             sur_supprimer=supprimer_ligne_brouillon if est_brouillon else supprimer_ligne_existante,
             estimer_taxe=estimer_taxe_locale,
+            est_brouillon=est_brouillon,
+            reservation_exclue_id=reservation_id if (est_brouillon and modifie_dossier) else None,
+            lignes_brouillon=(lambda: donnees["lignes"]) if est_brouillon else None,
         )
         with (
             ui.dialog().mark("confirmation-annulation") as confirmation_annulation,
@@ -5112,6 +5117,106 @@ def _dialogue_clients(appliquer: Callable[[dict], Awaitable[None]]) -> Callable[
     return ouvrir
 
 
+_SLOT_OPTION_CHAMBRE_SEJOUR = """
+<q-item v-bind="props.itemProps" :class="props.selected ? 'bg-primary-pale' : ''">
+  <q-item-section>
+    <div class="row items-center no-wrap justify-between gap-2 w-full">
+      <div class="row items-center no-wrap gap-2 min-w-0">
+        <span
+          class="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+          :class="props.opt.etat === 'pret' ? 'bg-positive' : 'bg-warning'"
+          :title="props.opt.etat_label"
+          :aria-label="props.opt.etat_label"
+        ></span>
+        <span
+          class="truncate"
+          :class="[
+            props.opt.type_compatible ? 'text-positive font-semibold' : 'text-slate-800',
+            !props.opt.type_compatible && props.selected ? 'font-medium' : '',
+          ]"
+        >{{ props.opt.label }}</span>
+      </div>
+      <q-icon
+        v-if="props.opt.occupee"
+        name="close"
+        color="negative"
+        size="18px"
+        class="shrink-0"
+        title="Déjà occupée sur cette période"
+        aria-label="Déjà occupée sur cette période"
+      ></q-icon>
+    </div>
+  </q-item-section>
+</q-item>
+"""
+
+
+class _SelectChambre(ui.select):
+    """Select de chambre conservant les métadonnées visuelles de chaque option lors des mises à jour."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._meta_chambres: dict[int, dict[str, Any]] = {}
+        super().__init__(*args, **kwargs)
+        with self._props.suspend_updates():
+            for cle, valeur in ui.select._default_props.items():
+                self._props.setdefault(cle, valeur)
+
+    def _update_options(self) -> None:
+        super()._update_options()
+        for item in self._props["options"]:
+            chambre_id = self._values[item["value"]]
+            details = self._meta_chambres.get(chambre_id)
+            if details:
+                item.update(details)
+
+    def definir_meta_chambres(self, meta: dict[int, dict[str, Any]], *, mettre_a_jour: bool = True) -> None:
+        self._meta_chambres = meta
+        if mettre_a_jour:
+            self.update()
+
+
+def _chambre_compatible_type(chambre: dict, type_sejour_id: int | None) -> bool:
+    if type_sejour_id is None:
+        return False
+    return chambre.get("type_chambre_id") == type_sejour_id or type_sejour_id in chambre.get("types_virtuels_ids", ())
+
+
+def _meta_options_chambres(
+    chambres: list[dict],
+    *,
+    occupees: set[int],
+    type_sejour_id: int | None,
+) -> dict[int, dict[str, Any]]:
+    return {
+        chambre["id"]: {
+            "etat": chambre["etat"],
+            "etat_label": chambre["etat_label"],
+            "occupee": chambre["id"] in occupees,
+            "type_compatible": _chambre_compatible_type(chambre, type_sejour_id),
+        }
+        for chambre in chambres
+    }
+
+
+def _donnees_dialogue_ligne(
+    debut: date,
+    fin: date,
+    *,
+    sejour_exclu_id: int | None = None,
+    reservation_exclue_id: int | None = None,
+) -> tuple[list[dict], dict[int, str], set[int]]:
+    return (
+        lister_chambres(),
+        options_types_chambre(),
+        chambres_occupees(
+            debut,
+            fin,
+            sejour_exclu_id=sejour_exclu_id,
+            reservation_exclue_id=reservation_exclue_id,
+        ),
+    )
+
+
 def _dialogue_ligne(
     user_id: int | None,
     apres: Callable[[], Awaitable[None]],
@@ -5119,12 +5224,75 @@ def _dialogue_ligne(
     sur_enregistrer: Callable[[int, dict], Awaitable[None]] | None = None,
     sur_supprimer: Callable[[int], Awaitable[None]] | None = None,
     estimer_taxe: Callable[[date, date, int, int], int] | None = None,
+    est_brouillon: bool = False,
+    reservation_exclue_id: int | None = None,
+    lignes_brouillon: Callable[[], list[dict]] | None = None,
 ) -> Callable[[dict], Awaitable[None]]:
     sejour_id: int | None = None
     suppression_armee = False
     au_total = False
+    chambres_catalogue: list[dict] = []
+    occupees_courantes: set[int] = set()
+    periode_chargee: tuple[date, date] | None = None
+    generation_occupation = 0
+    initialisation_en_cours = False
+
+    def occupees_brouillon(debut: date, fin: date) -> set[int]:
+        if lignes_brouillon is None or fin <= debut:
+            return set()
+        return {
+            int(item["chambre_id"])
+            for item in lignes_brouillon()
+            if item.get("id") != sejour_id
+            and item.get("chambre_id") is not None
+            and periodes_se_chevauchent(debut, fin, item["date_debut"], item["date_fin"])
+        }
+
+    def actualiser_meta_chambres() -> None:
+        chambre.definir_meta_chambres(
+            _meta_options_chambres(
+                chambres_catalogue,
+                occupees=occupees_courantes,
+                type_sejour_id=type_chambre.value,
+            )
+        )
+
+    async def charger_occupation(courant: int, debut: date, fin: date) -> None:
+        nonlocal occupees_courantes
+        sejour_exclu_id = None if est_brouillon else sejour_id
+        occupees_base = await run_io(
+            chambres_occupees,
+            debut,
+            fin,
+            sejour_exclu_id=sejour_exclu_id,
+            reservation_exclue_id=reservation_exclue_id,
+        )
+        if courant != generation_occupation or chambre.is_deleted or occupees_base is None:
+            return
+        occupees_courantes = set(occupees_base) | occupees_brouillon(debut, fin)
+        actualiser_meta_chambres()
+
+    def synchroniser_occupation() -> None:
+        nonlocal generation_occupation, occupees_courantes, periode_chargee
+        if initialisation_en_cours:
+            return
+        debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
+        if debut is None or fin is None or fin <= debut:
+            if periode_chargee is not None or occupees_courantes:
+                generation_occupation += 1
+                periode_chargee = None
+                occupees_courantes = set()
+                actualiser_meta_chambres()
+            return
+        if (debut, fin) == periode_chargee:
+            return
+        periode_chargee = (debut, fin)
+        generation_occupation += 1
+        courant = generation_occupation
+        background_tasks.create(charger_occupation(courant, debut, fin), context=chambre)
 
     def apercu_a_jour() -> None:
+        synchroniser_occupation()
         debut, fin = _lire_date(arrivee.value), _lire_date(depart.value)
         if debut is None or fin is None or fin <= debut:
             apercu.set_text("Le départ doit être après l'arrivée.")
@@ -5202,7 +5370,12 @@ def _dialogue_ligne(
             .classes("w-full")
             .mark("type-sejour-modification")
         )
-        chambre = ui.select({}, label="Chambre", with_input=True).classes("w-full").mark("chambre-dialogue-ligne")
+        chambre = (
+            _SelectChambre({}, label="Chambre", with_input=True)
+            .classes("w-full")
+            .mark("chambre-dialogue-ligne")
+        )
+        chambre.add_slot("option", _SLOT_OPTION_CHAMBRE_SEJOUR)
         with ui.element("div").classes("w-full fiche-dialogue-grille"):
             arrivee = _champ_date("Arrivée").mark("arrivee-ligne")
             depart = _champ_date("Départ").mark("depart-ligne")
@@ -5220,18 +5393,30 @@ def _dialogue_ligne(
             ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
             ui.button("Enregistrer", on_click=enregistrer).mark("enregistrer-ligne")
 
+    type_chambre.on_value_change(lambda _: None if initialisation_en_cours else actualiser_meta_chambres())
     lien = _lier_prix_sejour(arrivee, depart, prix, montant, apres_mise_a_jour=apercu_a_jour, au_total=lambda: au_total)
 
     async def ouvrir(ligne: dict) -> None:
         nonlocal sejour_id, suppression_armee, au_total
-        catalogue = await run_io(_catalogue_chambres)
-        if catalogue is None:
+        nonlocal chambres_catalogue, occupees_courantes, periode_chargee
+        nonlocal generation_occupation, initialisation_en_cours
+        debut_init, fin_init = ligne["date_debut"], ligne["date_fin"]
+        sejour_cible_id = ligne["id"]
+        charge = await run_io(
+            _donnees_dialogue_ligne,
+            debut_init,
+            fin_init,
+            sejour_exclu_id=None if est_brouillon else sejour_cible_id,
+            reservation_exclue_id=reservation_exclue_id,
+        )
+        if charge is None:
             return
-        options, _, types = catalogue
+        chambres, types, occupees_base = charge
+        options = options_chambres(chambres)
         if not options:
             ui.notify("Ajoutez d'abord une chambre", type="warning")
             return
-        sejour_id = ligne["id"]
+        sejour_id = sejour_cible_id
         suppression_armee = False
         montant_total = ligne.get("montant_total_centimes")
         au_total = montant_total is not None
@@ -5241,21 +5426,38 @@ def _dialogue_ligne(
             if ligne.get("chambre_id") is None
             else f"Ligne de séjour · chambre {ligne['chambre_nom']}"
         )
-        chambre.set_options(options, value=ligne["chambre_id"] if ligne.get("chambre_id") in options else None)
+        generation_occupation += 1
+        chambres_catalogue = chambres
+        periode_chargee = (debut_init, fin_init) if fin_init > debut_init else None
+        occupees_courantes = set(occupees_base) | occupees_brouillon(debut_init, fin_init)
         type_id = ligne.get("type_chambre_id")
-        type_chambre.set_options(types, value=type_id if type_id in types else None)
+        type_selectionne = type_id if type_id in types else None
+        initialisation_en_cours = True
+        try:
+            type_chambre.set_options(types, value=type_selectionne)
+            chambre.definir_meta_chambres(
+                _meta_options_chambres(
+                    chambres_catalogue,
+                    occupees=occupees_courantes,
+                    type_sejour_id=type_selectionne,
+                ),
+                mettre_a_jour=False,
+            )
+            chambre.set_options(options, value=ligne["chambre_id"] if ligne.get("chambre_id") in options else None)
 
-        def remplir() -> None:
-            arrivee.value = f"{ligne['date_debut']:%d/%m/%Y}"
-            depart.value = f"{ligne['date_fin']:%d/%m/%Y}"
-            adultes.value = ligne["adultes"]
-            enfants.value = ligne["enfants"]
-            prix.value = _euros(ligne["prix_nuit_centimes"])
-            if montant_total is not None:
-                montant.value = _euros(montant_total)
-            nom.value = ligne["nom_client"] or ""
+            def remplir() -> None:
+                arrivee.value = f"{debut_init:%d/%m/%Y}"
+                depart.value = f"{fin_init:%d/%m/%Y}"
+                adultes.value = ligne["adultes"]
+                enfants.value = ligne["enfants"]
+                prix.value = _euros(ligne["prix_nuit_centimes"])
+                if montant_total is not None:
+                    montant.value = _euros(montant_total)
+                nom.value = ligne["nom_client"] or ""
 
-        lien.suspendre(remplir)
+            lien.suspendre(remplir)
+        finally:
+            initialisation_en_cours = False
         bouton_supprimer.set_text("Supprimer la ligne")
         lien.synchroniser_montant()
         dialogue.open()

@@ -15,9 +15,11 @@ from ma_receptionniste.consultations import (
 )
 from ma_receptionniste.db import get_session
 from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, creer_etiquette
+from ma_receptionniste.evenements import creer_evenement
 from ma_receptionniste.models import (
     Chambre,
     EtatChambre,
+    ImportanceEvenement,
     ModeReglement,
     Reservation,
     Sejour,
@@ -31,12 +33,14 @@ from ma_receptionniste.saisie import (
     ajouter_sejour,
     annuler_reservation,
     creer_chambre,
+    creer_chambre_virtuelle,
     creer_client,
     creer_produit,
     creer_reservation,
     creer_type_chambre,
     declarer_no_show,
     definir_arrivee_sejour,
+    definir_etat_chambre,
     definir_produit_actif,
     enregistrer_fiche,
     modifier_chambre_consommation,
@@ -2427,3 +2431,121 @@ async def test_annulation_motif_no_show_facturation_normale_et_reprise_conflit(u
     assert len(tableau.rows) == 2
     _champ(user, "filtre-statut-reservations").set_value("actives")
     await user.should_see("2 réservations", retries=10)
+
+
+async def test_dialogue_sejour_enrichit_les_options_de_chambre(user: User) -> None:
+    await _ouvrir_session(user, "dialogue-chambres@hotel-panorama.fr")
+    type_double = creer_type_chambre("Double Statut")
+    type_suite = creer_type_chambre("Suite Statut")
+    virtuelle_double = creer_chambre_virtuelle(type_double, "VDS", 95, 65)
+
+    ch_sejour = creer_chambre("901", 1, type_chambre_id=type_double)
+    ch_virtuelle = creer_chambre("902", 2, type_chambre_id=type_suite, chambres_virtuelles_ids=[virtuelle_double])
+    ch_autre_resa = creer_chambre("903", 3, type_chambre_id=type_suite)
+    ch_meme_resa = creer_chambre("904", 4, type_chambre_id=type_double)
+    ch_annulee = creer_chambre("905", 5, type_chambre_id=type_double)
+    ch_bloquee = creer_chambre("906", 6, type_chambre_id=type_double)
+    ch_plus_tard = creer_chambre("907", 7, type_chambre_id=type_double)
+
+    definir_etat_chambre(ch_sejour, EtatChambre.pret)
+    definir_etat_chambre(ch_virtuelle, EtatChambre.non_pret)
+    definir_etat_chambre(ch_autre_resa, EtatChambre.pret)
+    definir_etat_chambre(ch_meme_resa, EtatChambre.pret)
+    definir_etat_chambre(ch_annulee, EtatChambre.pret)
+    definir_etat_chambre(ch_bloquee, EtatChambre.non_pret)
+    definir_etat_chambre(ch_plus_tard, EtatChambre.pret)
+
+    debut, fin = date(2026, 11, 10), date(2026, 11, 12)
+    reservation_id = creer_reservation(creer_client("STATUT DIALOGUE"))
+    sejour_id = ajouter_sejour(
+        reservation_id, ch_sejour, debut, fin, type_chambre_id=type_double, prix_nuit_centimes=9000
+    )
+    ajouter_sejour(reservation_id, ch_meme_resa, debut, fin, type_chambre_id=type_double, prix_nuit_centimes=9000)
+
+    autre_resa = creer_reservation(creer_client("AUTRE OCCUPANT"))
+    ajouter_sejour(autre_resa, ch_autre_resa, debut, debut + timedelta(days=1), prix_nuit_centimes=11000)
+    ajouter_sejour(autre_resa, ch_plus_tard, fin, fin + timedelta(days=2), prix_nuit_centimes=9500)
+
+    resa_annulee = creer_reservation(creer_client("RESA ANNULEE"))
+    ajouter_sejour(resa_annulee, ch_annulee, debut, fin, prix_nuit_centimes=9000)
+    annuler_reservation(resa_annulee)
+
+    creer_evenement(
+        date_debut=debut + timedelta(days=1),
+        date_fin=debut + timedelta(days=1),
+        importance=ImportanceEvenement.bloquant,
+        bloquer_reservations=True,
+        chambres_ids=[ch_bloquee],
+    )
+
+    def _options_par_id(select_chambre: ui.select) -> dict[int, dict]:
+        return {select_chambre._values[item["value"]]: item for item in select_chambre._props["options"]}
+
+    await user.open(url_reservation(reservation_id))
+    user.find(marker=f"ligne-sejour-{sejour_id}").click()
+    await user.should_see("Ligne de séjour · chambre 901", retries=20)
+
+    select_chambre = _champ(user, "chambre-dialogue-ligne")
+    assert isinstance(select_chambre, ui.select)
+    assert select_chambre._props.get("dense") is True
+    assert select_chambre._props.get("outlined") is True
+    assert select_chambre._props.get("options-dense") is True
+    template_option = select_chambre.slots["option"].template or ""
+    assert 'name="close"' in template_option
+    assert 'color="negative"' in template_option
+    assert "bg-positive" in template_option
+    assert "bg-warning" in template_option
+    assert "text-positive" in template_option
+
+    opts = _options_par_id(select_chambre)
+    assert (opts[ch_sejour]["etat"], opts[ch_sejour]["etat_label"]) == ("pret", "Prête")
+    assert opts[ch_sejour]["occupee"] is False
+    assert opts[ch_sejour]["type_compatible"] is True
+
+    assert (opts[ch_virtuelle]["etat"], opts[ch_virtuelle]["etat_label"]) == ("non_pret", "Non prête")
+    assert opts[ch_virtuelle]["occupee"] is False
+    assert opts[ch_virtuelle]["type_compatible"] is True
+
+    assert opts[ch_autre_resa]["occupee"] is True
+    assert opts[ch_autre_resa]["type_compatible"] is False
+    assert opts[ch_meme_resa]["occupee"] is True
+    assert opts[ch_meme_resa]["type_compatible"] is True
+    assert opts[ch_annulee]["occupee"] is False
+    assert opts[ch_bloquee]["occupee"] is True
+    assert opts[ch_bloquee]["etat"] == "non_pret"
+    assert opts[ch_plus_tard]["occupee"] is False
+
+    # Prolonger le départ pour chevaucher ch_plus_tard met à jour occupee en direct.
+    _champ(user, "depart-ligne").set_value("14/11/2026")
+    for _ in range(40):
+        if _options_par_id(select_chambre)[ch_plus_tard]["occupee"] is True:
+            break
+        await asyncio.sleep(0.05)
+    assert _options_par_id(select_chambre)[ch_plus_tard]["occupee"] is True
+
+    _champ(user, "depart-ligne").set_value("12/11/2026")
+    for _ in range(40):
+        if _options_par_id(select_chambre)[ch_plus_tard]["occupee"] is False:
+            break
+        await asyncio.sleep(0.05)
+    assert _options_par_id(select_chambre)[ch_plus_tard]["occupee"] is False
+
+    # Changer le type de chambre met immédiatement à jour la compatibilité.
+    type_select = _champ(user, "type-sejour-modification")
+    type_select.set_value(type_suite)
+    opts = _options_par_id(select_chambre)
+    assert opts[ch_sejour]["type_compatible"] is False
+    assert opts[ch_virtuelle]["type_compatible"] is True
+    assert opts[ch_autre_resa]["type_compatible"] is True
+
+    type_select.set_value(None)
+    assert all(item["type_compatible"] is False for item in _options_par_id(select_chambre).values())
+
+    # Remettre le type puis sélectionner une chambre conserve toutes les métadonnées.
+    type_select.set_value(type_double)
+    select_chambre.set_value(ch_virtuelle)
+    opts = _options_par_id(select_chambre)
+    assert opts[ch_virtuelle]["etat"] == "non_pret"
+    assert opts[ch_virtuelle]["type_compatible"] is True
+    assert opts[ch_autre_resa]["occupee"] is True
+    assert opts[ch_meme_resa]["occupee"] is True

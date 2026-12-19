@@ -1147,3 +1147,48 @@ async def test_bandeau_alerte_annulation_wubook_sur_fiche_confirmer_ou_ignorer(u
     await user.should_see("Alerte d'annulation WuBook ignorée", retries=20)
     await user.should_not_see(marker="bandeau-annulation-wubook")
     assert fiche_sejour(r2_id)["reservation"]["statut"] == StatutReservation.confirmee
+
+
+async def test_dialogue_ligne_brouillon_marque_chambre_occupee_par_autre_sejour(user: User, base_import) -> None:
+    aujourd_hui = date.today()
+    with Session(base_import) as session:
+        register_user(session, "brouillon-occ@hotel-panorama.fr", "Réception", "panorama-brouillon")
+        double = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(double)
+        session.flush()
+        chambre_1 = Chambre(nom="101", position=1, type_chambre_id=double.id)
+        chambre_2 = Chambre(nom="102", position=2, type_chambre_id=double.id)
+        session.add_all([chambre_1, chambre_2])
+        session.flush()
+        chambre_1_id, chambre_2_id = chambre_1.id, chambre_2.id
+        session.commit()
+
+    ecrire_cache_reservations_internet(
+        {
+            9601: _reservation(
+                "fetch_bookings",
+                _payload(code=9601, status=1, arrival=aujourd_hui, customer_name="Claire", customer_surname="Test"),
+            )
+        }
+    )
+
+    await user.open("/login")
+    user.find("Email").type("brouillon-occ@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-brouillon")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet/ajouter/9601")
+    await user.should_see("Nouvelle réservation WuBook", retries=20)
+    user.find("Ajouter une nouvelle ligne").click()
+    await user.should_see(marker="chambre-ajout")
+    next(iter(user.find(marker="chambre-ajout").elements)).set_value(chambre_2_id)
+    user.find(marker="enregistrer-ajout-sejour").click()
+    await user.should_see("Séjours (2)", retries=20)
+
+    user.find(marker="ligne-sejour--1").click()
+    await user.should_see("Ligne de séjour · chambre 101", retries=20)
+    select_chambre = next(iter(user.find(marker="chambre-dialogue-ligne").elements))
+    opts = {select_chambre._values[item["value"]]: item for item in select_chambre._props["options"]}
+    assert opts[chambre_1_id]["occupee"] is False
+    assert opts[chambre_2_id]["occupee"] is True

@@ -8,17 +8,20 @@ from sqlmodel import Session
 
 from ma_receptionniste import saisie as module_saisie
 from ma_receptionniste.consultations import (
+    chambres_occupees,
     charger_planning,
     conflits_sejours,
     ecran_parametres,
     fiche_sejour,
     libelle_client,
+    lister_chambres,
     lister_reservations,
     normaliser_nom,
     rechercher_clients,
 )
 from ma_receptionniste.db import get_session
 from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, creer_etiquette
+from ma_receptionniste.evenements import creer_evenement
 from ma_receptionniste.facturation import (
     IdentiteFacturation,
     destinataire_de_sejour,
@@ -29,6 +32,7 @@ from ma_receptionniste.models import (
     Chambre,
     EtatChambre,
     FormeJuridique,
+    ImportanceEvenement,
     ModeCalculTaxeSejour,
     ModeReglement,
     RegimeTVA,
@@ -1772,3 +1776,79 @@ def test_separer_sejour_refuse_unique_facture_inconnu_et_signale_si_changement_a
     res_reprise = separer_sejour(s_annulee_2, reception, copier_statut=False)
     assert fiche_sejour(res_reprise.reservation_id)["reservation"]["statut"] == StatutReservation.confirmee
     assert appels_dispo == [(ARRIVEE, DEPART)]
+
+
+def test_chambres_occupees_et_types_virtuels(reception: int) -> None:
+    type_double = creer_type_chambre("Double")
+    type_suite = creer_type_chambre("Suite")
+    type_twin = creer_type_chambre("Twin")
+    v_double_a = creer_chambre_virtuelle(type_double, "VD1", 90, 60)
+    v_double_b = creer_chambre_virtuelle(type_double, "VD2", 95, 65)
+    v_twin = creer_chambre_virtuelle(type_twin, "VT1", 85, 55)
+
+    ch_editee = creer_chambre("601", 1, type_chambre_id=type_double)
+    ch_virtuelle = creer_chambre(
+        "602",
+        2,
+        type_chambre_id=type_suite,
+        chambres_virtuelles_ids=[v_twin, v_double_b, v_double_a],
+    )
+    ch_autre_resa = creer_chambre("603", 3, type_chambre_id=type_suite)
+    ch_annulee = creer_chambre("604", 4, type_chambre_id=type_double)
+    ch_no_show = creer_chambre("605", 5, type_chambre_id=type_double)
+    ch_bloquee = creer_chambre("606", 6, type_chambre_id=type_double)
+    ch_info = creer_chambre("607", 7, type_chambre_id=type_double)
+    ch_adjacente = creer_chambre("608", 8, type_chambre_id=type_double)
+
+    chambres_par_id = {ch["id"]: ch for ch in lister_chambres()}
+    assert chambres_par_id[ch_editee]["types_virtuels_ids"] == []
+    assert chambres_par_id[ch_virtuelle]["types_virtuels_ids"] == sorted([type_double, type_twin])
+
+    debut, fin = date(2026, 11, 10), date(2026, 11, 13)
+    resa_1 = creer_reservation(creer_client("OCC RESA 1"))
+    sejour_edite = ajouter_sejour(resa_1, ch_editee, debut, fin, user_id=reception)
+    ajouter_sejour(resa_1, ch_virtuelle, debut + timedelta(days=1), fin, user_id=reception)
+
+    resa_2 = creer_reservation(creer_client("OCC RESA 2"))
+    ajouter_sejour(resa_2, ch_autre_resa, debut + timedelta(days=2), fin + timedelta(days=1), user_id=reception)
+    ajouter_sejour(resa_2, ch_adjacente, fin, fin + timedelta(days=2), user_id=reception)
+
+    resa_annulee = creer_reservation(creer_client("OCC ANNULEE"))
+    ajouter_sejour(resa_annulee, ch_annulee, debut, fin, user_id=reception)
+    annuler_reservation(resa_annulee, reception)
+
+    resa_no_show = creer_reservation(creer_client("OCC NO SHOW"))
+    ajouter_sejour(resa_no_show, ch_no_show, debut, fin, user_id=reception)
+    declarer_no_show(resa_no_show, reception)
+
+    creer_evenement(
+        date_debut=debut + timedelta(days=2),
+        date_fin=debut + timedelta(days=2),
+        importance=ImportanceEvenement.bloquant,
+        bloquer_reservations=True,
+        chambres_ids=[ch_bloquee],
+    )
+    creer_evenement(
+        date_debut=debut,
+        date_fin=fin,
+        importance=ImportanceEvenement.informative,
+        bloquer_reservations=False,
+        chambres_ids=[ch_info],
+    )
+
+    assert chambres_occupees(fin, debut) == set()
+    assert chambres_occupees(debut, debut) == set()
+    assert chambres_occupees(debut, fin) == {ch_editee, ch_virtuelle, ch_autre_resa, ch_bloquee}
+    assert chambres_occupees(debut, fin, sejour_exclu_id=sejour_edite) == {ch_virtuelle, ch_autre_resa, ch_bloquee}
+    assert chambres_occupees(debut, fin, reservation_exclue_id=resa_1) == {ch_autre_resa, ch_bloquee}
+
+    # Un événement bloquant sur toutes les chambres marque l'ensemble du parc.
+    creer_evenement(
+        date_debut=date(2026, 12, 1),
+        date_fin=date(2026, 12, 2),
+        importance=ImportanceEvenement.bloquant,
+        bloquer_reservations=True,
+        toutes_chambres=True,
+    )
+    assert chambres_occupees(date(2026, 12, 2), date(2026, 12, 4)) == set(chambres_par_id)
+    assert chambres_occupees(date(2026, 12, 3), date(2026, 12, 4)) == set()

@@ -37,6 +37,11 @@ from ma_receptionniste.models import (
 )
 from ma_receptionniste.modes_paiement import libelles_modes, modes_en_session
 from ma_receptionniste.reservations_internet import StatutReservationInternet, lister_reservations_internet
+from ma_receptionniste.saisie import (
+    FENETRE_DEPARTS_PASSES_JOURS,
+    STATUTS_CHECKOUT_J2,
+    est_eligible_checkout_j2_solde,
+)
 
 PERIODES_PILOTAGE: dict[str, str] = {
     "mois_en_cours": "Mois en cours",
@@ -418,7 +423,7 @@ def _construire_mouvements_et_alertes(
 
     tous.sort(key=_cle_tri_tous)
 
-    fenetre_debut = min(aujourd_hui - timedelta(days=30), jour)
+    fenetre_debut = min(aujourd_hui - timedelta(days=FENETRE_DEPARTS_PASSES_JOURS), jour)
     fenetre_fin = max(aujourd_hui, jour + timedelta(days=7))
     ids_alertes = session.exec(
         select(Sejour.reservation_id)
@@ -444,9 +449,12 @@ def _construire_mouvements_et_alertes(
             .options(
                 selectinload(Reservation.client),
                 selectinload(Reservation.sejours).selectinload(Sejour.chambre),
+                selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour),
+                selectinload(Reservation.consommations),
+                selectinload(Reservation.reglements),
             )
         ).all()
-        limite_depart_passe = aujourd_hui - timedelta(days=30)
+        limite_depart_passe = aujourd_hui - timedelta(days=FENETRE_DEPARTS_PASSES_JOURS)
         limite_arrivee_passee = aujourd_hui - timedelta(days=7)
         limite_options = jour + timedelta(days=7)
         for res in candidates:
@@ -454,9 +462,10 @@ def _construire_mouvements_et_alertes(
                 continue
             statut = StatutReservation(str(res.statut))
             client_nom = _nom_client_reservation(res)
-            if statut in (StatutReservation.confirmee, StatutReservation.en_cours):
+            if statut in STATUTS_CHECKOUT_J2:
                 fin_max = max(s.date_fin for s in res.sejours)
                 if limite_depart_passe <= fin_max < aujourd_hui:
+                    totaux_res = totaux(res.sejours, res.consommations, res.reglements)
                     departs_passes_non_clotures.append(
                         {
                             "reservation_id": res.id,
@@ -464,6 +473,12 @@ def _construire_mouvements_et_alertes(
                             "client": client_nom,
                             "chambres": _noms_chambres_tries(res.sejours),
                             "date_fin": fin_max,
+                            "statut": statut,
+                            "statut_libelle": STATUT_SEJOUR[statut].libelle,
+                            "solde_centimes": totaux_res.solde,
+                            "eligible_checkout_j2": est_eligible_checkout_j2_solde(
+                                statut, fin_max, totaux_res.solde, aujourd_hui
+                            ),
                         }
                     )
                 non_cochees = [

@@ -27,6 +27,7 @@ from ma_receptionniste.facturation import (
     TAUX_TVA_DEFAUT,
     TAUX_TVA_POUR_MILLE,
     EmissionImpossible,
+    aujourd_hui_hotel,
     elements_a_facturer,
     emettre_facture,
     format_euros,
@@ -36,6 +37,7 @@ from ma_receptionniste.facturation import (
     obtenir_facture_courante,
     preparer_apercu,
     prix_nuit_depuis_montant,
+    totaux,
 )
 from ma_receptionniste.models import (
     LIBELLES_MODES_PAR_DEFAUT,
@@ -1901,6 +1903,81 @@ def enregistrer_fiche(
     for debut, fin in plages_modifiees:
         signaler_modification_disponibilites(debut, fin)
     return libelles
+
+
+DELAI_CHECKOUT_J2_JOURS = 2
+FENETRE_DEPARTS_PASSES_JOURS = 30
+STATUTS_CHECKOUT_J2 = (StatutReservation.confirmee, StatutReservation.en_cours)
+
+
+def est_eligible_checkout_j2_solde(
+    statut: StatutReservation | str,
+    fin_max: date,
+    solde_centimes: int,
+    aujourd_hui: date,
+) -> bool:
+    statut_enum = statut if isinstance(statut, StatutReservation) else StatutReservation(str(statut))
+    limite_basse = aujourd_hui - timedelta(days=FENETRE_DEPARTS_PASSES_JOURS)
+    limite_haute = aujourd_hui - timedelta(days=DELAI_CHECKOUT_J2_JOURS)
+    return statut_enum in STATUTS_CHECKOUT_J2 and limite_basse <= fin_max <= limite_haute and solde_centimes == 0
+
+
+def cloturer_sejours_j2_soldes(
+    user_id: int | None = None,
+    *,
+    aujourd_hui: date | None = None,
+    reservation_ids: Sequence[int] | None = None,
+) -> list[int]:
+    """Clôture en « Parti » les réservations terminées au plus tard à J-2 et exactement soldées."""
+    clotures: list[int] = []
+    with get_session() as session:
+        ref = aujourd_hui or aujourd_hui_hotel(session)
+        limite_basse = ref - timedelta(days=FENETRE_DEPARTS_PASSES_JOURS)
+        limite_haute = ref - timedelta(days=DELAI_CHECKOUT_J2_JOURS)
+        if reservation_ids is not None:
+            ids_cibles = list(dict.fromkeys(reservation_ids))
+            if not ids_cibles:
+                return []
+        else:
+            ids_cibles = list(
+                session.exec(
+                    select(Sejour.reservation_id)
+                    .join(Reservation, Reservation.id == Sejour.reservation_id)
+                    .where(Reservation.statut.in_(STATUTS_CHECKOUT_J2))
+                    .where(Sejour.date_fin >= limite_basse)
+                    .where(Sejour.date_fin <= limite_haute)
+                    .distinct()
+                ).all()
+            )
+            if not ids_cibles:
+                return []
+
+        reservations = session.exec(
+            select(Reservation)
+            .where(Reservation.id.in_(ids_cibles))
+            .where(Reservation.statut.in_(STATUTS_CHECKOUT_J2))
+            .options(
+                selectinload(Reservation.sejours).selectinload(Sejour.taxes_sejour),
+                selectinload(Reservation.consommations),
+                selectinload(Reservation.reglements),
+            )
+            .order_by(Reservation.id)
+        ).all()
+
+        for reservation in reservations:
+            if not reservation.sejours or reservation.id is None:
+                continue
+            fin_max = max(sejour.date_fin for sejour in reservation.sejours)
+            tot = totaux(reservation.sejours, reservation.consommations, reservation.reglements)
+            if est_eligible_checkout_j2_solde(reservation.statut, fin_max, tot.solde, ref):
+                reservation.statut = StatutReservation.parti
+                session.add(reservation)
+                _journaliser(session, reservation.id, user_id, "Check-out groupé (J-2 soldé) : Statut → Parti")
+                clotures.append(reservation.id)
+
+        if clotures:
+            session.commit()
+    return clotures
 
 
 def delier_client(reservation_id: int, user_id: int | None) -> bool:

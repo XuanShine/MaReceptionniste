@@ -11,7 +11,7 @@ from ma_receptionniste.models import StatutReservation
 from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import CHEMIN_EVENEMENTS, CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
 from ma_receptionniste.pages.theme import JOURS, couleur_texte_lisible, date_courte, date_heure, date_longue
-from ma_receptionniste.saisie import basculer_etat, declarer_no_show, enregistrer_fiche
+from ma_receptionniste.saisie import basculer_etat, cloturer_sejours_j2_soldes, declarer_no_show, enregistrer_fiche
 from ma_receptionniste.tenant import run_io
 
 _COLONNES_PAR_ONGLET: dict[str, list[dict]] = {
@@ -755,6 +755,7 @@ async def dashboard() -> None:
     }
     verrou_action = asyncio.Lock()
     checkout_cible: dict = {"ligne": None}
+    checkout_j2_cibles: dict[str, list[dict]] = {"items": []}
     no_show_cible: dict = {"item": None}
     maj_exploitation_menage: dict[str, Callable[[dict], Awaitable[None]] | None] = {"fn": None}
 
@@ -810,6 +811,31 @@ async def dashboard() -> None:
                 ui.button("Déclarer no-show", color="secondary", on_click=confirmer_no_show_alerte).mark(
                     "confirmer-no-show-dashboard"
                 )
+
+        # Dialogue de confirmation de check-out groupé pour les séjours J-2 soldés
+        with (
+            ui.dialog().mark("dialogue-confirmation-checkout-j2") as dialogue_checkout_j2,
+            ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"),
+        ):
+            titre_checkout_j2 = ui.label("Confirmer le check-out groupé ?").classes("text-base font-semibold")
+            message_checkout_j2 = ui.label("").classes("text-sm text-slate-700")
+            liste_checkout_j2 = ui.column().classes(
+                "w-full gap-1.5 max-h-60 overflow-y-auto rounded-md border border-slate-200 p-2.5 bg-slate-50/60"
+            )
+            with ui.row().classes("w-full justify-end gap-2 mt-2 flex-wrap"):
+                ui.button("Annuler", on_click=dialogue_checkout_j2.close).props("flat color=ardoise")
+
+                async def confirmer_checkout_j2() -> None:
+                    items = list(checkout_j2_cibles["items"])
+                    dialogue_checkout_j2.close()
+                    if items:
+                        await _executer_checkout_j2([int(item["reservation_id"]) for item in items])
+
+                bouton_confirmer_checkout_j2 = ui.button(
+                    "Confirmer le check-out",
+                    color="primary",
+                    on_click=confirmer_checkout_j2,
+                ).mark("confirmer-checkout-j2")
 
         conteneur_dashboard = ui.column().classes("w-full gap-4 min-w-0 dashboard-conteneur")
         with conteneur_dashboard:
@@ -935,6 +961,48 @@ async def dashboard() -> None:
             motif_no_show_input.value = ""
             dialogue_no_show.open()
 
+        async def _executer_checkout_j2(reservation_ids: list[int]) -> None:
+            async with verrou_action:
+                user_id = app.storage.user.get("user_id")
+                clotures = await run_io(
+                    cloturer_sejours_j2_soldes,
+                    user_id,
+                    reservation_ids=reservation_ids,
+                )
+            nb = len(clotures or [])
+            if nb == 0:
+                ui.notify("Aucun séjour J-2 soldé à clôturer", type="info")
+            elif nb == 1:
+                ui.notify("1 séjour passé en « Parti »", type="positive")
+            else:
+                ui.notify(f"{nb} séjours passés en « Parti »", type="positive")
+            await vue_exploitation.refresh()
+
+        def _demander_checkout_j2(items: list[dict]) -> None:
+            if not items:
+                return
+            checkout_j2_cibles["items"] = list(items)
+            nb = len(items)
+            titre_checkout_j2.set_text(
+                f"Check-out de {nb} séjour{'s' if nb > 1 else ''} J-2 soldé{'s' if nb > 1 else ''} ?"
+            )
+            message_checkout_j2.set_text(
+                "Les réservations suivantes (terminées au plus tard à J-2 et exactement soldées) "
+                "passeront au statut « Parti » :"
+            )
+            liste_checkout_j2.clear()
+            with liste_checkout_j2:
+                for item in items:
+                    with ui.row().classes("w-full items-center justify-between gap-2 text-xs no-wrap"):
+                        ui.label(f"{item['client']} ({item['chambres'] or '—'})").classes(
+                            "font-medium text-slate-800 min-w-0 flex-1 truncate"
+                        )
+                        ui.label(f"Départ {date_courte(item['date_fin'])} · {item['statut_libelle']}").classes(
+                            "text-ardoise whitespace-nowrap shrink-0"
+                        )
+            bouton_confirmer_checkout_j2.set_text(f"Confirmer le check-out ({nb})")
+            dialogue_checkout_j2.open()
+
         async def _basculer_menage(chambre_id: int) -> None:
             async with verrou_action:
                 nouvel_etat = await run_io(basculer_etat, chambre_id)
@@ -1024,7 +1092,7 @@ async def dashboard() -> None:
                     _section_activite(donnees["activite"])
 
                 with ui.element("div").classes("w-full grid gap-4 items-start min-w-0 dashboard-colonne-laterale"):
-                    maj_alertes = _section_alertes(donnees["alertes"], _demander_no_show)
+                    maj_alertes = _section_alertes(donnees["alertes"], _demander_no_show, _demander_checkout_j2)
                     _section_wubook(donnees["wubook"])
                     _section_prestations(donnees["prestations"], donnees["jour"], etat)
                     _section_disponibilites(donnees["disponibilites"], changer_jour)
@@ -1442,7 +1510,15 @@ def _section_activite(activite: list[dict]) -> None:
                     ui.label(date_heure(entree["date"])).classes("text-xs text-ardoise whitespace-nowrap")
 
 
-def _bloc_alerte(titre: str, couleur: str, items: list[dict], formater, *, action_item=None) -> None:
+def _bloc_alerte(
+    titre: str,
+    couleur: str,
+    items: list[dict],
+    formater,
+    *,
+    action_item=None,
+    action_bloc=None,
+) -> None:
     if not items:
         return
     with ui.column().classes("w-full gap-1.5"):
@@ -1462,11 +1538,14 @@ def _bloc_alerte(titre: str, couleur: str, items: list[dict], formater, *, actio
                     ui.label(detail).classes("text-ardoise whitespace-nowrap shrink-0")
                     if action_item is not None:
                         action_item(item)
+        if action_bloc is not None:
+            action_bloc()
 
 
 def _section_alertes(
     alertes: dict[str, list[dict]],
     sur_no_show: Callable[[dict], None] | None = None,
+    sur_checkout_j2: Callable[[list[dict]], None] | None = None,
 ) -> Callable[[dict[str, list[dict]]], Awaitable[None]]:
     donnees_alertes = {"valeur": alertes}
     with (
@@ -1512,11 +1591,32 @@ def _section_alertes(
                     courantes["departs_impayes"],
                     lambda i: (f"{i['client']} ({i['chambres'] or '—'})", format_euros(i["solde_centimes"])),
                 )
+                eligibles_j2 = [
+                    item for item in courantes["departs_passes_non_clotures"] if item.get("eligible_checkout_j2")
+                ]
                 _bloc_alerte(
                     "Départs passés non clôturés",
                     "negative",
                     courantes["departs_passes_non_clotures"],
-                    lambda i: (f"{i['client']} ({i['chambres'] or '—'})", f"Départ {date_courte(i['date_fin'])}"),
+                    lambda i: (
+                        f"{i['client']} ({i['chambres'] or '—'})",
+                        f"{date_courte(i['date_fin'])[:5]} · "
+                        f"{'Soldé' if i.get('solde_centimes', 0) == 0 else format_euros(i['solde_centimes'])}",
+                    ),
+                    action_bloc=(
+                        lambda items=eligibles_j2: (
+                            ui.button(
+                                f"Check-out tous les séjours J-2 soldés ({len(items)})",
+                                icon="done_all",
+                                on_click=lambda: sur_checkout_j2(items),
+                            )
+                            .props("unelevated dense no-caps size=sm color=primary")
+                            .classes("w-full max-w-full mt-1 font-medium")
+                            .mark("bouton-checkout-j2-soldes")
+                        )
+                    )
+                    if sur_checkout_j2 is not None and eligibles_j2
+                    else None,
                 )
                 _bloc_alerte(
                     "Départs sans facture",

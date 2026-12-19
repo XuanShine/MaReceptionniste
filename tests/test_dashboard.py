@@ -954,3 +954,196 @@ def test_dashboard_exclut_no_show_et_compte_no_shows_7j(base) -> None:
     assert pil["indicateurs"]["nuits_vendues"] == 1
     assert pil["pickup"]["derniers_7j"]["no_shows"] == 1
     assert pil["pickup"]["derniers_7j"]["annulations"] == 0
+
+
+def test_dashboard_checkout_groupe_sejours_j2_soldes(base) -> None:
+    from ma_receptionniste.saisie import cloturer_sejours_j2_soldes
+
+    aujourd_hui = date(2026, 12, 19)
+    with Session(base) as session:
+        user = register_user(session, "j2@hotel-panorama.fr", "Camille", "mdp-j2")
+        ch1 = Chambre(nom="101", position=1, etat=EtatChambre.pret)
+        ch2 = Chambre(nom="102", position=2, etat=EtatChambre.pret)
+        ch3 = Chambre(nom="103", position=3, etat=EtatChambre.pret)
+        ch4 = Chambre(nom="104", position=4, etat=EtatChambre.pret)
+        ch5 = Chambre(nom="105", position=5, etat=EtatChambre.pret)
+        ch6 = Chambre(nom="106", position=6, etat=EtatChambre.pret)
+        ch7 = Chambre(nom="107", position=7, etat=EtatChambre.pret)
+        ch8 = Chambre(nom="108", position=8, etat=EtatChambre.pret)
+        session.add_all([ch1, ch2, ch3, ch4, ch5, ch6, ch7, ch8])
+        session.flush()
+
+        r_j2_solde = Reservation(nom_occupant="J2 En Cours Soldé", statut=StatutReservation.en_cours)
+        r_j5_confirme = Reservation(nom_occupant="J5 Confirmé Soldé", statut=StatutReservation.confirmee)
+        r_j1_solde = Reservation(nom_occupant="J1 Soldé", statut=StatutReservation.en_cours)
+        r_j2_impaye = Reservation(nom_occupant="J2 Impayé", statut=StatutReservation.en_cours)
+        r_j2_trop = Reservation(nom_occupant="J2 Trop Perçu", statut=StatutReservation.en_cours)
+        r_multi = Reservation(nom_occupant="Multi Séjours", statut=StatutReservation.en_cours)
+        r_j31 = Reservation(nom_occupant="J31 Ancien Soldé", statut=StatutReservation.en_cours)
+        session.add_all([r_j2_solde, r_j5_confirme, r_j1_solde, r_j2_impaye, r_j2_trop, r_multi, r_j31])
+        session.flush()
+
+        s_j2_solde = Sejour(
+            reservation_id=r_j2_solde.id,
+            chambre_id=ch1.id,
+            date_debut=aujourd_hui - timedelta(days=3),
+            date_fin=aujourd_hui - timedelta(days=2),
+            adultes=1,
+            prix_nuit_centimes=8000,
+        )
+        s_j5_confirme = Sejour(
+            reservation_id=r_j5_confirme.id,
+            chambre_id=ch2.id,
+            date_debut=aujourd_hui - timedelta(days=6),
+            date_fin=aujourd_hui - timedelta(days=5),
+            adultes=1,
+            prix_nuit_centimes=7000,
+        )
+        s_j1_solde = Sejour(
+            reservation_id=r_j1_solde.id,
+            chambre_id=ch3.id,
+            date_debut=aujourd_hui - timedelta(days=2),
+            date_fin=aujourd_hui - timedelta(days=1),
+            adultes=1,
+            prix_nuit_centimes=6000,
+        )
+        s_j2_impaye = Sejour(
+            reservation_id=r_j2_impaye.id,
+            chambre_id=ch4.id,
+            date_debut=aujourd_hui - timedelta(days=3),
+            date_fin=aujourd_hui - timedelta(days=2),
+            adultes=1,
+            prix_nuit_centimes=9000,
+        )
+        s_j2_trop = Sejour(
+            reservation_id=r_j2_trop.id,
+            chambre_id=ch5.id,
+            date_debut=aujourd_hui - timedelta(days=3),
+            date_fin=aujourd_hui - timedelta(days=2),
+            adultes=1,
+            prix_nuit_centimes=5000,
+        )
+        s_multi_fini = Sejour(
+            reservation_id=r_multi.id,
+            chambre_id=ch6.id,
+            date_debut=aujourd_hui - timedelta(days=4),
+            date_fin=aujourd_hui - timedelta(days=3),
+            adultes=1,
+            prix_nuit_centimes=5000,
+        )
+        s_multi_suite = Sejour(
+            reservation_id=r_multi.id,
+            chambre_id=ch7.id,
+            date_debut=aujourd_hui - timedelta(days=2),
+            date_fin=aujourd_hui - timedelta(days=1),
+            adultes=1,
+            prix_nuit_centimes=5000,
+        )
+        s_j31 = Sejour(
+            reservation_id=r_j31.id,
+            chambre_id=ch8.id,
+            date_debut=aujourd_hui - timedelta(days=32),
+            date_fin=aujourd_hui - timedelta(days=31),
+            adultes=1,
+            prix_nuit_centimes=4000,
+        )
+        sejours = [s_j2_solde, s_j5_confirme, s_j1_solde, s_j2_impaye, s_j2_trop, s_multi_fini, s_multi_suite, s_j31]
+        session.add_all(sejours)
+        session.flush()
+        for sejour in sejours:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
+
+        # Consommation sur r_j2_solde -> total = 8000 (nuit) + 200 (taxe) + 1200 (PDJ) = 9400
+        session.add(
+            Consommation(
+                reservation_id=r_j2_solde.id,
+                chambre_id=ch1.id,
+                libelle="Petit-Déjeuner",
+                quantite=1,
+                prix_unitaire_centimes=1200,
+            )
+        )
+        session.add_all(
+            [
+                Reglement(reservation_id=r_j2_solde.id, mode=ModeReglement.carte, montant_centimes=9400),
+                Reglement(reservation_id=r_j5_confirme.id, mode=ModeReglement.carte, montant_centimes=7200),
+                Reglement(reservation_id=r_j1_solde.id, mode=ModeReglement.carte, montant_centimes=6200),
+                Reglement(reservation_id=r_j2_impaye.id, mode=ModeReglement.carte, montant_centimes=5000),
+                Reglement(reservation_id=r_j2_trop.id, mode=ModeReglement.carte, montant_centimes=6000),
+                Reglement(reservation_id=r_multi.id, mode=ModeReglement.carte, montant_centimes=10400),
+                Reglement(reservation_id=r_j31.id, mode=ModeReglement.carte, montant_centimes=4200),
+            ]
+        )
+        session.commit()
+        user_id = user.id
+        ids = {
+            "j2_solde": r_j2_solde.id,
+            "j5_confirme": r_j5_confirme.id,
+            "j1_solde": r_j1_solde.id,
+            "j2_impaye": r_j2_impaye.id,
+            "j2_trop": r_j2_trop.id,
+            "multi": r_multi.id,
+            "j31": r_j31.id,
+        }
+
+    exp = charger_dashboard_exploitation(aujourd_hui, aujourd_hui=aujourd_hui)
+    par_client = {item["client"]: item for item in exp["alertes"]["departs_passes_non_clotures"]}
+    assert set(par_client) == {
+        "J2 En Cours Soldé",
+        "J5 Confirmé Soldé",
+        "J1 Soldé",
+        "J2 Impayé",
+        "J2 Trop Perçu",
+        "Multi Séjours",
+    }
+    assert par_client["J2 En Cours Soldé"]["eligible_checkout_j2"] is True
+    assert par_client["J2 En Cours Soldé"]["solde_centimes"] == 0
+    assert par_client["J5 Confirmé Soldé"]["eligible_checkout_j2"] is True
+    assert par_client["J5 Confirmé Soldé"]["solde_centimes"] == 0
+    assert par_client["J1 Soldé"]["eligible_checkout_j2"] is False
+    assert par_client["J2 Impayé"]["eligible_checkout_j2"] is False
+    assert par_client["J2 Impayé"]["solde_centimes"] == 4200
+    assert par_client["J2 Trop Perçu"]["eligible_checkout_j2"] is False
+    assert par_client["J2 Trop Perçu"]["solde_centimes"] == -800
+    assert par_client["Multi Séjours"]["eligible_checkout_j2"] is False
+
+    # Re-vérification serveur : une consommation ajoutée juste avant l'appel empêche la clôture de r_j5_confirme
+    with Session(base) as session:
+        conso_tardive = Consommation(
+            reservation_id=ids["j5_confirme"],
+            libelle="Boisson tardive",
+            quantite=1,
+            prix_unitaire_centimes=500,
+        )
+        session.add(conso_tardive)
+        session.commit()
+        conso_tardive_id = conso_tardive.id
+
+    clotures_1 = cloturer_sejours_j2_soldes(
+        user_id,
+        aujourd_hui=aujourd_hui,
+        reservation_ids=[ids["j2_solde"], ids["j5_confirme"], ids["j1_solde"], ids["j2_impaye"]],
+    )
+    assert clotures_1 == [ids["j2_solde"]]
+
+    # Retirer la consommation tardive puis relancer sans filtre reservation_ids -> clôture r_j5_confirme
+    with Session(base) as session:
+        session.delete(session.get(Consommation, conso_tardive_id))
+        session.commit()
+
+    clotures_2 = cloturer_sejours_j2_soldes(user_id, aujourd_hui=aujourd_hui)
+    assert clotures_2 == [ids["j5_confirme"]]
+
+    # Idempotence : plus aucune réservation éligible
+    assert cloturer_sejours_j2_soldes(user_id, aujourd_hui=aujourd_hui) == []
+
+    with Session(base) as session:
+        assert session.get(Reservation, ids["j2_solde"]).statut == StatutReservation.parti
+        assert session.get(Reservation, ids["j5_confirme"]).statut == StatutReservation.parti
+        assert session.get(Reservation, ids["j1_solde"]).statut == StatutReservation.en_cours
+        assert session.get(Reservation, ids["j2_impaye"]).statut == StatutReservation.en_cours
+        assert session.get(Reservation, ids["j2_trop"]).statut == StatutReservation.en_cours
+        assert session.get(Reservation, ids["multi"]).statut == StatutReservation.en_cours
+        assert session.get(Reservation, ids["j31"]).statut == StatutReservation.en_cours
+        historique = session.query(Historique).filter(Historique.reservation_id == ids["j2_solde"]).all()
+        assert any(h.user_id == user_id and "Statut" in h.description for h in historique)

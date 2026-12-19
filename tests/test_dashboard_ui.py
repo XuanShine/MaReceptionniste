@@ -510,3 +510,105 @@ async def test_dashboard_raccourci_no_show_alerte_et_compteur_pilotage(user: Use
     assert charger_dashboard_pilotage("7_derniers_jours", aujourd_hui=aujourd_hui)["pickup"]["derniers_7j"][
         "no_shows"
     ] == 1
+
+
+async def test_dashboard_bouton_checkout_j2_soldes(user: User, base) -> None:
+    from ma_receptionniste.facturation import aujourd_hui_hotel
+    from ma_receptionniste.taxes_sejour import synchroniser_taxes_sejour_en_session
+
+    aujourd_hui = aujourd_hui_hotel()
+    with Session(base) as session:
+        ch1 = Chambre(nom="801", position=1, etat=EtatChambre.pret)
+        ch2 = Chambre(nom="802", position=2, etat=EtatChambre.pret)
+        ch3 = Chambre(nom="803", position=3, etat=EtatChambre.pret)
+        ch4 = Chambre(nom="804", position=4, etat=EtatChambre.pret)
+        session.add_all([ch1, ch2, ch3, ch4])
+        session.flush()
+
+        r_j2_solde = Reservation(nom_occupant="Client J2 Soldé", statut=StatutReservation.en_cours)
+        r_j3_confirme = Reservation(nom_occupant="Client J3 Soldé", statut=StatutReservation.confirmee)
+        r_j1_solde = Reservation(nom_occupant="Client J1 Soldé", statut=StatutReservation.en_cours)
+        r_j2_impaye = Reservation(nom_occupant="Client J2 Impayé", statut=StatutReservation.en_cours)
+        session.add_all([r_j2_solde, r_j3_confirme, r_j1_solde, r_j2_impaye])
+        session.flush()
+
+        sejours = [
+            Sejour(
+                reservation_id=r_j2_solde.id,
+                chambre_id=ch1.id,
+                date_debut=aujourd_hui - timedelta(days=3),
+                date_fin=aujourd_hui - timedelta(days=2),
+                adultes=1,
+                prix_nuit_centimes=8000,
+            ),
+            Sejour(
+                reservation_id=r_j3_confirme.id,
+                chambre_id=ch2.id,
+                date_debut=aujourd_hui - timedelta(days=4),
+                date_fin=aujourd_hui - timedelta(days=3),
+                adultes=1,
+                prix_nuit_centimes=7000,
+            ),
+            Sejour(
+                reservation_id=r_j1_solde.id,
+                chambre_id=ch3.id,
+                date_debut=aujourd_hui - timedelta(days=2),
+                date_fin=aujourd_hui - timedelta(days=1),
+                adultes=1,
+                prix_nuit_centimes=6000,
+            ),
+            Sejour(
+                reservation_id=r_j2_impaye.id,
+                chambre_id=ch4.id,
+                date_debut=aujourd_hui - timedelta(days=3),
+                date_fin=aujourd_hui - timedelta(days=2),
+                adultes=1,
+                prix_nuit_centimes=9000,
+            ),
+        ]
+        session.add_all(sejours)
+        session.flush()
+        for sejour in sejours:
+            synchroniser_taxes_sejour_en_session(session, sejour, nouveau=True)
+        session.add_all(
+            [
+                Reglement(reservation_id=r_j2_solde.id, mode=ModeReglement.carte, montant_centimes=8200),
+                Reglement(reservation_id=r_j3_confirme.id, mode=ModeReglement.carte, montant_centimes=7200),
+                Reglement(reservation_id=r_j1_solde.id, mode=ModeReglement.carte, montant_centimes=6200),
+            ]
+        )
+        session.commit()
+        ids = (r_j2_solde.id, r_j3_confirme.id, r_j1_solde.id, r_j2_impaye.id)
+
+    await _connecter_dashboard(user, base, "j2-ui@hotel-panorama.fr")
+    await user.open("/dashboard")
+    await user.should_see("Départs passés non clôturés", retries=20)
+    await user.should_see(
+        marker="bouton-checkout-j2-soldes",
+        content="Check-out tous les séjours J-2 soldés (2)",
+    )
+
+    user.find(marker="bouton-checkout-j2-soldes").click()
+    await user.should_see(marker="dialogue-confirmation-checkout-j2", retries=10)
+    with user.scope(kind=ui.dialog, marker="dialogue-confirmation-checkout-j2") as dialogue:
+        assert dialogue.value
+        await user.should_see("Client J2 Soldé")
+        await user.should_see("Client J3 Soldé")
+        await user.should_not_see("Client J1 Soldé")
+        await user.should_not_see("Client J2 Impayé")
+        user.find(marker="confirmer-checkout-j2").click()
+
+    await user.should_see("2 séjours passés en « Parti »", retries=20)
+    await user.should_not_see(marker="bouton-checkout-j2-soldes")
+    await user.should_see("Client J1 Soldé")
+    await user.should_see("Client J2 Impayé")
+
+    fiche_j2 = fiche_sejour(ids[0])
+    fiche_j3 = fiche_sejour(ids[1])
+    fiche_j1 = fiche_sejour(ids[2])
+    fiche_impaye = fiche_sejour(ids[3])
+    assert fiche_j2["reservation"]["statut"] == StatutReservation.parti
+    assert any("Check-out groupé" in h["description"] and h["auteur"] == "Réception" for h in fiche_j2["historique"])
+    assert fiche_j3["reservation"]["statut"] == StatutReservation.parti
+    assert fiche_j1["reservation"]["statut"] == StatutReservation.en_cours
+    assert fiche_impaye["reservation"]["statut"] == StatutReservation.en_cours

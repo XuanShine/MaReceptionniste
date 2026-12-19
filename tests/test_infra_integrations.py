@@ -268,6 +268,15 @@ def test_valider_configuration_production(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("SMTP_PASSWORD", "secret-smtp")
     ma_receptionniste.valider_configuration_production()
 
+    # MICROSOFT_OAUTH_CLIENT_ID sans MICROSOFT_OAUTH_CLIENT_SECRET -> refusé.
+    monkeypatch.setenv("MICROSOFT_OAUTH_CLIENT_ID", "ms-client-id")
+    monkeypatch.delenv("MICROSOFT_OAUTH_CLIENT_SECRET", raising=False)
+    with pytest.raises(RuntimeError, match="MICROSOFT_OAUTH_CLIENT_SECRET"):
+        ma_receptionniste.valider_configuration_production()
+
+    monkeypatch.setenv("MICROSOFT_OAUTH_CLIENT_SECRET", "ms-client-secret")
+    ma_receptionniste.valider_configuration_production()
+
     # En staging, S3 est obligatoire (pas de repli sur disque local).
     monkeypatch.setenv("APP_ENV", "staging")
     monkeypatch.delenv("S3_ENDPOINT_URL", raising=False)

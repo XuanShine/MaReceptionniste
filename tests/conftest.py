@@ -54,6 +54,11 @@ for _cle_externe in (
     "SMTP_PASSWORD",
     "SMTP_FROM",
     "SMTP_TIMEOUT",
+    "MICROSOFT_OAUTH_CLIENT_ID",
+    "MICROSOFT_OAUTH_CLIENT_SECRET",
+    "MICROSOFT_OAUTH_TENANT",
+    "EMAIL_AUTORISER_SMTP_LOCAL",
+    "EMAIL_RATE_LIMIT_PAR_HEURE",
     "APP_PUBLIC_URL",
     "APP_DOMAIN",
 ):
@@ -120,6 +125,11 @@ def _environnement_test(monkeypatch: pytest.MonkeyPatch, migrator_engine: Engine
         "SMTP_PASSWORD",
         "SMTP_FROM",
         "SMTP_TIMEOUT",
+        "MICROSOFT_OAUTH_CLIENT_ID",
+        "MICROSOFT_OAUTH_CLIENT_SECRET",
+        "MICROSOFT_OAUTH_TENANT",
+        "EMAIL_AUTORISER_SMTP_LOCAL",
+        "EMAIL_RATE_LIMIT_PAR_HEURE",
         "APP_PUBLIC_URL",
         "APP_DOMAIN",
     ):

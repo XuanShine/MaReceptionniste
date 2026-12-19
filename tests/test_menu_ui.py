@@ -136,6 +136,7 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     assert "/recettes" not in hrefs_employe
     await user.should_not_see("Analyse")
     assert "/parametres/utilisateurs" not in hrefs_employe
+    assert "/parametres/email" not in hrefs_employe
     assert "/parametres/api" not in hrefs_employe
 
     with user.client:
@@ -174,6 +175,11 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     )
     assert any(isinstance(el, ui.label) and el.text == "Utilisateurs" for el in lien_utilisateurs.descendants())
     assert _labels_visibles(user, "Utilisateurs")
+    lien_email = next(
+        el for el in menu_bas.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/parametres/email"
+    )
+    assert any(isinstance(el, ui.label) and el.text == "Compte e-mail" for el in lien_email.descendants())
+    assert _labels_visibles(user, "Compte e-mail")
     lien_api = next(
         el for el in menu_bas.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/parametres/api"
     )
@@ -185,6 +191,7 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     assert "/parametres/chambres" in hrefs_parametres
     assert "/recettes" not in hrefs_parametres
     assert "/parametres/utilisateurs" not in hrefs_parametres
+    assert "/parametres/email" not in hrefs_parametres
     assert "/parametres/api" not in hrefs_parametres
 
     enfants_tiroir = list(_tiroir(user).default_slot.children)
@@ -217,6 +224,17 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
         isinstance(el, ui.tooltip)
         and el.text == "Utilisateurs"
         and el.props.get("target") == f"#{lien_reduit.html_id}"
+        for el in menu_bas.descendants()
+    )
+    lien_email_reduit = next(
+        el for el in menu_bas.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/parametres/email"
+    )
+    assert not _labels_visibles(user, "Compte e-mail")
+    await user.should_see("Compte e-mail")
+    assert any(
+        isinstance(el, ui.tooltip)
+        and el.text == "Compte e-mail"
+        and el.props.get("target") == f"#{lien_email_reduit.html_id}"
         for el in menu_bas.descendants()
     )
 

@@ -43,6 +43,7 @@ CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 CHEMIN_REGLAGES_PLANNING = "/parametres/planning"
 CHEMIN_ETIQUETTES = "/parametres/etiquettes"
 CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
+CHEMIN_EMAIL = "/parametres/email"
 CHEMIN_API = "/parametres/api"
 _CLE_MENU = "menu_etat"
 _CLE_LARGEUR_MENU = "menu_largeur"
@@ -394,6 +395,13 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                         "Utilisateurs",
                         "manage_accounts",
                         courant=actif == CHEMIN_UTILISATEURS,
+                        reduit=est_reduit,
+                    )
+                    _entree_menu(
+                        CHEMIN_EMAIL,
+                        "Compte e-mail",
+                        "mail",
+                        courant=actif == CHEMIN_EMAIL,
                         reduit=est_reduit,
                     )
                     _entree_menu(

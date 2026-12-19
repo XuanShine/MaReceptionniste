@@ -22,6 +22,7 @@ CHEMIN_CHOIX_HOTEL = "/choisir-hotel"
 CHEMIN_ADMIN_HOTELS = "/admin/hotels"
 CHEMIN_MOT_DE_PASSE_OUBLIE = "/mot-de-passe-oublie"
 CHEMIN_REINITIALISER_MOT_DE_PASSE = "/reinitialiser-mot-de-passe"
+CHEMIN_OAUTH_MICROSOFT_CALLBACK = "/parametres/email/oauth/microsoft/callback"
 PUBLIC_ROUTES = {
     "/login",
     CHEMIN_VERROUILLAGE,
@@ -365,7 +366,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         reponse = await self._dispatch_interne(request, call_next)
         if not est_production():
             reponse.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
-        if request.url.path in {CHEMIN_MOT_DE_PASSE_OUBLIE, CHEMIN_REINITIALISER_MOT_DE_PASSE}:
+        if request.url.path in {
+            CHEMIN_MOT_DE_PASSE_OUBLIE,
+            CHEMIN_REINITIALISER_MOT_DE_PASSE,
+            CHEMIN_OAUTH_MICROSOFT_CALLBACK,
+        }:
             reponse.headers["Cache-Control"] = "no-store"
             reponse.headers["Referrer-Policy"] = "no-referrer"
             reponse.headers["X-Robots-Tag"] = "noindex, nofollow"

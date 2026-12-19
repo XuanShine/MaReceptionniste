@@ -80,6 +80,7 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "concurrent_hotel",
     "releve_tarif_concurrent",
     "snapshot_otb",
+    "compte_email",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -191,6 +192,17 @@ LIBELLES_STATUT_TAXE: dict[StatutCollecteTaxe, str] = {
 class NatureReglement(StrEnum):
     paiement = "paiement"
     remboursement = "remboursement"
+
+
+class FournisseurEmail(StrEnum):
+    microsoft_oauth = "microsoft_oauth"
+    smtp = "smtp"
+
+
+class StatutCompteEmail(StrEnum):
+    actif = "actif"
+    desactive = "desactive"
+    erreur_auth = "erreur_auth"
 
 
 class CategorieProduit(StrEnum):
@@ -1178,3 +1190,45 @@ class SnapshotOtb(SQLModel, table=True):
     nuits_options: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     ca_hebergement_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     ca_options_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+
+
+class CompteEmail(SQLModel, table=True):
+    """Compte e-mail métier unique rattaché à un établissement."""
+
+    __tablename__ = "compte_email"
+
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
+    fournisseur: FournisseurEmail = Field(sa_type=AutoString)
+    preset_smtp: str | None = Field(default=None, max_length=32)
+    statut: StatutCompteEmail = Field(
+        default=StatutCompteEmail.actif,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'actif'")},
+    )
+    adresse_email: str = Field(max_length=254)
+    nom_expediteur: str | None = Field(default=None, max_length=150)
+    adresse_reponse: str | None = Field(default=None, max_length=254)
+    smtp_host: str | None = Field(default=None, max_length=255)
+    smtp_port: int | None = None
+    smtp_security: str | None = Field(default=None, max_length=16)
+    smtp_user: str | None = Field(default=None, max_length=254)
+    smtp_password_chiffre: str | None = None
+    oauth_subject: str | None = Field(default=None, max_length=255)
+    oauth_scopes: str | None = None
+    oauth_access_token_chiffre: str | None = None
+    oauth_refresh_token_chiffre: str | None = None
+    oauth_expire_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    connecte_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    connecte_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    modifie_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    dernier_test_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    dernier_envoi_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    derniere_erreur: str | None = Field(default=None, max_length=500)

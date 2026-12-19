@@ -15,6 +15,10 @@ from ma_receptionniste.disponibilites_wubook import (
     arreter_sync_auto_disponibilites,
     demarrer_sync_auto_disponibilites,
 )
+from ma_receptionniste.email_hotel import (
+    ConfigurationEmailHotelInvalide,
+    valider_configuration_microsoft_oauth,
+)
 from ma_receptionniste.envoi_email import ErreurConfigurationEmail, valider_configuration_smtp
 from ma_receptionniste.facturation_odt import sante_gotenberg
 from ma_receptionniste.stockage import obtenir_stockage
@@ -73,6 +77,11 @@ def valider_configuration_production() -> None:
                 "SMTP_HOST non configuré : l'envoi d'e-mails de réinitialisation de mot de passe est désactivé."
             )
 
+    try:
+        valider_configuration_microsoft_oauth()
+    except ConfigurationEmailHotelInvalide as erreur:
+        erreurs.append(str(erreur))
+
     if erreurs:
         raise RuntimeError("Configuration de production invalide : " + " ; ".join(erreurs))
 
@@ -127,6 +136,7 @@ def main(reload: bool = False) -> None:
     from ma_receptionniste.pages.composants.facture import enregistrer_routes_pdf
     from ma_receptionniste.pages.composants.logo import FAVICON_SVG
     from ma_receptionniste.pages.composants.releve import enregistrer_controle_evenements
+    from ma_receptionniste.pages.email_admin import enregistrer_routes_email
     from ma_receptionniste.pages.parametres import enregistrer_routes_modeles
     from ma_receptionniste.pages.planning import _CSS_PLANNING, enregistrer_routes_planning
     from ma_receptionniste.pages.recettes import enregistrer_routes_recettes
@@ -137,6 +147,7 @@ def main(reload: bool = False) -> None:
     enregistrer_routes_sante()
     enregistrer_routes_pdf()
     enregistrer_routes_modeles()
+    enregistrer_routes_email()
     enregistrer_routes_planning()
     enregistrer_routes_recettes()
     enregistrer_routes_analyses()

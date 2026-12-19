@@ -307,9 +307,13 @@ async def test_produits_parametres_utilisateurs_auth_et_admin_responsive(user: U
     await user.should_see("Étiquettes configurées", retries=20)
     assert any("etiquettes-conteneur" in el._classes for el in user.find(ui.column).elements)
 
-    # /parametres/utilisateurs
+    # /parametres/utilisateurs et /parametres/email
     await user.open("/parametres/utilisateurs")
     await user.should_see("Créer un compte", retries=20)
+    assert "page-responsive" in _classes_nicegui_content(user)
+
+    await user.open("/parametres/email")
+    await user.should_see("Compte d’envoi de l’établissement", retries=20)
     assert "page-responsive" in _classes_nicegui_content(user)
 
     # /admin/hotels (nouvel utilisateur super-admin après déconnexion)

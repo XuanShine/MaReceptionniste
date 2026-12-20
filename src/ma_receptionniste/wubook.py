@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import delete, select, update
 from wubook import Wubook
+from wubook.handling_prices import HandlingPrices
 
 from ma_receptionniste.chiffrement import ErreurChiffrement, chiffrer_secret, dechiffrer_secret
 from ma_receptionniste.db import get_session, get_session_globale
@@ -29,6 +30,7 @@ class ConfigWubookHotel:
     sync_delai_secondes: int
     sync_delai_max_secondes: int
     sync_horizon_jours: int
+    plan_tarifaire_id: int = 0
 
 
 def identifiants_wubook_hotel(hotel_id: int | None = None) -> tuple[str, str] | None:
@@ -63,6 +65,7 @@ def lire_config_wubook_hotel(hotel_id: int | None = None) -> ConfigWubookHotel:
             sync_delai_secondes=int(hotel.wubook_sync_delai_secondes),
             sync_delai_max_secondes=int(hotel.wubook_sync_delai_max_secondes),
             sync_horizon_jours=int(hotel.wubook_sync_horizon_jours),
+            plan_tarifaire_id=int(hotel.wubook_plan_tarifaire_id),
         )
 
 
@@ -75,6 +78,7 @@ def enregistrer_config_wubook_hotel(
     sync_delai_secondes: int = 600,
     sync_delai_max_secondes: int = 600,
     sync_horizon_jours: int = 365,
+    plan_tarifaire_id: int | None = None,
     hotel_id: int | None = None,
 ) -> None:
     hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
@@ -88,6 +92,10 @@ def enregistrer_config_wubook_hotel(
         raise ImportWubookImpossible("Le délai maximal doit être supérieur ou égal au délai initial.")
     if not 1 <= sync_horizon_jours <= 730:
         raise ImportWubookImpossible("L'horizon de synchronisation doit être compris entre 1 et 730 jours.")
+    if plan_tarifaire_id is not None and (
+        isinstance(plan_tarifaire_id, bool) or not isinstance(plan_tarifaire_id, int) or plan_tarifaire_id < 0
+    ):
+        raise ImportWubookImpossible("L'identifiant du plan tarifaire WuBook doit être un entier positif ou nul.")
 
     with get_session_globale() as session:
         hotel = session.get(Hotel, hid)
@@ -102,8 +110,36 @@ def enregistrer_config_wubook_hotel(
         hotel.wubook_sync_delai_secondes = int(sync_delai_secondes)
         hotel.wubook_sync_delai_max_secondes = int(sync_delai_max_secondes)
         hotel.wubook_sync_horizon_jours = int(sync_horizon_jours)
+        if plan_tarifaire_id is not None:
+            hotel.wubook_plan_tarifaire_id = int(plan_tarifaire_id)
         session.add(hotel)
         session.commit()
+
+
+def lister_plans_tarifaires_wubook(hotel_id: int | None = None) -> list[tuple[int, str]]:
+    """Lit les plans tarifaires configurés dans WuBook pour l'hôtel courant."""
+    identifiants = identifiants_wubook_hotel(hotel_id)
+    if identifiants is None:
+        raise ImportWubookImpossible("Configurez les identifiants WuBook de l'hôtel pour lister les plans tarifaires.")
+    token, lcode = identifiants
+    client = HandlingPrices()
+    client.token = token
+    client.lcode = lcode
+    try:
+        plans = client.get_pricing_plans()
+    except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
+        raise ImportWubookImpossible("Impossible de récupérer les plans tarifaires WuBook.") from erreur
+    finally:
+        try:
+            client.server("close")()
+        except Exception:
+            pass
+
+    par_id: dict[int, str] = {0: "Parité WuBook (défaut)"}
+    for plan in plans:
+        nom = plan.name.strip() or (f"Plan #{plan.id}" if plan.id != 0 else "Parité WuBook (défaut)")
+        par_id[int(plan.id)] = f"{nom} (parité)" if plan.id == 0 and "parit" not in nom.casefold() else nom
+    return sorted(par_id.items(), key=lambda ligne: (ligne[0] != 0, ligne[1].casefold(), ligne[0]))
 
 
 def lister_supplements_wubook() -> list[tuple[int, str]]:

@@ -74,6 +74,7 @@ from ma_receptionniste.wubook import (
     ImportWubookImpossible,
     enregistrer_config_wubook_hotel,
     lire_config_wubook_hotel,
+    lister_plans_tarifaires_wubook,
     mettre_a_jour_types_wubook,
 )
 
@@ -1297,6 +1298,51 @@ async def _carte_wubook() -> None:
                 max=730,
                 step=1,
             ).classes("w-full min-w-0")
+            options_plans = {0: "0 — Parité WuBook (défaut)"}
+            if cfg.plan_tarifaire_id != 0:
+                options_plans[cfg.plan_tarifaire_id] = (
+                    f"{cfg.plan_tarifaire_id} — Plan tarifaire #{cfg.plan_tarifaire_id}"
+                )
+            with ui.row().classes("sm:col-span-2 w-full items-center gap-3 flex-wrap"):
+                plan_tarifaire = (
+                    ui.select(
+                        options_plans,
+                        label="Plan tarifaire WuBook (nouvelles réservations)",
+                        value=cfg.plan_tarifaire_id,
+                    )
+                    .classes("flex-1 min-w-[16rem]")
+                    .mark("wubook-plan-tarifaire")
+                )
+                bouton_charger_plans = (
+                    ui.button("Charger les plans WuBook", icon="sync")
+                    .props("outline no-caps")
+                    .classes("w-full sm:w-auto shrink-0")
+                    .mark("charger-plans-wubook")
+                )
+
+        async def charger_plans_wubook() -> None:
+            bouton_charger_plans.disable()
+            bouton_charger_plans.props("loading")
+            try:
+                plans = await run_io(lister_plans_tarifaires_wubook)
+            except ImportWubookImpossible as erreur:
+                ui.notify(str(erreur), type="warning")
+                return
+            finally:
+                bouton_charger_plans.props(remove="loading")
+                bouton_charger_plans.enable()
+            if plans is None:
+                return
+            valeur_courante = int(plan_tarifaire.value or 0)
+            nouvelles_options = {plan_id: f"{plan_id} — {nom}" for plan_id, nom in plans}
+            if valeur_courante not in nouvelles_options:
+                nouvelles_options[valeur_courante] = f"{valeur_courante} — Plan tarifaire #{valeur_courante}"
+            plan_tarifaire.set_options(nouvelles_options, value=valeur_courante)
+            plan_tarifaire.update()
+            pluriel = "s" if len(plans) > 1 else ""
+            ui.notify(f"{len(plans)} plan{pluriel} tarifaire{pluriel} chargé{pluriel}.", type="positive")
+
+        bouton_charger_plans.on_click(charger_plans_wubook)
 
         async def enregistrer_wubook() -> None:
             try:
@@ -1309,6 +1355,7 @@ async def _carte_wubook() -> None:
                     sync_delai_secondes=int(sync_delai.value or 600),
                     sync_delai_max_secondes=max(int(sync_delai.value or 600), cfg.sync_delai_max_secondes),
                     sync_horizon_jours=int(sync_horizon.value or 365),
+                    plan_tarifaire_id=int(plan_tarifaire.value or 0),
                 )
             except ImportWubookImpossible as erreur:
                 ui.notify(str(erreur), type="warning")

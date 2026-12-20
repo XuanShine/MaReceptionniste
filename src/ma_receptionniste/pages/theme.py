@@ -1582,6 +1582,29 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 @container analyse (min-width: 860px) {
   .analyse-grille-duo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.nouvelle-resa-conteneur {
+  container-type: inline-size;
+  container-name: nouvelle-resa;
+}
+.nouvelle-resa-dates-barre,
+.nouvelle-resa-chambre-controles,
+.nouvelle-resa-form-grille {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+@container nouvelle-resa (min-width: 640px) {
+  .nouvelle-resa-dates-barre {
+    grid-template-columns: minmax(0, 11rem) minmax(0, 11rem) auto;
+    align-items: center;
+  }
+  .nouvelle-resa-chambre-controles {
+    grid-template-columns: minmax(0, 1fr) 8rem;
+  }
+  .nouvelle-resa-form-grille {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 """
 
 JOURS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")

@@ -1,6 +1,6 @@
 import asyncio
 
-from nicegui import ui
+from nicegui import app, ui
 
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import format_euros
@@ -273,6 +273,9 @@ def _texte_telechargement(telecharge_le) -> str:
     return f"Dernier téléchargement : {date_heure(telecharge_le)}"
 
 
+CLE_FLASH_RESERVATION_WUBOOK = "flash_reservation_wubook"
+
+
 def _texte_en_attente(lignes: list[dict]) -> str:
     total = sum(not ligne["ignoree"] for ligne in lignes)
     return f"{total} réservation{'s' if total > 1 else ''} en attente"
@@ -416,3 +419,7 @@ async def reservations_internet() -> None:
                 recherche.bind_value_to(tableau, "filter")
 
             contenu()
+
+    flash = app.storage.user.pop(CLE_FLASH_RESERVATION_WUBOOK, None)
+    if isinstance(flash, (list, tuple)) and len(flash) == 2 and flash[0]:
+        ui.notify(str(flash[0]), type=str(flash[1]))

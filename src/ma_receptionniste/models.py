@@ -263,6 +263,7 @@ class Hotel(SQLModel, table=True):
     taxe_sejour_centimes: int = Field(default=200, sa_column_kwargs={"server_default": sa.text("200")})
     wubook_lcode: str | None = None
     wubook_token_chiffre: str | None = None
+    wubook_plan_tarifaire_id: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     wubook_sync_auto: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     wubook_sync_delai_secondes: int = Field(default=600, sa_column_kwargs={"server_default": sa.text("600")})
     wubook_sync_delai_max_secondes: int = Field(default=600, sa_column_kwargs={"server_default": sa.text("600")})

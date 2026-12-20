@@ -1477,6 +1477,11 @@ def _enregistrer_reglement_ota(
 def _nom_canal(reservation: WubookReservation) -> str | None:
     if reservation.id_channel != 0:
         return CANAUX_WUBOOK.get(reservation.id_channel, f"Canal {reservation.id_channel}")
+    origine = reservation.ancillary.get("Origine")
+    if isinstance(origine, dict):
+        source = str(origine.get("Source") or "").strip()
+        if source:
+            return source
     fount = _fount_reservation(reservation)
     if fount is None:
         return None

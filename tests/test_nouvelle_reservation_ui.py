@@ -61,20 +61,16 @@ def _mock_lecture_wubook(monkeypatch, debut: date):
         ),
     ]
     monkeypatch.setattr(HandlingRooms, "fetch_rooms", lambda self: rooms)
-    monkeypatch.setattr(
-        UpdatingAvailability,
-        "fetch_rooms_values",
-        lambda self, dfrom, dto, rooms=None: {
+    def faux_fetch_values(self, dfrom, dto, rooms=None):
+        assert rooms == [100], f"Chambres virtuelles interdites dans fetch_rooms_values : {rooms}"
+        return {
             100: {
                 debut + timedelta(days=i): RoomDay(avail=2, no_ota=0, booked=0)
                 for i in range((dto - dfrom).days + 1)
             },
-            101: {
-                debut + timedelta(days=i): RoomDay(avail=2, no_ota=0, booked=0)
-                for i in range((dto - dfrom).days + 1)
-            },
-        },
-    )
+        }
+
+    monkeypatch.setattr(UpdatingAvailability, "fetch_rooms_values", faux_fetch_values)
     monkeypatch.setattr(
         HandlingPrices,
         "fetch_plan_prices",

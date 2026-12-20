@@ -518,18 +518,22 @@ def charger_offre_wubook(
         )
 
     ids_toutes = [room.id for room in rooms]
-    client_dispo = UpdatingAvailability()
-    client_dispo.token = token
-    client_dispo.lcode = lcode_str
-    try:
-        valeurs_dispo = client_dispo.fetch_rooms_values(date_debut, fin_incluse, rooms=ids_toutes)
-    except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
-        detail = _resumer_erreur(erreur, secret=token)
-        raise ReservationWubookImpossible(
-            f"Impossible de lire les disponibilités WuBook ({detail})."
-        ) from erreur
-    finally:
-        _fermer_client(client_dispo)
+    ids_reels = [room.id for room in rooms if not room.virtual]
+    valeurs_dispo = {}
+    if ids_reels:
+        client_dispo = UpdatingAvailability()
+        client_dispo.token = token
+        client_dispo.lcode = lcode_str
+        try:
+            valeurs_dispo = client_dispo.fetch_rooms_values(date_debut, fin_incluse, rooms=ids_reels)
+        except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
+            detail = _resumer_erreur(erreur, secret=token)
+            _LOGGER.warning("Impossible de lire les disponibilités WuBook (%s)", detail)
+            raise ReservationWubookImpossible(
+                f"Impossible de lire les disponibilités WuBook ({detail})."
+            ) from erreur
+        finally:
+            _fermer_client(client_dispo)
 
     client_prix = HandlingPrices()
     client_prix.token = token

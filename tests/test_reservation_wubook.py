@@ -202,7 +202,7 @@ def test_charger_offre_wubook_dates_incluses_virtuelles_pensions_et_supplements(
 
     offre = rw.charger_offre_wubook(debut, fin)
 
-    assert appels_dispo == [("secret-token-xyz", "123456", debut, fin_incluse, [100, 101])]
+    assert appels_dispo == [("secret-token-xyz", "123456", debut, fin_incluse, [100])]
     assert appels_prix == [("secret-token-xyz", "123456", 231177, debut, fin_incluse, [100, 101])]
     assert appels_opp == [
         ("secret-token-xyz", 123456, debut.strftime("%d/%m/%Y"), fin_incluse.strftime("%d/%m/%Y"))
@@ -257,6 +257,30 @@ def test_charger_offre_wubook_degrade_si_supplements_echouent(base, monkeypatch)
     assert len(offre.avertissements) == 1
     assert "secret-token-xyz" not in offre.avertissements[0]
     assert "***" in offre.avertissements[0]
+
+
+def test_charger_offre_wubook_sans_chambre_reelle_n_appelle_pas_fetch_rooms_values(base, monkeypatch):
+    del base
+    _configurer_wubook()
+    debut = date.today() + timedelta(days=1)
+    fin = debut + timedelta(days=1)
+    monkeypatch.setattr(HandlingRooms, "fetch_rooms", lambda self: [_chambre(id=101, subroom=100)])
+
+    def interdit(self, dfrom, dto, rooms=None):
+        raise AssertionError("fetch_rooms_values ne doit pas être appelé sans chambre réelle")
+
+    monkeypatch.setattr(UpdatingAvailability, "fetch_rooms_values", interdit)
+    monkeypatch.setattr(
+        HandlingPrices,
+        "fetch_plan_prices",
+        lambda self, pid, dfrom, dto, rooms=None: {101: {debut: 80.0}},
+    )
+    _faux_serveur_opportunites(monkeypatch, (0, []))
+
+    offre = rw.charger_offre_wubook(debut, fin)
+    assert len(offre.chambres) == 1
+    assert offre.chambres[0].room_id == 101
+    assert offre.chambres[0].disponibilite_min == 0
 
 
 def test_charger_offre_valide_dates(base):

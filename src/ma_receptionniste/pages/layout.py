@@ -20,11 +20,14 @@ from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
+from ma_receptionniste.reservation_wubook import wubook_est_branche
 from ma_receptionniste.saisie import creer_reservation
 from ma_receptionniste.tenant import run_io
+from ma_receptionniste.wubook import ImportWubookImpossible
 
 RESERVATION_OUVERTE = "reservation_ouverte"
 ACTIF_DETAIL = "detail"
+CHEMIN_NOUVELLE_RESERVATION = "/nouvelle-reservation"
 CHEMIN_EVENEMENTS = "/evenements"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
@@ -549,6 +552,16 @@ def _entree_menu(
 
 
 async def nouvelle_reservation() -> None:
+    try:
+        branche = await run_io(wubook_est_branche)
+    except ImportWubookImpossible as erreur:
+        ui.notify(str(erreur), type="negative")
+        return
+    if branche is None:
+        return
+    if branche:
+        ui.navigate.to(CHEMIN_NOUVELLE_RESERVATION)
+        return
     await ouvrir_nouvelle_reservation()
 
 

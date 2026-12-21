@@ -416,7 +416,9 @@ class ControleurEchanges:
             with (
                 ui.column()
                 .classes(
-                    "w-full max-h-96 overflow-y-auto flex flex-col gap-2 p-3 "
+                    # flex-nowrap : la classe Quasar `.column` impose flex-wrap: wrap, ce qui, avec une
+                    # hauteur maximale, fait déborder les bulles en colonnes vers la droite.
+                    "w-full max-h-96 overflow-y-auto overflow-x-hidden flex flex-col flex-nowrap gap-2 p-3 "
                     "rounded-lg bg-slate-50 border border-slate-200"
                 )
                 .mark("liste-echanges") as conteneur_liste

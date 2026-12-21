@@ -12,6 +12,7 @@ from nicegui import ui
 from ma_receptionniste.auth import current_user, est_admin_hotel_courant, hotel_courant_info
 from ma_receptionniste.cache_redis import desinscrire_ecoute_whatsapp, enregistrer_ecoute_whatsapp
 from ma_receptionniste.models import DirectionMessageWhatsApp, StatutLivraisonWhatsApp
+from ma_receptionniste.pages.composants.whatsapp_outils import bouton_reponses
 from ma_receptionniste.pages.layout import CHEMIN_WHATSAPP, CHEMIN_WHATSAPP_ADMIN, badge, etat_vide, page
 from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id, run_io
 from ma_receptionniste.whatsapp import (
@@ -31,10 +32,12 @@ from ma_receptionniste.whatsapp import (
     lister_conversations,
     lister_templates_hotel,
     marquer_conversation_lue,
+    normaliser_wa_id,
     rattacher_conversation,
     rechercher_clients_pour_liaison,
     rechercher_reservations_pour_liaison,
 )
+from ma_receptionniste.whatsapp.service import conversation_pour_numero
 
 _REGEX_VAR = re.compile(r"\{\{\s*(\d+)\s*\}\}")
 
@@ -176,7 +179,11 @@ async def whatsapp_page() -> None:
         def _planifier() -> None:
             if not client_ui.is_deleted:
                 with client_ui:
-                    ui.timer(0, lambda: rafraichir_temps_reel(evt_conv_id), once=True)
+                    ui.timer(
+                        0,
+                        charger_conversations if _type_evt == "lu" else lambda: rafraichir_temps_reel(evt_conv_id),
+                        once=True,
+                    )
 
         try:
             boucle.call_soon_threadsafe(_planifier)
@@ -231,7 +238,32 @@ async def whatsapp_page() -> None:
                 ui.button("Enregistrer", color="primary", on_click=valider).mark("btn-valider-liaison")
         dlg.open()
 
-    async def ouvrir_dialogue_template(conv: ResumeConversationWhatsApp) -> None:
+    async def nouvelle_conversation() -> None:
+        with ui.dialog() as dlg, ui.card().classes("w-96 max-w-full"):
+            ui.label("Nouvelle conversation").classes("font-semibold")
+            numero = ui.input("Téléphone", placeholder="+33 6 12 34 56 78").classes("w-full").mark("wa-numero")
+            ui.label("Pour un premier contact, choisissez ensuite un modèle approuvé.").classes("text-sm")
+
+            async def continuer() -> None:
+                brut = (numero.value or "").strip()
+                cible = normaliser_wa_id(brut)
+                if not cible or not re.fullmatch(r"[+]?[0-9 ().-]+", brut):
+                    ui.notify("Numéro WhatsApp invalide.", type="warning")
+                    return
+                identifiant = await run_io(conversation_pour_numero, cible)
+                if identifiant is not None:
+                    await selectionner_conversation(identifiant)
+                else:
+                    with client_ui:
+                        await ouvrir_dialogue_template(cible)
+                dlg.delete()
+
+            with ui.row():
+                ui.button("Annuler", on_click=dlg.delete).props("flat")
+                ui.button("Continuer", on_click=continuer).mark("wa-continuer")
+        dlg.open()
+
+    async def ouvrir_dialogue_template(cible: int | str) -> None:
         try:
             templates = await run_io(lister_templates_hotel) or []
         except ErreurWhatsApp as erreur:
@@ -251,6 +283,8 @@ async def whatsapp_page() -> None:
             ui.card().classes("w-[34rem] max-w-[95vw] p-5 gap-3"),
         ):
             ui.label("Envoyer un modèle WhatsApp approuvé").classes("text-base font-semibold")
+            if isinstance(cible, str):
+                ui.label(formater_numero_affiche(cible))
             sel_tpl = ui.select(options=options, value=premiere_cle, label="Modèle").classes("w-full")
             zone_vars = ui.column().classes("w-full gap-2")
             zone_apercu = ui.label("").classes(
@@ -293,9 +327,9 @@ async def whatsapp_page() -> None:
                         return
                     apercu = _rendre_apercu_template(tpl.corps, params)
                     try:
-                        await run_io(
+                        message = await run_io(
                             envoyer_message_template,
-                            conv.id,
+                            cible,
                             tpl.nom,
                             tpl.langue,
                             params,
@@ -303,7 +337,8 @@ async def whatsapp_page() -> None:
                             user_id=user_id,
                         )
                         dlg.close()
-                        await selectionner_conversation(conv.id)
+                        if message is not None:
+                            await selectionner_conversation(message.conversation_id)
                         ui.notify("Modèle envoyé.", type="positive")
                     except ErreurWhatsApp as erreur:
                         ui.notify(str(erreur), type="negative")
@@ -388,6 +423,8 @@ async def whatsapp_page() -> None:
                 )
                 with ui.column().classes(f"w-full {align}"):
                     with ui.column().classes(f"max-w-[82%] rounded-xl px-3 py-2 gap-1 {fond}"):
+                        if msg.direction == DirectionMessageWhatsApp.sortant_pms:
+                            ui.label(msg.auteur or "Réception").classes("text-xs text-primary").mark("wa-auteur")
                         if est_tel:
                             with ui.row().classes("items-center gap-1 text-[11px] font-medium text-emerald-700"):
                                 ui.icon("smartphone", size="0.85rem")
@@ -436,6 +473,8 @@ async def whatsapp_page() -> None:
                         .mark("wa-composer-texte")
                     )
 
+                    bouton_reponses(saisie)
+
                     async def envoyer_texte() -> None:
                         texte = (saisie.value or "").strip()
                         if not texte:
@@ -463,7 +502,7 @@ async def whatsapp_page() -> None:
                     ui.button(
                         "Envoyer un modèle approuvé",
                         icon="article",
-                        on_click=lambda: ouvrir_dialogue_template(conv),
+                        on_click=lambda: ouvrir_dialogue_template(conv.id),
                     ).props("flat dense color=primary").mark("btn-wa-template")
                     if conv.fenetre_ouverte:
                         async def gerer_upload_pj(evt) -> None:
@@ -513,8 +552,13 @@ async def whatsapp_page() -> None:
                         ui.link("Paramètres WhatsApp", CHEMIN_WHATSAPP_ADMIN).classes(
                             "text-sm text-primary font-medium"
                         )
-            elif numero_affiche:
-                ui.label(f"Ligne active : {numero_affiche}").classes("text-xs text-ardoise")
+            else:
+                with ui.row().classes("w-full justify-between items-center"):
+                    if numero_affiche:
+                        ui.label(f"Ligne active : {numero_affiche}").classes("text-xs text-ardoise")
+                    ui.button("Nouvelle conversation", icon="add_comment", on_click=nouvelle_conversation).mark(
+                        "wa-nouvelle"
+                    )
 
             with ui.element("div").classes(
                 "w-full grid grid-cols-1 md:grid-cols-[20rem_1fr] border border-slate-200 rounded-xl "

@@ -102,6 +102,15 @@ async def test_admin_whatsapp_configuration_et_test(
     user.find(marker="btn-tester-wa").click()
     await user.should_see("Connecté", retries=20)
     await user.should_see("+33 4 93 22 33 44")
+    user.find(marker="wa-gerer-rapides").click()
+    await user.should_see("Enregistrer les réponses")
+    user.find("Titre").type("Arrivée")
+    user.find(marker="wa-texte-rapide").type("Bienvenue à partir de 15 h.")
+    user.find("Enregistrer les réponses").click()
+    await user.should_see("Réponses rapides enregistrées.")
+    await user.open("/parametres/whatsapp")
+    user.find(marker="wa-gerer-rapides").click()
+    await user.should_see("Bienvenue à partir de 15 h.")
 
 
 async def test_boite_whatsapp_media_prive_et_onglet_fiche_sejour(
@@ -129,6 +138,7 @@ async def test_boite_whatsapp_media_prive_et_onglet_fiche_sejour(
         )
         definir_statut_configuration_whatsapp(True)
 
+        wa_cfg.enregistrer_reponses_rapides({"Accueil": "Nous vous attendons"})
         type_id = creer_type_chambre("Double")
         ch_id = creer_chambre("102", 1, type_chambre_id=type_id)
         cid = creer_client("Paul Durand", telephone="06 44 55 66 77")
@@ -201,6 +211,18 @@ async def test_boite_whatsapp_media_prive_et_onglet_fiche_sejour(
     await user.should_see("Téléphone (Coexistence)")
     await user.should_see("À partir de 15h !")
 
+    await user.should_see(marker="wa-non-lus")
+    user.find(marker="wa-nouvelle").click()
+    await user.should_see(marker="wa-numero")
+    user.find(marker="wa-numero").type("06 44 55 66 77")
+    user.find(marker="wa-continuer").click()
+    await user.should_not_see(marker="wa-non-lus", retries=30)
+    await user.should_not_see(marker="wa-numero")
+    user.find(marker="wa-rapides").click()
+    await user.should_see("Accueil")
+    user.find("Accueil").click()
+    await user.should_see("Nous vous attendons")
+
     orig_client = httpx.Client
 
     def faux_envoi(*args, **kwargs):
@@ -210,9 +232,36 @@ async def test_boite_whatsapp_media_prive_et_onglet_fiche_sejour(
         return orig_client(*args, **kwargs)
 
     monkeypatch.setattr(wa_client_mod.httpx, "Client", faux_envoi)
-    user.find(marker="wa-composer-texte").type("Nous vous attendons avec plaisir.")
+    user.find(marker="wa-composer-texte").type(" avec plaisir.")
     user.find(marker="btn-wa-envoyer").click()
     await user.should_see("Nous vous attendons avec plaisir.", retries=20)
+
+    await user.should_see(marker="wa-auteur")
+    assert next(iter(user.find(marker="wa-auteur").elements)).text == "Admin Inbox"
+
+    def api_modele(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            modele = {
+                "id": "1", "name": "bonjour", "language": "fr", "status": "APPROVED",
+                "components": [{"type": "BODY", "text": "Bonjour de la réception"}],
+            }
+            return httpx.Response(200, json={"data": [modele]})
+        assert b"33612345678" in req.content
+        return httpx.Response(200, json={"messages": [{"id": "wamid.ui.template"}]})
+
+    def client_modele(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(api_modele)
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(wa_client_mod.httpx, "Client", client_modele)
+    user.find(marker="wa-nouvelle").click()
+    await user.should_see(marker="wa-numero")
+    user.find(marker="wa-numero").type("+33 6 12 34 56 78")
+    user.find(marker="wa-continuer").click()
+    await user.should_see("Envoyer le modèle")
+    user.find("Envoyer le modèle").click()
+    await user.should_see("Modèle : bonjour", retries=30)
+    await user.should_not_see(marker="wa-rapides")
 
     # Onglet WhatsApp dans la fiche séjour
     await user.open(f"/reservations/{resa_uuid}")
@@ -221,6 +270,8 @@ async def test_boite_whatsapp_media_prive_et_onglet_fiche_sejour(
     await user.should_see(marker="fiche-wa-panneau", retries=20)
     await user.should_see(marker="btn-wa-fiche-paiement")
     await user.should_see(marker="btn-wa-fiche-pdf")
+    await user.should_see(marker="wa-rapides")
+    await user.should_see(marker="wa-auteur")
     await user.should_see("Nous vous attendons avec plaisir.")
 
 

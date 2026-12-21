@@ -10,6 +10,7 @@ from nicegui import ui
 
 from ma_receptionniste.auth import hotel_courant_info
 from ma_receptionniste.models import FournisseurWhatsApp, StatutConfigurationWhatsApp
+from ma_receptionniste.pages.composants.whatsapp_outils import gerer_reponses
 from ma_receptionniste.pages.layout import CHEMIN_WHATSAPP, CHEMIN_WHATSAPP_ADMIN, badge, page
 from ma_receptionniste.tenant import run_io
 from ma_receptionniste.whatsapp import (
@@ -402,4 +403,5 @@ async def whatsapp_admin_page() -> PlainTextResponse | None:
 
     with page(CHEMIN_WHATSAPP_ADMIN, "Paramètres WhatsApp"):
         vue_principale()
+        ui.button("Réponses rapides", icon="bolt", on_click=gerer_reponses).props("outline").mark("wa-gerer-rapides")
     return None

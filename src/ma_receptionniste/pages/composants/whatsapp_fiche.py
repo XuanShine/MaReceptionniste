@@ -13,6 +13,7 @@ from nicegui import ui
 from ma_receptionniste.cache_redis import desinscrire_ecoute_whatsapp, enregistrer_ecoute_whatsapp
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import DirectionMessageWhatsApp, StatutLienPaiement, StatutLivraisonWhatsApp
+from ma_receptionniste.pages.composants.whatsapp_outils import bouton_reponses
 from ma_receptionniste.pages.layout import CHEMIN_WHATSAPP, CHEMIN_WHATSAPP_ADMIN, badge
 from ma_receptionniste.paiements import lister_liens_paiement_reservation
 from ma_receptionniste.tenant import contexte_hotel, run_io
@@ -402,6 +403,8 @@ class ControleurWhatsAppFiche:
                     )
                     with ui.column().classes(f"w-full {align}"):
                         with ui.column().classes(f"max-w-[85%] rounded-lg px-2.5 py-1.5 gap-0.5 {fond}"):
+                            if msg.direction == DirectionMessageWhatsApp.sortant_pms:
+                                ui.label(msg.auteur or "Réception").classes("text-xs text-primary").mark("wa-auteur")
                             if est_tel:
                                 ui.label("Téléphone").classes("text-[10px] font-semibold text-emerald-700")
                             if msg.supprime:
@@ -426,11 +429,13 @@ class ControleurWhatsAppFiche:
             if self.conversation is not None and self.conversation.fenetre_ouverte and self.est_actif:
                 with ui.row().classes("w-full items-end gap-2 no-wrap"):
                     saisie = (
-                        ui.input(placeholder="Répondre sur WhatsApp…")
+                        ui.textarea(placeholder="Répondre sur WhatsApp…").props("autogrow rows=1")
                         .props("dense outlined")
                         .classes("flex-1")
                         .mark("fiche-wa-composer")
                     )
+
+                    bouton_reponses(saisie)
 
                     async def envoyer() -> None:
                         texte = (saisie.value or "").strip()

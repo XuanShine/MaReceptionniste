@@ -20,6 +20,7 @@ from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.composants.notifications_paiement import ControleurNotificationsPaiement
 from ma_receptionniste.pages.composants.releve import Releve
+from ma_receptionniste.pages.composants.whatsapp_outils import pastille_non_lus
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
 from ma_receptionniste.reservation_wubook import wubook_est_branche
@@ -459,7 +460,14 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             conteneur_entrees.clear()
             with conteneur_entrees:
                 for cible, libelle, icone, cle in _entrees_principales():
-                    _entree_menu(cible, libelle, icone, courant=cle == actif, reduit=est_reduit)
+                    _entree_menu(
+                        cible,
+                        libelle,
+                        icone,
+                        courant=cle == actif,
+                        reduit=est_reduit,
+                        hotel_id=releve.etat_montage.hotel_id,
+                    )
                 if est_reduit:
                     _separateur_menu()
                     for cible, libelle, icone, cle in _entrees_donnees():
@@ -559,6 +567,7 @@ def _entree_menu(
     courant: bool,
     sous_menu: bool = False,
     reduit: bool = False,
+    hotel_id: int | None = None,
 ) -> None:
     if cible is None:
         style = "text-slate-300 cursor-default"
@@ -584,6 +593,9 @@ def _entree_menu(
         ui.icon(icone, size="1.25rem")
         if not reduit:
             ui.label(libelle)
+        if cible == CHEMIN_WHATSAPP and hotel_id:
+            conteneur.classes("relative")
+            pastille_non_lus(hotel_id, reduit)
     if reduit:
         conteneur.tooltip(libelle)
 

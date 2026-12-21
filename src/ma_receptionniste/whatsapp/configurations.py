@@ -543,3 +543,23 @@ def etat_resume_whatsapp_hotel() -> tuple[bool, bool, str | None]:
             _norm_statut(config.statut) == StatutConfigurationWhatsApp.actif,
             config.numero_affiche,
         )
+
+
+def lire_reponses_rapides() -> dict[str, str]:
+    with get_session(exiger_hotel_id()) as session:
+        return session.exec(select(ConfigurationWhatsApp.reponses_rapides)).first() or {}
+
+
+def enregistrer_reponses_rapides(reponses: dict[str, str]) -> None:
+    _, hid = _exiger_admin_hotel()
+    propres = {titre.strip(): texte.strip() for titre, texte in reponses.items()}
+    if len(propres) != len(reponses) or any(
+        not titre or not texte or len(titre) > 80 or len(texte) > 4096 for titre, texte in propres.items()
+    ):
+        raise ErreurWhatsApp("Titre unique requis (80 caractères) et texte obligatoire (4 096 caractères).")
+    with get_session(hid) as session:
+        config = session.exec(select(ConfigurationWhatsApp)).first()
+        if config is None:
+            raise ErreurWhatsApp("Configurez WhatsApp avant de créer des réponses rapides.")
+        config.reponses_rapides = propres
+        session.commit()

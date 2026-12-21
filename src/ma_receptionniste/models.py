@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy import DateTime, Index, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import AutoString, Field, Relationship, SQLModel
 
 SQLModel.metadata.naming_convention = {
@@ -1648,6 +1649,9 @@ class ConfigurationWhatsApp(SQLModel, table=True):
         default=StatutConfigurationWhatsApp.inactif,
         sa_type=AutoString,
         sa_column_kwargs={"server_default": sa.text("'inactif'")},
+    )
+    reponses_rapides: dict[str, str] = Field(
+        default_factory=dict, sa_type=JSONB, sa_column_kwargs={"server_default": sa.text("'{}'")}
     )
     coexistence_active: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
     phone_number_id: str = Field(max_length=64)

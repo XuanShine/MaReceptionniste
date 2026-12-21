@@ -44,6 +44,8 @@ from ma_receptionniste.models import (
     StatutLienPaiement,
     StatutLivraisonWhatsApp,
     TypeFacture,
+    User,
+    UtilisateurHotel,
 )
 from ma_receptionniste.paiements import lire_lien_paiement
 from ma_receptionniste.stockage import ErreurStockage, obtenir_stockage
@@ -140,6 +142,7 @@ class ResumeMessageWhatsApp:
     supprime: bool
     horodate_whatsapp: datetime
     envoye_par_user_id: int | None
+    auteur: str | None = None
 
 
 @dataclass(frozen=True)
@@ -229,7 +232,7 @@ def _type_media_pour_mime(mime_type: str) -> Literal["image", "document"]:
     return "image" if mime_type.startswith("image/") else "document"
 
 
-def _resumer_message(msg: MessageWhatsApp) -> ResumeMessageWhatsApp:
+def _resumer_message(msg: MessageWhatsApp, auteur: str | None = None) -> ResumeMessageWhatsApp:
     return ResumeMessageWhatsApp(
         id=msg.id or 0,
         conversation_id=msg.conversation_id,
@@ -251,6 +254,7 @@ def _resumer_message(msg: MessageWhatsApp) -> ResumeMessageWhatsApp:
         supprime=bool(msg.supprime),
         horodate_whatsapp=_en_utc(msg.horodate_whatsapp) or datetime.now(UTC),
         envoye_par_user_id=msg.envoye_par_user_id,
+        auteur=auteur,
     )
 
 
@@ -1165,6 +1169,14 @@ def lister_conversations(
     ]
 
 
+def conversation_pour_numero(numero: str) -> int | None:
+    wa_id = normaliser_wa_id(numero)
+    if not wa_id:
+        raise ErreurWhatsApp("Numéro WhatsApp invalide.")
+    with get_session(exiger_hotel_id()) as session:
+        return session.exec(select(ConversationWhatsApp.id).where(ConversationWhatsApp.wa_id == wa_id)).first()
+
+
 def lire_conversation(conversation_id: int) -> ResumeConversationWhatsApp | None:
     hid = exiger_hotel_id()
     with get_session(hid) as session:
@@ -1190,7 +1202,17 @@ def lire_messages_conversation(
         )
         lignes = list(session.exec(stmt).all())
         lignes.reverse()
-        return [_resumer_message(m) for m in lignes]
+        ids = {m.envoye_par_user_id for m in lignes if m.envoye_par_user_id is not None}
+        auteurs = {}
+        if ids:
+            auteurs = dict(
+                session.exec(
+                    select(User.id, User.nom)
+                    .join(UtilisateurHotel, UtilisateurHotel.user_id == User.id)
+                    .where(UtilisateurHotel.hotel_id == hid, User.id.in_(ids))
+                ).all()
+            )
+        return [_resumer_message(m, auteurs.get(m.envoye_par_user_id)) for m in lignes]
 
 
 def marquer_conversation_lue(

@@ -69,7 +69,10 @@ TAGS_OPENAPI: list[dict[str, str]] = [
     },
     {
         "name": "Règlements",
-        "description": "Encaissements, modifications et suppressions des règlements rattachés aux réservations.",
+        "description": (
+            "Relevé des encaissements d'une période (`/encaissements`), encaissements, modifications et "
+            "suppressions des règlements rattachés aux réservations."
+        ),
     },
     {
         "name": "Paiements en ligne",
@@ -96,6 +99,10 @@ API REST multi-tenant de **Ma Réceptionniste** montée sous `/api/v1`.
 - **Authentification** : en-tête `Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>`.
 - **Permissions granulaires** : 24 scopes en lecture/écriture par domaine vérifiés sur chaque route.
 - **Isolation multi-tenant** : chaque clé est liée à un unique hôtel sous PostgreSQL Row-Level Security (RLS).
+- **Clés anonymisées** : une clé marquée « anonymisée » (bots marketing) ne voit aucun nom de client.
+  Elle n'accède qu'aux routes sans données personnelles (liste des réservations avec `client` à `null`,
+  `/encaissements`, `/dashboard/pilotage`, `/dashboard/petits-dejeuners`, catalogues et structure) ;
+  les autres lui répondent `403` avec le code `cle_anonymisee`.
 
 ### Conventions & comportements transverses
 - **Limitation de débit** : par défaut `120` requêtes/minute/clé (`API_RATE_LIMIT_PAR_MINUTE`) avec

@@ -59,6 +59,7 @@ class CleResumeOut(BaseModel):
     prefixe: str
     scopes: list[str]
     expire_le: datetime | None
+    anonymisee: bool = False
 
 
 class MoiOut(BaseModel):
@@ -485,6 +486,7 @@ class EmissionAvoirIn(SchemaBase):
 
 
 PeriodePilotage = Literal[
+    "personnalisee",
     "mois_en_cours",
     "mois_precedent",
     "7_derniers_jours",

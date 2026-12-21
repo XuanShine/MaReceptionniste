@@ -43,6 +43,7 @@ from ma_receptionniste.saisie import (
     est_eligible_checkout_j2_solde,
 )
 
+PERIODE_PERSONNALISEE = "personnalisee"
 PERIODES_PILOTAGE: dict[str, str] = {
     "mois_en_cours": "Mois en cours",
     "mois_precedent": "Mois précédent",
@@ -1274,6 +1275,7 @@ def _calculer_metriques_periode(
             no = len(occupees_par_jour[d])
             serie.append(
                 {
+                    "jour": d,
                     "label": d.strftime("%d/%m"),
                     "taux_occupation": round(no / nv * 100, 1) if nv > 0 else 0.0,
                     "nuits_occupees": no,
@@ -1342,10 +1344,22 @@ def charger_dashboard_pilotage(
     periode: str = "mois_en_cours",
     *,
     aujourd_hui: date | None = None,
+    du: date | None = None,
+    au: date | None = None,
 ) -> dict:
+    """Indicateurs de pilotage sur une période toute faite, ou sur ``[du, au]`` inclus si les deux sont donnés.
+
+    Une période libre se compare à la période de même durée qui la précède immédiatement.
+    """
     with get_session() as session:
         aujourd_hui = aujourd_hui or aujourd_hui_hotel(session)
-        cle_periode, debut, fin, debut_prec, fin_prec = _resoudre_periode(periode, aujourd_hui)
+        if du is not None and au is not None:
+            if au < du:
+                raise ValueError("La date de fin doit être postérieure ou égale à la date de début.")
+            cle_periode, debut, fin = PERIODE_PERSONNALISEE, du, au + timedelta(days=1)
+            debut_prec, fin_prec = debut - (fin - debut), debut
+        else:
+            cle_periode, debut, fin, debut_prec, fin_prec = _resoudre_periode(periode, aujourd_hui)
         tz = fuseau_hotel(session)
         chambres = list(session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom, Chambre.id)).all())
         types_map = {
@@ -1492,9 +1506,14 @@ def charger_dashboard_pilotage(
 
     return {
         "periode": cle_periode,
-        "periode_libelle": PERIODES_PILOTAGE[cle_periode],
+        "periode_libelle": (
+            f"Du {debut:%d/%m/%Y} au {fin - timedelta(days=1):%d/%m/%Y}"
+            if cle_periode == PERIODE_PERSONNALISEE
+            else PERIODES_PILOTAGE[cle_periode]
+        ),
         "debut": debut,
         "fin_incluse": fin - timedelta(days=1),
+        "nb_chambres": len(chambres),
         "indicateurs": indicateurs,
         "serie": courant["serie"],
         "par_canal": courant["par_canal"],

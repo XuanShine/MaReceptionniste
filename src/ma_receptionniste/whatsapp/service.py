@@ -747,6 +747,10 @@ def _resoudre_ou_creer_conversation(
     client_id: int | None = None,
     reservation_id: int | None = None,
 ) -> ConversationWhatsApp:
+    if client_id is None and reservation_id is not None:
+        resa = session.get(Reservation, reservation_id)
+        if resa is not None:
+            client_id = resa.client_id
     if isinstance(cible, int):
         conv = session.get(ConversationWhatsApp, cible)
         if conv is None:

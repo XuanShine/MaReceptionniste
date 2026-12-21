@@ -5,10 +5,11 @@ from datetime import UTC, date, datetime, timedelta
 import httpx
 import pytest
 from nicegui.testing import User
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from ma_receptionniste import db
 from ma_receptionniste.auth import register_user
+from ma_receptionniste.cache_redis import supprimer_cle
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.db import get_session, get_session_globale
 from ma_receptionniste.models import (
@@ -273,6 +274,177 @@ async def test_boite_whatsapp_media_prive_et_onglet_fiche_sejour(
     await user.should_see(marker="wa-rapides")
     await user.should_see(marker="wa-auteur")
     await user.should_see("Nous vous attendons avec plaisir.")
+    await user.should_not_see(marker="btn-wa-fiche-demarrer")
+
+
+async def test_fiche_whatsapp_demarrer_conversation_vide(
+    user: User,
+    base,
+    hotel_defaut_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WHATSAPP_AUTORISER_ENVOI_HORS_PROD", "1")
+    user_id = await _connecter(user, base, "admin-demarrer@hotel-panorama.fr", "Admin Départ", est_admin=True)
+    supprimer_cle(f"whatsapp:templates:{hotel_defaut_id}")
+
+    with contexte_hotel(hotel_defaut_id):
+        from ma_receptionniste.models import User as UserModel
+
+        monkeypatch.setattr(
+            wa_cfg,
+            "current_user",
+            lambda: Session(base).get(UserModel, user_id),
+        )
+        enregistrer_configuration_whatsapp(
+            phone_number_id=_PHONE_ID,
+            waba_id=_WABA_ID,
+            cle_api="dh_live_demarrer_test_key_1234",
+            verify_token="verify-demarrer-123",
+        )
+        definir_statut_configuration_whatsapp(True)
+
+        type_id = creer_type_chambre("Simple")
+        ch_id = creer_chambre("201", 2, type_chambre_id=type_id)
+
+        cid1 = creer_client("Claire Martin", telephone="06 11 22 33 44")
+        rid1 = creer_reservation(cid1)
+        ajouter_sejour(rid1, ch_id, date.today(), date.today() + timedelta(days=1))
+        uuid1 = uuid_reservation(rid1)
+        assert uuid1 is not None
+
+        cid2 = creer_client("Marc Sans Tel")
+        rid2 = creer_reservation(cid2)
+        ajouter_sejour(rid2, ch_id, date.today() + timedelta(days=2), date.today() + timedelta(days=3))
+        uuid2 = uuid_reservation(rid2)
+        assert uuid2 is not None
+
+        cid3 = creer_client("Sophie Existant")
+        rid3 = creer_reservation(cid3)
+        ajouter_sejour(rid3, ch_id, date.today() + timedelta(days=4), date.today() + timedelta(days=5))
+        uuid3 = uuid_reservation(rid3)
+        assert uuid3 is not None
+
+        maintenant = datetime.now(UTC)
+        with get_session(hotel_defaut_id) as session:
+            conv_non_liee = ConversationWhatsApp(
+                hotel_id=hotel_defaut_id,
+                wa_id="33688776655",
+                cle_contact="33688776655",
+                nom_profil_whatsapp="Sophie",
+                dernier_message_le=maintenant,
+                dernier_message_client_le=maintenant,
+                dernier_apercu="Message existant non rattaché",
+            )
+            session.add(conv_non_liee)
+            session.flush()
+            session.add(
+                MessageWhatsApp(
+                    hotel_id=hotel_defaut_id,
+                    conversation_id=conv_non_liee.id,
+                    wamid="wamid.ui.exist.1",
+                    direction=DirectionMessageWhatsApp.entrant,
+                    type_message="text",
+                    corps_texte="Message existant non rattaché",
+                    statut_livraison=StatutLivraisonWhatsApp.recu,
+                    horodate_whatsapp=maintenant,
+                )
+            )
+            session.commit()
+            conv_non_liee_id = conv_non_liee.id
+
+    destinataires_envoyes: list[bytes] = []
+    compteur = 0
+    orig_client = httpx.Client
+
+    def api_modele(req: httpx.Request) -> httpx.Response:
+        nonlocal compteur
+        if req.method == "GET":
+            modele = {
+                "id": "1",
+                "name": "bienvenue",
+                "language": "fr",
+                "status": "APPROVED",
+                "components": [{"type": "BODY", "text": "Bienvenue à l’hôtel !"}],
+            }
+            return httpx.Response(200, json={"data": [modele]})
+        compteur += 1
+        destinataires_envoyes.append(req.content)
+        return httpx.Response(200, json={"messages": [{"id": f"wamid.ui.demarrer.{compteur}"}]})
+
+    def faux_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(api_modele)
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(wa_client_mod.httpx, "Client", faux_client)
+
+    # Cas 1 : réservation avec numéro de téléphone pré-rempli
+    await user.open(f"/reservations/{uuid1}")
+    await user.should_see(marker="onglet-whatsapp", retries=30)
+    user.find(marker="onglet-whatsapp").click()
+    await user.should_see("Aucun message WhatsApp pour cette réservation.", retries=20)
+    await user.should_see(marker="btn-wa-fiche-demarrer")
+    user.find(marker="btn-wa-fiche-demarrer").click()
+    await user.should_see(marker="fiche-wa-numero", retries=20)
+    champ_num1 = next(iter(user.find(marker="fiche-wa-numero").elements))
+    assert champ_num1.value == "+33 6 11 22 33 44"
+    user.find(marker="fiche-wa-continuer").click()
+    await user.should_see(marker="btn-wa-fiche-template-envoyer", retries=20)
+    user.find(marker="btn-wa-fiche-template-envoyer").click()
+    await user.should_see("Bienvenue à l’hôtel !", retries=20)
+    await user.should_not_see(marker="btn-wa-fiche-demarrer")
+    assert b"33611223344" in destinataires_envoyes[0]
+
+    with contexte_hotel(hotel_defaut_id), get_session(hotel_defaut_id) as session:
+        conv1 = session.exec(
+            select(ConversationWhatsApp).where(ConversationWhatsApp.wa_id == "33611223344")
+        ).one()
+        assert conv1.reservation_id == rid1
+        assert conv1.client_id == cid1
+
+    # Cas 2 : réservation sans numéro de téléphone, validation puis saisie manuelle
+    await user.open(f"/reservations/{uuid2}")
+    await user.should_see(marker="onglet-whatsapp", retries=30)
+    user.find(marker="onglet-whatsapp").click()
+    await user.should_see(marker="btn-wa-fiche-demarrer", retries=20)
+    user.find(marker="btn-wa-fiche-demarrer").click()
+    await user.should_see(marker="fiche-wa-numero", retries=20)
+    user.find(marker="fiche-wa-numero").type("abc")
+    user.find(marker="fiche-wa-continuer").click()
+    await user.should_see("Numéro WhatsApp invalide.", retries=20)
+    await user.should_see(marker="fiche-wa-numero")
+    user.find(marker="fiche-wa-numero").clear()
+    user.find(marker="fiche-wa-numero").type("+33 6 77 88 99 00")
+    user.find(marker="fiche-wa-continuer").click()
+    await user.should_see(marker="btn-wa-fiche-template-envoyer", retries=20)
+    user.find(marker="btn-wa-fiche-template-envoyer").click()
+    await user.should_see("Bienvenue à l’hôtel !", retries=20)
+    await user.should_not_see(marker="btn-wa-fiche-demarrer")
+    assert b"33677889900" in destinataires_envoyes[1]
+
+    with contexte_hotel(hotel_defaut_id), get_session(hotel_defaut_id) as session:
+        conv2 = session.exec(
+            select(ConversationWhatsApp).where(ConversationWhatsApp.wa_id == "33677889900")
+        ).one()
+        assert conv2.reservation_id == rid2
+        assert conv2.client_id == cid2
+
+    # Cas 3 : numéro correspondant à une conversation existante non rattachée
+    await user.open(f"/reservations/{uuid3}")
+    await user.should_see(marker="onglet-whatsapp", retries=30)
+    user.find(marker="onglet-whatsapp").click()
+    await user.should_see(marker="btn-wa-fiche-demarrer", retries=20)
+    user.find(marker="btn-wa-fiche-demarrer").click()
+    await user.should_see(marker="fiche-wa-numero", retries=20)
+    user.find(marker="fiche-wa-numero").type("06 88 77 66 55")
+    user.find(marker="fiche-wa-continuer").click()
+    await user.should_see("Message existant non rattaché", retries=20)
+    await user.should_not_see(marker="btn-wa-fiche-demarrer")
+    await user.should_not_see(marker="btn-wa-fiche-template-envoyer")
+
+    with contexte_hotel(hotel_defaut_id), get_session(hotel_defaut_id) as session:
+        conv3 = session.get(ConversationWhatsApp, conv_non_liee_id)
+        assert conv3 is not None
+        assert conv3.reservation_id == rid3
 
 
 async def test_media_prive_isolation_autre_hotel(user: User, base, hotel_defaut_id: int) -> None:

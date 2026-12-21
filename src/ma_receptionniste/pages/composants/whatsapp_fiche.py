@@ -28,12 +28,15 @@ from ma_receptionniste.whatsapp import (
     envoyer_message_texte,
     etat_resume_whatsapp_hotel,
     formater_numero_affiche,
+    lire_conversation,
     lire_messages_conversation,
     lister_documents_reservation_pour_whatsapp,
     lister_templates_hotel,
     normaliser_wa_id,
+    rattacher_conversation,
     trouver_conversation_pour_reservation,
 )
+from ma_receptionniste.whatsapp.service import conversation_pour_numero
 
 _REGEX_VAR = re.compile(r"\{\{\s*(\d+)\s*\}\}")
 _STATUTS_LIEN_PAYABLES = frozenset(
@@ -92,6 +95,7 @@ class ControleurWhatsAppFiche:
         self.est_actif = False
         self.conversation: ResumeConversationWhatsApp | None = None
         self.messages: list[ResumeMessageWhatsApp] = []
+        self._wa_id_manuel: str | None = None
 
         self.vue = ui.refreshable(self._dessiner_vue)
         enregistrer_ecoute_whatsapp(self._on_evenement_whatsapp)
@@ -146,10 +150,11 @@ class ControleurWhatsAppFiche:
             self.est_actif = bool(est_actif)
             if self.est_configure:
                 tel_occ, tel_cli = self._lire_telephones()
+                candidats = (tel_occ, tel_cli, self._wa_id_manuel) if self._wa_id_manuel else (tel_occ, tel_cli)
                 conv = await run_io(
                     trouver_conversation_pour_reservation,
                     self._reservation_id,
-                    (tel_occ, tel_cli),
+                    candidats,
                 )
                 self.conversation = conv
                 self.messages = (
@@ -272,6 +277,8 @@ class ControleurWhatsAppFiche:
             ui.card().classes("w-[32rem] max-w-[95vw] p-5 gap-3"),
         ):
             ui.label("Envoyer un modèle WhatsApp approuvé").classes("text-base font-semibold")
+            if isinstance(cible, str):
+                ui.label(formater_numero_affiche(cible)).classes("text-xs text-ardoise tabular-nums")
             sel_tpl = ui.select(options=options, value=next(iter(options)), label="Modèle").classes("w-full")
             zone_vars = ui.column().classes("w-full gap-2")
             zone_apercu = ui.label("").classes(
@@ -327,7 +334,75 @@ class ControleurWhatsAppFiche:
                     except ErreurWhatsApp as erreur:
                         ui.notify(str(erreur), type="negative")
 
-                ui.button("Envoyer", icon="send", color="primary", on_click=envoyer)
+                ui.button("Envoyer", icon="send", color="primary", on_click=envoyer).mark(
+                    "btn-wa-fiche-template-envoyer"
+                )
+        dlg.open()
+
+    def _numero_initial(self) -> str:
+        if self.conversation is not None and self.conversation.wa_id:
+            return formater_numero_affiche(self.conversation.wa_id)
+        cible = self._cible_envoi()
+        if isinstance(cible, str):
+            return formater_numero_affiche(cible)
+        return ""
+
+    async def _demarrer_conversation(self) -> None:
+        if self.conversation is not None and not self.conversation.wa_id:
+            await self._ouvrir_dialogue_template(self.conversation.id)
+            return
+
+        with (
+            self._client.layout,
+            ui.dialog() as dlg,
+            ui.card().classes("w-96 max-w-[95vw] p-5 gap-3"),
+        ):
+            ui.label("Démarrer une conversation").classes("text-base font-semibold")
+            numero = (
+                ui.input("Téléphone", value=self._numero_initial(), placeholder="+33 6 12 34 56 78")
+                .classes("w-full")
+                .mark("fiche-wa-numero")
+            )
+            ui.label("Pour un premier contact, choisissez ensuite un modèle approuvé.").classes(
+                "text-xs text-ardoise"
+            )
+
+            async def continuer() -> None:
+                brut = (numero.value or "").strip()
+                cible = normaliser_wa_id(brut)
+                if not cible or not re.fullmatch(r"[+]?[0-9 ().-]+", brut):
+                    ui.notify("Numéro WhatsApp invalide.", type="warning")
+                    return
+                try:
+                    identifiant = await run_io(conversation_pour_numero, cible)
+                except ErreurWhatsApp as erreur:
+                    ui.notify(str(erreur), type="negative")
+                    return
+                if identifiant is not None:
+                    conv_existante = await run_io(lire_conversation, identifiant)
+                    if conv_existante is not None and conv_existante.reservation_id is None:
+                        try:
+                            await run_io(
+                                rattacher_conversation,
+                                identifiant,
+                                reservation_id=self._reservation_id,
+                            )
+                        except ErreurWhatsApp as erreur:
+                            ui.notify(str(erreur), type="negative")
+                            return
+                    self._wa_id_manuel = cible
+                    dlg.delete()
+                    await self.charger()
+                    if not self.messages:
+                        await self._ouvrir_dialogue_template(identifiant)
+                    return
+                dlg.delete()
+                await self._ouvrir_dialogue_template(cible)
+
+            numero.on("keydown.enter", continuer)
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Annuler", on_click=dlg.delete).props("flat")
+                ui.button("Continuer", color="primary", on_click=continuer).mark("fiche-wa-continuer")
         dlg.open()
 
     def _dessiner_vue(self) -> None:
@@ -391,7 +466,19 @@ class ControleurWhatsAppFiche:
                 "w-full gap-1.5 max-h-72 overflow-y-auto bg-slate-50 border border-slate-200 rounded-lg p-2"
             ):
                 if not self.messages:
-                    ui.label("Aucun message WhatsApp pour cette réservation.").classes("text-xs text-ardoise p-1")
+                    with ui.column().classes("w-full items-center justify-center gap-2 py-4"):
+                        ui.label("Aucun message WhatsApp pour cette réservation.").classes("text-xs text-ardoise")
+                        if self.est_actif:
+                            ui.button(
+                                "Démarrer une conversation",
+                                icon="add_comment",
+                                color="primary",
+                                on_click=self._demarrer_conversation,
+                            ).props("dense").mark("btn-wa-fiche-demarrer")
+                        else:
+                            ui.label("La connexion WhatsApp est actuellement inactive.").classes(
+                                "text-xs text-warning"
+                            )
                 for msg in self.messages:
                     est_entrant = msg.direction == DirectionMessageWhatsApp.entrant
                     est_tel = msg.direction == DirectionMessageWhatsApp.sortant_telephone

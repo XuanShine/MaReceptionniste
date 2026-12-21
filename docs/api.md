@@ -148,6 +148,7 @@ Les endpoints de liste paginés acceptent `limit` (`1` à `200`, défaut `50`) e
 
 ### Limitation de débit & protection brute-force
 - **Quota par clé** : `API_RATE_LIMIT_PAR_MINUTE` requêtes par minute (défaut `120`), calculé par fenêtre glissante/Redis avec fallback mémoire.
+- Chaque clé autorise par défaut **2 appels simultanés** sur l’ensemble des routes. Le serveur refuse les appels supplémentaires avec HTTP 429. Attendez le délai indiqué par `Retry-After` avant de réessayer. Réglez la limite avec `API_MAX_REQUETES_SIMULTANEES` (minimum 1). Redis partage les places entre les instances. Sans Redis, la limite s’applique par processus. Une place est libérée en fin de requête et expire dans Redis après 10 minutes.
 - **En-têtes retournés** : `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (epoch UNIX en secondes). En cas de dépassement (`429`), l’en-tête `Retry-After` précise le délai d’attente en secondes.
 - **Anti-brute-force IP** : après **20 échecs d’authentification** sur une même IP, les appels suivants sont rejetés avec `429 trop_de_tentatives` pendant **5 minutes** (`Retry-After: 300`).
 
@@ -195,6 +196,7 @@ En cas d’erreur de validation Pydantic/FastAPI (`422`), le champ additionnel `
 | `422` | `validation_invalide` | Schéma JSON ou type de paramètre invalide (inclut `"erreurs"`) |
 | `422` | `mentions_manquantes` | Identité de facturation de l’hôtel incomplète |
 | `429` | `limite_requetes_atteinte` | Quota par minute dépassé sur la clé API (voir `Retry-After`) |
+| `429` | `trop_de_requetes_simultanees` | La clé utilise déjà toutes ses places (voir `Retry-After`) |
 | `429` | `trop_de_tentatives` | IP temporairement bloquée après 20 échecs d’authentification (5 min) |
 | `500` | `erreur_interne` | Erreur interne inattendue |
 | `404` / `409` / `502` | `operation_psp_impossible`, `connexion_psp_impossible`, `envoi_email_impossible` | Erreur de communication ou refus du prestataire de paiement / serveur e-mail |

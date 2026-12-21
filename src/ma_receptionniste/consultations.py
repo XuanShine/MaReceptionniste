@@ -1485,6 +1485,68 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
     return ligne
 
 
+def paginer_reservations(
+    *,
+    limit: int,
+    offset: int,
+    statut: StatutReservation | None = None,
+    client_id: int | None = None,
+    rcode: int | None = None,
+    partenaire: str | None = None,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+    jour: date | None = None,
+) -> tuple[list[dict], int]:
+    requete = select(Reservation)
+    if statut is not None:
+        requete = requete.where(Reservation.statut == statut)
+    if client_id is not None:
+        requete = requete.where(Reservation.client_id == client_id)
+    if rcode is not None:
+        requete = requete.where(Reservation.rcode == rcode)
+    if partenaire and partenaire.strip():
+        requete = requete.where(func.lower(func.trim(Reservation.partenaire)) == func.lower(partenaire.strip()))
+
+    ordre = (Reservation.date_creation.desc(), Reservation.id.desc())
+    if jour is not None or client_id is not None or date_debut is not None or date_fin is not None:
+        # Les bornes portent sur tous les séjours, même si seul un séjour touche le jour demandé.
+        sejours = select(
+            Sejour.reservation_id,
+            func.min(Sejour.date_debut).label("debut"),
+            func.max(Sejour.date_fin).label("fin"),
+        ).group_by(Sejour.reservation_id)
+        if jour is not None:
+            rang = sa.case(
+                (Sejour.date_debut == jour, 0),
+                (sa.and_(Sejour.date_debut < jour, Sejour.date_fin > jour), 1),
+                else_=2,
+            )
+            sejours = sejours.add_columns(func.min(rang).label("rang")).having(
+                func.bool_or(sa.and_(Sejour.date_debut <= jour, Sejour.date_fin >= jour))
+            )
+        bornes = sejours.subquery()
+        requete = requete.outerjoin(bornes, bornes.c.reservation_id == Reservation.id)
+        if date_debut is not None:
+            requete = requete.where(bornes.c.fin > date_debut)
+        if date_fin is not None:
+            requete = requete.where(bornes.c.debut < date_fin)
+        if jour is not None:
+            requete = requete.outerjoin(Client, Client.id == Reservation.client_id).where(
+                Reservation.statut.notin_(STATUTS_INACTIFS), bornes.c.rang.is_not(None)
+            )
+            nom = func.coalesce(func.nullif(Reservation.nom_occupant, ""), Client.nom, "")
+            ordre = (bornes.c.rang, func.lower(nom).collate("C"), Reservation.id)
+        elif client_id is not None:
+            ordre = (bornes.c.debut.desc().nulls_first(), Reservation.id.desc())
+
+    with get_session() as session:
+        total = session.exec(select(func.count()).select_from(requete.subquery())).one()
+        if offset >= total:
+            return [], total
+        page = _avec_tout(requete.order_by(*ordre).limit(limit).offset(offset))
+        return [_ligne_liste(r, jour=jour) for r in session.exec(page)], total
+
+
 def lister_reservations() -> list[dict]:
     with get_session() as session:
         reservations = session.exec(_avec_tout(select(Reservation)).order_by(Reservation.date_creation.desc())).all()

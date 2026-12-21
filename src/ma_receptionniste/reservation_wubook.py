@@ -237,6 +237,29 @@ def resoudre_source_appel(source_appel: str, source_autre: str = "") -> str:
     return detail
 
 
+def disponibilites_restantes_par_chambre(
+    offre: OffreDisponibilitesWubook,
+    selection: Sequence[LigneChambreSelection],
+) -> dict[int, int]:
+    """Calcule la disponibilité restante par chambre en liant réelle et virtuelles du même pool."""
+    par_id = {chambre.room_id: chambre for chambre in offre.chambres}
+    consomme_par_pool: dict[int, int] = defaultdict(int)
+    for ligne in selection:
+        if ligne.quantite <= 0:
+            continue
+        chambre = par_id.get(ligne.room_id)
+        if chambre is None:
+            continue
+        pool_id = chambre.parent_dispo_id if chambre.parent_dispo_id is not None else chambre.room_id
+        consomme_par_pool[pool_id] += int(ligne.quantite)
+
+    return {
+        chambre.room_id: int(chambre.disponibilite_min)
+        - consomme_par_pool[chambre.parent_dispo_id if chambre.parent_dispo_id is not None else chambre.room_id]
+        for chambre in offre.chambres
+    }
+
+
 def verifier_disponibilites_selection(
     offre: OffreDisponibilitesWubook,
     selection: Sequence[LigneChambreSelection],

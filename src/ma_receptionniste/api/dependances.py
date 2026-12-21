@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from time import time
 from typing import Annotated
 
 from fastapi import Depends, Query, Request
+from fastapi.concurrency import contextmanager_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
@@ -18,6 +20,7 @@ from ma_receptionniste.cache_redis import (
     consommer_quota_fenetre,
     enregistrer_echec_tentatives,
     est_bloque_tentatives,
+    verrou_distribue,
 )
 from ma_receptionniste.tenant import ActeurApi, contexte_acteur_api, contexte_hotel
 
@@ -36,6 +39,29 @@ def _rate_limit_par_minute() -> int:
         return max(int(brut), 1)
     except ValueError:
         return 120
+
+
+@contextmanager
+def _place_api(auth: ContexteAuthApi) -> Iterator[None]:
+    try:
+        limite = max(1, int(os.environ.get("API_MAX_REQUETES_SIMULTANEES", "2")))
+    except ValueError:
+        limite = 2
+    with ExitStack() as pile:
+        for index in range(limite):
+            cle = f"api:simultane:{auth.hotel_id}:{auth.cle_id}:{index}"
+            try:
+                pile.enter_context(verrou_distribue(cle, ttl_secondes=600, attente_max=0))
+            except TimeoutError:
+                continue
+            yield
+            return
+        raise ErreurApi(
+            429,
+            "trop_de_requetes_simultanees",
+            "Trop de requêtes simultanées pour cette clé API.",
+            headers={"Retry-After": "1"},
+        )
 
 
 def _cle_auth_ip(request: Request) -> str:
@@ -102,8 +128,9 @@ async def exiger_cle_api(
         )
 
     acteur = ActeurApi(cle_api_id=auth.cle_id, nom=auth.cle_nom, prefixe=auth.cle_prefixe)
-    with contexte_hotel(auth.hotel_id), contexte_acteur_api(acteur):
-        yield auth
+    async with contextmanager_in_threadpool(_place_api(auth)):
+        with contexte_hotel(auth.hotel_id), contexte_acteur_api(acteur):
+            yield auth
 
 
 def exiger_scope(scope: ScopeApi) -> Callable[[ContexteAuthApi], ContexteAuthApi]:

@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.encoders import jsonable_encoder
 
-from ma_receptionniste.api.dependances import ParametresPagination, exiger_scope, paginer
+from ma_receptionniste.api.dependances import ParametresPagination, exiger_scope
 from ma_receptionniste.api.erreurs import ErreurApi
 from ma_receptionniste.api.schemas import (
     AnnulationIn,
@@ -31,9 +31,7 @@ from ma_receptionniste.consultations import (
     fiche_sejour,
     fiche_sejour_par_uuid,
     id_reservation_par_uuid,
-    lister_reservations,
-    lister_reservations_client,
-    lister_reservations_du_jour,
+    paginer_reservations,
 )
 from ma_receptionniste.db import get_session
 from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, retirer_etiquette_sejour
@@ -138,29 +136,18 @@ def lister_reservations_api(
     Chaque élément expose `rcode` (entier ou `null`) pour le rapprochement avec WuBook.
     Scope requis : `reservations:read`.
     """
-    if jour is not None:
-        lignes = lister_reservations_du_jour(jour)
-        if client_id is not None:
-            uuids_client = {item["uuid"] for item in lister_reservations_client(client_id)}
-            lignes = [item for item in lignes if item["uuid"] in uuids_client]
-    elif client_id is not None:
-        lignes = lister_reservations_client(client_id)
-    else:
-        lignes = lister_reservations()
-
-    if statut is not None:
-        lignes = [item for item in lignes if item["statut"] == statut]
-    if rcode is not None:
-        lignes = [item for item in lignes if item.get("rcode") == rcode]
-    if partenaire is not None and partenaire.strip():
-        cible = partenaire.strip().casefold()
-        lignes = [item for item in lignes if (item.get("partenaire") or "").strip().casefold() == cible]
-    if date_debut is not None:
-        lignes = [item for item in lignes if item["date_fin"] is not None and item["date_fin"] > date_debut]
-    if date_fin is not None:
-        lignes = [item for item in lignes if item["date_debut"] is not None and item["date_debut"] < date_fin]
-
-    return jsonable_encoder(paginer(lignes, limit=pagination.limit, offset=pagination.offset))
+    lignes, total = paginer_reservations(
+        limit=pagination.limit,
+        offset=pagination.offset,
+        statut=statut,
+        client_id=client_id,
+        rcode=rcode,
+        partenaire=partenaire,
+        date_debut=date_debut,
+        date_fin=date_fin,
+        jour=jour,
+    )
+    return jsonable_encoder({"items": lignes, "total": total, "limit": pagination.limit, "offset": pagination.offset})
 
 
 @router.post("/reservations", status_code=201)

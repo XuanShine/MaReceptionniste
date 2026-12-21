@@ -1037,3 +1037,46 @@ async def test_auth_scopes_isolation_multitenant_et_confidentialite(
         assert detail_9002_b["chambres"][0]["type_chambre"] == "Type Hôtel B"
     finally:
         vider_cache_reservations_internet(hotel_b_id)
+
+
+async def test_pagination_ne_charge_que_les_reservations_demandees(
+    user: NiceguiUser,
+    base,
+    hotel_defaut_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy import event
+
+    headers = _preparer_cle(base, hotel_defaut_id, monkeypatch, scopes=[ScopeApi.reservations_read.value])
+    _, _, chambre, _ = _initialiser_catalogue_et_chambres(hotel_defaut_id)
+    jour = date(2026, 8, 10)
+    with get_session() as session:
+        for i in range(5):
+            r = Reservation(rcode=100 + i, partenaire=" Hôtel ", date_creation=datetime(2026, 7, i + 1, tzinfo=UTC))
+            session.add(r)
+            session.flush()
+            debut = jour + timedelta(days=i - 2)
+            session.add(
+                Sejour(reservation_id=r.id, chambre_id=chambre, date_debut=debut, date_fin=debut + timedelta(days=2))
+            )
+        session.commit()
+
+    charges = []
+
+    def noter(reservation, context):
+        charges.append(reservation.rcode)
+
+    event.listen(Reservation, "load", noter)
+    try:
+        params = dict(date_debut=jour, date_fin=jour + timedelta(days=1), partenaire="hôtel", limit=1, offset=1)
+        reponse = await user.http_client.get("/api/v1/reservations", params=params, headers=headers)
+        assert reponse.status_code == 200
+        assert reponse.json()["total"] == 2
+        assert [r["rcode"] for r in reponse.json()["items"]] == [101]
+        assert charges == [101]
+        params["offset"] = 2
+        vide = await user.http_client.get("/api/v1/reservations", params=params, headers=headers)
+        assert vide.json() == {"items": [], "total": 2, "limit": 1, "offset": 2}
+        assert charges == [101]
+    finally:
+        event.remove(Reservation, "load", noter)

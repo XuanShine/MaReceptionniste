@@ -263,3 +263,44 @@ def test_documentation_openapi_et_markdown_completes() -> None:
         assert f"`{scope.value}`" in doc_md, f"Scope absent de docs/api.md : {scope.value}"
     for prereglage in PREREGLAGES_SCOPES:
         assert f"`{prereglage}`" in doc_md, f"Préréglage absent de docs/api.md : {prereglage}"
+
+
+@pytest.mark.parametrize("limite", [1, 2])
+async def test_concurrence_par_cle(base, hotel_defaut_id: int, monkeypatch: pytest.MonkeyPatch, limite: int) -> None:
+    import asyncio
+
+    from fastapi import Depends
+    from httpx import ASGITransport, AsyncClient
+
+    from ma_receptionniste.api.dependances import exiger_cle_api
+
+    _, cle = _preparer_admin_et_api(base, hotel_defaut_id, monkeypatch)
+    autre = creer_cle_api("Autre", [ScopeApi.hotel_read.value], mot_de_passe_admin=_MDP)
+    if limite == 2:
+        monkeypatch.delenv("API_MAX_REQUETES_SIMULTANEES", raising=False)
+    else:
+        monkeypatch.setenv("API_MAX_REQUETES_SIMULTANEES", str(limite))
+    api = creer_app_api()
+    debut, fin = asyncio.Queue(), asyncio.Event()
+
+    @api.get("/attente", dependencies=[Depends(exiger_cle_api)])
+    async def attendre():
+        debut.put_nowait(True)
+        await fin.wait()
+
+    headers = {"Authorization": f"Bearer {cle.secret}"}
+    async with AsyncClient(transport=ASGITransport(app=api), base_url="http://test") as client:
+        appels = [asyncio.create_task(client.get("/attente", headers=headers)) for _ in range(limite)]
+        try:
+            for _ in range(limite):
+                await asyncio.wait_for(debut.get(), 5)
+            refus = await client.get("/moi", headers=headers)
+            assert refus.status_code == 429
+            assert refus.json()["code"] == "trop_de_requetes_simultanees"
+            assert int(refus.headers["Retry-After"]) >= 1
+            assert (await client.get("/moi", headers={"Authorization": f"Bearer {autre.secret}"})).status_code == 200
+        finally:
+            fin.set()
+            await asyncio.gather(*appels)
+        assert (await client.get("/reservations", headers=headers)).status_code == 403
+        assert (await client.get("/moi", headers=headers)).status_code == 200

@@ -107,6 +107,7 @@ Variables d'environnement :
 | `APP_PUBLIC_URL` | Optionnel : URL publique utilisée dans les liens d'e-mail (sinon `https://${APP_DOMAIN}` ou `http://127.0.0.1:${PORT}`) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT` | Optionnel : configuration SMTP pour l'envoi des e-mails de réinitialisation de mot de passe (en dev/test sans `SMTP_HOST`, le lien est journalisé) |
 | `API_RATE_LIMIT_PAR_MINUTE` | `120` : quota maximal de requêtes par minute et par clé API |
+| `API_MAX_REQUETES_SIMULTANEES` | `2` appels simultanés par clé API, toutes routes confondues |
 | `API_JOURNAL_RETENTION_JOURS` | `90` : durée de rétention des appels dans `journal_api` en jours (`0` pour désactiver la purge) |
 
 ## Structure
@@ -203,4 +204,5 @@ Une API REST JSON multi-tenant est montée sous `/api/v1` :
 - **Authentification** : en-tête HTTP `Authorization: Bearer <cle_api>`. Chaque action d'écriture effectuée via une clé est tracée dans l'historique des réservations (`API · <nom_cle>`).
 - **Variables optionnelles** :
   - `API_RATE_LIMIT_PAR_MINUTE` (défaut `120`) : limite de requêtes par minute et par clé API.
+  - `API_MAX_REQUETES_SIMULTANEES` limite les appels en cours par clé à `2` par défaut.
   - `API_JOURNAL_RETENTION_JOURS` (défaut `90`) : rétention des appels dans le journal API.

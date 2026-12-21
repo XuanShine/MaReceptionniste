@@ -1467,6 +1467,9 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
     noms = [sejour.chambre.nom for sejour in affiches]
     if jour is not None:
         noms = list(dict.fromkeys(noms))
+    montants = totaux(sejours, reservation.consommations, reservation.reglements)
+    # Une remise est une consommation à prix négatif (produit « Discount ») : elle vient en déduction de la chambre.
+    remises = sum(montant_consommation(c) for c in reservation.consommations if montant_consommation(c) < 0)
     ligne = {
         "id": reservation.id,
         "uuid": reservation.uuid,
@@ -1478,7 +1481,15 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
         "date_fin": fin,
         "nuits": nuits(debut, fin) if debut and fin else 0,
         "statut": StatutReservation(str(reservation.statut)),
-        "total": totaux(sejours, reservation.consommations, reservation.reglements).total,
+        "total": montants.total,
+        "date_creation": reservation.date_creation,
+        "annulee_le": reservation.annulee_le,
+        "hebergement_centimes": montants.hebergement,
+        "remises_centimes": remises,
+        "hebergement_net_centimes": montants.hebergement + remises,
+        "taxe_sejour_centimes": montants.taxe_sejour,
+        "consommations_centimes": montants.consommations - remises,
+        "encaisse_centimes": montants.regle,
     }
     if jour is not None:
         ligne["mouvement"] = _mouvement(affiches, jour)

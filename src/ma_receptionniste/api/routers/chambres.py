@@ -68,7 +68,7 @@ def _liste_virtuelles() -> list[dict]:
 
 @router.get("/chambres")
 def lister_chambres_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
     pagination: Annotated[ParametresPagination, Depends()],
     etage: Annotated[int | None, Query()] = None,
     type_chambre_id: Annotated[int | None, Query()] = None,
@@ -105,7 +105,7 @@ def reordonner_chambres_api(
 @router.get("/chambres/{chambre_id}")
 def lire_chambre_api(
     chambre_id: int,
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
 ) -> dict:
     """Retourne le détail d'une chambre physique (type, occupation, chambres virtuelles, état ménage).
 
@@ -184,7 +184,7 @@ def definir_etat_chambre_api(
 
 @router.get("/types-chambre")
 def lister_types_chambre_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
 ) -> list[dict]:
     """Liste les types de chambres et leurs chambres virtuelles rattachées.
 
@@ -262,7 +262,7 @@ def supprimer_type_chambre_api(
 
 @router.get("/chambres-virtuelles")
 def lister_chambres_virtuelles_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
 ) -> list[dict]:
     """Liste toutes les chambres virtuelles (sous-produits tarifaires de types de chambres).
 
@@ -328,7 +328,7 @@ def supprimer_chambre_virtuelle_api(
 
 @router.get("/occupations")
 def lister_occupations_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
 ) -> list[dict]:
     """Liste les configurations d'occupation (capacité et type de lits).
 

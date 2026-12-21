@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.encoders import jsonable_encoder
 
+from ma_receptionniste.analyses.communs import en_local
 from ma_receptionniste.api.dependances import ParametresPagination, exiger_scope, paginer
 from ma_receptionniste.api.erreurs import ErreurApi
 from ma_receptionniste.api.schemas import (
@@ -37,6 +38,7 @@ from ma_receptionniste.consultations import (
 )
 from ma_receptionniste.db import get_session
 from ma_receptionniste.etiquettes import ajouter_etiquette_sejour, retirer_etiquette_sejour
+from ma_receptionniste.facturation import fuseau_hotel
 from ma_receptionniste.models import Consommation, Sejour, SejourTaxeSejour, StatutReservation
 from ma_receptionniste.saisie import (
     FicheInvalide,
@@ -122,7 +124,7 @@ def _verifier_ligne_taxe_sejour(reservation_id: int, sejour_id: int, ligne_id: i
 
 @router.get("/reservations")
 def lister_reservations_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reservations_read))],
+    auth: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reservations_read, anonyme_ok=True))],
     pagination: Annotated[ParametresPagination, Depends()],
     statut: Annotated[StatutReservation | None, Query()] = None,
     client_id: Annotated[int | None, Query()] = None,
@@ -131,13 +133,34 @@ def lister_reservations_api(
     date_debut: Annotated[date | None, Query()] = None,
     date_fin: Annotated[date | None, Query()] = None,
     jour: Annotated[date | None, Query()] = None,
+    reservee_du: Annotated[
+        date | None,
+        Query(description="Réservations enregistrées à partir de ce jour inclus (heure de l'hôtel)."),
+    ] = None,
+    reservee_au: Annotated[
+        date | None,
+        Query(description="Réservations enregistrées jusqu'à ce jour inclus (heure de l'hôtel)."),
+    ] = None,
 ) -> dict:
     """Liste les réservations avec filtres optionnels et pagination.
 
-    Filtres : `statut`, `client_id`, `rcode`, `partenaire`, `date_debut`, `date_fin`, `jour`.
-    Chaque élément expose `rcode` (entier ou `null`) pour le rapprochement avec WuBook.
+    Filtres de séjour : `date_debut`, `date_fin`, `jour`. Filtres de date de réservation (jour où la
+    réservation a été enregistrée, bornes incluses) : `reservee_du`, `reservee_au`. Autres filtres :
+    `statut`, `client_id`, `rcode`, `partenaire`.
+
+    Chaque élément expose `rcode` (entier ou `null`) pour le rapprochement avec WuBook, la date de
+    réservation (`date_creation` horodatée, `date_reservation` au jour de l'hôtel), la date
+    d'annulation (`annulee_le`), le montant déjà encaissé (`encaisse_centimes`) et le détail du prix :
+    `hebergement_centimes` (chambre brute), `remises_centimes` (≤ 0), `hebergement_net_centimes`
+    (chambre seule remises déduites), `taxe_sejour_centimes` et `consommations_centimes` (hors remises).
+
+    Avec une clé anonymisée, `client` vaut `null` et le filtre `client_id` est refusé.
     Scope requis : `reservations:read`.
     """
+    if auth.anonymisee and client_id is not None:
+        raise ErreurApi(403, "cle_anonymisee", "Le filtre client_id est refusé à une clé anonymisée.")
+    if reservee_du is not None and reservee_au is not None and reservee_au < reservee_du:
+        raise ErreurApi(422, "periode_invalide", "reservee_au doit être postérieure ou égale à reservee_du.")
     if jour is not None:
         lignes = lister_reservations_du_jour(jour)
         if client_id is not None:
@@ -159,6 +182,20 @@ def lister_reservations_api(
         lignes = [item for item in lignes if item["date_fin"] is not None and item["date_fin"] > date_debut]
     if date_fin is not None:
         lignes = [item for item in lignes if item["date_debut"] is not None and item["date_debut"] < date_fin]
+
+    tz = fuseau_hotel()
+    lignes = [
+        {
+            **item,
+            "date_reservation": en_local(item["date_creation"], tz).date(),
+            **({"client": None} if auth.anonymisee else {}),
+        }
+        for item in lignes
+    ]
+    if reservee_du is not None:
+        lignes = [item for item in lignes if item["date_reservation"] >= reservee_du]
+    if reservee_au is not None:
+        lignes = [item for item in lignes if item["date_reservation"] <= reservee_au]
 
     return jsonable_encoder(paginer(lignes, limit=pagination.limit, offset=pagination.offset))
 

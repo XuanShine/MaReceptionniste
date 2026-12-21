@@ -52,12 +52,13 @@ def lire_moi(auth: Annotated[ContexteAuthApi, Depends(exiger_cle_api)]) -> dict:
             "prefixe": auth.cle_prefixe,
             "scopes": sorted(auth.scopes),
             "expire_le": auth.expire_le,
+            "anonymisee": auth.anonymisee,
         },
     }
 
 
 @router.get("/hotel", response_model=HotelDetailOut)
-def lire_hotel(auth: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.hotel_read))]) -> dict:
+def lire_hotel(auth: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.hotel_read, anonyme_ok=True))]) -> dict:
     """Retourne la fiche complète de l'établissement et la taxe de séjour par défaut.
 
     Scope requis : `hotel:read`.

@@ -30,7 +30,8 @@ Depuis l’entrée **API** (`/parametres/api`) en bas du menu latéral, un admin
 2. **Créer plusieurs clés API indépendantes** (p. ex. une pour le PMS, une pour la comptabilité, une pour un automate ménage), avec :
    - un **nom** et une **description** ;
    - des **scopes granulaires** (ou l’un des 5 préréglages prêts à l’emploi) ;
-   - une **date d’expiration optionnelle** (`expire_le`).
+   - une **date d’expiration optionnelle** (`expire_le`) ;
+   - l’option **Clé anonymisée** pour les bots marketing : la clé ne voit aucun nom de client (voir ci-dessous).
 3. **Copier le secret généré une seule fois** : le secret complet n’est affiché qu’à la création et lors d’une régénération. Seul le hachage SHA-256 et le préfixe masqué (`mr_…_<id_public_8hex>`) sont conservés en base.
 4. **Gérer le cycle de vie d’une clé** :
    - modifier son nom, sa description, ses scopes ou son expiration ;
@@ -39,6 +40,16 @@ Depuis l’entrée **API** (`/parametres/api`) en bas du menu latéral, un admin
    - **révoquer** définitivement une clé (opération irréversible).
 5. **Confirmer chaque action sensible** par son mot de passe administrateur complet.
 6. **Consulter le journal d’activité (`journal_api`)** : filtrable par clé et par statut HTTP (`2xx`, `4xx`, `5xx`), affichant date, méthode, chemin, statut HTTP, durée (ms), IP client et code d’erreur éventuel.
+
+### Clés anonymisées (bots marketing)
+
+Une clé cochée **anonymisée** (`cle_api.anonymisee`, exposé par `/moi` dans `cle.anonymisee`) reste limitée par ses scopes et, en plus, n’accède qu’aux routes qui n’exposent aucune donnée personnelle :
+
+- `GET /reservations` : le champ `client` vaut `null` et le filtre `client_id` est refusé ;
+- `GET /encaissements`, `GET /dashboard/pilotage`, `GET /dashboard/petits-dejeuners` ;
+- `GET /hotel`, la structure des chambres (`/chambres`, `/types-chambre`, `/chambres-virtuelles`, `/occupations`) et les catalogues (`/produits`, `/taxes-sejour`, `/etiquettes`, `/modes-paiement`).
+
+Toute autre route (fiche d’une réservation, clients, dashboard d’exploitation, écritures…) répond `403 cle_anonymisee`.
 
 ### Traçabilité dans l’historique métier
 
@@ -186,6 +197,7 @@ En cas d’erreur de validation Pydantic/FastAPI (`422`), le champ additionnel `
 | `401` | `cle_api_invalide` | Clé inconnue, suspendue, expirée ou révoquée (`WWW-Authenticate: Bearer`) |
 | `403` | `api_desactivee` | L’API est désactivée pour l’établissement |
 | `403` | `scope_insuffisant` | Le scope requis n’est pas accordé à cette clé |
+| `403` | `cle_anonymisee` | Route nominative refusée à une clé anonymisée |
 | `403` | `acces_refuse` | Opération réservée à l’administrateur actif de l’établissement |
 | `404` | `introuvable` | Ressource absente ou appartenant à un autre hôtel / une autre réservation |
 | `409` | `cle_idempotence_conflit` | Clé d’idempotence déjà utilisée pour un autre document |
@@ -247,7 +259,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 ---
 
-## 7. Référence complète des endpoints (110 opérations)
+## 7. Référence complète des endpoints (112 opérations)
 
 ### Système & Hôtel
 
@@ -339,13 +351,14 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | Méthode | Chemin | Scope requis | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/dashboard/exploitation` | `dashboard:read` | Indicateurs (`indicateurs`), mouvements, alertes, ménage, caisse (`caisse`) et activité (`activite`) pour `jour` |
-| `GET` | `/api/v1/dashboard/pilotage` | `dashboard:read` | Statistiques de pilotage sur `periode` (`mois_en_cours`, etc.) |
+| `GET` | `/api/v1/dashboard/pilotage` | `dashboard:read` | Statistiques de pilotage sur `periode` (`mois_en_cours`, etc.) ou sur une période libre `du`–`au` incluse (≤ 366 jours), avec détail jour par jour (`serie[].jour`, `nuits_vendables`, `nuits_occupees`) |
+| `GET` | `/api/v1/dashboard/petits-dejeuners` | `dashboard:read` | Petits-déjeuners servis par jour sur `du`–`au` inclus et coût de revient (`cout_unitaire_centimes`, défaut `550`) |
 
 ### Réservations, Séjours & Consommations
 
 | Méthode | Chemin | Scope requis | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/reservations` | `reservations:read` | Liste paginée avec `rcode` exposé (`statut`, `client_id`, `rcode`, `partenaire`, `date_debut`, `date_fin`, `jour`, `limit`, `offset`) |
+| `GET` | `/api/v1/reservations` | `reservations:read` | Liste paginée (`statut`, `client_id`, `rcode`, `partenaire`, `date_debut`, `date_fin`, `jour`, date de réservation `reservee_du`–`reservee_au` incluse, `limit`, `offset`) ; chaque ligne donne `rcode`, `date_creation`, `date_reservation`, `annulee_le`, `encaisse_centimes`, `hebergement_centimes`, `remises_centimes`, `hebergement_net_centimes`, `taxe_sejour_centimes`, `consommations_centimes` |
 | `POST` | `/api/v1/reservations` | `reservations:write` | Création atomique d’une réservation et de ses séjours initiaux |
 | `GET` | `/api/v1/reservations/{reservation_uuid}` | `reservations:read` | Fiche séjour complète (réservation, client, lignes, consommations, règlements, totaux, historique) |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}` | `reservations:write` | Modification partielle de la fiche réservation (et champs client liés si rattaché) |
@@ -383,6 +396,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 | Méthode | Chemin | Scope requis | Description |
 | --- | --- | --- | --- |
+| `GET` | `/api/v1/encaissements` | `reglements:read` | Tous les encaissements de `du` à `au` inclus (≤ 366 jours, filtre `mode`, paginé) : date, montant, moyen de paiement, réservation, avec `total_centimes` et `par_mode` sur la période |
 | `GET` | `/api/v1/reservations/{reservation_uuid}/reglements` | `reglements:read` | Liste les règlements d’une réservation |
 | `POST` | `/api/v1/reservations/{reservation_uuid}/reglements` | `reglements:write` | Ajoute un règlement (`mode`, `montant_centimes`) |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}/reglements/{reglement_id}` | `reglements:write` | Modifie un règlement non facturé |

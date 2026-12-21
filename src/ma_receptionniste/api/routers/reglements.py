@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from fastapi.encoders import jsonable_encoder
 
-from ma_receptionniste.api.dependances import exiger_scope
+from ma_receptionniste.api.dependances import ParametresPagination, exiger_scope, paginer, verifier_periode
 from ma_receptionniste.api.erreurs import ErreurApi
 from ma_receptionniste.api.schemas import ReglementCreationIn, ReglementPatchIn
 from ma_receptionniste.api_cles import ContexteAuthApi, ScopeApi
 from ma_receptionniste.consultations import fiche_sejour, id_reservation_par_uuid
 from ma_receptionniste.db import get_session
+from ma_receptionniste.metriques import lister_encaissements
 from ma_receptionniste.models import Reglement
 from ma_receptionniste.saisie import ajouter_reglement, modifier_reglement, supprimer_reglement
 
@@ -33,6 +34,29 @@ def _lire_instant_reglement_verifie(reservation_id: int, reglement_id: int) -> d
         if reglement is None or reglement.reservation_id != reservation_id:
             raise ErreurApi(404, "introuvable", "Ce règlement est introuvable pour cette réservation.")
         return reglement.date
+
+
+@router.get("/encaissements")
+def lister_encaissements_api(
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reglements_read, anonyme_ok=True))],
+    pagination: Annotated[ParametresPagination, Depends()],
+    du: Annotated[date, Query(description="Premier jour d'encaissement, inclus (heure de l'hôtel).")],
+    au: Annotated[date, Query(description="Dernier jour d'encaissement, inclus (heure de l'hôtel).")],
+    mode: Annotated[str | None, Query(description="Code d'un mode de paiement (voir `/modes-paiement`).")] = None,
+) -> dict:
+    """Liste tous les encaissements d'une période, toutes réservations confondues, du plus ancien au plus récent.
+
+    Chaque élément donne `date` (horodatée), `jour` (jour de l'hôtel), `montant_centimes` (négatif pour un
+    remboursement), `mode` et `mode_libelle` (Stripe, TPE, Stancer, OTA… tels que configurés), `ota`, et la
+    réservation (`reservation_uuid`, `rcode`, `partenaire`), sans nom de client. `total_centimes`, `nb` et
+    `par_mode` portent sur toute la période, pas seulement sur la page. Période : 366 jours au plus.
+
+    Scope requis : `reglements:read`.
+    """
+    verifier_periode(du, au)
+    releve = lister_encaissements(du, au, mode=mode)
+    page = paginer(releve.pop("items"), limit=pagination.limit, offset=pagination.offset)
+    return jsonable_encoder({**page, **releve})
 
 
 @router.get("/reservations/{reservation_uuid}/reglements")

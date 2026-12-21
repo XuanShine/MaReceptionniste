@@ -251,6 +251,7 @@ class ResumeCleApi:
     derniere_utilisation_le: datetime | None
     derniere_ip: str | None
     cree_par_nom: str | None
+    anonymisee: bool = False
 
 
 @dataclass(frozen=True)
@@ -297,6 +298,7 @@ class ContexteAuthApi:
     cle_prefixe: str
     scopes: frozenset[str]
     expire_le: datetime | None
+    anonymisee: bool = False
 
 
 def _utc(horodatage: datetime) -> datetime:
@@ -433,6 +435,7 @@ def _resumer_cle(cle: CleApi, noms_users: dict[int, str], maintenant: datetime) 
         derniere_utilisation_le=_utc(cle.derniere_utilisation_le) if cle.derniere_utilisation_le is not None else None,
         derniere_ip=cle.derniere_ip,
         cree_par_nom=noms_users.get(cle.cree_par_user_id) if cle.cree_par_user_id is not None else None,
+        anonymisee=bool(cle.anonymisee),
     )
 
 
@@ -492,6 +495,7 @@ def creer_cle_api(
     *,
     description: str | None = None,
     expire_le: datetime | None = None,
+    anonymisee: bool = False,
     mot_de_passe_admin: str,
 ) -> CreationCleApi:
     admin_id, hotel_id = _administrateur_courant()
@@ -518,6 +522,7 @@ def creer_cle_api(
             cree_par_user_id=admin.id,
             cree_le=maintenant,
             expire_le=expiration,
+            anonymisee=bool(anonymisee),
         )
         session.add(cle)
         session.commit()
@@ -542,6 +547,7 @@ def modifier_cle_api(
     description: str | None = None,
     scopes: Iterable[str],
     expire_le: datetime | None = None,
+    anonymisee: bool | None = None,
     mot_de_passe_admin: str,
 ) -> ResumeCleApi:
     admin_id, hotel_id = _administrateur_courant()
@@ -558,6 +564,8 @@ def modifier_cle_api(
         cle.description = description_propre
         cle.scopes_json = json.dumps(list(scopes_valides))
         cle.expire_le = expiration
+        if anonymisee is not None:
+            cle.anonymisee = bool(anonymisee)
         session.add(cle)
         session.commit()
         session.refresh(cle)
@@ -717,6 +725,7 @@ def authentifier_jeton_api(jeton: str) -> ContexteAuthApi | None:
             cle_prefixe=cle.prefixe,
             scopes=scopes,
             expire_le=expire_le,
+            anonymisee=bool(cle.anonymisee),
         )
 
 

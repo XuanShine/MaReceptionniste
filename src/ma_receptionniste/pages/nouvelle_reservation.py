@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import date, timedelta
 
 from nicegui import app, ui
@@ -30,6 +31,7 @@ from ma_receptionniste.reservation_wubook import (
     calculer_total_supplement_centimes,
     charger_offre_wubook,
     creer_reservation_wubook,
+    disponibilites_restantes_par_chambre,
     ecriture_reservation_wubook_autorisee,
     envoyer_email_confirmation_reservation_wubook,
     grouper_lignes_tableau_chambres,
@@ -138,6 +140,14 @@ async def nouvelle_reservation_page() -> None:
     mise_a_jour_montant_auto = False
     selections_chambres: dict[_CleSelection, dict[str, int]] = {}
     selections_supplements: dict[int, int] = {}
+    synchroniseurs_lignes: list[Callable[[dict[int, int]], None]] = []
+
+    def synchroniser_toutes_les_lignes() -> None:
+        if offre_courante is None:
+            return
+        dispos_restantes = disponibilites_restantes_par_chambre(offre_courante, lignes_chambres_courantes())
+        for synchroniser in synchroniseurs_lignes:
+            synchroniser(dispos_restantes)
 
     def lire_dates() -> tuple[date, date] | None:
         try:
@@ -471,6 +481,7 @@ async def nouvelle_reservation_page() -> None:
 
     @ui.refreshable
     def section_chambres() -> None:
+        synchroniseurs_lignes.clear()
         if offre_courante is None:
             return
         groupes = grouper_lignes_tableau_chambres(offre_courante)
@@ -497,6 +508,7 @@ async def nouvelle_reservation_page() -> None:
 
                     for ligne in lignes:
                         _afficher_ligne_chambre(ligne)
+        synchroniser_toutes_les_lignes()
 
     def _afficher_ligne_chambre(ligne: LigneTableauChambreWubook) -> None:
         chambre = ligne.chambre
@@ -531,7 +543,7 @@ async def nouvelle_reservation_page() -> None:
 
             with ui.row().classes("justify-center"):
                 couleur_dispo = "negative" if dispo <= 0 else "positive"
-                (
+                badge_dispo = (
                     ui.badge(str(dispo))
                     .props(f"color={couleur_dispo}-soft text-color={couleur_dispo}")
                     .classes("px-2.5 py-1 font-semibold tabular-nums")
@@ -557,8 +569,13 @@ async def nouvelle_reservation_page() -> None:
                     )
                 label_depasse = ui.label("Dépasse dispo").classes("text-[10px] text-negative font-medium")
 
-        def synchroniser_ligne() -> None:
+        def synchroniser_ligne(dispos_restantes: dict[int, int]) -> None:
             qte = int(selections_chambres[cle]["quantite"])
+            dispo_restante = dispos_restantes.get(chambre.room_id, dispo)
+            badge_dispo.set_text(str(dispo_restante))
+            couleur = "negative" if dispo_restante <= 0 else "positive"
+            badge_dispo.props(f"color={couleur}-soft text-color={couleur}")
+            badge_dispo.update()
             label_qte.set_text(str(qte))
             if qte > 0:
                 bouton_moins.enable()
@@ -566,7 +583,7 @@ async def nouvelle_reservation_page() -> None:
             else:
                 bouton_moins.disable()
                 conteneur_ligne.classes(remove="nouvelle-resa-table-ligne-selectionnee")
-            depasse = qte > dispo
+            depasse = qte > 0 and dispo_restante < 0
             if depasse:
                 label_qte.classes(add="text-negative")
             else:
@@ -594,13 +611,13 @@ async def nouvelle_reservation_page() -> None:
             if actuel == 0 and nouvelle_qte > 0:
                 selections_chambres[cle]["adultes"] = _adultes_par_defaut(chambre, nouvelle_qte)
                 selections_chambres[cle]["enfants"] = 0
-            synchroniser_ligne()
+            synchroniser_toutes_les_lignes()
             section_occupation.refresh()
             actualiser_recapitulatif()
 
         bouton_moins.on_click(lambda: modifier_qte(-1))
         bouton_plus.on_click(lambda: modifier_qte(1))
-        synchroniser_ligne()
+        synchroniseurs_lignes.append(synchroniser_ligne)
 
     @ui.refreshable
     def section_supplements() -> None:

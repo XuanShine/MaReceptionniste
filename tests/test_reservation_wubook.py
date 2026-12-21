@@ -729,3 +729,68 @@ def test_nom_canal_lit_ancillary_origine_source():
         ),
     )
     assert _nom_canal(resa) == "Telephone"
+
+
+def test_disponibilites_restantes_liees_entre_reelle_et_virtuelle():
+    debut = date.today() + timedelta(days=1)
+    fin = debut + timedelta(days=3)
+    offre_base = _offre_test(debut, fin)
+    independante = rw.ChambreOffreWubook(
+        room_id=102,
+        nom="Suite",
+        raccourci="STE",
+        est_virtuelle=False,
+        parent_dispo_id=None,
+        parent_tarif_id=None,
+        dec_avail=0,
+        occupation_max=3,
+        adultes_max=3,
+        enfants_max=0,
+        disponibilite_min=4,
+        prix_par_nuit_centimes=((debut, 15000), (fin - timedelta(days=1), 15000)),
+        total_base_centimes=30000,
+        pension_defaut="nb",
+        pensions=offre_base.chambres[0].pensions,
+        channel_manager_uniquement=False,
+    )
+    virtuelle_dec = rw.ChambreOffreWubook(
+        room_id=101,
+        nom="Double Eco Single",
+        raccourci="DSU",
+        est_virtuelle=True,
+        parent_dispo_id=100,
+        parent_tarif_id=None,
+        dec_avail=1,
+        occupation_max=1,
+        adultes_max=1,
+        enfants_max=0,
+        disponibilite_min=1,
+        prix_par_nuit_centimes=((debut, 8000), (fin - timedelta(days=1), 8000)),
+        total_base_centimes=16000,
+        pension_defaut="nb",
+        pensions=offre_base.chambres[1].pensions,
+        channel_manager_uniquement=False,
+    )
+    offre = rw.OffreDisponibilitesWubook(
+        date_debut=debut,
+        date_fin=fin,
+        nb_nuits=2,
+        plan_tarifaire_id=0,
+        plan_tarifaire_nom="Parité WuBook",
+        chambres=(offre_base.chambres[0], virtuelle_dec, independante),
+        supplements=(),
+        avertissements=(),
+    )
+
+    assert rw.disponibilites_restantes_par_chambre(offre, ()) == {100: 2, 101: 1, 102: 4}
+    assert rw.disponibilites_restantes_par_chambre(
+        offre,
+        (rw.LigneChambreSelection(room_id=100, quantite=1, pension="nb", adultes=2, enfants=0),),
+    ) == {100: 1, 101: 0, 102: 4}
+    assert rw.disponibilites_restantes_par_chambre(
+        offre,
+        (
+            rw.LigneChambreSelection(room_id=100, quantite=1, pension="nb", adultes=2, enfants=0),
+            rw.LigneChambreSelection(room_id=101, quantite=2, pension="nb", adultes=2, enfants=0),
+        ),
+    ) == {100: -1, 101: -2, 102: 4}

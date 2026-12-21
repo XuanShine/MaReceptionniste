@@ -460,3 +460,63 @@ async def test_parametres_charge_et_enregistre_plan_tarifaire_wubook(user: User,
     user.find(marker="enregistrer-wubook").click()
     await user.should_see("Configuration WuBook enregistrée.", retries=20)
     assert lire_config_wubook_hotel().plan_tarifaire_id == 231177
+
+
+async def test_compteur_met_a_jour_disponibilites_liees_reelles_et_virtuelles(
+    user: User, base, monkeypatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-prod", plan_tarifaire_id=231177)
+    _mock_lecture_wubook(monkeypatch, date.today(), avail_100=2, avail_102=0)
+
+    await _connecter(user, base)
+    await user.open("/nouvelle-reservation")
+    user.find(marker="resa-wb-rechercher").click()
+    await user.should_see("1 personne", retries=20)
+
+    def etat_dispo(suffixe: str) -> tuple[str, str]:
+        b = next(iter(user.find(marker=f"resa-wb-dispo-{suffixe}").elements))
+        return b.text, str(b.props.get("text-color"))
+
+    def depasse_visible(suffixe: str) -> bool:
+        lbl = next(iter(user.find(marker=f"resa-wb-qte-{suffixe}").elements))
+        return "text-negative" in lbl._classes
+
+    pool_100 = ("100-bb", "100-nb", "101-bb", "101-nb")
+    for cle in pool_100:
+        assert etat_dispo(cle) == ("2", "positive")
+    assert etat_dispo("102-nb") == ("0", "negative")
+
+    # +1 sur la chambre réelle 100-bb -> les 4 lignes du pool passent à 1 (vert), 102 reste à 0
+    user.find(marker="resa-wb-plus-100-bb").click()
+    for cle in pool_100:
+        assert etat_dispo(cle) == ("1", "positive")
+    assert etat_dispo("102-nb") == ("0", "negative")
+    assert not depasse_visible("100-bb")
+
+    # +1 sur la chambre virtuelle liée 101-nb -> les 4 lignes du pool passent à 0 (rouge)
+    user.find(marker="resa-wb-plus-101-nb").click()
+    for cle in pool_100:
+        assert etat_dispo(cle) == ("0", "negative")
+    assert not depasse_visible("100-bb")
+    assert not depasse_visible("101-nb")
+
+    # +1 supplémentaire sur 101-nb (surbooking) -> -1 (rouge) et "Dépasse dispo" sur les lignes sélectionnées
+    user.find(marker="resa-wb-plus-101-nb").click()
+    for cle in pool_100:
+        assert etat_dispo(cle) == ("-1", "negative")
+    assert depasse_visible("100-bb")
+    assert depasse_visible("101-nb")
+    assert not depasse_visible("100-nb")
+
+    # -1 sur 100-bb -> remonte à 0 (rouge), plus de dépassement
+    user.find(marker="resa-wb-moins-100-bb").click()
+    for cle in pool_100:
+        assert etat_dispo(cle) == ("0", "negative")
+    assert not depasse_visible("101-nb")
+
+    # -1 sur 101-nb -> remonte à 1 (vert)
+    user.find(marker="resa-wb-moins-101-nb").click()
+    for cle in pool_100:
+        assert etat_dispo(cle) == ("1", "positive")
+    assert etat_dispo("102-nb") == ("0", "negative")

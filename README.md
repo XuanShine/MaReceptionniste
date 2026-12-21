@@ -196,7 +196,7 @@ La migration est idempotente ; un conflit de nom d'archive annule la transaction
 
 Une API REST JSON multi-tenant est montée sous `/api/v1` :
 - Documentation interactive : `/api/v1/docs` (Swagger UI), `/api/v1/redoc` (ReDoc) et `/api/v1/openapi.json` (schéma OpenAPI).
-- Guide complet & référence des 96 opérations : [docs/api.md](docs/api.md).
+- Guide complet & référence des 100 opérations : [docs/api.md](docs/api.md).
 
 - **Activation par établissement** : désactivée par défaut. Chaque administrateur d'hôtel peut l'activer/désactiver depuis l'entrée **API** (`/parametres/api`) en bas du menu latéral.
 - **Clés API & permissions granulaires** : chaque administrateur peut créer plusieurs clés (avec préréglages ou scopes par domaine en lecture/écriture, date d'expiration, suspension, régénération et révocation) et consulter le journal d'activité des appels.

@@ -90,7 +90,10 @@ DOMAINES_SCOPES: tuple[tuple[str, str, ScopeApi | None, ScopeApi | None, str], .
         "Réservations & séjours",
         ScopeApi.reservations_read,
         ScopeApi.reservations_write,
-        "Réservations, séjours, check-in, délogement, notes, consommations, étiquettes et taxes du séjour.",
+        (
+            "Réservations, séjours, file d’attente WuBook (Réservations Internet), "
+            "check-in, délogement, notes, consommations, étiquettes et taxes du séjour."
+        ),
     ),
     (
         "reglements",

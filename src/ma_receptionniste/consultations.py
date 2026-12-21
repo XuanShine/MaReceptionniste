@@ -1468,6 +1468,7 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
     ligne = {
         "id": reservation.id,
         "uuid": reservation.uuid,
+        "rcode": reservation.rcode,
         "client": reservation.nom_occupant or (reservation.client.nom if reservation.client else ""),
         "partenaire": reservation.partenaire,
         "chambres": ", ".join(noms),

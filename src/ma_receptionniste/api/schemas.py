@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,6 +20,11 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeDestinataire,
     ZoomPlanning,
+)
+from ma_receptionniste.reservations_internet import (
+    StatutFileReservationInternet,
+    StatutRapprochementWubook,
+    StatutReservationInternet,
 )
 
 
@@ -454,3 +460,156 @@ PeriodePilotage = Literal[
     "30_prochains_jours",
     "annee_en_cours",
 ]
+
+
+# --- Réservations Internet (File d'attente WuBook) ---
+
+
+class FiltreStatutFileInternet(StrEnum):
+    en_attente = "en_attente"
+    ignoree = "ignoree"
+    traitee = "traitee"
+    tous = "tous"
+
+
+class TarifNuitWubookOut(BaseModel):
+    jour: date
+    prix_centimes: int
+    code_pension: str | None = None
+
+
+class ChambreDemandeeWubookOut(BaseModel):
+    wubook_room_id: int
+    type_chambre_id: int | None
+    type_chambre: str | None
+    chambre_virtuelle_id: int | None
+    chambre_virtuelle: str | None
+    libelle: str
+    date_debut: date
+    date_fin: date
+    nuits: int
+    adultes: int
+    enfants: int
+    nom_occupant: str | None
+    montant_hebergement_centimes: int
+    taxe_sejour_estimee_centimes: int
+
+
+class ChambreDemandeeDetailWubookOut(ChambreDemandeeWubookOut):
+    tarifs_par_nuit: list[TarifNuitWubookOut]
+
+
+class ConsommationWubookOut(BaseModel):
+    libelle: str
+    quantite: int
+    prix_unitaire_centimes: int
+    montant_centimes: int
+    taux_tva_pour_mille: int
+    petit_dejeuner_inclus: bool
+
+
+class ReservationInternetResumeOut(BaseModel):
+    rcode: int
+    remplace_rcode: int | None
+    numero_reservation_partenaire: str | None
+    categorie: StatutReservationInternet
+    categorie_libelle: str
+    statut_file: StatutFileReservationInternet
+    ignoree: bool
+    statut_wubook: str
+    date_debut: date
+    date_fin: date
+    nuits: int
+    heure_arrivee: str | None
+    partenaire: str | None
+    id_channel: int
+    nom_occupant: str | None
+    adultes: int
+    enfants: int
+    personnes: int
+    chambres_resume: str
+    nb_chambres: int
+    chambres: list[ChambreDemandeeWubookOut]
+    montant_hebergement_centimes: int
+    montant_consommations_centimes: int
+    taxe_sejour_centimes: int
+    montant_wubook_centimes: int
+    montant_total_centimes: int
+    devise: str | None
+    date_reception: datetime | None
+    telecharge_le: datetime | None
+    date_traitement: datetime | None
+    date_annulation: datetime | None
+    deja_integree: bool
+    statut_rapprochement: StatutRapprochementWubook
+    reservation_id: int | None
+    reservation_uuid: str | None
+    reservation_statut: StatutReservation | None
+    reservation_rcode: int | None
+
+
+class ReservationInternetDetailOut(ReservationInternetResumeOut):
+    chambres: list[ChambreDemandeeDetailWubookOut]
+    email_occupant: str | None
+    telephone_occupant: str | None
+    pays: str | None
+    codes_remplaces: list[int]
+    consommations: list[ConsommationWubookOut]
+
+
+class PageReservationsInternetOut(BaseModel):
+    items: list[ReservationInternetResumeOut]
+    total: int
+    limit: int
+    offset: int
+    telecharge_le: datetime | None
+    cache_present: bool
+
+
+class ConsolidationTypeChambreJourOut(BaseModel):
+    wubook_room_id: int | None
+    type_chambre_id: int | None
+    libelle: str
+    chambres_nouvelles: int
+    chambres_modifications: int
+    chambres_annulations_sur_pms: int
+
+
+class ConsolidationJourWubookOut(BaseModel):
+    jour: date
+    nb_dossiers_actifs: int
+    nb_nouvelles: int
+    nb_modifications: int
+    nb_modifications_sur_pms: int
+    nb_annulations: int
+    nb_annulations_sur_pms: int
+    chambres_nouvelles: int
+    chambres_modifications: int
+    chambres_annulations_sur_pms: int
+    delta_chambres_estime: int
+    montant_hebergement_nouvelles_centimes: int
+    rcodes: list[int]
+    par_type_chambre: list[ConsolidationTypeChambreJourOut]
+
+
+class CompteursConsolidationWubookOut(BaseModel):
+    total_file_active: int
+    en_attente_nouvelles: int
+    en_attente_modifications: int
+    en_attente_annulations: int
+    ignorees: int
+    deja_integrees: int
+    doublons_rcode_exclus: int
+
+
+class ConsolidationWubookOut(BaseModel):
+    date_debut: date
+    date_fin: date
+    telecharge_le: datetime | None
+    cache_present: bool
+    compteurs: CompteursConsolidationWubookOut
+    rcodes_actifs: list[int]
+    rcodes_nouvelles_hors_pms: list[int]
+    rcodes_modifications_sur_pms: list[int]
+    rcodes_annulations_sur_pms: list[int]
+    par_date: list[ConsolidationJourWubookOut]

@@ -126,6 +126,7 @@ def lister_reservations_api(
     pagination: Annotated[ParametresPagination, Depends()],
     statut: Annotated[StatutReservation | None, Query()] = None,
     client_id: Annotated[int | None, Query()] = None,
+    rcode: Annotated[int | None, Query(description="Filtre exact sur le code réservation WuBook (`rcode`).")] = None,
     partenaire: Annotated[str | None, Query()] = None,
     date_debut: Annotated[date | None, Query()] = None,
     date_fin: Annotated[date | None, Query()] = None,
@@ -133,7 +134,8 @@ def lister_reservations_api(
 ) -> dict:
     """Liste les réservations avec filtres optionnels et pagination.
 
-    Filtres : `statut`, `client_id`, `partenaire`, `date_debut`, `date_fin`, `jour`.
+    Filtres : `statut`, `client_id`, `rcode`, `partenaire`, `date_debut`, `date_fin`, `jour`.
+    Chaque élément expose `rcode` (entier ou `null`) pour le rapprochement avec WuBook.
     Scope requis : `reservations:read`.
     """
     if jour is not None:
@@ -148,6 +150,8 @@ def lister_reservations_api(
 
     if statut is not None:
         lignes = [item for item in lignes if item["statut"] == statut]
+    if rcode is not None:
+        lignes = [item for item in lignes if item.get("rcode") == rcode]
     if partenaire is not None and partenaire.strip():
         cible = partenaire.strip().casefold()
         lignes = [item for item in lignes if (item.get("partenaire") or "").strip().casefold() == cible]

@@ -936,7 +936,7 @@ def _confirmer_encaissement_en_session(
     user_id: int | None = None,
     source_libelle: str = "en ligne",
     emettre_notification: bool = True,
-) -> list[NotificationPaiement]:
+) -> tuple[list[NotificationPaiement], bool]:
     notifications: list[NotificationPaiement] = []
     maintenant = datetime.now(UTC)
     if payment_intent_id and not lien.psp_payment_intent_id:
@@ -952,7 +952,7 @@ def _confirmer_encaissement_en_session(
                 lien.paye_le = maintenant
             lien.derniere_erreur = None
             session.add(lien)
-        return notifications
+        return notifications, False
 
     montant_final = (
         int(montant_centimes)
@@ -991,7 +991,7 @@ def _confirmer_encaissement_en_session(
                 montant_centimes=montant_final,
             )
         )
-    return notifications
+    return notifications, True
 
 
 def _confirmer_preautorisation_en_session(
@@ -1096,12 +1096,13 @@ def reconcilier_retour_public(
             amount_capturable = pi_obj.get("amount_capturable") if isinstance(pi_obj, dict) else None
 
             notifications: list[NotificationPaiement] = []
+            encaissement_cree = False
             with get_session(hotel_id) as session:
                 lien = session.exec(select(LienPaiement).where(LienPaiement.id == lien_id).with_for_update()).first()
                 if lien is not None:
                     config = session.get(ConfigurationPaiement, lien.configuration_paiement_id)
                     if payment_status == "paid" or pi_statut == "succeeded":
-                        notifications = _confirmer_encaissement_en_session(
+                        notifications, encaissement_cree = _confirmer_encaissement_en_session(
                             session,
                             hotel_id,
                             lien,
@@ -1124,6 +1125,10 @@ def reconcilier_retour_public(
                         )
                         session.commit()
             _publier_notifications(hotel_id, notifications)
+            if encaissement_cree:
+                from ma_receptionniste.paiements.partage import tenter_envoi_confirmation_paiement_auto
+
+                tenter_envoi_confirmation_paiement_auto(hotel_id, lien_id)
 
     return lire_contexte_public_lien(jeton_public, marquer_ouvert=False)
 
@@ -1375,6 +1380,8 @@ def traiter_webhook_psp(
             evt_db_id = existant.id
 
     notifications: list[NotificationPaiement] = []
+    encaissement_cree = False
+    lien_confirme_id: int | None = None
     try:
         with get_session(hotel_id) as session:
             config = session.get(ConfigurationPaiement, config_id)
@@ -1403,7 +1410,7 @@ def traiter_webhook_psp(
             assert config is not None
             resume = evt.type_brut
             if evt.type_normalise == TypeEvenementPSP.encaissement_reussi:
-                notifications = _confirmer_encaissement_en_session(
+                notifications, encaissement_cree = _confirmer_encaissement_en_session(
                     session,
                     hotel_id,
                     lien,
@@ -1412,6 +1419,8 @@ def traiter_webhook_psp(
                     payment_intent_id=evt.payment_intent_id,
                     charge_id=evt.charge_id,
                 )
+                if encaissement_cree:
+                    lien_confirme_id = lien.id
                 resume = f"Encaissement confirmé ({format_euros(lien.montant_encaisse_centimes)})"
             elif evt.type_normalise == TypeEvenementPSP.preautorisation_autorisee:
                 notifications = _confirmer_preautorisation_en_session(
@@ -1541,6 +1550,10 @@ def traiter_webhook_psp(
         raise
 
     _publier_notifications(hotel_id, notifications)
+    if encaissement_cree and lien_confirme_id is not None:
+        from ma_receptionniste.paiements.partage import tenter_envoi_confirmation_paiement_auto
+
+        tenter_envoi_confirmation_paiement_auto(hotel_id, lien_confirme_id)
     return {"statut": "traite", "event_id": evt.psp_event_id, "type": evt.type_normalise.value}
 
 
@@ -1588,7 +1601,7 @@ def capturer_preautorisation(
             if lien is None:
                 raise ErreurPaiement("Lien de paiement introuvable.")
             config = session.get(ConfigurationPaiement, lien.configuration_paiement_id)
-            notifications = _confirmer_encaissement_en_session(
+            notifications, encaissement_cree = _confirmer_encaissement_en_session(
                 session,
                 hid,
                 lien,
@@ -1604,6 +1617,10 @@ def capturer_preautorisation(
             session.refresh(lien)
             resume = _construire_resumes_liens(session, [lien])[0]
         _publier_notifications(hid, notifications)
+        if encaissement_cree:
+            from ma_receptionniste.paiements.partage import tenter_envoi_confirmation_paiement_auto
+
+            tenter_envoi_confirmation_paiement_auto(hid, lien_id)
         return resume
 
 

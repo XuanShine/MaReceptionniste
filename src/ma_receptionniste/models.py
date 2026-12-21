@@ -286,6 +286,7 @@ class TypeModeleEmailPaiement(StrEnum):
     lien_paiement = "lien_paiement"
     preautorisation = "preautorisation"
     relance_paiement = "relance_paiement"
+    confirmation_paiement = "confirmation_paiement"
 
 
 class CategorieProduit(StrEnum):

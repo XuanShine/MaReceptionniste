@@ -414,6 +414,15 @@ def definir_compte_actif(user_id: int, actif: bool, *, mot_de_passe_admin: str) 
         publier_desactivation_compte(hotel_id, user_id)
 
 
+def promouvoir_administrateur(user_id: int, *, mot_de_passe_admin: str) -> None:
+    """Donne le rôle administrateur à un utilisateur actif de l'établissement courant."""
+    with _operation_administrateur(mot_de_passe_admin) as (session, hotel_id, _):
+        compte, adhesion = _adhesion_existante(session, user_id, hotel_id)
+        if not compte.actif or not adhesion.actif:
+            raise ErreurCompte("Ce compte est inactif.")
+        adhesion.est_admin = True
+
+
 def reinitialiser_mot_de_passe_par_admin(
     user_id: int,
     *,

@@ -21,6 +21,7 @@ from ma_receptionniste.email_hotel import (
 )
 from ma_receptionniste.envoi_email import ErreurConfigurationEmail, valider_configuration_smtp
 from ma_receptionniste.facturation_odt import sante_gotenberg
+from ma_receptionniste.paiements import enregistrer_routes_paiements_publiques
 from ma_receptionniste.stockage import obtenir_stockage
 
 _LOGGER = logging.getLogger(__name__)
@@ -121,6 +122,7 @@ def enregistrer_routes_sante() -> None:
 
 enregistrer_routes_sante()
 enregistrer_routes_api()
+enregistrer_routes_paiements_publiques()
 
 
 def main(reload: bool = False) -> None:
@@ -152,6 +154,7 @@ def main(reload: bool = False) -> None:
     enregistrer_routes_recettes()
     enregistrer_routes_analyses()
     enregistrer_routes_api()
+    enregistrer_routes_paiements_publiques()
 
     with suppress(Exception):
         app.on_startup(demarrer_ecoute_redis)

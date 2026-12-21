@@ -47,8 +47,10 @@ from ma_receptionniste.models import (
     ChambreVirtuelle,
     Client,
     Consommation,
+    DemandeRemboursement,
     EtatChambre,
     Historique,
+    LienPaiement,
     ModeCalculTaxeSejour,
     ModePaiement,
     OccupationChambre,
@@ -1640,6 +1642,25 @@ def ajouter_reglement(reservation_id: int, mode: str, montant_centimes: int, use
         return reglement.id
 
 
+def _verifier_reglement_non_en_ligne(session: Session, reglement_id: int) -> None:
+    if (
+        session.exec(select(LienPaiement.id).where(LienPaiement.reglement_id == reglement_id).limit(1)).first()
+        is not None
+    ):
+        raise ReglementInvalide(
+            "Ce règlement est issu d’un paiement en ligne. Passez par une demande de remboursement pour le corriger."
+        )
+    if (
+        session.exec(
+            select(DemandeRemboursement.id).where(DemandeRemboursement.reglement_id == reglement_id).limit(1)
+        ).first()
+        is not None
+    ):
+        raise ReglementInvalide(
+            "Ce règlement correspond à un remboursement en ligne et ne peut pas être modifié ou supprimé manuellement."
+        )
+
+
 def modifier_reglement(
     reglement_id: int,
     mode: str,
@@ -1658,6 +1679,8 @@ def modifier_reglement(
             raise ReglementInvalide(
                 "Ce règlement est déjà facturé. Annulez la facture par un avoir avant de le modifier."
             )
+        assert reglement.id is not None
+        _verifier_reglement_non_en_ligne(session, reglement.id)
         meme_mode = reglement.mode == mode
         tz = fuseau_hotel(session)
         if meme_mode and reglement.montant_centimes == montant and _en_local(reglement.date, tz).date() == jour:
@@ -1694,6 +1717,8 @@ def supprimer_reglement(
             raise ReglementInvalide(
                 "Ce règlement est déjà facturé. Annulez la facture par un avoir avant de le supprimer."
             )
+        assert reglement.id is not None
+        _verifier_reglement_non_en_ligne(session, reglement.id)
         libelle = _libelle_reglement(session, reglement.mode, conserver=True)
         jour = _en_local(reglement.date, fuseau_hotel(session)).date()
         _journaliser(

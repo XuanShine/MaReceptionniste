@@ -9,6 +9,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from ma_receptionniste.email_hotel import (
+    CompteEmailIndisponible,
+    ConnexionEmailHotelImpossible,
+    ErreurEmailHotel,
+)
 from ma_receptionniste.etiquettes import EtiquetteInvalide
 from ma_receptionniste.evenements import EvenementInvalide
 from ma_receptionniste.facturation import (
@@ -19,6 +24,13 @@ from ma_receptionniste.facturation import (
     RemplacementInterdit,
 )
 from ma_receptionniste.modes_paiement import ModePaiementInvalide
+from ma_receptionniste.paiements import (
+    AccesPaiementAdminRefuse,
+    ConfigurationPaiementInvalide,
+    ConnexionPSPImpossible,
+    ErreurPaiement,
+    OperationPSPImpossible,
+)
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
     FacturationImpossible,
@@ -140,6 +152,54 @@ def enregistrer_gestionnaires_erreurs(api_app: FastAPI) -> None:
         message = str(exc)
         statut = 404 if "introuvable" in message.casefold() else 409
         return _reponse_erreur(request, statut, "facturation_impossible", message)
+
+    @api_app.exception_handler(AccesPaiementAdminRefuse)
+    async def _gerer_acces_paiement_refuse(request: Request, exc: AccesPaiementAdminRefuse) -> JSONResponse:
+        return _reponse_erreur(request, 403, "acces_refuse", str(exc))
+
+    @api_app.exception_handler(ErreurPaiement)
+    async def _gerer_erreur_paiement(request: Request, exc: ErreurPaiement) -> JSONResponse:
+        message = str(exc)
+        texte = message.casefold()
+        if isinstance(exc, ConnexionPSPImpossible):
+            return _reponse_erreur(request, 502, "connexion_psp_impossible", message)
+        if isinstance(exc, OperationPSPImpossible):
+            code_psp = exc.code or ""
+            if code_psp in {"reseau", "timeout"} or code_psp.startswith("http_5"):
+                statut = 502
+            elif "introuvable" in texte:
+                statut = 404
+            else:
+                statut = 409
+            return _reponse_erreur(request, statut, "operation_psp_impossible", message)
+        if isinstance(exc, ConfigurationPaiementInvalide):
+            statut = _statut_metier(message, defaut=400)
+            return _reponse_erreur(request, statut, "configuration_paiement_invalide", message)
+        if "introuvable" in texte:
+            return _reponse_erreur(request, 404, "introuvable", message)
+        mots_conflit_paiement = (
+            "seul",
+            "seule",
+            "déjà",
+            "n’est plus",
+            "n'est plus",
+            "n’est pas",
+            "n'est pas",
+            "supérieur au solde",
+        )
+        if any(mot in texte for mot in mots_conflit_paiement):
+            return _reponse_erreur(request, 409, "paiement_invalide", message)
+        return _reponse_erreur(request, 400, "paiement_invalide", message)
+
+    @api_app.exception_handler(ErreurEmailHotel)
+    async def _gerer_erreur_email_hotel(request: Request, exc: ErreurEmailHotel) -> JSONResponse:
+        message = str(exc)
+        if isinstance(exc, CompteEmailIndisponible):
+            return _reponse_erreur(request, 503, "messagerie_indisponible", message)
+        if isinstance(exc, ConnexionEmailHotelImpossible):
+            return _reponse_erreur(request, 502, "envoi_email_impossible", message)
+        statut = _statut_metier(message, defaut=400)
+        return _reponse_erreur(request, statut, "email_invalide", message)
 
     for exc_classe, code in (
         (FicheInvalide, "fiche_invalide"),

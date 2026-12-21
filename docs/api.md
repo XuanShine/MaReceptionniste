@@ -59,7 +59,7 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 - Format validé par `authentifier_jeton_api` : préfixe `mr_`, UUID de l’hôtel sur 32 caractères hexadécimaux, identifiant public de clé sur 8 caractères hexadécimaux, puis secret URL-safe (32 à 128 caractères).
 - Les réponses API hors documentation incluent `Cache-Control: no-store`.
 
-### Les 22 scopes granulaires (`ScopeApi`)
+### Les 24 scopes granulaires (`ScopeApi`)
 
 | Domaine | Scope | Accès autorisé |
 | --- | --- | --- |
@@ -74,6 +74,8 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 | Réservations & séjours | `reservations:write` | Réservations, séjours, check-in, délogement, notes, consommations, étiquettes, taxes du séjour |
 | Règlements | `reglements:read` | Consultation des règlements d’une réservation |
 | Règlements | `reglements:write` | Ajout, modification et suppression de règlements non facturés |
+| Paiements en ligne | `paiements:read` | Prestataires actifs (sans secret), liens de paiement et QR codes SVG |
+| Paiements en ligne | `paiements:write` | Liens, envois par e-mail, annulation, capture/libération et propositions de remboursement |
 | Facturation & devis | `factures:read` | Éléments facturables, aperçu, lecture de factures/avoirs/devis et téléchargement PDF |
 | Facturation & devis | `factures:write` | Émission de factures et d’avoirs, archivage de devis |
 | Événements & blocages | `evenements:read` | Consultation et filtrage des événements et blocages du planning |
@@ -92,11 +94,11 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 
 | Préréglage | Scopes inclus |
 | --- | --- |
-| `lecture_seule` (« Lecture seule ») | Tous les scopes `*:read` (11 scopes) |
-| `reception` (« Réception / Opérations ») | `hotel:read`, `chambres:read`, `chambres:write`, `disponibilites:read`, `clients:read`, `clients:write`, `reservations:read`, `reservations:write`, `reglements:read`, `reglements:write`, `factures:read`, `evenements:read`, `produits:read`, `taxes_sejour:read`, `referentiels:read` |
+| `lecture_seule` (« Lecture seule ») | Tous les scopes `*:read` (12 scopes) |
+| `reception` (« Réception / Opérations ») | `hotel:read`, `chambres:read`, `chambres:write`, `disponibilites:read`, `clients:read`, `clients:write`, `reservations:read`, `reservations:write`, `reglements:read`, `reglements:write`, `paiements:read`, `paiements:write`, `factures:read`, `evenements:read`, `produits:read`, `taxes_sejour:read`, `referentiels:read` |
 | `menage` (« Ménage / Gouvernante ») | `chambres:read`, `chambres:write`, `disponibilites:read`, `reservations:read` |
-| `comptabilite` (« Comptabilité / Facturation ») | `hotel:read`, `clients:read`, `reservations:read`, `reglements:read`, `reglements:write`, `factures:read`, `factures:write`, `produits:read`, `taxes_sejour:read`, `referentiels:read`, `dashboard:read` |
-| `complet` (« Accès complet ») | Les 22 scopes en lecture et écriture |
+| `comptabilite` (« Comptabilité / Facturation ») | `hotel:read`, `clients:read`, `reservations:read`, `reglements:read`, `reglements:write`, `paiements:read`, `factures:read`, `factures:write`, `produits:read`, `taxes_sejour:read`, `referentiels:read`, `dashboard:read` |
+| `complet` (« Accès complet ») | Les 24 scopes en lecture et écriture |
 
 ---
 
@@ -113,7 +115,7 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 - **Bornes inclusives** : utilisées pour `date_debut` / `date_fin` des événements et `date_debut_validite` / `date_fin_validite` des taxes de séjour.
 
 ### Identifiants & énumérations
-- **UUID** : identifiants des établissements, des clés API, des réservations (`reservation_uuid`), des factures/avoirs (`facture_uuid`) et des devis (`devis_uuid`).
+- **UUID** : identifiants des établissements, des clés API, des réservations (`reservation_uuid`), des liens de paiement (`lien_uuid`), des factures/avoirs (`facture_uuid`) et des devis (`devis_uuid`).
 - **Entiers** : identifiants des chambres (`chambre_id`), types (`type_id`), chambres virtuelles (`virtuelle_id`), occupations (`occupation_id`), clients (`client_id`), séjours (`sejour_id`), consommations (`consommation_id`), règlements (`reglement_id`), lignes de taxe (`ligne_id`), produits (`produit_id`), taxes (`taxe_id`), étiquettes (`etiquette_id`) et événements (`evenement_id`).
 - **Codes chaînes** : `modes-paiement` (`especes`, `carte`, `virement`, `cheque`, `ota`, ou code généré) et `couleurs-importance` (`bloquant`, `attention`, `informative`).
 
@@ -176,10 +178,12 @@ En cas d’erreur de validation Pydantic/FastAPI (`422`), le champ additionnel `
 | `400` | `cle_idempotence_invalide` | La clé d’idempotence n’est pas un UUID valide |
 | `400` / `404` / `409` | `sejour_invalide` / `conflit_sejour` | Date incohérente, chambre indisponible/bloquée, séjour introuvable |
 | `400` / `404` / `409` | `fiche_invalide`, `catalogue_invalide`, `produit_invalide`, `reglement_invalide`, `evenement_invalide`, `etiquette_invalide`, `taxe_sejour_invalide`, `mode_paiement_invalide` | Règle métier non satisfaite sur le domaine correspondant |
+| `400` / `404` / `409` | `paiement_invalide`, `configuration_paiement_invalide`, `email_invalide` | Règle métier de paiement en ligne ou d’envoi d’e-mail non satisfaite |
 | `401` | `authentification_requise` | En-tête `Authorization: Bearer ...` absent ou mal formé (`WWW-Authenticate: Bearer`) |
 | `401` | `cle_api_invalide` | Clé inconnue, suspendue, expirée ou révoquée (`WWW-Authenticate: Bearer`) |
 | `403` | `api_desactivee` | L’API est désactivée pour l’établissement |
 | `403` | `scope_insuffisant` | Le scope requis n’est pas accordé à cette clé |
+| `403` | `acces_refuse` | Opération réservée à l’administrateur actif de l’établissement |
 | `404` | `introuvable` | Ressource absente ou appartenant à un autre hôtel / une autre réservation |
 | `409` | `cle_idempotence_conflit` | Clé d’idempotence déjà utilisée pour un autre document |
 | `409` | `apercu_perime` | L’état du séjour a changé entre l’aperçu et l’émission |
@@ -190,6 +194,8 @@ En cas d’erreur de validation Pydantic/FastAPI (`422`), le champ additionnel `
 | `429` | `limite_requetes_atteinte` | Quota par minute dépassé sur la clé API (voir `Retry-After`) |
 | `429` | `trop_de_tentatives` | IP temporairement bloquée après 20 échecs d’authentification (5 min) |
 | `500` | `erreur_interne` | Erreur interne inattendue |
+| `404` / `409` / `502` | `operation_psp_impossible`, `connexion_psp_impossible`, `envoi_email_impossible` | Erreur de communication ou refus du prestataire de paiement / serveur e-mail |
+| `503` | `messagerie_indisponible` | Aucun compte e-mail actif (ou destinataire staging absent) pour envoyer le lien |
 | `503` | `pdf_indisponible` | Service de conversion PDF (LibreOffice / Gotenberg) indisponible |
 
 ---
@@ -238,7 +244,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 ---
 
-## 7. Référence complète des endpoints (97 opérations)
+## 7. Référence complète des endpoints (107 opérations)
 
 ### Système & Hôtel
 
@@ -370,6 +376,21 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | `POST` | `/api/v1/reservations/{reservation_uuid}/reglements` | `reglements:write` | Ajoute un règlement (`mode`, `montant_centimes`) |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}/reglements/{reglement_id}` | `reglements:write` | Modifie un règlement non facturé |
 | `DELETE` | `/api/v1/reservations/{reservation_uuid}/reglements/{reglement_id}` | `reglements:write` | Supprime un règlement non facturé (`204`) |
+
+### Paiements en ligne
+
+| Méthode | Chemin | Scope requis | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/paiements/configurations` | `paiements:read` | Liste les prestataires de paiement actifs (sans clé secrète ni secret de webhook) |
+| `GET` | `/api/v1/reservations/{reservation_uuid}/paiements/liens` | `paiements:read` | Liste les liens de paiement et cautions d’une réservation |
+| `POST` | `/api/v1/reservations/{reservation_uuid}/paiements/liens` | `paiements:write` | Crée un lien de paiement ou une pré-autorisation (montant en centimes) |
+| `GET` | `/api/v1/paiements/liens/{lien_uuid}` | `paiements:read` | Détail d’un lien de paiement et de ses demandes de remboursement |
+| `POST` | `/api/v1/paiements/liens/{lien_uuid}/annuler` | `paiements:write` | Annule un lien de paiement encore payable |
+| `POST` | `/api/v1/paiements/liens/{lien_uuid}/envoyer-email` | `paiements:write` | Envoie/relance le lien ou une confirmation (`type_modele=confirmation_paiement`) par e-mail |
+| `GET` | `/api/v1/paiements/liens/{lien_uuid}/qrcode` | `paiements:read` | Télécharge le QR code SVG (`image/svg+xml`, paramètre `scale` 1 à 20) |
+| `POST` | `/api/v1/paiements/liens/{lien_uuid}/capturer` | `paiements:write` | Capture tout ou partie d’une pré-autorisation autorisée |
+| `POST` | `/api/v1/paiements/liens/{lien_uuid}/liberer` | `paiements:write` | Libère une pré-autorisation autorisée sans créer de règlement |
+| `POST` | `/api/v1/paiements/liens/{lien_uuid}/remboursements` | `paiements:write` | Propose un remboursement soumis à validation administrateur (`en_attente_validation`) |
 
 ### Facturation & Devis
 

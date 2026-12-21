@@ -65,6 +65,13 @@ TAGS_OPENAPI: list[dict[str, str]] = [
         "description": "Encaissements, modifications et suppressions des règlements rattachés aux réservations.",
     },
     {
+        "name": "Paiements en ligne",
+        "description": (
+            "Prestataires actifs (sans secret), liens de paiement, cautions (capture/libération), "
+            "envois par e-mail, QR codes SVG et propositions de remboursement soumises à validation admin."
+        ),
+    },
+    {
         "name": "Facturation & Devis",
         "description": (
             "Éléments facturables, aperçus, émission idempotente de factures et d'avoirs, "
@@ -80,7 +87,7 @@ API REST multi-tenant de **Ma Réceptionniste** montée sous `/api/v1`.
 - **Activation par établissement** : désactivée par défaut ; activée/désactivée par
   l'administrateur dans **Paramètres → API** (`/parametres/api`).
 - **Authentification** : en-tête `Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>`.
-- **Permissions granulaires** : 22 scopes en lecture/écriture par domaine vérifiés sur chaque route.
+- **Permissions granulaires** : 24 scopes en lecture/écriture par domaine vérifiés sur chaque route.
 - **Isolation multi-tenant** : chaque clé est liée à un unique hôtel sous PostgreSQL Row-Level Security (RLS).
 
 ### Conventions & comportements transverses

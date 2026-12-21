@@ -183,6 +183,13 @@ def enregistrer_ecoute_notification_paiement(callback: Callable[[int, Notificati
         _ABONNES_NOTIFICATIONS.append(callback)
 
 
+def _detacher_notifications(session: Session, notifications: list[NotificationPaiement]) -> None:
+    """Hydrate puis détache les notifications après commit pour publication hors session."""
+    for notif in notifications:
+        session.refresh(notif)
+        session.expunge(notif)
+
+
 def _publier_notifications(hotel_id: int, notifications: list[NotificationPaiement]) -> None:
     if not notifications or not _ABONNES_NOTIFICATIONS:
         return
@@ -1112,6 +1119,7 @@ def reconcilier_retour_public(
                             charge_id=charge_id if isinstance(charge_id, str) else None,
                         )
                         session.commit()
+                        _detacher_notifications(session, notifications)
                     elif (
                         pi_statut == "requires_capture"
                         and isinstance(amount_capturable, int)
@@ -1124,6 +1132,7 @@ def reconcilier_retour_public(
                             charge_id=charge_id if isinstance(charge_id, str) else None,
                         )
                         session.commit()
+                        _detacher_notifications(session, notifications)
             _publier_notifications(hotel_id, notifications)
             if encaissement_cree:
                 from ma_receptionniste.paiements.partage import tenter_envoi_confirmation_paiement_auto
@@ -1538,6 +1547,7 @@ def traiter_webhook_psp(
             evt_db.erreur = None
             session.add(evt_db)
             session.commit()
+            _detacher_notifications(session, notifications)
     except Exception as erreur:
         with get_session(hotel_id) as session:
             evt_db = session.get(EvenementWebhookPaiement, evt_db_id)
@@ -1614,6 +1624,7 @@ def capturer_preautorisation(
                 emettre_notification=False,
             )
             session.commit()
+            _detacher_notifications(session, notifications)
             session.refresh(lien)
             resume = _construire_resumes_liens(session, [lien])[0]
         _publier_notifications(hid, notifications)
@@ -1822,6 +1833,7 @@ def _executer_demande_remboursement(
                 )
             )
             session.commit()
+            _detacher_notifications(session, notifications)
             session.refresh(demande)
             resume = _charger_resume_demande(session, demande)
 
@@ -1907,6 +1919,7 @@ def demander_remboursement(
                 )
             )
         session.commit()
+        _detacher_notifications(session, notifications)
         session.refresh(demande)
         assert demande.id is not None
         demande_id = demande.id

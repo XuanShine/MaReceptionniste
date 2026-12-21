@@ -40,6 +40,7 @@ from ma_receptionniste.models import (
     Client,
     Consommation,
     ConsommationDate,
+    DemandeRemboursement,
     Devis,
     EtatChambre,
     Etiquette,
@@ -48,6 +49,7 @@ from ma_receptionniste.models import (
     Facture,
     Historique,
     ImportanceEvenement,
+    LienPaiement,
     OccupationChambre,
     Produit,
     ReglagesPlanning,
@@ -1683,6 +1685,25 @@ def fiche_sejour(reservation_id: int) -> dict | None:
         premiere_chambre = sejours[0].chambre_id if sejours else None
         consommations = sorted(reservation.consommations, key=lambda consommation: consommation.date)
         reglements = sorted(reservation.reglements, key=lambda reglement: reglement.date)
+        reglements_ids = [r.id for r in reglements if r.id is not None]
+        reglements_en_ligne_ids: set[int] = set()
+        if reglements_ids:
+            reglements_en_ligne_ids.update(
+                rid
+                for rid in session.exec(
+                    select(LienPaiement.reglement_id).where(LienPaiement.reglement_id.in_(reglements_ids))
+                ).all()
+                if rid is not None
+            )
+            reglements_en_ligne_ids.update(
+                rid
+                for rid in session.exec(
+                    select(DemandeRemboursement.reglement_id).where(
+                        DemandeRemboursement.reglement_id.in_(reglements_ids)
+                    )
+                ).all()
+                if rid is not None
+            )
         factures = sorted(reservation.factures, key=lambda facture: (facture.numero, facture.id or 0))
         annulees_ids = {facture.annule_facture_id for facture in factures if facture.annule_facture_id is not None}
         modes = modes_en_session(session)
@@ -1777,6 +1798,7 @@ def fiche_sejour(reservation_id: int) -> dict | None:
                     "libelle_mode": libelles.get(reglement.mode, reglement.mode),
                     "montant_centimes": reglement.montant_centimes,
                     "facture_id": reglement.facture_id,
+                    "en_ligne": reglement.id in reglements_en_ligne_ids,
                 }
                 for reglement in reglements
             ],

@@ -413,6 +413,7 @@ def _charger_contexte_email(
     *,
     email: str | None,
     type_modele: TypeModeleEmailPaiement | str | None,
+    email_facultatif: bool = False,
 ) -> tuple[ContenuEmailPaiement, str, str, str, TypeOperationPaiement, str, str]:
     with get_session_globale() as session_g:
         hotel = session_g.get(Hotel, hid)
@@ -472,7 +473,16 @@ def _charger_contexte_email(
             )
 
         brut_dest = next((c.strip() for c in candidats_email if c and c.strip()), None)
-        destinataire = _valider_adresse_destinataire(brut_dest)
+        if email_facultatif:
+            if brut_dest:
+                try:
+                    destinataire = _valider_adresse_destinataire(brut_dest)
+                except ErreurPaiement:
+                    destinataire = brut_dest
+            else:
+                destinataire = ""
+        else:
+            destinataire = _valider_adresse_destinataire(brut_dest)
 
         nom_client = (
             (reservation.nom_occupant.strip() if reservation and reservation.nom_occupant else "")
@@ -546,10 +556,17 @@ def preparer_contenu_email_paiement(
     email: str | None = None,
     type_modele: TypeModeleEmailPaiement | str | None = None,
     hotel_id: int | None = None,
+    email_facultatif: bool = False,
 ) -> ContenuEmailPaiement:
     """Prépare l'objet, le texte brut et le HTML d'un e-mail de paiement ou de confirmation."""
     hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
-    contenu, *_ = _charger_contexte_email(hid, lien_id, email=email, type_modele=type_modele)
+    contenu, *_ = _charger_contexte_email(
+        hid,
+        lien_id,
+        email=email,
+        type_modele=type_modele,
+        email_facultatif=email_facultatif,
+    )
     return contenu
 
 

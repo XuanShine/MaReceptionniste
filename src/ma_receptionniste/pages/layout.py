@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from weakref import WeakKeyDictionary
+from zoneinfo import ZoneInfo
 
 from nicegui import Client, app, ui
 
@@ -17,6 +18,7 @@ from ma_receptionniste.chiffrement import est_staging
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.pages.composants.logo import logo_marque
+from ma_receptionniste.pages.composants.notifications_paiement import ControleurNotificationsPaiement
 from ma_receptionniste.pages.composants.releve import Releve
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
@@ -44,6 +46,7 @@ CHEMIN_REGLAGES_PLANNING = "/parametres/planning"
 CHEMIN_ETIQUETTES = "/parametres/etiquettes"
 CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
 CHEMIN_EMAIL = "/parametres/email"
+CHEMIN_PAIEMENTS = "/parametres/paiements"
 CHEMIN_API = "/parametres/api"
 _CLE_MENU = "menu_etat"
 _CLE_LARGEUR_MENU = "menu_largeur"
@@ -311,6 +314,22 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
     if toujours_visible and _menu_cache():
         _definir_etat_menu(_largeur_menu())
 
+    hotel_tz_brut = (
+        ctx.hotel.timezone
+        if ctx is not None and ctx.hotel is not None
+        else (hotel_courant_info().timezone if hotel_courant_info() is not None else "Europe/Paris")
+    )
+    try:
+        fuseau_notifs = ZoneInfo(hotel_tz_brut or "Europe/Paris")
+    except Exception:
+        fuseau_notifs = ZoneInfo("Europe/Paris")
+    ctrl_notifs = ControleurNotificationsPaiement(
+        hotel_id=releve.etat_montage.hotel_id,
+        user_id=releve.etat_montage.user_id,
+        est_admin=admin_hotel,
+        fuseau=fuseau_notifs,
+    )
+
     reduit = _menu_reduit()
     tiroir = (
         ui.left_drawer(value=not _menu_cache(), fixed=True, bordered=True)
@@ -405,6 +424,13 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                         reduit=est_reduit,
                     )
                     _entree_menu(
+                        CHEMIN_PAIEMENTS,
+                        "Paiements en ligne",
+                        "credit_card",
+                        courant=actif == CHEMIN_PAIEMENTS,
+                        reduit=est_reduit,
+                    )
+                    _entree_menu(
                         CHEMIN_API,
                         "API",
                         "api",
@@ -449,6 +475,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                     avatar.tooltip(nom)
                 if not est_reduit:
                     ui.label(nom).classes("text-sm truncate flex-1").mark("utilisateur-actif")
+                ctrl_notifs.monter_bouton(reduit=est_reduit)
                 changer = (
                     ui.button(icon="switch_account", on_click=releve.ouvrir)
                     .props("flat round dense color=ardoise")

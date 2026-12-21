@@ -40,6 +40,8 @@ class ScopeApi(StrEnum):
     reservations_write = "reservations:write"
     reglements_read = "reglements:read"
     reglements_write = "reglements:write"
+    paiements_read = "paiements:read"
+    paiements_write = "paiements:write"
     factures_read = "factures:read"
     factures_write = "factures:write"
     evenements_read = "evenements:read"
@@ -98,6 +100,16 @@ DOMAINES_SCOPES: tuple[tuple[str, str, ScopeApi | None, ScopeApi | None, str], .
         ScopeApi.reglements_read,
         ScopeApi.reglements_write,
         "Consultation, encaissements, modifications et suppressions de règlements.",
+    ),
+    (
+        "paiements",
+        "Paiements en ligne",
+        ScopeApi.paiements_read,
+        ScopeApi.paiements_write,
+        (
+            "Prestataires actifs, liens de paiement, cautions, envois par e-mail, "
+            "QR codes et propositions de remboursement."
+        ),
     ),
     (
         "factures",
@@ -161,6 +173,8 @@ PREREGLAGES_SCOPES: dict[str, tuple[str, tuple[ScopeApi, ...]]] = {
             ScopeApi.reservations_write,
             ScopeApi.reglements_read,
             ScopeApi.reglements_write,
+            ScopeApi.paiements_read,
+            ScopeApi.paiements_write,
             ScopeApi.factures_read,
             ScopeApi.evenements_read,
             ScopeApi.produits_read,
@@ -185,6 +199,7 @@ PREREGLAGES_SCOPES: dict[str, tuple[str, tuple[ScopeApi, ...]]] = {
             ScopeApi.reservations_read,
             ScopeApi.reglements_read,
             ScopeApi.reglements_write,
+            ScopeApi.paiements_read,
             ScopeApi.factures_read,
             ScopeApi.factures_write,
             ScopeApi.produits_read,

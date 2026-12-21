@@ -463,7 +463,8 @@ class ControleurWhatsAppFiche:
                     ).props("flat dense color=primary").mark("btn-wa-fiche-template")
 
             with ui.column().classes(
-                "w-full gap-1.5 max-h-72 overflow-y-auto bg-slate-50 border border-slate-200 rounded-lg p-2"
+                "w-full flex-nowrap gap-1.5 max-h-72 overflow-y-auto overflow-x-hidden "
+                "bg-slate-50 border border-slate-200 rounded-lg p-2"
             ):
                 if not self.messages:
                     with ui.column().classes("w-full items-center justify-center gap-2 py-4"):

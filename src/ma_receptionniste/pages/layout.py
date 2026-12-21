@@ -50,6 +50,8 @@ CHEMIN_ETIQUETTES = "/parametres/etiquettes"
 CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
 CHEMIN_EMAIL = "/parametres/email"
 CHEMIN_PAIEMENTS = "/parametres/paiements"
+CHEMIN_WHATSAPP = "/whatsapp"
+CHEMIN_WHATSAPP_ADMIN = "/parametres/whatsapp"
 CHEMIN_API = "/parametres/api"
 _CLE_MENU = "menu_etat"
 _CLE_LARGEUR_MENU = "menu_largeur"
@@ -191,6 +193,7 @@ def _entrees_principales() -> tuple[_Entree, ...]:
             "cloud_download",
             CHEMIN_RESERVATIONS_INTERNET,
         ),
+        (CHEMIN_WHATSAPP, "WhatsApp", "chat", CHEMIN_WHATSAPP),
     )
 
 
@@ -431,6 +434,13 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                         "Paiements en ligne",
                         "credit_card",
                         courant=actif == CHEMIN_PAIEMENTS,
+                        reduit=est_reduit,
+                    )
+                    _entree_menu(
+                        CHEMIN_WHATSAPP_ADMIN,
+                        "WhatsApp",
+                        "forum",
+                        courant=actif == CHEMIN_WHATSAPP_ADMIN,
                         reduit=est_reduit,
                     )
                     _entree_menu(

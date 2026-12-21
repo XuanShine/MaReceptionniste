@@ -69,6 +69,7 @@ from ma_receptionniste.pages.composants.paiements_en_ligne import (
     charger_etat_paiements_en_ligne,
     monter_bloc_paiements_en_ligne,
 )
+from ma_receptionniste.pages.composants.whatsapp_fiche import ControleurWhatsAppFiche
 from ma_receptionniste.pages.layout import (
     ACTIF_DETAIL,
     CHEMIN_ETIQUETTES,
@@ -484,6 +485,28 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         est_admin=est_admin_echanges,
         fuseau=fuseau_echanges,
         obtenir_onglet=lambda: champs.get("onglet_echanges"),
+    )
+
+    def _lire_telephones_whatsapp() -> tuple[str | None, str | None]:
+        synchroniser_valeurs_depuis_champs(("telephone_occupant", "telephone"))
+        return (
+            str(valeurs.get("telephone_occupant") or "").strip() or None,
+            str(valeurs.get("telephone") or "").strip() or None,
+        )
+
+    hotel_id_wa = hotel_echanges.id if hotel_echanges is not None else None
+    whatsapp_ctrl = (
+        ControleurWhatsAppFiche(
+            reservation_id,
+            hotel_id_wa,
+            _lire_telephones_whatsapp,
+            user_id=user_id,
+            est_admin=est_admin_echanges,
+            fuseau=fuseau_echanges,
+            obtenir_onglet=lambda: champs.get("onglet_whatsapp"),
+        )
+        if not est_brouillon and reservation_id is not None and hotel_id_wa is not None
+        else None
     )
 
     def estimer_taxe_locale(debut: date, fin: date, adultes: int, enfants: int = 0) -> int:
@@ -3121,7 +3144,10 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 with ui.column().classes("gap-0 fiche-col-onglets"):
                     async def sur_changement_onglet_contacts(evenement) -> None:
                         await sauver_champs_modifies()
-                        await echanges_ctrl.sur_changement_onglet(str(getattr(evenement, "value", "") or ""))
+                        nom_onglet = str(getattr(evenement, "value", "") or "")
+                        await echanges_ctrl.sur_changement_onglet(nom_onglet)
+                        if whatsapp_ctrl is not None:
+                            await whatsapp_ctrl.sur_changement_onglet(nom_onglet)
 
                     champs.update(
                         _onglets_contacts(
@@ -3131,6 +3157,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                             rcode=donnees["reservation"]["rcode"],
                             notes_internes=donnees["reservation"]["notes_internes"],
                             echanges_vue=echanges_ctrl.vue,
+                            whatsapp_vue=whatsapp_ctrl.vue if whatsapp_ctrl is not None else None,
                             reservations_client_vue=reservations_client_vue,
                             aide_checkin=aide_checkin,
                         )
@@ -3933,6 +3960,7 @@ def _onglets_contacts(
     rcode: int | None,
     notes_internes: str | None,
     echanges_vue: Callable[[], None],
+    whatsapp_vue: Callable[[], None] | None = None,
     reservations_client_vue: Callable[[], None],
     aide_checkin: _AideCheckIn | None = None,
 ) -> dict[str, ui.element]:
@@ -3951,6 +3979,9 @@ def _onglets_contacts(
             with ui.tab("notes", CHAMPS_FICHE["notes"][1]).mark("onglet-notes") as onglet_notes:
                 _pastille_checkin(aide_checkin, 3, classes="ml-1.5")
             onglet_echanges = ui.tab("echanges", "Échanges").mark("onglet-echanges")
+            onglet_whatsapp = (
+                ui.tab("whatsapp", "WhatsApp").mark("onglet-whatsapp") if whatsapp_vue is not None else None
+            )
             onglet_reservations_client = ui.tab("reservations_client", "Anciennes Réservations").mark(
                 "onglet-reservations-client"
             )
@@ -4048,9 +4079,12 @@ def _onglets_contacts(
                 _actualiser_pastille_notes()
             with ui.tab_panel("echanges").classes("p-3"):
                 echanges_vue()
+            if whatsapp_vue is not None:
+                with ui.tab_panel("whatsapp").classes("p-3"):
+                    whatsapp_vue()
             with ui.tab_panel("reservations_client").classes("p-3"):
                 reservations_client_vue()
-    return {
+    refs_contacts = {
         "partenaire": partenaire,
         "numero_reservation_partenaire": numero_partenaire,
         "notes_client": notes_client,
@@ -4060,6 +4094,9 @@ def _onglets_contacts(
         "onglet_echanges": onglet_echanges,
         "onglet_reservations_client": onglet_reservations_client,
     }
+    if onglet_whatsapp is not None:
+        refs_contacts["onglet_whatsapp"] = onglet_whatsapp
+    return refs_contacts
 
 
 def _pastille(onglet: ui.tab, texte: str | None, *, force: bool = False) -> None:

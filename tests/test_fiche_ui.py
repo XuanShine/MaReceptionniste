@@ -1749,6 +1749,7 @@ async def test_onglets_contacts_ordre_et_onglet_echanges_vide(user: User) -> Non
         ("info", "Info"),
         ("notes", "Notes"),
         ("echanges", "Échanges"),
+        ("whatsapp", "WhatsApp"),
         ("reservations_client", "Anciennes Réservations"),
     ]
 

@@ -92,6 +92,7 @@ _INTERVALLE_TTL_NICEGUI_SEC = 60.0
 
 _ABONNES_DESACTIVATION: list[Callable[[int | None, int], None]] = []
 _ABONNES_PAIEMENTS: list[Callable[[int, dict[str, Any]], None]] = []
+_ABONNES_WHATSAPP: list[Callable[[int, int | None, str], None]] = []
 _TACHE_PUBSUB: asyncio.Task[None] | None = None
 
 
@@ -559,12 +560,41 @@ def publier_evenement_paiement(hotel_id: int, evenement: dict[str, Any]) -> None
             client.publish(_cle("paiements:evenement"), payload)
 
 
+def enregistrer_ecoute_whatsapp(callback: Callable[[int, int | None, str], None]) -> None:
+    if callback not in _ABONNES_WHATSAPP:
+        _ABONNES_WHATSAPP.append(callback)
+
+
+def desinscrire_ecoute_whatsapp(callback: Callable[[int, int | None, str], None]) -> None:
+    with suppress(ValueError):
+        _ABONNES_WHATSAPP.remove(callback)
+
+
+def publier_evenement_whatsapp(hotel_id: int, conversation_id: int | None, type_evt: str) -> None:
+    for callback in list(_ABONNES_WHATSAPP):
+        with suppress(Exception):
+            callback(hotel_id, conversation_id, type_evt)
+    client = _client_texte()
+    if client is not None:
+        with suppress(Exception):
+            payload = json.dumps(
+                {
+                    "instance": _INSTANCE_ID,
+                    "hotel_id": int(hotel_id),
+                    "conversation_id": int(conversation_id) if conversation_id is not None else None,
+                    "type_evt": str(type_evt),
+                }
+            )
+            client.publish(_cle("whatsapp:evenement"), payload)
+
+
 def _traiter_message_pubsub(
     canal: str,
     brut: str,
     *,
     canal_comptes: str,
     canal_paiements: str,
+    canal_whatsapp: str,
 ) -> bool:
     donnees = json.loads(brut)
     if not isinstance(donnees, dict) or donnees.get("instance") == _INSTANCE_ID:
@@ -585,6 +615,15 @@ def _traiter_message_pubsub(
             with suppress(Exception):
                 callback(hotel_id_p, dict(evenement))
         return True
+    if canal == canal_whatsapp:
+        hotel_id = int(donnees["hotel_id"])
+        conv_brut = donnees.get("conversation_id")
+        conversation_id = int(conv_brut) if conv_brut is not None else None
+        type_evt = str(donnees.get("type_evt") or "maj")
+        for callback in list(_ABONNES_WHATSAPP):
+            with suppress(Exception):
+                callback(hotel_id, conversation_id, type_evt)
+        return True
     return False
 
 
@@ -594,6 +633,7 @@ async def _boucle_pubsub() -> None:
         return
     canal_comptes = _cle("comptes:desactive")
     canal_paiements = _cle("paiements:evenement")
+    canal_whatsapp = _cle("whatsapp:evenement")
     while True:
         client = None
         pubsub = None
@@ -605,7 +645,7 @@ async def _boucle_pubsub() -> None:
                 socket_connect_timeout=5,
             )
             pubsub = client.pubsub()
-            await pubsub.subscribe(canal_comptes, canal_paiements)
+            await pubsub.subscribe(canal_comptes, canal_paiements, canal_whatsapp)
             async for message in pubsub.listen():
                 if message.get("type") != "message":
                     continue
@@ -614,6 +654,7 @@ async def _boucle_pubsub() -> None:
                     str(message["data"]),
                     canal_comptes=canal_comptes,
                     canal_paiements=canal_paiements,
+                    canal_whatsapp=canal_whatsapp,
                 )
         except asyncio.CancelledError:
             raise

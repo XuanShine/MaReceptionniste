@@ -207,6 +207,7 @@ def test_pubsub_redis_routage_deduplication_et_diffusion_webhook(
                 json.dumps({"instance": cache_redis._INSTANCE_ID, "hotel_id": hotel_id, "evenement": {"a": 1}}),
                 canal_comptes="mr:comptes:desactive",
                 canal_paiements="mr:paiements:evenement",
+                canal_whatsapp="mr:whatsapp:evenement",
             )
             is False
         )
@@ -219,6 +220,7 @@ def test_pubsub_redis_routage_deduplication_et_diffusion_webhook(
                 json.dumps({"instance": "autre-worker", "hotel_id": hotel_id, "user_id": 42}),
                 canal_comptes="mr:comptes:desactive",
                 canal_paiements="mr:paiements:evenement",
+                canal_whatsapp="mr:whatsapp:evenement",
             )
             is True
         )
@@ -236,6 +238,7 @@ def test_pubsub_redis_routage_deduplication_et_diffusion_webhook(
                 ),
                 canal_comptes="mr:comptes:desactive",
                 canal_paiements="mr:paiements:evenement",
+                canal_whatsapp="mr:whatsapp:evenement",
             )
             is True
         )

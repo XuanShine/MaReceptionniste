@@ -10,6 +10,8 @@ from wubook.handling_prices import HandlingPrices, PricingPlan
 from wubook.updating_availability import RoomDay, UpdatingAvailability
 
 from ma_receptionniste import reservation_wubook as rw
+from ma_receptionniste.email_hotel import ResultatEnvoiEmailHotel
+from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import Hotel, Reservation, Sejour
 from ma_receptionniste.reservations_internet import _assainir_payload_wubook, _nom_canal
 from ma_receptionniste.wubook import (
@@ -452,6 +454,7 @@ def test_creer_reservation_wubook_prod_payload_complet_sans_ecriture_locale(base
         montant_final_centimes=39000,
         prix_modifie=True,
         source_libelle="Office de tourisme",
+        surbooking=False,
     )
 
     assert len(appels) == 1
@@ -487,13 +490,12 @@ def test_creer_reservation_wubook_prod_payload_complet_sans_ecriture_locale(base
     assert customer["city"] == "06130 Grasse"
     assert customer["arrival_hour"] == "14:30"
     assert "Source de l'appel : Autre (Office de tourisme)" in customer["notes"]
-    assert "Prix modifié manuellement : 390,00\u00a0€ au lieu de 415,00\u00a0€" in customer["notes"] or (
-        "Prix modifié manuellement : 390,00 € au lieu de 415,00 €" in customer["notes"]
-    )
+    assert f"Prix modifié manuellement : {format_euros(39000)} au lieu de {format_euros(41500)}" in customer["notes"]
     assert "Remise fidélité" in customer["notes"]
     assert "Arrivée tardive possible." in customer["notes"]
     assert ancillary["Origine"] == {"Source": "Office de tourisme", "Application": "Ma Receptionniste"}
     assert ancillary["Tarif"]["Prix modifie"] == "Oui"
+    assert ancillary["Tarif"]["Surbooking"] == "Non"
     assert "Supplements" in ancillary
 
     with Session(base) as session:
@@ -501,15 +503,39 @@ def test_creer_reservation_wubook_prod_payload_complet_sans_ecriture_locale(base
         assert session.exec(select(Sejour)).all() == []
 
 
-def test_creer_reservation_wubook_refuse_depassement_pool_partage_et_source_autre_vide(base, monkeypatch):
+def test_grouper_lignes_tableau_chambres_par_capacite_et_prix_decroissant():
+    debut = date.today() + timedelta(days=1)
+    fin = debut + timedelta(days=3)
+    offre = _offre_test(debut, fin)
+    groupes = rw.grouper_lignes_tableau_chambres(offre)
+
+    assert [cap for cap, _ in groupes] == [1, 2]
+    assert [(item.chambre.room_id, item.pension.code, item.prix_unitaire_centimes) for item in groupes[0][1]] == [
+        (101, "bb", 18000),
+        (101, "nb", 16000),
+    ]
+    assert [(item.chambre.room_id, item.pension.code, item.prix_unitaire_centimes) for item in groupes[1][1]] == [
+        (100, "bb", 22000),
+        (100, "nb", 20000),
+    ]
+
+
+def test_creer_reservation_wubook_autorise_surbooking_pool_partage_et_valide_contraintes(base, monkeypatch):
     del base
     monkeypatch.setenv("APP_ENV", "prod")
     _configurer_wubook()
     debut = date.today() + timedelta(days=1)
     fin = debut + timedelta(days=3)
     offre = _offre_test(debut, fin)
+    appels = []
 
-    # 2 Double + 1 Virtuelle (même pool parent 100, capacité 2)
+    def faux_appel(*args):
+        appels.append(args)
+        return (0, {"rcode": 1799999010})
+
+    monkeypatch.setattr(rw, "_appeler_new_reservation_wubook", faux_appel)
+
+    # 2 Double + 1 Virtuelle (même pool parent 100, capacité 2) -> surbooking forcé avec ignore_avail=1
     demande_pool = rw.DemandeReservationWubook(
         date_debut=debut,
         date_fin=fin,
@@ -525,15 +551,36 @@ def test_creer_reservation_wubook_refuse_depassement_pool_partage_et_source_autr
         email="",
         telephone="",
         pays="FR",
-        adresse="",
-        code_postal="",
-        ville="",
         heure_arrivee="",
         notes="",
         montant_final_centimes=None,
     )
-    with pytest.raises(rw.ReservationWubookImpossible, match="Disponibilité partagée insuffisante"):
-        rw.creer_reservation_wubook(demande_pool, offre)
+    resultat = rw.creer_reservation_wubook(demande_pool, offre)
+    assert resultat.surbooking is True
+    assert len(appels) == 1
+    assert appels[0][12] == 1  # ignore_avail
+    assert "Surbooking forcé" in appels[0][5]["notes"]
+    assert appels[0][9]["Tarif"]["Surbooking"] == "Oui"
+
+    # Deux pensions différentes pour la même chambre -> refusé
+    demande_multi_pension = rw.DemandeReservationWubook(
+        date_debut=debut,
+        date_fin=fin,
+        chambres=(
+            rw.LigneChambreSelection(room_id=100, quantite=1, pension="bb", adultes=2, enfants=0),
+            rw.LigneChambreSelection(room_id=100, quantite=1, pension="nb", adultes=2, enfants=0),
+        ),
+        supplements=(),
+        source_appel="Email",
+        source_autre="",
+        nom="Test",
+        prenom="Pension",
+        email="",
+        telephone="",
+        pays="FR",
+    )
+    with pytest.raises(rw.ReservationWubookImpossible, match="une seule pension par chambre"):
+        rw.creer_reservation_wubook(demande_multi_pension, offre)
 
     demande_source = rw.DemandeReservationWubook(
         date_debut=debut,
@@ -547,15 +594,72 @@ def test_creer_reservation_wubook_refuse_depassement_pool_partage_et_source_autr
         email="",
         telephone="",
         pays="FR",
-        adresse="",
-        code_postal="",
-        ville="",
-        heure_arrivee="",
-        notes="",
-        montant_final_centimes=None,
     )
     with pytest.raises(rw.ReservationWubookImpossible, match="Précisez la source"):
         rw.creer_reservation_wubook(demande_source, offre)
+
+
+def test_valider_et_envoyer_email_confirmation_sans_notes_internes(base, monkeypatch):
+    del base
+    assert rw.valider_email_confirmation_wubook("  Claire@Example.com ") == "Claire@Example.com"
+    with pytest.raises(rw.ReservationWubookImpossible, match="e-mail client valide"):
+        rw.valider_email_confirmation_wubook("")
+    with pytest.raises(rw.ReservationWubookImpossible, match="e-mail client valide"):
+        rw.valider_email_confirmation_wubook("pas-un-email")
+
+    appels = []
+
+    def faux_envoi(**kwargs):
+        appels.append(kwargs)
+        return ResultatEnvoiEmailHotel(
+            destinataires_effectifs=(kwargs["destinataire"],),
+            redirige_staging=False,
+            destinataires_originaux=(kwargs["destinataire"],),
+        )
+
+    monkeypatch.setattr(rw, "envoyer_email_hotel", faux_envoi)
+    debut = date.today() + timedelta(days=2)
+    fin = debut + timedelta(days=2)
+    offre = _offre_test(debut, fin)
+    demande = rw.DemandeReservationWubook(
+        date_debut=debut,
+        date_fin=fin,
+        chambres=(rw.LigneChambreSelection(room_id=100, quantite=1, pension="bb", adultes=2, enfants=1),),
+        supplements=(rw.LigneSupplementSelection(oid=2, quantite=1),),
+        source_appel="Autre",
+        source_autre="Salon Interne",
+        nom="Martin",
+        prenom="Claire",
+        email="claire@example.com",
+        telephone="0601020304",
+        pays="FR",
+        heure_arrivee="15:00",
+        notes="Lit bébé merci",
+        montant_final_centimes=20000,
+        motif_prix_modifie="Accord patron secret",
+    )
+    resultat = rw.ResultatCreationWubook(
+        rcode=1799999999,
+        montant_calcule_centimes=23500,
+        montant_final_centimes=20000,
+        prix_modifie=True,
+        source_libelle="Salon Interne",
+        surbooking=True,
+    )
+
+    rw.envoyer_email_confirmation_reservation_wubook(demande, offre, resultat)
+    assert len(appels) == 1
+    mail = appels[0]
+    assert mail["destinataire"] == "claire@example.com"
+    assert "1799999999" in mail["sujet"]
+    assert "Double" in mail["texte"]
+    assert "Petit-déjeuner (BB)" in mail["texte"]
+    assert "Parking" in mail["texte"]
+    assert format_euros(20000) in mail["texte"]
+    assert "Lit bébé merci" in mail["texte"]
+    for secret_interne in ("Salon Interne", "Prix modifié", "Accord patron secret", "Surbooking", "Source de l'appel"):
+        assert secret_interne not in mail["texte"]
+        assert secret_interne not in mail["contenu_html"]
 
 
 def test_creer_reservation_wubook_masque_token_si_erreur_xmlrpc(base, monkeypatch):

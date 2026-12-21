@@ -1,3 +1,4 @@
+import html
 import logging
 import math
 from collections import defaultdict
@@ -12,12 +13,20 @@ from wubook import Wubook
 from wubook.handling_prices import HandlingPrices
 from wubook.updating_availability import UpdatingAvailability
 
+from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.disponibilites_wubook import (
     environnement_instance,
     upload_disponibilites_autorise,
 )
+from ma_receptionniste.email_hotel import (
+    ResultatEnvoiEmailHotel,
+    _parser_email_strict,
+    envoyer_email_hotel,
+)
 from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros, nuits
+from ma_receptionniste.models import Hotel
 from ma_receptionniste.saisie import FicheInvalide, normaliser_heure
+from ma_receptionniste.tenant import exiger_hotel_id
 from ma_receptionniste.wubook import identifiants_wubook_hotel, lire_config_wubook_hotel
 
 _LOGGER = logging.getLogger(__name__)
@@ -121,6 +130,14 @@ class LigneSupplementSelection:
 
 
 @dataclass(frozen=True, slots=True)
+class LigneTableauChambreWubook:
+    chambre: ChambreOffreWubook
+    pension: VariationPensionWubook
+    prix_unitaire_centimes: int
+    prix_nuit_moyen_centimes: int
+
+
+@dataclass(frozen=True, slots=True)
 class DemandeReservationWubook:
     date_debut: date
     date_fin: date
@@ -133,12 +150,12 @@ class DemandeReservationWubook:
     email: str
     telephone: str
     pays: str
-    adresse: str
-    code_postal: str
-    ville: str
-    heure_arrivee: str
-    notes: str
-    montant_final_centimes: int | None
+    adresse: str = ""
+    code_postal: str = ""
+    ville: str = ""
+    heure_arrivee: str = ""
+    notes: str = ""
+    montant_final_centimes: int | None = None
     motif_prix_modifie: str = ""
 
 
@@ -149,6 +166,7 @@ class ResultatCreationWubook:
     montant_final_centimes: int
     prix_modifie: bool
     source_libelle: str
+    surbooking: bool = False
 
 
 def wubook_est_branche(hotel_id: int | None = None) -> bool:
@@ -272,6 +290,40 @@ def verifier_disponibilites_selection(
     return erreurs
 
 
+def grouper_lignes_tableau_chambres(
+    offre: OffreDisponibilitesWubook,
+) -> list[tuple[int, list[LigneTableauChambreWubook]]]:
+    """Regroupe les couples (chambre, pension) par capacité croissante puis prix décroissant."""
+    nb_nuits = max(1, int(offre.nb_nuits))
+    groupes: dict[int, list[LigneTableauChambreWubook]] = defaultdict(list)
+    for chambre in offre.chambres:
+        capacite = max(1, int(chambre.occupation_max))
+        for pension in chambre.pensions:
+            prix_unitaire = calculer_total_chambre_unitaire_centimes(chambre, pension.code)
+            prix_nuit_moyen = round(prix_unitaire / nb_nuits)
+            groupes[capacite].append(
+                LigneTableauChambreWubook(
+                    chambre=chambre,
+                    pension=pension,
+                    prix_unitaire_centimes=prix_unitaire,
+                    prix_nuit_moyen_centimes=prix_nuit_moyen,
+                )
+            )
+    resultat: list[tuple[int, list[LigneTableauChambreWubook]]] = []
+    for capacite in sorted(groupes):
+        lignes = sorted(
+            groupes[capacite],
+            key=lambda item: (
+                -item.prix_unitaire_centimes,
+                item.chambre.nom.casefold(),
+                item.chambre.room_id,
+                item.pension.code,
+            ),
+        )
+        resultat.append((capacite, lignes))
+    return resultat
+
+
 def construire_notes_wubook(
     *,
     source_appel: str,
@@ -282,6 +334,7 @@ def construire_notes_wubook(
     montant_calcule_centimes: int,
     montant_final_centimes: int,
     motif_prix_modifie: str = "",
+    alertes_surbooking: Sequence[str] = (),
 ) -> str:
     lignes: list[str] = []
     source_propre = (source_appel or "").strip()
@@ -317,6 +370,9 @@ def construire_notes_wubook(
         if motif:
             note_prix = f"{note_prix} — Motif : {motif}"
         lignes.append(note_prix)
+
+    if alertes_surbooking:
+        lignes.append(f"Surbooking forcé : {' '.join(alertes_surbooking)}")
 
     remarques = (notes_client or "").strip()
     if remarques:
@@ -728,7 +784,9 @@ def creer_reservation_wubook(
 
     for index, ligne in enumerate(chambres_selectionnees, start=1):
         if ligne.room_id in vus:
-            raise ReservationWubookImpossible("Une chambre est présente plusieurs fois dans la sélection.")
+            raise ReservationWubookImpossible(
+                "WuBook n'accepte qu'une seule pension par chambre dans une même réservation."
+            )
         vus.add(ligne.room_id)
         chambre = chambres_offre.get(ligne.room_id)
         if chambre is None:
@@ -754,8 +812,8 @@ def creer_reservation_wubook(
         }
 
     erreurs_dispo = verifier_disponibilites_selection(offre, chambres_selectionnees)
-    if erreurs_dispo:
-        raise ReservationWubookImpossible(" ".join(erreurs_dispo))
+    surbooking = bool(erreurs_dispo)
+    ignore_avail = 1 if surbooking else 0
 
     supplements_selectionnes = tuple(ligne for ligne in demande.supplements if ligne.quantite > 0)
     supplements_offre = {supp.oid: supp for supp in offre.supplements}
@@ -807,6 +865,7 @@ def creer_reservation_wubook(
         montant_calcule_centimes=montant_calcule,
         montant_final_centimes=montant_final,
         motif_prix_modifie=demande.motif_prix_modifie,
+        alertes_surbooking=erreurs_dispo,
     )
 
     ancillary["Origine"] = {
@@ -818,6 +877,7 @@ def creer_reservation_wubook(
         "Montant calcule": format_euros(montant_calcule),
         "Montant final": format_euros(montant_final),
         "Prix modifie": "Oui" if prix_modifie else "Non",
+        "Surbooking": "Oui" if surbooking else "Non",
     }
     if details_supplements:
         ancillary["Supplements"] = details_supplements
@@ -850,7 +910,7 @@ def creer_reservation_wubook(
             ancillary,
             guests,
             0,
-            0,
+            ignore_avail,
             1,
         )
     except (OSError, XmlRpcError, ConnectionError, ValueError) as erreur:
@@ -861,11 +921,12 @@ def creer_reservation_wubook(
 
     rcode = _extraire_rcode_reponse(reponse, secret=token)
     _LOGGER.info(
-        "Réservation WuBook créée (rcode=%s, nuits=%s, source=%s, prix_modifie=%s)",
+        "Réservation WuBook créée (rcode=%s, nuits=%s, source=%s, prix_modifie=%s, surbooking=%s)",
         rcode,
         nuits(demande.date_debut, demande.date_fin),
         source_libelle,
         prix_modifie,
+        surbooking,
     )
     return ResultatCreationWubook(
         rcode=rcode,
@@ -873,4 +934,132 @@ def creer_reservation_wubook(
         montant_final_centimes=montant_final,
         prix_modifie=prix_modifie,
         source_libelle=source_libelle,
+        surbooking=surbooking,
+    )
+
+
+def valider_email_confirmation_wubook(email: str) -> str:
+    """Valide et normalise l'adresse e-mail destinataire de la confirmation."""
+    try:
+        adresse = _parser_email_strict(email, "L’adresse e-mail du client")
+    except Exception as erreur:
+        raise ReservationWubookImpossible(
+            "Renseignez une adresse e-mail client valide pour envoyer la confirmation."
+        ) from erreur
+    return adresse.addr_spec
+
+
+def _nom_hotel_confirmation(hotel_id: int | None = None) -> str:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hid)
+        nom = (hotel.nom or "").strip() if hotel is not None else ""
+    return nom or "Votre hôtel"
+
+
+def envoyer_email_confirmation_reservation_wubook(
+    demande: DemandeReservationWubook,
+    offre: OffreDisponibilitesWubook,
+    resultat: ResultatCreationWubook,
+    *,
+    hotel_id: int | None = None,
+) -> ResultatEnvoiEmailHotel:
+    """Envoie un e-mail de confirmation client sobre (sans aucune note interne)."""
+    email_valide = valider_email_confirmation_wubook(demande.email)
+    nom_hotel = _nom_hotel_confirmation(hotel_id)
+    chambres_offre = {chambre.room_id: chambre for chambre in offre.chambres}
+    supp_offre = {supp.oid: supp for supp in offre.supplements}
+
+    lignes_chambres_txt: list[str] = []
+    for ligne in demande.chambres:
+        if ligne.quantite <= 0:
+            continue
+        chambre = chambres_offre.get(ligne.room_id)
+        if chambre is None:
+            continue
+        pension = trouver_pension(chambre, ligne.pension)
+        libelle_pension = pension.libelle if pension is not None else ligne.pension.upper()
+        adultes_txt = f"{ligne.adultes} adulte{'s' if ligne.adultes > 1 else ''}"
+        occ_txt = f"{adultes_txt}, {ligne.enfants} enfant{'s' if ligne.enfants > 1 else ''}" if ligne.enfants else (
+            adultes_txt
+        )
+        lignes_chambres_txt.append(f"- {ligne.quantite}× {chambre.nom} — {libelle_pension} ({occ_txt})")
+
+    lignes_supp_txt: list[str] = []
+    for ligne in demande.supplements:
+        if ligne.quantite <= 0:
+            continue
+        supp = supp_offre.get(ligne.oid)
+        if supp is None:
+            continue
+        sous_total = calculer_total_supplement_centimes(supp, ligne.quantite, offre.nb_nuits)
+        suffixe = "/j" if supp.par_jour else ""
+        lignes_supp_txt.append(f"- {supp.nom} × {ligne.quantite}{suffixe} ({format_euros(sous_total)})")
+
+    nom_client = " ".join(filter(None, ((demande.prenom or "").strip(), (demande.nom or "").strip())))
+    nb_nuits = nuits(demande.date_debut, demande.date_fin)
+    nuits_txt = f"{nb_nuits} nuit{'s' if nb_nuits > 1 else ''}"
+    heure_txt = (demande.heure_arrivee or "").strip()
+    if heure_txt:
+        try:
+            heure_txt = normaliser_heure(heure_txt) or heure_txt
+        except FicheInvalide:
+            pass
+    remarques_client = (demande.notes or "").strip()
+
+    sujet = f"Confirmation de votre réservation n° {resultat.rcode} ({nom_hotel})"
+
+    blocs_txt = [
+        f"Bonjour {nom_client}," if nom_client else "Bonjour,",
+        "",
+        f"Nous vous confirmons votre réservation n° {resultat.rcode} à {nom_hotel}.",
+        "",
+        f"Arrivée : {demande.date_debut:%d/%m/%Y}" + (f" (à partir de {heure_txt})" if heure_txt else ""),
+        f"Départ : {demande.date_fin:%d/%m/%Y} ({nuits_txt})",
+        "",
+        "Chambres réservées :",
+        *lignes_chambres_txt,
+    ]
+    if lignes_supp_txt:
+        blocs_txt.extend(["", "Suppléments :", *lignes_supp_txt])
+    blocs_txt.extend(["", f"Montant total TTC : {format_euros(resultat.montant_final_centimes)}"])
+    if remarques_client:
+        blocs_txt.extend(["", "Remarques :", remarques_client])
+    blocs_txt.extend(["", "Nous restons à votre disposition pour toute question.", "", f"Cordialement,\n{nom_hotel}"])
+    texte = "\n".join(blocs_txt)
+
+    chambres_html = "".join(f"<li>{html.escape(item[2:])}</li>" for item in lignes_chambres_txt)
+    supp_html = (
+        f"<p><strong>Suppléments :</strong></p><ul>{''.join(f'<li>{html.escape(i[2:])}</li>' for i in lignes_supp_txt)}"
+        "</ul>"
+        if lignes_supp_txt
+        else ""
+    )
+    remarques_html = (
+        f"<p><strong>Remarques :</strong><br>{html.escape(remarques_client).replace(chr(10), '<br>')}</p>"
+        if remarques_client
+        else ""
+    )
+    arrivee_html = f"{demande.date_debut:%d/%m/%Y}" + (f" ({html.escape(heure_txt)})" if heure_txt else "")
+    salutation_html = f"Bonjour {html.escape(nom_client)}," if nom_client else "Bonjour,"
+    contenu_html = (
+        f"<p>{salutation_html}</p>"
+        f"<p>Nous vous confirmons votre réservation <strong>n° {resultat.rcode}</strong> "
+        f"à <strong>{html.escape(nom_hotel)}</strong>.</p>"
+        f"<p><strong>Arrivée :</strong> {arrivee_html}<br>"
+        f"<strong>Départ :</strong> {demande.date_fin:%d/%m/%Y} ({nuits_txt})</p>"
+        f"<p><strong>Chambres réservées :</strong></p><ul>{chambres_html}</ul>"
+        f"{supp_html}"
+        f"<p><strong>Montant total TTC : {html.escape(format_euros(resultat.montant_final_centimes))}</strong></p>"
+        f"{remarques_html}"
+        f"<p>Nous restons à votre disposition pour toute question.</p>"
+        f"<p>Cordialement,<br>{html.escape(nom_hotel)}</p>"
+    )
+
+    return envoyer_email_hotel(
+        destinataire=email_valide,
+        sujet=sujet,
+        texte=texte,
+        contenu_html=contenu_html,
+        hotel_id=hotel_id,
     )

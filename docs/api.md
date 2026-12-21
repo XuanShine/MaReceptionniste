@@ -70,7 +70,7 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 | Disponibilités & planning | `disponibilites:read` | Matrice de disponibilités, grille planning, résumé du jour (`/resume-jour`) |
 | Clients | `clients:read` | Liste, recherche et fiche client |
 | Clients | `clients:write` | Création et modification partielle de fiches clients |
-| Réservations & séjours | `reservations:read` | Liste et détail complet des réservations |
+| Réservations & séjours | `reservations:read` | Liste et détail complet des réservations, file d’attente WuBook (Réservations Internet) et consolidation par date |
 | Réservations & séjours | `reservations:write` | Réservations, séjours, check-in, délogement, notes, consommations, étiquettes, taxes du séjour |
 | Règlements | `reglements:read` | Consultation des règlements d’une réservation |
 | Règlements | `reglements:write` | Ajout, modification et suppression de règlements non facturés |
@@ -120,6 +120,9 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 Principales valeurs d’énumérations :
 - `EtatChambre` : `pret`, `non_pret`
 - `StatutReservation` : `option_devis`, `confirmee`, `en_cours`, `parti`, `annulee`, `no_show`
+- `StatutReservationInternet` : `nouvelle`, `modification`, `annulation`
+- `StatutFileReservationInternet` : `en_attente`, `ignoree`, `traitee`
+- `StatutRapprochementWubook` : `absente_pms`, `integree`, `modification_sur_dossier_pms`, `a_annuler_dans_pms`, `annulation_signalee_pms`, `annulation_ignoree_pms`, `annulee_dans_pms`
 - `ImportanceEvenement` : `bloquant`, `attention`, `informative`
 - `ModeCalculTaxeSejour` : `par_adulte_et_nuit`, `par_personne_et_nuit`, `forfait_sejour`
 - `StatutCollecteTaxe` : `a_collecter`, `collectee_ota`, `exoneree`
@@ -238,7 +241,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 ---
 
-## 7. Référence complète des endpoints (97 opérations)
+## 7. Référence complète des endpoints (100 opérations)
 
 ### Système & Hôtel
 
@@ -336,7 +339,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 | Méthode | Chemin | Scope requis | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/reservations` | `reservations:read` | Liste paginée (`statut`, `client_id`, `partenaire`, `date_debut`, `date_fin`, `jour`, `limit`, `offset`) |
+| `GET` | `/api/v1/reservations` | `reservations:read` | Liste paginée avec `rcode` exposé (`statut`, `client_id`, `rcode`, `partenaire`, `date_debut`, `date_fin`, `jour`, `limit`, `offset`) |
 | `POST` | `/api/v1/reservations` | `reservations:write` | Création atomique d’une réservation et de ses séjours initiaux |
 | `GET` | `/api/v1/reservations/{reservation_uuid}` | `reservations:read` | Fiche séjour complète (réservation, client, lignes, consommations, règlements, totaux, historique) |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}` | `reservations:write` | Modification partielle de la fiche réservation (et champs client liés si rattaché) |
@@ -361,6 +364,14 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | `DELETE` | `/api/v1/reservations/{reservation_uuid}/consommations/{consommation_id}` | `reservations:write` | Supprime une consommation non facturée (`204`) |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}/consommations/{consommation_id}/dates` | `reservations:write` | Coche/décoche une nuit sur une consommation récurrente |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}/consommations/{consommation_id}/chambre` | `reservations:write` | Réaffecte une consommation récurrente à une autre chambre |
+
+### Réservations Internet (WuBook)
+
+| Méthode | Chemin | Scope requis | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/reservations-internet` | `reservations:read` | Liste paginée de la file WuBook (`rcode`, `categorie`, `statut_file`, `partenaire`, `date_debut`, `date_fin`, `deja_integree`, `inclure_passees`, `limit`, `offset`) avec `telecharge_le` et `cache_present` |
+| `GET` | `/api/v1/reservations-internet/consolidation` | `reservations:read` | Consolidation et ventilation par date sur `[date_debut, date_fin)` (max 366 jours, `jours_avec_activite_seulement`) dédoublonnée par `rcode` avec la BDD PMS |
+| `GET` | `/api/v1/reservations-internet/{rcode}` | `reservations:read` | Détail complet d’un dossier WuBook de la file (chambres, tarifs par nuit, occupants, consommations/extras, montants en centimes, horodatages UTC, rapprochement PMS ; aucune donnée CB/VCC/token) |
 
 ### Règlements
 

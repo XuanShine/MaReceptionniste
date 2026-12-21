@@ -1,13 +1,14 @@
 import logging
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum, StrEnum
 from typing import Any
 from xmlrpc.client import Error as XmlRpcError
+from zoneinfo import ZoneInfo
 
 from fetching_reservations import (
     BookedDay,
@@ -42,6 +43,7 @@ from ma_receptionniste.facturation import (
     aujourd_hui_hotel,
     centimes,
     format_euros,
+    fuseau_hotel,
     heure_hotel,
     montant_consommation,
     montant_ligne,
@@ -54,12 +56,14 @@ from ma_receptionniste.models import (
     ChambreVirtuelle,
     Client,
     Consommation,
+    Historique,
     Produit,
     Reglement,
     Reservation,
     ReservationInternetIgnoree,
     Sejour,
     StatutReservation,
+    TaxeSejour,
     TypeChambre,
 )
 from ma_receptionniste.modes_paiement import modes_en_session
@@ -82,6 +86,8 @@ from ma_receptionniste.sejours import (
 )
 from ma_receptionniste.taxes_sejour import (
     estimer_taxe_sejour_en_session,
+    quantite_taxe_pour_sejour,
+    resoudre_taxes_par_defaut_pour_nuits,
     synchroniser_taxes_sejour_en_session,
 )
 from ma_receptionniste.tenant import exiger_hotel_id
@@ -156,6 +162,22 @@ class StatutReservationInternet(StrEnum):
     nouvelle = "nouvelle"
     modification = "modification"
     annulation = "annulation"
+
+
+class StatutFileReservationInternet(StrEnum):
+    en_attente = "en_attente"
+    ignoree = "ignoree"
+    traitee = "traitee"
+
+
+class StatutRapprochementWubook(StrEnum):
+    absente_pms = "absente_pms"
+    integree = "integree"
+    modification_sur_dossier_pms = "modification_sur_dossier_pms"
+    a_annuler_dans_pms = "a_annuler_dans_pms"
+    annulation_signalee_pms = "annulation_signalee_pms"
+    annulation_ignoree_pms = "annulation_ignoree_pms"
+    annulee_dans_pms = "annulee_dans_pms"
 
 
 STATUT_RESERVATION_INTERNET: dict[StatutReservationInternet, tuple[str, str]] = {
@@ -2106,3 +2128,874 @@ def _construire_notes_informatiques(
         lignes.append(" · ".join(morceaux))
 
     return "\n".join(lignes) or None
+
+
+@dataclass(frozen=True, slots=True)
+class _ContexteLectureFile:
+    tz: ZoneInfo
+    aujourd_hui: date
+    veille: date
+    en_cache_dict: dict[int, WubookReservation]
+    en_base: dict[int, Reservation]
+    ignorees: set[tuple[int, str]]
+    annulations_traitees: dict[int, bool]
+    types_par_wubook: dict[int, TypeChambre]
+    types_par_id: dict[int, TypeChambre]
+    virtuelles_par_wubook: dict[int, ChambreVirtuelle]
+    produits_par_nom: dict[str, Produit]
+    produits_par_addon: dict[int, Produit]
+    produit_pdj: tuple[str, int]
+    taxes_defaut: list[TaxeSejour]
+    dates_modif_historique: dict[int, datetime]
+    noms_chambres: dict[int, str]
+    noms_ancillary: dict[int, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _EtatRapprochement:
+    statut_file: StatutFileReservationInternet
+    ignoree: bool
+    deja_integree: bool
+    statut_rapprochement: StatutRapprochementWubook
+    liee: Reservation | None
+    codes_remplaces: tuple[int, ...]
+    date_traitement: datetime | None
+
+
+def _normaliser_dt_utc(moment: datetime | None, tz: ZoneInfo) -> datetime | None:
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=tz).astimezone(UTC)
+    return moment.astimezone(UTC)
+
+
+def _codes_remplaces_locaux(
+    reservation: WubookReservation,
+    en_cache_dict: dict[int, WubookReservation],
+    codes_locaux: set[int],
+) -> tuple[int, ...]:
+    codes: list[int] = []
+    vus = {reservation.code}
+    precedent = reservation.modification.replaces
+    while precedent is not None:
+        if precedent in vus:
+            break
+        vus.add(precedent)
+        codes.append(precedent)
+        if precedent in codes_locaux:
+            break
+        ancienne = en_cache_dict.get(precedent)
+        if ancienne is None:
+            break
+        suivant = ancienne.modification.replaces
+        if ancienne.modification.superseded and suivant == ancienne.code:
+            break
+        precedent = suivant
+    return tuple(codes)
+
+
+def _periodes_chambre_lecture(reservation: WubookReservation, booked_room: BookedRoom) -> list[_PeriodeChambre]:
+    if not booked_room.days:
+        if reservation.departure <= reservation.arrival:
+            return [_PeriodeChambre(reservation.arrival, reservation.departure, 0, 0)]
+        total_nuits = nuits(reservation.arrival, reservation.departure)
+        nb_chambres = max(len(reservation.booked_rooms), len(reservation.room_ids), 1)
+        prix_nuit = round(reservation.amount * 100 / (total_nuits * nb_chambres))
+        return [
+            _PeriodeChambre(
+                reservation.arrival, reservation.departure, prix_nuit, montant_ligne(prix_nuit, total_nuits)
+            )
+        ]
+
+    jours = [(jour.day, round(jour.price * 100)) for jour in sorted(booked_room.days, key=lambda item: item.day)]
+    periodes: list[_PeriodeChambre] = []
+    debut, montant = jours[0]
+    fin = debut + timedelta(days=1)
+    prix_nuit: int | None = montant
+    for jour, prix in jours[1:]:
+        if jour == fin:
+            montant += prix
+            if prix != prix_nuit:
+                prix_nuit = None
+        else:
+            periodes.append(_PeriodeChambre(debut, fin, prix_nuit, montant))
+            debut = jour
+            montant = prix
+            prix_nuit = prix
+        fin = jour + timedelta(days=1)
+    periodes.append(_PeriodeChambre(debut, fin, prix_nuit, montant))
+    return periodes
+
+
+def _estimer_taxe_sejour_avec_regles(
+    taxes_defaut: list[TaxeSejour],
+    debut: date,
+    fin: date,
+    adultes: int,
+    enfants: int,
+) -> int:
+    if fin <= debut:
+        return 0
+    jours = [debut + timedelta(days=ecart) for ecart in range((fin - debut).days)]
+    total = 0
+    for taxe, segment_jours in resoudre_taxes_par_defaut_pour_nuits(taxes_defaut, jours):
+        _, quantite = quantite_taxe_pour_sejour(taxe.mode_calcul, adultes, enfants, len(segment_jours))
+        total += quantite * taxe.prix_unitaire_centimes
+    return total
+
+
+def _charger_contexte_lecture_file(
+    session: Session,
+    en_cache_dict: dict[int, WubookReservation],
+    *,
+    aujourd_hui: date | None = None,
+    avec_sejours: bool = False,
+) -> _ContexteLectureFile:
+    tz = fuseau_hotel(session)
+    ref = aujourd_hui or aujourd_hui_hotel(session)
+    veille = ref - timedelta(days=1)
+
+    requete_res = select(Reservation).where(Reservation.rcode.is_not(None))
+    if avec_sejours:
+        requete_res = requete_res.options(selectinload(Reservation.sejours).selectinload(Sejour.chambre))
+    en_base = {int(res.rcode): res for res in session.exec(requete_res).all() if res.rcode is not None}
+    ignorees = {
+        (int(rcode), str(statut))
+        for rcode, statut in session.exec(
+            select(ReservationInternetIgnoree.rcode, ReservationInternetIgnoree.statut)
+        ).all()
+    }
+    annulations_traitees = {
+        int(rcode): bool(confirmee)
+        for rcode, confirmee in session.exec(
+            select(AnnulationInternetTraitee.rcode, AnnulationInternetTraitee.confirmee)
+        ).all()
+    }
+
+    types = list(session.exec(select(TypeChambre)).all())
+    types_par_id = {t.id: t for t in types if t.id is not None}
+    types_par_wubook = {int(t.wubook_id): t for t in types if t.wubook_id is not None}
+    virtuelles = list(session.exec(select(ChambreVirtuelle)).all())
+    virtuelles_par_wubook = {int(v.wubook_id): v for v in virtuelles if v.wubook_id is not None}
+
+    produits = list(session.exec(select(Produit)).all())
+    produits_par_nom = {p.nom.strip().lower(): p for p in produits}
+    produits_par_addon = {int(p.wubook_addon_id): p for p in produits if p.wubook_addon_id is not None}
+    produit_pdj_obj = produits_par_nom.get("petit-déjeuner") or produits_par_nom.get("petit-dejeuner")
+    produit_pdj = (
+        (produit_pdj_obj.nom, produit_pdj_obj.taux_tva_pour_mille)
+        if produit_pdj_obj is not None
+        else ("Petit-Déjeuner", TAUX_TVA_DEFAUT)
+    )
+
+    taxes_defaut = list(
+        session.exec(select(TaxeSejour).where(TaxeSejour.actif.is_(True), TaxeSejour.par_defaut.is_(True))).all()
+    )
+
+    rcodes_par_res_id: dict[int, int] = {}
+    for res in en_cache_dict.values():
+        if res.code in en_base and classer_reservation_wubook(res) == StatutReservationInternet.modification:
+            resa_locale = en_base[res.code]
+            if resa_locale.id is not None:
+                rcodes_par_res_id[resa_locale.id] = res.code
+    dates_modif_historique: dict[int, datetime] = {}
+    if rcodes_par_res_id:
+        entrees = session.exec(
+            select(Historique.reservation_id, Historique.date, Historique.description)
+            .where(Historique.reservation_id.in_(rcodes_par_res_id.keys()))
+            .where(Historique.description.like("Modification WuBook%"))
+            .order_by(Historique.date.desc(), Historique.id.desc())
+        ).all()
+        for res_id, date_histo, description in entrees:
+            rcode_cible = rcodes_par_res_id.get(res_id)
+            if (
+                rcode_cible is not None
+                and rcode_cible not in dates_modif_historique
+                and f"→ {rcode_cible})" in (description or "")
+            ):
+                normalise = _normaliser_dt_utc(date_histo, tz)
+                if normalise is not None:
+                    dates_modif_historique[rcode_cible] = normalise
+
+    noms_locaux = _noms_chambres_wubook(session)
+    noms_cache = _lire_cache_chambres_wubook() or {}
+    noms_chambres = {**noms_cache, **noms_locaux}
+    noms_ancillary = _noms_chambres_ancillary(en_cache_dict.values())
+
+    return _ContexteLectureFile(
+        tz=tz,
+        aujourd_hui=ref,
+        veille=veille,
+        en_cache_dict=en_cache_dict,
+        en_base=en_base,
+        ignorees=ignorees,
+        annulations_traitees=annulations_traitees,
+        types_par_wubook=types_par_wubook,
+        types_par_id=types_par_id,
+        virtuelles_par_wubook=virtuelles_par_wubook,
+        produits_par_nom=produits_par_nom,
+        produits_par_addon=produits_par_addon,
+        produit_pdj=produit_pdj,
+        taxes_defaut=taxes_defaut,
+        dates_modif_historique=dates_modif_historique,
+        noms_chambres=noms_chambres,
+        noms_ancillary=noms_ancillary,
+    )
+
+
+def _resoudre_statut_et_rapprochement(
+    reservation: WubookReservation,
+    categorie: StatutReservationInternet,
+    ctx: _ContexteLectureFile,
+) -> _EtatRapprochement:
+    direct = ctx.en_base.get(reservation.code)
+    est_ignoree = (reservation.code, categorie.value) in ctx.ignorees
+
+    if categorie == StatutReservationInternet.nouvelle:
+        if direct is not None:
+            return _EtatRapprochement(
+                statut_file=StatutFileReservationInternet.traitee,
+                ignoree=est_ignoree,
+                deja_integree=True,
+                statut_rapprochement=StatutRapprochementWubook.integree,
+                liee=direct,
+                codes_remplaces=(),
+                date_traitement=_normaliser_dt_utc(direct.date_creation, ctx.tz),
+            )
+        return _EtatRapprochement(
+            statut_file=(
+                StatutFileReservationInternet.ignoree if est_ignoree else StatutFileReservationInternet.en_attente
+            ),
+            ignoree=est_ignoree,
+            deja_integree=False,
+            statut_rapprochement=StatutRapprochementWubook.absente_pms,
+            liee=None,
+            codes_remplaces=(),
+            date_traitement=None,
+        )
+
+    if categorie == StatutReservationInternet.modification:
+        codes_remplaces = _codes_remplaces_locaux(reservation, ctx.en_cache_dict, set(ctx.en_base.keys()))
+        remplacee = next((ctx.en_base[c] for c in codes_remplaces if c in ctx.en_base), None)
+        if direct is not None:
+            date_traitement = ctx.dates_modif_historique.get(reservation.code) or _normaliser_dt_utc(
+                direct.date_creation, ctx.tz
+            )
+            return _EtatRapprochement(
+                statut_file=StatutFileReservationInternet.traitee,
+                ignoree=est_ignoree,
+                deja_integree=True,
+                statut_rapprochement=StatutRapprochementWubook.integree,
+                liee=direct,
+                codes_remplaces=codes_remplaces,
+                date_traitement=date_traitement,
+            )
+        return _EtatRapprochement(
+            statut_file=(
+                StatutFileReservationInternet.ignoree if est_ignoree else StatutFileReservationInternet.en_attente
+            ),
+            ignoree=est_ignoree,
+            deja_integree=False,
+            statut_rapprochement=(
+                StatutRapprochementWubook.modification_sur_dossier_pms
+                if remplacee is not None
+                else StatutRapprochementWubook.absente_pms
+            ),
+            liee=remplacee,
+            codes_remplaces=codes_remplaces,
+            date_traitement=None,
+        )
+
+    deja_integree = direct is not None
+    statut_local = StatutReservation(str(direct.statut)) if direct is not None else None
+    annul_traitee = ctx.annulations_traitees.get(reservation.code)
+    if statut_local in STATUTS_INACTIFS and direct is not None:
+        return _EtatRapprochement(
+            statut_file=StatutFileReservationInternet.traitee,
+            ignoree=est_ignoree,
+            deja_integree=True,
+            statut_rapprochement=StatutRapprochementWubook.annulee_dans_pms,
+            liee=direct,
+            codes_remplaces=(),
+            date_traitement=_normaliser_dt_utc(direct.annulee_le, ctx.tz),
+        )
+    if annul_traitee is not None:
+        if direct is None:
+            rapprochement = StatutRapprochementWubook.absente_pms
+        elif annul_traitee:
+            rapprochement = StatutRapprochementWubook.annulation_ignoree_pms
+        else:
+            rapprochement = StatutRapprochementWubook.annulation_signalee_pms
+        return _EtatRapprochement(
+            statut_file=StatutFileReservationInternet.traitee,
+            ignoree=est_ignoree,
+            deja_integree=deja_integree,
+            statut_rapprochement=rapprochement,
+            liee=direct,
+            codes_remplaces=(),
+            date_traitement=None,
+        )
+    return _EtatRapprochement(
+        statut_file=(
+            StatutFileReservationInternet.ignoree if est_ignoree else StatutFileReservationInternet.en_attente
+        ),
+        ignoree=est_ignoree,
+        deja_integree=deja_integree,
+        statut_rapprochement=(
+            StatutRapprochementWubook.a_annuler_dans_pms
+            if direct is not None
+            else StatutRapprochementWubook.absente_pms
+        ),
+        liee=direct,
+        codes_remplaces=(),
+        date_traitement=None,
+    )
+
+
+def _construire_dossier_file(
+    reservation: WubookReservation,
+    categorie: StatutReservationInternet,
+    ctx: _ContexteLectureFile,
+    *,
+    telecharge_le: datetime | None,
+    inclure_detail: bool = False,
+) -> dict:
+    etat = _resoudre_statut_et_rapprochement(reservation, categorie, ctx)
+
+    chambres_reservees = (
+        list(reservation.booked_rooms)
+        if reservation.booked_rooms
+        else [BookedRoom(room_id=room_id) for room_id in reservation.room_ids]
+    )
+    raw_occupancies = reservation.rest.get("rooms_occupancies")
+    rooms_occupancies = (
+        [item for item in raw_occupancies if isinstance(item, dict)] if isinstance(raw_occupancies, list) else []
+    )
+    occupant_principal = (_nom_client_wubook(reservation) or "").lower()
+
+    chambres: list[dict] = []
+    lignes_synthetiques: list[dict] = []
+    prochain_id = -1
+
+    for index, booked_room in enumerate(chambres_reservees):
+        periodes = _periodes_chambre_lecture(reservation, booked_room)
+        adultes_ch, enfants_ch, _ = _occupation_chambre(
+            reservation, booked_room, index, len(chambres_reservees), rooms_occupancies
+        )
+        guest_name = str(booked_room.ancillary.get("guest_name") or "").strip() or None
+        if guest_name and guest_name.lower() == occupant_principal:
+            guest_name = None
+
+        virtuelle = ctx.virtuelles_par_wubook.get(booked_room.room_id)
+        if virtuelle is not None:
+            type_chambre = ctx.types_par_id.get(virtuelle.type_chambre_id)
+            virt_id = virtuelle.id
+            virt_nom = virtuelle.nom_raccourci.strip() or (
+                type_chambre.libelle.strip() if type_chambre is not None and type_chambre.libelle else None
+            )
+        else:
+            type_chambre = ctx.types_par_wubook.get(booked_room.room_id)
+            virt_id = None
+            virt_nom = None
+
+        type_id = type_chambre.id if type_chambre is not None else None
+        type_nom = type_chambre.libelle.strip() if (type_chambre is not None and type_chambre.libelle) else None
+        libelle_ch = (
+            ctx.noms_chambres.get(booked_room.room_id)
+            or str(booked_room.ancillary.get("channel_room_name") or "").strip()
+            or ctx.noms_ancillary.get(booked_room.room_id)
+            or f"#{booked_room.room_id}"
+        )
+
+        nuits_pdj = (
+            frozenset(jour.day for jour in booked_room.days if _code_pension(jour).lower() == "bb")
+            if reservation.id_channel == _CANAL_BOOKING
+            else frozenset()
+        )
+        ch_heb = 0
+        ch_taxe = 0
+        ch_nuits = 0
+        for periode in periodes:
+            taxe_p = _estimer_taxe_sejour_avec_regles(
+                ctx.taxes_defaut, periode.debut, periode.fin, adultes_ch, enfants_ch
+            )
+            ch_heb += periode.montant_centimes
+            ch_taxe += taxe_p
+            ch_nuits += max(nuits(periode.debut, periode.fin), 0)
+            ligne = {
+                "id": prochain_id,
+                "chambre_id": None,
+                "date_debut": periode.debut,
+                "date_fin": periode.fin,
+                "adultes": adultes_ch,
+                "enfants": enfants_ch,
+                "montant": periode.montant_centimes,
+            }
+            dates_pdj = frozenset(jour for jour in nuits_pdj if periode.debut <= jour < periode.fin)
+            if dates_pdj:
+                ligne["pension_booking"] = _PetitDejeunerInclus(index, dates_pdj, ctx.produit_pdj)
+            lignes_synthetiques.append(ligne)
+            prochain_id -= 1
+
+        entree_chambre: dict[str, Any] = {
+            "wubook_room_id": booked_room.room_id,
+            "type_chambre_id": type_id,
+            "type_chambre": type_nom,
+            "chambre_virtuelle_id": virt_id,
+            "chambre_virtuelle": virt_nom,
+            "libelle": libelle_ch,
+            "date_debut": min(p.debut for p in periodes),
+            "date_fin": max(p.fin for p in periodes),
+            "nuits": ch_nuits,
+            "adultes": adultes_ch,
+            "enfants": enfants_ch,
+            "nom_occupant": guest_name,
+            "montant_hebergement_centimes": ch_heb,
+            "taxe_sejour_estimee_centimes": ch_taxe,
+        }
+        if inclure_detail:
+            entree_chambre["tarifs_par_nuit"] = [
+                {
+                    "jour": jour.day,
+                    "prix_centimes": round(jour.price * 100),
+                    "code_pension": _code_pension(jour) or None,
+                }
+                for jour in sorted(booked_room.days, key=lambda item: item.day)
+            ]
+        chambres.append(entree_chambre)
+
+    total_hebergement = sum(c["montant_hebergement_centimes"] for c in chambres)
+    consommations, _ = _construire_consommations(
+        reservation, total_hebergement, lignes_synthetiques, ctx.produits_par_nom, ctx.produits_par_addon
+    )
+    consommations = actualiser_petits_dejeuners_inclus(lignes_synthetiques, consommations)
+    total_consommations = sum(conso["montant"] for conso in consommations)
+    total_taxe = sum(c["taxe_sejour_estimee_centimes"] for c in chambres)
+    montant_wubook = round(reservation.amount * 100)
+    montant_total = total_hebergement + total_consommations + total_taxe
+
+    if chambres:
+        total_adultes = sum(c["adultes"] for c in chambres)
+        total_enfants = sum(c["enfants"] for c in chambres)
+    else:
+        total_adultes = max(reservation.adults if reservation.adults is not None else 1, 0)
+        total_enfants = max(reservation.children, 0)
+
+    liee = etat.liee
+    dossier: dict[str, Any] = {
+        "rcode": reservation.code,
+        "remplace_rcode": (
+            reservation.modification.replaces if categorie == StatutReservationInternet.modification else None
+        ),
+        "numero_reservation_partenaire": _vide(reservation.channel_reservation_code),
+        "categorie": categorie,
+        "categorie_libelle": STATUT_RESERVATION_INTERNET[categorie][0],
+        "statut_file": etat.statut_file,
+        "ignoree": etat.ignoree,
+        "statut_wubook": reservation.status.name.lower(),
+        "date_debut": reservation.arrival,
+        "date_fin": reservation.departure,
+        "nuits": max((reservation.departure - reservation.arrival).days, 0),
+        "heure_arrivee": _heure_check_in_wubook(reservation),
+        "partenaire": _nom_canal(reservation),
+        "id_channel": reservation.id_channel,
+        "nom_occupant": _nom_client_wubook(reservation),
+        "adultes": total_adultes,
+        "enfants": total_enfants,
+        "personnes": total_adultes + total_enfants,
+        "chambres_resume": _resumer_chambres(reservation, ctx.noms_chambres, ctx.noms_ancillary),
+        "nb_chambres": len(chambres),
+        "chambres": chambres,
+        "montant_hebergement_centimes": total_hebergement,
+        "montant_consommations_centimes": total_consommations,
+        "taxe_sejour_centimes": total_taxe,
+        "montant_wubook_centimes": montant_wubook,
+        "montant_total_centimes": montant_total,
+        "devise": _vide(reservation.currency),
+        "date_reception": _normaliser_dt_utc(reservation.received_at, ctx.tz),
+        "telecharge_le": telecharge_le,
+        "date_traitement": etat.date_traitement,
+        "date_annulation": (
+            _normaliser_dt_utc(reservation.deletion.at, ctx.tz) if reservation.deletion is not None else None
+        ),
+        "deja_integree": etat.deja_integree,
+        "statut_rapprochement": etat.statut_rapprochement,
+        "reservation_id": liee.id if liee is not None else None,
+        "reservation_uuid": liee.uuid if liee is not None else None,
+        "reservation_statut": StatutReservation(str(liee.statut)) if liee is not None else None,
+        "reservation_rcode": liee.rcode if liee is not None else None,
+    }
+    if inclure_detail:
+        pays = reservation.customer_country.strip()
+        dossier.update(
+            {
+                "email_occupant": _vide(reservation.customer_mail),
+                "telephone_occupant": _vide(reservation.customer_phone),
+                "pays": pays if pays and pays != "--" else None,
+                "codes_remplaces": list(etat.codes_remplaces),
+                "consommations": [
+                    {
+                        "libelle": conso["libelle"],
+                        "quantite": int(conso["quantite"]),
+                        "prix_unitaire_centimes": int(conso["prix_unitaire_centimes"]),
+                        "montant_centimes": int(conso["montant"]),
+                        "taux_tva_pour_mille": int(conso.get("taux_tva_pour_mille", TAUX_TVA_DEFAUT)),
+                        "petit_dejeuner_inclus": bool(conso.get("petit_dejeuner_inclus", False)),
+                    }
+                    for conso in consommations
+                ],
+            }
+        )
+    return dossier
+
+
+def lister_file_reservations_internet(
+    *,
+    rcode: int | None = None,
+    categorie: StatutReservationInternet | None = None,
+    statut_file: StatutFileReservationInternet | None = StatutFileReservationInternet.en_attente,
+    partenaire: str | None = None,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+    deja_integree: bool | None = None,
+    inclure_passees: bool = False,
+    aujourd_hui: date | None = None,
+) -> tuple[list[dict], datetime | None]:
+    en_cache_dict, telecharge_le_brut = _lire_cache_reservations()
+    telecharge_le_utc = _normaliser_dt_utc(telecharge_le_brut, UTC)
+    if not en_cache_dict:
+        return [], telecharge_le_utc
+
+    partenaire_cible = partenaire.strip().casefold() if partenaire and partenaire.strip() else None
+    with get_session() as session:
+        ctx = _charger_contexte_lecture_file(session, en_cache_dict, aujourd_hui=aujourd_hui)
+        telecharge_le_utc = _normaliser_dt_utc(telecharge_le_brut, ctx.tz)
+        dossiers: list[dict] = []
+        for reservation in en_cache_dict.values():
+            if rcode is not None and reservation.code != rcode:
+                continue
+            if not inclure_passees and reservation.arrival < ctx.veille:
+                continue
+            cat = classer_reservation_wubook(reservation)
+            if cat is None:
+                continue
+            if categorie is not None and cat != categorie:
+                continue
+            if date_debut is not None and reservation.departure <= date_debut:
+                continue
+            if date_fin is not None and reservation.arrival >= date_fin:
+                continue
+            if partenaire_cible is not None:
+                nom_partenaire = (_nom_canal(reservation) or "").strip().casefold()
+                if nom_partenaire != partenaire_cible:
+                    continue
+            dossier = _construire_dossier_file(
+                reservation,
+                cat,
+                ctx,
+                telecharge_le=telecharge_le_utc,
+                inclure_detail=False,
+            )
+            if statut_file is not None and dossier["statut_file"] != statut_file:
+                continue
+            if deja_integree is not None and dossier["deja_integree"] is not deja_integree:
+                continue
+            dossiers.append(dossier)
+
+    dossiers.sort(key=lambda item: (item["date_debut"], -item["rcode"]))
+    return dossiers, telecharge_le_utc
+
+
+def lire_dossier_reservation_internet(rcode: int, *, aujourd_hui: date | None = None) -> dict | None:
+    en_cache_dict, telecharge_le_brut = _lire_cache_reservations()
+    reservation = en_cache_dict.get(rcode)
+    if reservation is None:
+        return None
+    categorie = classer_reservation_wubook(reservation)
+    if categorie is None:
+        return None
+    with get_session() as session:
+        ctx = _charger_contexte_lecture_file(session, en_cache_dict, aujourd_hui=aujourd_hui)
+        telecharge_le_utc = _normaliser_dt_utc(telecharge_le_brut, ctx.tz)
+        return _construire_dossier_file(
+            reservation,
+            categorie,
+            ctx,
+            telecharge_le=telecharge_le_utc,
+            inclure_detail=True,
+        )
+
+
+def _libelle_type_wubook(
+    room_id: int | None,
+    ctx: _ContexteLectureFile,
+    *,
+    fallback_type_id: int | None = None,
+) -> tuple[int | None, int | None, str]:
+    if room_id is not None:
+        virtuelle = ctx.virtuelles_par_wubook.get(room_id)
+        if virtuelle is not None:
+            type_ch = ctx.types_par_id.get(virtuelle.type_chambre_id)
+            libelle = ctx.noms_chambres.get(room_id) or virtuelle.nom_raccourci.strip() or f"#{room_id}"
+            return room_id, type_ch.id if type_ch is not None else None, libelle
+        type_ch = ctx.types_par_wubook.get(room_id)
+        if type_ch is not None:
+            return room_id, type_ch.id, type_ch.libelle.strip() or f"#{room_id}"
+        libelle = ctx.noms_chambres.get(room_id) or ctx.noms_ancillary.get(room_id) or f"#{room_id}"
+        return room_id, None, libelle
+    if fallback_type_id is not None:
+        type_ch = ctx.types_par_id.get(fallback_type_id)
+        if type_ch is not None:
+            return (
+                int(type_ch.wubook_id) if type_ch.wubook_id is not None else None,
+                type_ch.id,
+                type_ch.libelle.strip() or f"Type #{type_ch.id}",
+            )
+    return None, None, "Sans type"
+
+
+def _nuits_wubook_par_jour(
+    reservation: WubookReservation,
+    debut: date,
+    fin: date,
+) -> tuple[dict[date, int], dict[date, int], dict[date, dict[int, int]]]:
+    chambres_reservees = (
+        list(reservation.booked_rooms)
+        if reservation.booked_rooms
+        else [BookedRoom(room_id=room_id) for room_id in reservation.room_ids]
+    )
+    chambres_par_jour: dict[date, int] = defaultdict(int)
+    montant_par_jour: dict[date, int] = defaultdict(int)
+    par_room_id: dict[date, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+
+    for booked_room in chambres_reservees:
+        prix_par_jour = {jour.day: round(jour.price * 100) for jour in booked_room.days}
+        for periode in _periodes_chambre_lecture(reservation, booked_room):
+            cur = max(periode.debut, debut)
+            borne = min(periode.fin, fin)
+            while cur < borne:
+                chambres_par_jour[cur] += 1
+                montant_par_jour[cur] += prix_par_jour.get(cur, periode.prix_nuit_centimes or 0)
+                par_room_id[cur][booked_room.room_id] += 1
+                cur += timedelta(days=1)
+
+    return chambres_par_jour, montant_par_jour, par_room_id
+
+
+def consolider_file_reservations_internet(
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+    *,
+    jours_avec_activite_seulement: bool = False,
+    aujourd_hui: date | None = None,
+) -> dict:
+    en_cache_dict, telecharge_le_brut = _lire_cache_reservations()
+    with get_session() as session:
+        ctx = _charger_contexte_lecture_file(
+            session,
+            en_cache_dict,
+            aujourd_hui=aujourd_hui,
+            avec_sejours=True,
+        )
+        telecharge_le_utc = _normaliser_dt_utc(telecharge_le_brut, ctx.tz)
+        debut = date_debut or ctx.aujourd_hui
+        fin = date_fin or (debut + timedelta(days=30))
+
+        compteurs = {
+            "total_file_active": 0,
+            "en_attente_nouvelles": 0,
+            "en_attente_modifications": 0,
+            "en_attente_annulations": 0,
+            "ignorees": 0,
+            "deja_integrees": 0,
+            "doublons_rcode_exclus": 0,
+        }
+        rcodes_actifs: set[int] = set()
+        rcodes_nouvelles_hors_pms: set[int] = set()
+        rcodes_modifications_sur_pms: set[int] = set()
+        rcodes_annulations_sur_pms: set[int] = set()
+
+        nb_jours = max((fin - debut).days, 0)
+        jours_map: dict[date, dict[str, Any]] = {
+            debut + timedelta(days=i): {
+                "jour": debut + timedelta(days=i),
+                "nb_nouvelles": 0,
+                "nb_modifications": 0,
+                "nb_modifications_sur_pms": 0,
+                "nb_annulations": 0,
+                "nb_annulations_sur_pms": 0,
+                "chambres_nouvelles": 0,
+                "chambres_modifications": 0,
+                "chambres_annulations_sur_pms": 0,
+                "delta_chambres_estime": 0,
+                "montant_hebergement_nouvelles_centimes": 0,
+                "rcodes": set(),
+                "par_type": {},
+            }
+            for i in range(nb_jours)
+        }
+
+        def _maj_type(
+            cellule_jour: dict[str, Any],
+            cle_type: tuple[int | None, int | None, str],
+            champ: str,
+            delta: int,
+        ) -> None:
+            if delta == 0:
+                return
+            entree = cellule_jour["par_type"].setdefault(
+                cle_type,
+                {
+                    "wubook_room_id": cle_type[0],
+                    "type_chambre_id": cle_type[1],
+                    "libelle": cle_type[2],
+                    "chambres_nouvelles": 0,
+                    "chambres_modifications": 0,
+                    "chambres_annulations_sur_pms": 0,
+                },
+            )
+            entree[champ] += delta
+
+        for reservation in en_cache_dict.values():
+            if reservation.arrival < ctx.veille:
+                continue
+            categorie = classer_reservation_wubook(reservation)
+            if categorie is None:
+                continue
+            etat = _resoudre_statut_et_rapprochement(reservation, categorie, ctx)
+
+            liee = etat.liee
+            pms_par_jour: dict[date, int] = defaultdict(int)
+            pms_par_type_jour: dict[date, dict[int | None, int]] = defaultdict(lambda: defaultdict(int))
+            pms_has_sejours = False
+            if liee is not None and StatutReservation(str(liee.statut)) not in STATUTS_INACTIFS:
+                pms_has_sejours = bool(liee.sejours)
+                for sejour in liee.sejours:
+                    type_id = sejour.type_chambre_id
+                    if type_id is None and sejour.chambre is not None:
+                        type_id = sejour.chambre.type_chambre_id
+                    cur = max(sejour.date_debut, debut)
+                    borne = min(sejour.date_fin, fin)
+                    while cur < borne:
+                        pms_par_jour[cur] += 1
+                        pms_par_type_jour[cur][type_id] += 1
+                        cur += timedelta(days=1)
+
+            wb_chevauche = reservation.arrival < fin and reservation.departure > debut
+            pms_chevauche = bool(pms_par_jour)
+            if not wb_chevauche and not pms_chevauche:
+                continue
+
+            if etat.statut_file == StatutFileReservationInternet.ignoree:
+                compteurs["ignorees"] += 1
+                continue
+            if etat.statut_file == StatutFileReservationInternet.traitee:
+                if etat.deja_integree:
+                    compteurs["deja_integrees"] += 1
+                    compteurs["doublons_rcode_exclus"] += 1
+                continue
+
+            compteurs["total_file_active"] += 1
+            rcodes_actifs.add(reservation.code)
+            wb_chambres, wb_montants, wb_par_room_id = _nuits_wubook_par_jour(reservation, debut, fin)
+
+            if categorie == StatutReservationInternet.nouvelle:
+                compteurs["en_attente_nouvelles"] += 1
+                rcodes_nouvelles_hors_pms.add(reservation.code)
+                for jour, wb_rooms in wb_chambres.items():
+                    cellule = jours_map[jour]
+                    cellule["nb_nouvelles"] += 1
+                    cellule["chambres_nouvelles"] += wb_rooms
+                    cellule["delta_chambres_estime"] += wb_rooms
+                    cellule["montant_hebergement_nouvelles_centimes"] += wb_montants.get(jour, 0)
+                    cellule["rcodes"].add(reservation.code)
+                    for room_id, nb in wb_par_room_id[jour].items():
+                        cle_type = _libelle_type_wubook(room_id, ctx)
+                        _maj_type(cellule, cle_type, "chambres_nouvelles", nb)
+
+            elif categorie == StatutReservationInternet.modification:
+                compteurs["en_attente_modifications"] += 1
+                sur_pms = etat.statut_rapprochement == StatutRapprochementWubook.modification_sur_dossier_pms
+                if sur_pms:
+                    rcodes_modifications_sur_pms.add(reservation.code)
+                jours_touches = set(wb_chambres.keys()) | (set(pms_par_jour.keys()) if sur_pms else set())
+                for jour in jours_touches:
+                    cellule = jours_map[jour]
+                    wb_rooms = wb_chambres.get(jour, 0)
+                    pms_rooms = pms_par_jour.get(jour, 0) if sur_pms else 0
+                    cellule["nb_modifications"] += 1
+                    if sur_pms:
+                        cellule["nb_modifications_sur_pms"] += 1
+                    cellule["chambres_modifications"] += wb_rooms
+                    cellule["delta_chambres_estime"] += wb_rooms - pms_rooms
+                    cellule["rcodes"].add(reservation.code)
+                    for room_id, nb in wb_par_room_id.get(jour, {}).items():
+                        cle_type = _libelle_type_wubook(room_id, ctx)
+                        _maj_type(cellule, cle_type, "chambres_modifications", nb)
+
+            else:
+                compteurs["en_attente_annulations"] += 1
+                sur_pms = etat.statut_rapprochement == StatutRapprochementWubook.a_annuler_dans_pms
+                if sur_pms:
+                    rcodes_annulations_sur_pms.add(reservation.code)
+                jours_touches = set(wb_chambres.keys()) | (set(pms_par_jour.keys()) if sur_pms else set())
+                for jour in jours_touches:
+                    cellule = jours_map[jour]
+                    cellule["nb_annulations"] += 1
+                    cellule["rcodes"].add(reservation.code)
+                    if sur_pms:
+                        chambres_annulees = pms_par_jour.get(jour, 0) if pms_has_sejours else wb_chambres.get(jour, 0)
+                        cellule["nb_annulations_sur_pms"] += 1
+                        cellule["chambres_annulations_sur_pms"] += chambres_annulees
+                        cellule["delta_chambres_estime"] -= chambres_annulees
+                        if pms_has_sejours:
+                            for type_id, nb in pms_par_type_jour.get(jour, {}).items():
+                                cle_type = _libelle_type_wubook(None, ctx, fallback_type_id=type_id)
+                                _maj_type(cellule, cle_type, "chambres_annulations_sur_pms", nb)
+                        else:
+                            for room_id, nb in wb_par_room_id.get(jour, {}).items():
+                                cle_type = _libelle_type_wubook(room_id, ctx)
+                                _maj_type(cellule, cle_type, "chambres_annulations_sur_pms", nb)
+
+        par_date: list[dict[str, Any]] = []
+        for jour in sorted(jours_map.keys()):
+            cellule = jours_map[jour]
+            rcodes_jour = sorted(cellule["rcodes"])
+            if jours_avec_activite_seulement and not rcodes_jour:
+                continue
+            par_type_trie = sorted(
+                cellule["par_type"].values(),
+                key=lambda item: (item["libelle"].casefold(), item["wubook_room_id"] or 0),
+            )
+            par_date.append(
+                {
+                    "jour": jour,
+                    "nb_dossiers_actifs": len(rcodes_jour),
+                    "nb_nouvelles": cellule["nb_nouvelles"],
+                    "nb_modifications": cellule["nb_modifications"],
+                    "nb_modifications_sur_pms": cellule["nb_modifications_sur_pms"],
+                    "nb_annulations": cellule["nb_annulations"],
+                    "nb_annulations_sur_pms": cellule["nb_annulations_sur_pms"],
+                    "chambres_nouvelles": cellule["chambres_nouvelles"],
+                    "chambres_modifications": cellule["chambres_modifications"],
+                    "chambres_annulations_sur_pms": cellule["chambres_annulations_sur_pms"],
+                    "delta_chambres_estime": cellule["delta_chambres_estime"],
+                    "montant_hebergement_nouvelles_centimes": cellule["montant_hebergement_nouvelles_centimes"],
+                    "rcodes": rcodes_jour,
+                    "par_type_chambre": par_type_trie,
+                }
+            )
+
+    return {
+        "date_debut": debut,
+        "date_fin": fin,
+        "telecharge_le": telecharge_le_utc,
+        "cache_present": telecharge_le_utc is not None,
+        "compteurs": compteurs,
+        "rcodes_actifs": sorted(rcodes_actifs),
+        "rcodes_nouvelles_hors_pms": sorted(rcodes_nouvelles_hors_pms),
+        "rcodes_modifications_sur_pms": sorted(rcodes_modifications_sur_pms),
+        "rcodes_annulations_sur_pms": sorted(rcodes_annulations_sur_pms),
+        "par_date": par_date,
+    }

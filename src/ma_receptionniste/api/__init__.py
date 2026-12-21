@@ -61,6 +61,13 @@ TAGS_OPENAPI: list[dict[str, str]] = [
         ),
     },
     {
+        "name": "Réservations Internet (WuBook)",
+        "description": (
+            "Lecture de la file d'attente WuBook (liste paginée, détail par `rcode`, consolidation par date "
+            "dédoublonnée avec la BDD PMS), sans appel réseau sortant ni exposition de données bancaires/VCC."
+        ),
+    },
+    {
         "name": "Règlements",
         "description": "Encaissements, modifications et suppressions des règlements rattachés aux réservations.",
     },

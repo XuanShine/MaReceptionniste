@@ -30,6 +30,7 @@ from ma_receptionniste.comptes import (
     lister_comptes,
     modifier_email,
     modifier_pin,
+    promouvoir_administrateur,
     verifier_releve,
 )
 from ma_receptionniste.consultations import uuid_reservation
@@ -56,6 +57,7 @@ from ma_receptionniste.models import (
     Reservation,
     TaxeSejour,
     TypeChambre,
+    User,
     UtilisateurHotel,
 )
 from ma_receptionniste.reservations_internet import (
@@ -405,6 +407,48 @@ async def test_releve_revocation_par_hotel_et_selecteur_choisir_hotel(
     assert [h.id for h in hotels_restants] == [hotel_b]
     with contexte_hotel(hotel_b):
         assert verifier_releve("nav-b-actif", multi_id, "2222").id == multi_id
+
+
+def test_promouvoir_administrateur_est_isole_par_etablissement(
+    hotel_defaut_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hotel_a = hotel_defaut_id
+    hotel_b = creer_hotel_avec_admin(
+        nom="Hôtel Brume",
+        slug="hotel-brume",
+        admin_email="admin@hotel-brume.fr",
+        admin_nom="Admin Brume",
+        admin_mot_de_passe=_MOT_DE_PASSE,
+        verifier_droits=False,
+    ).hotel.id
+    assert hotel_b is not None
+
+    with db.get_session(hotel_a) as session:
+        admin_a = register_user(
+            session, "admin.a@hotel-panorama.fr", "Admin A", _MOT_DE_PASSE, hotel_id=hotel_a, est_admin=True
+        )
+        session.expunge(admin_a)
+        multi = register_user(
+            session, "polyvalent@example.com", "Paul Multi", _MOT_DE_PASSE, hotel_id=hotel_a, est_admin=False
+        )
+    with db.get_session(hotel_b) as session:
+        session.add(UtilisateurHotel(user_id=multi.id, hotel_id=hotel_b, est_admin=False, actif=True))
+        employe_b = register_user(
+            session, "employe.b@hotel-brume.fr", "Employé B", _MOT_DE_PASSE, hotel_id=hotel_b, est_admin=False
+        )
+
+    monkeypatch.setattr(comptes, "current_user", lambda: admin_a)
+    with contexte_hotel(hotel_a):
+        with pytest.raises(ErreurCompte, match="n'existe plus"):
+            promouvoir_administrateur(employe_b.id, mot_de_passe_admin=_MOT_DE_PASSE)
+        with db.get_session_globale() as session:
+            assert session.get(UtilisateurHotel, (employe_b.id, hotel_b)).est_admin is False
+        promouvoir_administrateur(multi.id, mot_de_passe_admin=_MOT_DE_PASSE)
+
+    with db.get_session_globale() as session:
+        assert session.get(UtilisateurHotel, (multi.id, hotel_a)).est_admin is True
+        assert session.get(UtilisateurHotel, (multi.id, hotel_b)).est_admin is False
+        assert session.get(User, multi.id).est_super_admin is False
 
 
 async def test_modifier_email_est_isole_par_etablissement(

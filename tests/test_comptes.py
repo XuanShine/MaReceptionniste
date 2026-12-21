@@ -11,6 +11,7 @@ from ma_receptionniste.auth import (
     adhesion_utilisateur,
     authenticate,
     hotels_actifs_utilisateur,
+    logout_user,
     register_user,
     verify_password,
 )
@@ -24,9 +25,10 @@ from ma_receptionniste.comptes import (
     lister_comptes,
     modifier_email,
     modifier_pin,
+    promouvoir_administrateur,
     verifier_releve,
 )
-from ma_receptionniste.models import Historique, User
+from ma_receptionniste.models import Historique, User, UtilisateurHotel
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
 
 _MOT_DE_PASSE = "mot-de-passe-de-test"
@@ -177,13 +179,14 @@ def test_les_mutations_exigent_le_role_actif_et_le_mot_de_passe_complet(
         partial(modifier_email, compte.id, "nouvel.accueil@example.test"),
         partial(modifier_pin, compte.id, "0012"),
         partial(definir_compte_actif, compte.id, False),
+        partial(promouvoir_administrateur, compte.id),
     )
     for operation in operations:
         with pytest.raises(ErreurCompte, match="mot de passe"):
             operation(mot_de_passe_admin="0042")
-    assert {(c.nom, c.email, c.actif, c.pin_configure) for c in lister_comptes()} == {
-        ("Admin", "admin@example.test", True, True),
-        ("Accueil", "accueil@example.test", True, False),
+    assert {(c.nom, c.email, c.actif, c.pin_configure, c.est_admin) for c in lister_comptes()} == {
+        ("Admin", "admin@example.test", True, True, True),
+        ("Accueil", "accueil@example.test", True, False, False),
     }
 
     monkeypatch.setattr(comptes, "current_user", lambda: compte)
@@ -201,6 +204,50 @@ def test_les_mutations_exigent_le_role_actif_et_le_mot_de_passe_complet(
     for operation in operations:
         with pytest.raises(AccesUtilisateursRefuse):
             operation(mot_de_passe_admin=_MOT_DE_PASSE)
+
+
+def test_admin_peut_promouvoir_un_utilisateur_actif(
+    base, administrateur: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accueil = _ajouter(base, "Accueil")
+    caisse = _ajouter(base, "Caisse")
+
+    promouvoir_administrateur(accueil.id, mot_de_passe_admin=_MOT_DE_PASSE)
+    assert next(c for c in lister_comptes() if c.id == accueil.id).est_admin is True
+    assert adhesion_utilisateur(accueil.id, hotel_id_courant()).est_admin is True
+    with Session(base) as session:
+        assert session.get(User, accueil.id).est_super_admin is False
+
+    promouvoir_administrateur(accueil.id, mot_de_passe_admin=_MOT_DE_PASSE)
+    monkeypatch.setattr(comptes, "current_user", lambda: accueil)
+    assert {c.id for c in lister_comptes() if c.est_admin} == {administrateur.id, accueil.id}
+    promouvoir_administrateur(caisse.id, mot_de_passe_admin=_MOT_DE_PASSE)
+    definir_compte_actif(administrateur.id, False, mot_de_passe_admin=_MOT_DE_PASSE)
+    assert {c.id for c in lister_comptes() if c.actif and c.est_admin} == {accueil.id, caisse.id}
+
+
+def test_promouvoir_refuse_compte_inactif_ou_inexistant(base, administrateur: User) -> None:
+    hotel_id = hotel_id_courant()
+    accueil = _ajouter(base, "Accueil")
+    definir_compte_actif(accueil.id, False, mot_de_passe_admin=_MOT_DE_PASSE)
+    with pytest.raises(ErreurCompte, match="inactif"):
+        promouvoir_administrateur(accueil.id, mot_de_passe_admin=_MOT_DE_PASSE)
+    with Session(base) as session:
+        assert session.get(UtilisateurHotel, (accueil.id, hotel_id)).est_admin is False
+
+    inactif_global = _ajouter(base, "GlobalInactif")
+    with Session(base) as session:
+        session.get(User, inactif_global.id).actif = False
+        session.commit()
+    with pytest.raises(ErreurCompte, match="inactif"):
+        promouvoir_administrateur(inactif_global.id, mot_de_passe_admin=_MOT_DE_PASSE)
+    with Session(base) as session:
+        adhesion = session.get(UtilisateurHotel, (inactif_global.id, hotel_id))
+        assert adhesion.actif is True
+        assert adhesion.est_admin is False
+
+    with pytest.raises(ErreurCompte, match="n'existe plus"):
+        promouvoir_administrateur(999_999, mot_de_passe_admin=_MOT_DE_PASSE)
 
 
 def test_desactiver_preserve_l_auteur_et_le_dernier_admin(base, administrateur: User) -> None:
@@ -307,6 +354,56 @@ async def test_page_admin_cree_et_desactive_un_compte(
     await user.should_see("Réactiver")
     with user.scope(marker=f"utilisateur-{accueil.id}"):
         await user.should_see("Réactiver")
+
+
+async def test_page_admin_promeut_un_utilisateur_comme_administrateur(user: UtilisateurNiceGUI, base) -> None:
+    admin = _ajouter(base, "Admin", administrateur=True)
+    accueil = _ajouter(base, "Accueil")
+    ancien = _ajouter(base, "Ancien")
+    hotel_id = hotel_id_courant()
+    with Session(base) as session:
+        session.get(UtilisateurHotel, (ancien.id, hotel_id)).actif = False
+        session.commit()
+
+    await user.open(f"/login?redirect_to={_CHEMIN}")
+    user.find("Email").type(admin.email)
+    user.find("Mot de passe").type(_MOT_DE_PASSE)
+    user.find("Se connecter").click()
+    await user.should_see(accueil.email, retries=30)
+    with user.scope(marker=f"utilisateur-{admin.id}"):
+        await user.should_not_see("Promouvoir administrateur")
+    with user.scope(marker=f"utilisateur-{ancien.id}"):
+        await user.should_not_see("Promouvoir administrateur")
+    with user.scope(marker=f"utilisateur-{accueil.id}"):
+        await user.should_see("Personnel")
+        await user.should_see("Promouvoir administrateur")
+        user.find(marker=f"promouvoir-admin-{accueil.id}").click()
+    await user.should_see(f"Promouvoir {accueil.nom} administrateur")
+    user.find("Votre mot de passe complet").type("incorrect")
+    user.find(marker="confirmer-operation-compte").click()
+    await user.should_see("Votre mot de passe est incorrect.")
+    with Session(base) as session:
+        assert session.get(UtilisateurHotel, (accueil.id, hotel_id)).est_admin is False
+
+    user.find("Votre mot de passe complet").type(_MOT_DE_PASSE)
+    user.find(marker="confirmer-operation-compte").click()
+    await user.should_see("Compte promu administrateur.")
+    await user.should_not_see(marker=f"promouvoir-admin-{accueil.id}")
+    with user.scope(marker=f"utilisateur-{accueil.id}"):
+        await user.should_see("Administrateur")
+        await user.should_not_see("Promouvoir administrateur")
+
+    with user.client:
+        releve = user.client.storage.get("releve")
+        if releve is not None:
+            releve.deconnecter()
+        else:
+            logout_user()
+    await user.open(f"/login?redirect_to={_CHEMIN}")
+    user.find("Email").type(accueil.email)
+    user.find("Mot de passe").type(_MOT_DE_PASSE)
+    user.find("Se connecter").click()
+    await user.should_see("Créer un compte", retries=30)
 
 
 async def test_page_admin_modifie_l_email_d_un_compte(user: UtilisateurNiceGUI, base) -> None:

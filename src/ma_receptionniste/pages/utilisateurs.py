@@ -13,6 +13,7 @@ from ma_receptionniste.comptes import (
     lister_comptes,
     modifier_email,
     modifier_pin,
+    promouvoir_administrateur,
     reinitialiser_mot_de_passe_par_admin,
 )
 from ma_receptionniste.envoi_email import smtp_est_configure
@@ -72,6 +73,11 @@ async def utilisateurs() -> PlainTextResponse | None:
                                 "Réinitialiser le mot de passe",
                                 on_click=lambda compte=compte: _reinitialiser_mdp(compte, actualiser),
                             ).props("flat dense").mark(f"reinitialiser-mdp-{compte.id}")
+                        if compte.actif and not compte.est_admin:
+                            ui.button(
+                                "Promouvoir administrateur",
+                                on_click=lambda compte=compte: _promouvoir_admin(compte, actualiser),
+                            ).props("flat dense").mark(f"promouvoir-admin-{compte.id}")
                         ui.button(
                             "Désactiver" if compte.actif else "Réactiver",
                             on_click=lambda compte=compte: _changer_etat(compte, actualiser),
@@ -179,6 +185,23 @@ def _changer_etat(compte: CompteUtilisateur, actualiser: Callable[[], Awaitable[
             definir_compte_actif(compte.id, not compte.actif, mot_de_passe_admin=secret)
 
         _confirmer(dialogue, action, changer, actualiser, succes)
+    dialogue.open()
+
+
+def _promouvoir_admin(compte: CompteUtilisateur, actualiser: Callable[[], Awaitable[None]]) -> None:
+    with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(f"Promouvoir {compte.nom} administrateur").classes(
+            "text-base font-semibold [overflow-wrap:anywhere]"
+        )
+        ui.label(
+            "Ce compte aura accès à la gestion des utilisateurs et aux paramètres réservés aux administrateurs "
+            "de cet établissement."
+        ).classes("text-sm text-ardoise")
+
+        def promouvoir(secret: str) -> None:
+            promouvoir_administrateur(compte.id, mot_de_passe_admin=secret)
+
+        _confirmer(dialogue, "Promouvoir", promouvoir, actualiser, "Compte promu administrateur.")
     dialogue.open()
 
 

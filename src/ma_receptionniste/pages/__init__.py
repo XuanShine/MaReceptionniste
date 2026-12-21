@@ -23,6 +23,8 @@ from ma_receptionniste.pages import (
     reservations,
     reservations_internet,
     utilisateurs,
+    whatsapp,
+    whatsapp_admin,
 )
 
 __all__ = [
@@ -50,4 +52,6 @@ __all__ = [
     "reservations",
     "reservations_internet",
     "utilisateurs",
+    "whatsapp",
+    "whatsapp_admin",
 ]

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy import DateTime, Index, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import AutoString, Field, Relationship, SQLModel
 
 SQLModel.metadata.naming_convention = {
@@ -38,7 +39,14 @@ def champ_hotel_id(*, primary_key: bool = False) -> Any:
 
 
 TABLES_GLOBALES = frozenset(
-    {"hotel", "utilisateur", "utilisateur_hotel", "reinitialisation_mot_de_passe", "route_lien_paiement"}
+    {
+        "hotel",
+        "utilisateur",
+        "utilisateur_hotel",
+        "reinitialisation_mot_de_passe",
+        "route_lien_paiement",
+        "route_webhook_whatsapp",
+    }
 )
 
 TABLES_MULTI_TENANT: tuple[str, ...] = (
@@ -89,6 +97,9 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "evenement_webhook_paiement",
     "notification_paiement",
     "modele_email_paiement",
+    "configuration_whatsapp",
+    "conversation_whatsapp",
+    "message_whatsapp",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -287,6 +298,32 @@ class TypeModeleEmailPaiement(StrEnum):
     preautorisation = "preautorisation"
     relance_paiement = "relance_paiement"
     confirmation_paiement = "confirmation_paiement"
+
+
+class FournisseurWhatsApp(StrEnum):
+    dualhook = "dualhook"
+    meta_cloud = "meta_cloud"
+
+
+class StatutConfigurationWhatsApp(StrEnum):
+    inactif = "inactif"
+    actif = "actif"
+    erreur = "erreur"
+
+
+class DirectionMessageWhatsApp(StrEnum):
+    entrant = "entrant"
+    sortant_pms = "sortant_pms"
+    sortant_telephone = "sortant_telephone"
+
+
+class StatutLivraisonWhatsApp(StrEnum):
+    recu = "recu"
+    en_attente = "en_attente"
+    envoye = "envoye"
+    distribue = "distribue"
+    lu = "lu"
+    echoue = "echoue"
 
 
 class CategorieProduit(StrEnum):
@@ -1577,3 +1614,149 @@ class ModeleEmailPaiement(SQLModel, table=True):
     type_modele: TypeModeleEmailPaiement = Field(primary_key=True, sa_type=AutoString)
     sujet: str = Field(max_length=255)
     message: str
+
+
+class RouteWebhookWhatsApp(SQLModel, table=True):
+    """Table globale minimale de routage des webhooks WhatsApp entrants vers leur hôtel (sans RLS)."""
+
+    __tablename__ = "route_webhook_whatsapp"
+
+    token_hash: str = Field(primary_key=True, max_length=64)
+    hotel_id: int = Field(foreign_key="hotel.id", ondelete="CASCADE", index=True)
+    configuration_whatsapp_id: int = Field(index=True)
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+
+class ConfigurationWhatsApp(SQLModel, table=True):
+    """Configuration WhatsApp (Dualhook Coexistence ou Meta Cloud API) rattachée à un hôtel."""
+
+    __tablename__ = "configuration_whatsapp"
+    __table_args__ = (UniqueConstraint("hotel_id", name="uq_configuration_whatsapp_hotel"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    fournisseur: FournisseurWhatsApp = Field(
+        default=FournisseurWhatsApp.dualhook,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'dualhook'")},
+    )
+    statut: StatutConfigurationWhatsApp = Field(
+        default=StatutConfigurationWhatsApp.inactif,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'inactif'")},
+    )
+    reponses_rapides: dict[str, str] = Field(
+        default_factory=dict, sa_type=JSONB, sa_column_kwargs={"server_default": sa.text("'{}'")}
+    )
+    coexistence_active: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    phone_number_id: str = Field(max_length=64)
+    waba_id: str | None = Field(default=None, max_length=64)
+    numero_affiche: str | None = Field(default=None, max_length=32)
+    nom_verifie: str | None = Field(default=None, max_length=150)
+    base_url_api: str = Field(
+        default="https://api.dualhook.com/v25.0",
+        max_length=255,
+        sa_column_kwargs={"server_default": sa.text("'https://api.dualhook.com/v25.0'")},
+    )
+    cle_api_chiffree: str
+    cle_api_apercu: str | None = Field(default=None, max_length=32)
+    verify_token_chiffre: str
+    webhook_token_chiffre: str
+    app_secret_chiffre: str | None = None
+    connecte_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    modifie_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    dernier_test_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    dernier_webhook_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    dernier_envoi_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    qualite_numero: str | None = Field(default=None, max_length=32)
+    derniere_erreur: str | None = Field(default=None, max_length=500)
+
+
+class ConversationWhatsApp(SQLModel, table=True):
+    """Fil de conversation WhatsApp avec un contact client dans un hôtel."""
+
+    __tablename__ = "conversation_whatsapp"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "cle_contact", name="uq_conversation_whatsapp_hotel_contact"),
+        Index("ix_conversation_whatsapp_hotel_dernier", "hotel_id", "dernier_message_le"),
+        Index("ix_conversation_whatsapp_hotel_wa_id", "hotel_id", "wa_id"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    wa_id: str | None = Field(default=None, max_length=32)
+    bsuid: str | None = Field(default=None, max_length=128)
+    cle_contact: str = Field(max_length=128)
+    nom_profil_whatsapp: str | None = Field(default=None, max_length=150)
+    client_id: int | None = Field(default=None, foreign_key="client.id", ondelete="SET NULL", index=True)
+    reservation_id: int | None = Field(default=None, foreign_key="reservation.id", ondelete="SET NULL", index=True)
+    dernier_message_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    dernier_message_client_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    dernier_apercu: str | None = Field(default=None, max_length=300)
+    nb_non_lus: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    archivee: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    modifie_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+
+class MessageWhatsApp(SQLModel, table=True):
+    """Message WhatsApp immuable et idempotent rattaché à une conversation."""
+
+    __tablename__ = "message_whatsapp"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "wamid", name="uq_message_whatsapp_hotel_wamid"),
+        Index("ix_message_whatsapp_hotel_conv_horodate", "hotel_id", "conversation_id", "horodate_whatsapp"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    conversation_id: int = Field(foreign_key="conversation_whatsapp.id", ondelete="CASCADE", index=True)
+    wamid: str = Field(max_length=255)
+    direction: DirectionMessageWhatsApp = Field(sa_type=AutoString)
+    type_message: str = Field(max_length=32)
+    corps_texte: str | None = None
+    template_nom: str | None = Field(default=None, max_length=150)
+    reply_to_wamid: str | None = Field(default=None, max_length=255)
+    media_id_meta: str | None = Field(default=None, max_length=128)
+    media_cle_s3: str | None = Field(default=None, max_length=500)
+    media_mime: str | None = Field(default=None, max_length=120)
+    media_nom: str | None = Field(default=None, max_length=255)
+    media_taille: int | None = None
+    statut_livraison: StatutLivraisonWhatsApp = Field(
+        default=StatutLivraisonWhatsApp.recu,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'recu'")},
+    )
+    erreur_code: str | None = Field(default=None, max_length=64)
+    erreur_detail: str | None = Field(default=None, max_length=500)
+    modifie: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    supprime: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    horodate_whatsapp: datetime = Field(sa_type=DateTime(timezone=True), index=True)
+    envoye_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )

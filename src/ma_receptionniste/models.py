@@ -1011,6 +1011,8 @@ class CleApi(SQLModel, table=True):
     revoquee_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
     derniere_utilisation_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     derniere_ip: str | None = Field(default=None, max_length=64)
+    # Clé sans données personnelles : noms masqués et routes nominatives refusées (bots marketing).
+    anonymisee: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
 
 class JournalApi(SQLModel, table=True):

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
@@ -1467,6 +1468,9 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
     noms = [sejour.chambre.nom for sejour in affiches]
     if jour is not None:
         noms = list(dict.fromkeys(noms))
+    montants = totaux(sejours, reservation.consommations, reservation.reglements)
+    # Une remise est une consommation à prix négatif (produit « Discount ») : elle vient en déduction de la chambre.
+    remises = sum(montant_consommation(c) for c in reservation.consommations if montant_consommation(c) < 0)
     ligne = {
         "id": reservation.id,
         "uuid": reservation.uuid,
@@ -1478,7 +1482,15 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
         "date_fin": fin,
         "nuits": nuits(debut, fin) if debut and fin else 0,
         "statut": StatutReservation(str(reservation.statut)),
-        "total": totaux(sejours, reservation.consommations, reservation.reglements).total,
+        "total": montants.total,
+        "date_creation": reservation.date_creation,
+        "annulee_le": reservation.annulee_le,
+        "hebergement_centimes": montants.hebergement,
+        "remises_centimes": remises,
+        "hebergement_net_centimes": montants.hebergement + remises,
+        "taxe_sejour_centimes": montants.taxe_sejour,
+        "consommations_centimes": montants.consommations - remises,
+        "encaisse_centimes": montants.regle,
     }
     if jour is not None:
         ligne["mouvement"] = _mouvement(affiches, jour)
@@ -1496,6 +1508,9 @@ def paginer_reservations(
     date_debut: date | None = None,
     date_fin: date | None = None,
     jour: date | None = None,
+    reservee_du: date | None = None,
+    reservee_au: date | None = None,
+    tz: ZoneInfo,
 ) -> tuple[list[dict], int]:
     requete = select(Reservation)
     if statut is not None:
@@ -1506,6 +1521,12 @@ def paginer_reservations(
         requete = requete.where(Reservation.rcode == rcode)
     if partenaire and partenaire.strip():
         requete = requete.where(func.lower(func.trim(Reservation.partenaire)) == func.lower(partenaire.strip()))
+    # Le jour de réservation est celui de l'hôtel, pas celui d'UTC.
+    jour_reservation = sa.cast(func.timezone(tz.key, Reservation.date_creation), sa.Date)
+    if reservee_du is not None:
+        requete = requete.where(jour_reservation >= reservee_du)
+    if reservee_au is not None:
+        requete = requete.where(jour_reservation <= reservee_au)
 
     ordre = (Reservation.date_creation.desc(), Reservation.id.desc())
     if jour is not None or client_id is not None or date_debut is not None or date_fin is not None:

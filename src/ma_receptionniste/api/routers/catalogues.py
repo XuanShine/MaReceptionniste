@@ -77,7 +77,7 @@ def _mode_dict(mode) -> dict:
 
 @router.get("/produits")
 def lister_produits_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.produits_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.produits_read, anonyme_ok=True))],
     actifs_seulement: Annotated[bool, Query()] = False,
 ) -> list[dict]:
     """Liste les produits du catalogue (prix en centimes, TVA en pour-mille).
@@ -150,7 +150,7 @@ def definir_produit_actif_api(
 
 @router.get("/taxes-sejour")
 def lister_taxes_sejour_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.taxes_sejour_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.taxes_sejour_read, anonyme_ok=True))],
     actives_seulement: Annotated[bool, Query()] = False,
 ) -> list[dict]:
     """Liste les règles de taxes de séjour configurées pour l'établissement.
@@ -164,7 +164,7 @@ def lister_taxes_sejour_api(
 def estimer_taxe_sejour_api(
     date_debut: Annotated[date, Query()],
     date_fin: Annotated[date, Query()],
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.taxes_sejour_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.taxes_sejour_read, anonyme_ok=True))],
     adultes: Annotated[int, Query(ge=0)] = 1,
     enfants: Annotated[int, Query(ge=0)] = 0,
 ) -> dict:
@@ -258,7 +258,7 @@ def supprimer_taxe_sejour_api(
 
 @router.get("/etiquettes")
 def lister_etiquettes_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.referentiels_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.referentiels_read, anonyme_ok=True))],
 ) -> list[dict]:
     """Liste les étiquettes disponibles pour qualifier les séjours.
 
@@ -312,7 +312,7 @@ def supprimer_etiquette_api(
 
 @router.get("/modes-paiement")
 def lister_modes_paiement_api(
-    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.referentiels_read))],
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.referentiels_read, anonyme_ok=True))],
 ) -> list[dict]:
     """Liste les modes de paiement configurés (code, libellé, actif, OTA).
 

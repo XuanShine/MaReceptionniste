@@ -37,7 +37,9 @@ def champ_hotel_id(*, primary_key: bool = False) -> Any:
     return Field(**kwargs)
 
 
-TABLES_GLOBALES = frozenset({"hotel", "utilisateur", "utilisateur_hotel", "reinitialisation_mot_de_passe"})
+TABLES_GLOBALES = frozenset(
+    {"hotel", "utilisateur", "utilisateur_hotel", "reinitialisation_mot_de_passe", "route_lien_paiement"}
+)
 
 TABLES_MULTI_TENANT: tuple[str, ...] = (
     "client",
@@ -81,6 +83,12 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "releve_tarif_concurrent",
     "snapshot_otb",
     "compte_email",
+    "configuration_paiement",
+    "lien_paiement",
+    "demande_remboursement",
+    "evenement_webhook_paiement",
+    "notification_paiement",
+    "modele_email_paiement",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -203,6 +211,82 @@ class StatutCompteEmail(StrEnum):
     actif = "actif"
     desactive = "desactive"
     erreur_auth = "erreur_auth"
+
+
+class FournisseurPaiement(StrEnum):
+    stripe = "stripe"
+
+
+LIBELLES_FOURNISSEUR_PAIEMENT: dict[FournisseurPaiement, str] = {
+    FournisseurPaiement.stripe: "Stripe",
+}
+
+
+class ModeEnvironnementPaiement(StrEnum):
+    test = "test"
+    production = "production"
+
+
+class TypeOperationPaiement(StrEnum):
+    encaissement = "encaissement"
+    preautorisation = "preautorisation"
+
+
+class StatutLienPaiement(StrEnum):
+    en_attente = "en_attente"
+    en_cours = "en_cours"
+    autorise = "autorise"
+    paye = "paye"
+    partiellement_rembourse = "partiellement_rembourse"
+    rembourse = "rembourse"
+    libere = "libere"
+    annule = "annule"
+    expire = "expire"
+    echoue = "echoue"
+    conteste = "conteste"
+
+
+class StatutDemandeRemboursement(StrEnum):
+    en_attente_validation = "en_attente_validation"
+    en_cours = "en_cours"
+    executee = "executee"
+    refusee = "refusee"
+    annulee = "annulee"
+    echouee = "echouee"
+
+
+class SourceRemboursement(StrEnum):
+    application = "application"
+    externe_psp = "externe_psp"
+
+
+class StatutWebhookPaiement(StrEnum):
+    recu = "recu"
+    traite = "traite"
+    ignore = "ignore"
+    erreur = "erreur"
+
+
+class TypeNotificationPaiement(StrEnum):
+    paiement_recu = "paiement_recu"
+    preautorisation_recue = "preautorisation_recue"
+    remboursement_a_valider = "remboursement_a_valider"
+    remboursement_execute = "remboursement_execute"
+    remboursement_externe = "remboursement_externe"
+    litige_ouvert = "litige_ouvert"
+    echec_paiement = "echec_paiement"
+
+
+class RoleNotificationPaiement(StrEnum):
+    tous = "tous"
+    admin = "admin"
+
+
+class TypeModeleEmailPaiement(StrEnum):
+    lien_paiement = "lien_paiement"
+    preautorisation = "preautorisation"
+    relance_paiement = "relance_paiement"
+    confirmation_paiement = "confirmation_paiement"
 
 
 class CategorieProduit(StrEnum):
@@ -1238,3 +1322,258 @@ class CompteEmail(SQLModel, table=True):
     dernier_test_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     dernier_envoi_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     derniere_erreur: str | None = Field(default=None, max_length=500)
+
+
+class RouteLienPaiement(SQLModel, table=True):
+    """Table globale minimale de routage public jeton_hash -> hotel_id (sans donnée sensible)."""
+
+    __tablename__ = "route_lien_paiement"
+
+    jeton_hash: str = Field(primary_key=True, max_length=64)
+    hotel_id: int = Field(foreign_key="hotel.id", ondelete="CASCADE", index=True)
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+
+class ConfigurationPaiement(SQLModel, table=True):
+    """Configuration d'un prestataire de paiement (PSP) rattachée à un hôtel."""
+
+    __tablename__ = "configuration_paiement"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "cle_nom", name="uq_configuration_paiement_hotel_cle_nom"),
+        Index(
+            "uq_configuration_paiement_hotel_par_defaut",
+            "hotel_id",
+            unique=True,
+            postgresql_where=text("par_defaut IS TRUE"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    fournisseur: FournisseurPaiement = Field(sa_type=AutoString)
+    nom: str = Field(max_length=120)
+    cle_nom: str = Field(max_length=120)
+    mode_environnement: ModeEnvironnementPaiement = Field(
+        default=ModeEnvironnementPaiement.test,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'test'")},
+    )
+    actif: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
+    par_defaut: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    mode_paiement_code: str = Field(max_length=64)
+    cle_publique: str | None = Field(default=None, max_length=255)
+    cle_secrete_chiffree: str
+    cle_secrete_apercu: str | None = Field(default=None, max_length=32)
+    webhook_secret_chiffre: str | None = None
+    options_json: str = Field(default="{}", sa_column_kwargs={"server_default": sa.text("'{}'")})
+    cree_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    modifie_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    dernier_test_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    dernier_webhook_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    derniere_erreur: str | None = Field(default=None, max_length=500)
+
+
+class LienPaiement(SQLModel, table=True):
+    """Lien ou opération de paiement en ligne rattaché à une réservation."""
+
+    __tablename__ = "lien_paiement"
+    __table_args__ = (
+        Index("ix_lien_paiement_hotel_reservation", "hotel_id", "reservation_id"),
+        Index("ix_lien_paiement_hotel_statut", "hotel_id", "statut"),
+        Index("ix_lien_paiement_hotel_psp_pi", "hotel_id", "psp_payment_intent_id"),
+        Index("ix_lien_paiement_hotel_psp_session", "hotel_id", "psp_session_id"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
+    configuration_paiement_id: int = Field(
+        foreign_key="configuration_paiement.id", ondelete="RESTRICT", index=True
+    )
+    jeton_public: str = Field(max_length=64, unique=True, index=True)
+    fournisseur: FournisseurPaiement = Field(sa_type=AutoString)
+    type_operation: TypeOperationPaiement = Field(
+        default=TypeOperationPaiement.encaissement,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'encaissement'")},
+    )
+    statut: StatutLienPaiement = Field(
+        default=StatutLienPaiement.en_attente,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'en_attente'")},
+    )
+    montant_demande_centimes: int
+    montant_encaisse_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    montant_rembourse_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    devise: str = Field(default="EUR", max_length=3, sa_column_kwargs={"server_default": sa.text("'EUR'")})
+    motif: str = Field(max_length=255)
+    description_client: str | None = Field(default=None, max_length=1000)
+    expire_le: datetime = Field(sa_type=DateTime(timezone=True), index=True)
+    psp_session_id: str | None = Field(default=None, max_length=255)
+    psp_payment_intent_id: str | None = Field(default=None, max_length=255)
+    psp_charge_id: str | None = Field(default=None, max_length=255)
+    psp_capture_expire_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    reglement_id: int | None = Field(default=None, foreign_key="reglement.id", ondelete="SET NULL", index=True)
+    cree_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    ouvert_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    dernier_envoi_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    nb_envois: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    dernier_destinataire_email: str | None = Field(default=None, max_length=254)
+    autorise_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    paye_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    annule_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    derniere_erreur: str | None = Field(default=None, max_length=500)
+
+
+class DemandeRemboursement(SQLModel, table=True):
+    """Demande de remboursement (maker-checker) ou remboursement externe synchronisé."""
+
+    __tablename__ = "demande_remboursement"
+    __table_args__ = (
+        Index("ix_demande_remboursement_hotel_statut", "hotel_id", "statut"),
+        Index(
+            "uq_demande_remboursement_hotel_psp_refund_id",
+            "hotel_id",
+            "psp_refund_id",
+            unique=True,
+            postgresql_where=text("psp_refund_id IS NOT NULL"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    lien_paiement_id: int = Field(foreign_key="lien_paiement.id", ondelete="RESTRICT", index=True)
+    reservation_id: int = Field(foreign_key="reservation.id", ondelete="RESTRICT", index=True)
+    montant_centimes: int
+    motif: str = Field(max_length=500)
+    source: SourceRemboursement = Field(
+        default=SourceRemboursement.application,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'application'")},
+    )
+    statut: StatutDemandeRemboursement = Field(
+        default=StatutDemandeRemboursement.en_attente_validation,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'en_attente_validation'")},
+    )
+    propose_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    propose_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    valide_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    valide_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    commentaire_validation: str | None = Field(default=None, max_length=500)
+    psp_refund_id: str | None = Field(default=None, max_length=255)
+    reglement_id: int | None = Field(default=None, foreign_key="reglement.id", ondelete="SET NULL", index=True)
+    derniere_erreur: str | None = Field(default=None, max_length=500)
+
+
+class EvenementWebhookPaiement(SQLModel, table=True):
+    """Journal d'audit et verrou d'idempotence des webhooks PSP."""
+
+    __tablename__ = "evenement_webhook_paiement"
+    __table_args__ = (
+        UniqueConstraint(
+            "hotel_id",
+            "fournisseur",
+            "psp_event_id",
+            name="uq_webhook_paiement_hotel_fournisseur_event",
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    configuration_paiement_id: int | None = Field(
+        default=None, foreign_key="configuration_paiement.id", ondelete="SET NULL", index=True
+    )
+    fournisseur: FournisseurPaiement = Field(sa_type=AutoString)
+    psp_event_id: str = Field(max_length=255)
+    type_evenement: str = Field(max_length=120)
+    statut_traitement: StatutWebhookPaiement = Field(
+        default=StatutWebhookPaiement.recu,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'recu'")},
+    )
+    lien_paiement_id: int | None = Field(
+        default=None, foreign_key="lien_paiement.id", ondelete="SET NULL", index=True
+    )
+    resume: str | None = Field(default=None, max_length=500)
+    recu_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+        index=True,
+    )
+    traite_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    erreur: str | None = Field(default=None, max_length=500)
+
+
+class NotificationPaiement(SQLModel, table=True):
+    """Alerte de paiement en ligne destinée à la réception ou aux administrateurs."""
+
+    __tablename__ = "notification_paiement"
+    __table_args__ = (
+        Index("ix_notification_paiement_hotel_cree_le", "hotel_id", "cree_le"),
+        Index("ix_notification_paiement_hotel_lue_le", "hotel_id", "lue_le"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    type_notification: TypeNotificationPaiement = Field(sa_type=AutoString)
+    destinataire_role: RoleNotificationPaiement = Field(
+        default=RoleNotificationPaiement.tous,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'tous'")},
+    )
+    reservation_id: int | None = Field(default=None, foreign_key="reservation.id", ondelete="SET NULL", index=True)
+    lien_paiement_id: int | None = Field(
+        default=None, foreign_key="lien_paiement.id", ondelete="SET NULL", index=True
+    )
+    demande_remboursement_id: int | None = Field(
+        default=None, foreign_key="demande_remboursement.id", ondelete="SET NULL", index=True
+    )
+    titre: str = Field(max_length=160)
+    message: str = Field(max_length=500)
+    montant_centimes: int | None = None
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    lue_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    lue_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+
+
+class ModeleEmailPaiement(SQLModel, table=True):
+    """Modèle d'e-mail personnalisable par hôtel pour les liens de paiement."""
+
+    __tablename__ = "modele_email_paiement"
+
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
+    type_modele: TypeModeleEmailPaiement = Field(primary_key=True, sa_type=AutoString)
+    sujet: str = Field(max_length=255)
+    message: str

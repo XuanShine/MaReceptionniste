@@ -316,6 +316,10 @@ async def test_produits_parametres_utilisateurs_auth_et_admin_responsive(user: U
     await user.should_see("Compte d’envoi de l’établissement", retries=20)
     assert "page-responsive" in _classes_nicegui_content(user)
 
+    await user.open("/parametres/paiements")
+    await user.should_see("Prestataires de paiement", retries=20)
+    assert "page-responsive" in _classes_nicegui_content(user)
+
     # /admin/hotels (nouvel utilisateur super-admin après déconnexion)
     with user.client:
         releve = user.client.storage.get("releve")

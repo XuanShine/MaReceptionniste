@@ -2,15 +2,34 @@ import asyncio
 import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
+from functools import partial
+from zoneinfo import ZoneInfo
 
-from nicegui import app, ui
+from nicegui import app, context, ui
 
+from ma_receptionniste.auth import est_admin_hotel_courant, hotel_courant_info
 from ma_receptionniste.dashboard import charger_dashboard_exploitation
 from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros
 from ma_receptionniste.models import StatutReservation
+from ma_receptionniste.pages.composants.notifications_paiement import enregistrer_hook_paiement_client
 from ma_receptionniste.pages.evenements import formater_periode_incluse
-from ma_receptionniste.pages.layout import CHEMIN_EVENEMENTS, CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
+from ma_receptionniste.pages.layout import (
+    CHEMIN_EVENEMENTS,
+    CHEMIN_PAIEMENTS,
+    CHEMIN_RESERVATIONS_INTERNET,
+    badge,
+    etat_vide,
+    page,
+)
 from ma_receptionniste.pages.theme import JOURS, couleur_texte_lisible, date_courte, date_heure, date_longue
+from ma_receptionniste.paiements import (
+    ErreurPaiement,
+    ResumeDemandeRemboursementDashboard,
+    SynthesePaiementsDashboard,
+    charger_synthese_paiements_dashboard,
+    refuser_demande_remboursement,
+    valider_demande_remboursement,
+)
 from ma_receptionniste.saisie import basculer_etat, cloturer_sejours_j2_soldes, declarer_no_show, enregistrer_fiche
 from ma_receptionniste.tenant import run_io
 
@@ -758,6 +777,20 @@ async def dashboard() -> None:
     checkout_j2_cibles: dict[str, list[dict]] = {"items": []}
     no_show_cible: dict = {"item": None}
     maj_exploitation_menage: dict[str, Callable[[dict], Awaitable[None]] | None] = {"fn": None}
+    client_dash = context.client
+    requete_http = getattr(client_dash, "request", None)
+    auth_ctx = getattr(requete_http.state, "auth_context", None) if requete_http is not None else None
+    if auth_ctx is not None:
+        est_admin_hotel = bool(auth_ctx.est_admin_hotel)
+        hotel_info = auth_ctx.hotel
+    else:
+        est_admin_hotel = bool(await run_io(est_admin_hotel_courant))
+        hotel_info = await run_io(hotel_courant_info)
+    try:
+        fuseau_dash = ZoneInfo(hotel_info.timezone if hotel_info is not None else "Europe/Paris")
+    except Exception:
+        fuseau_dash = ZoneInfo("Europe/Paris")
+    user_id_dash = app.storage.user.get("user_id")
 
     with page("/dashboard", "Dashboard"):
         ui.query(".nicegui-content").classes("page-dashboard")
@@ -1023,6 +1056,9 @@ async def dashboard() -> None:
         @ui.refreshable
         async def vue_exploitation() -> None:
             donnees = await run_io(charger_dashboard_exploitation, etat["jour"])
+            synthese_paiements = await run_io(
+                partial(charger_synthese_paiements_dashboard, est_admin=est_admin_hotel)
+            )
             if donnees is None or ui.context.client.is_deleted:
                 return
             _maj_controles_jour()
@@ -1093,6 +1129,15 @@ async def dashboard() -> None:
 
                 with ui.element("div").classes("w-full grid gap-4 items-start min-w-0 dashboard-colonne-laterale"):
                     maj_alertes = _section_alertes(donnees["alertes"], _demander_no_show, _demander_checkout_j2)
+                    if synthese_paiements is not None:
+                        _section_paiements_dashboard(
+                            client_dash,
+                            synthese_paiements,
+                            est_admin=est_admin_hotel,
+                            user_id=user_id_dash,
+                            fuseau=fuseau_dash,
+                            apres_decision=vue_exploitation.refresh,
+                        )
                     _section_wubook(donnees["wubook"])
                     _section_prestations(donnees["prestations"], donnees["jour"], etat)
                     _section_disponibilites(donnees["disponibilites"], changer_jour)
@@ -1120,6 +1165,12 @@ async def dashboard() -> None:
 
         with conteneur_dashboard:
             await vue_exploitation()
+
+        async def _sur_evenement_paiement_dashboard(_evt: dict) -> None:
+            if not client_dash.is_deleted:
+                await vue_exploitation.refresh()
+
+        enregistrer_hook_paiement_client(_sur_evenement_paiement_dashboard)
 
 
 def _section_reservations(
@@ -1952,3 +2003,231 @@ def _section_caisse(caisse: dict) -> None:
                 ui.label(
                     f"{caisse['factures_emises_nb']} · {format_euros(caisse['factures_emises_centimes'])}"
                 ).classes("font-medium text-slate-700 tabular-nums")
+
+
+def _dialogue_decision_remboursement_dashboard(
+    client_page,
+    item: ResumeDemandeRemboursementDashboard,
+    *,
+    valider: bool,
+    user_id: int | None,
+    apres_decision: Callable[[], Awaitable[None]],
+) -> None:
+    demande = item.demande
+    titre = "Valider et rembourser ?" if valider else "Refuser la demande de remboursement ?"
+    marque_comm = "dashboard-commentaire-validation-remb" if valider else "dashboard-commentaire-refus-remb"
+    marque_btn = "dashboard-btn-confirmer-valider-remb" if valider else "dashboard-btn-confirmer-refus-remb"
+    libelle_comm = "Commentaire (optionnel)" if valider else "Motif du refus (optionnel)"
+    libelle_btn = "Valider et rembourser" if valider else "Refuser"
+    couleur = "positive" if valider else "negative"
+
+    with (
+        client_page.layout,
+        ui.dialog().props("persistent") as dialogue,
+        ui.card().classes("w-[30rem] max-w-[95vw] p-4 sm:p-5 gap-3"),
+    ):
+        ui.label(titre).classes("text-base font-semibold")
+        ui.label(
+            f"{item.client_nom or 'Client'} — {format_euros(demande.montant_centimes)} · {demande.motif}"
+        ).classes("text-sm text-ardoise [overflow-wrap:anywhere]")
+        champ_comm = ui.textarea(libelle_comm).props("outlined dense rows=2").classes("w-full").mark(marque_comm)
+        erreur_lbl = ui.label("").classes("text-sm text-negative hidden [overflow-wrap:anywhere]")
+
+        async def confirmer() -> None:
+            erreur_lbl.classes(add="hidden")
+            bouton.disable()
+            fonction = valider_demande_remboursement if valider else refuser_demande_remboursement
+            try:
+                await run_io(
+                    partial(
+                        fonction,
+                        demande.id,
+                        commentaire=(champ_comm.value or "").strip() or None,
+                        user_id=user_id,
+                    )
+                )
+            except ErreurPaiement as erreur:
+                erreur_lbl.set_text(str(erreur))
+                erreur_lbl.classes(remove="hidden")
+                bouton.enable()
+                return
+            dialogue.delete()
+            ui.notify(
+                "Remboursement validé et exécuté." if valider else "Demande de remboursement refusée.",
+                type="positive",
+            )
+            await apres_decision()
+
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+            ui.button("Annuler", on_click=dialogue.delete).props("flat")
+            bouton = ui.button(libelle_btn, on_click=confirmer).props(f"color={couleur}").mark(marque_btn)
+    dialogue.open()
+
+
+def _section_paiements_dashboard(
+    client_page,
+    synthese: SynthesePaiementsDashboard,
+    *,
+    est_admin: bool,
+    user_id: int | None,
+    fuseau: ZoneInfo,
+    apres_decision: Callable[[], Awaitable[None]],
+) -> None:
+    if est_admin and synthese.demandes_remboursement_en_attente:
+        nb_dem = len(synthese.demandes_remboursement_en_attente)
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+            .mark("carte-remboursements-a-valider")
+        ):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+            ):
+                ui.label("Remboursements à valider").classes("font-medium")
+                ui.badge(str(nb_dem)).props("color=warning-soft text-color=warning").classes(
+                    "px-2 py-0.5 font-semibold"
+                )
+
+            with ui.column().classes("w-full divide-y divide-slate-100"):
+                for item in synthese.demandes_remboursement_en_attente:
+                    dem = item.demande
+                    with (
+                        ui.column()
+                        .classes("w-full px-3 sm:px-4 py-2.5 gap-1.5")
+                        .mark(f"dashboard-demande-remb-{dem.id}")
+                    ):
+                        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                            libelle_client = item.client_nom or f"Réservation #{dem.reservation_id}"
+                            if item.reservation_uuid:
+                                ui.link(libelle_client, f"/reservations/{item.reservation_uuid}").classes(
+                                    "text-sm font-medium text-primary no-underline hover:underline"
+                                )
+                            else:
+                                ui.label(libelle_client).classes("text-sm font-medium text-slate-900")
+                            ui.label(f"-{format_euros(dem.montant_centimes)}").classes(
+                                "text-sm font-semibold tabular-nums text-warning"
+                            )
+                        if item.lien_motif:
+                            ui.label(item.lien_motif).classes("text-xs text-ardoise [overflow-wrap:anywhere]")
+                        ui.label(dem.motif).classes("text-xs text-slate-700 [overflow-wrap:anywhere]")
+                        meta = [date_heure(dem.propose_le.astimezone(fuseau))]
+                        if dem.propose_par_nom:
+                            meta.append(f"par {dem.propose_par_nom}")
+                        ui.label(" · ".join(meta)).classes("text-[11px] text-ardoise")
+                        with ui.row().classes("w-full items-center gap-2 flex-wrap pt-0.5"):
+                            ui.button(
+                                "Valider et rembourser",
+                                icon="check",
+                                on_click=lambda it=item: _dialogue_decision_remboursement_dashboard(
+                                    client_page,
+                                    it,
+                                    valider=True,
+                                    user_id=user_id,
+                                    apres_decision=apres_decision,
+                                ),
+                            ).props("unelevated dense no-caps size=xs color=positive").mark(
+                                f"dashboard-btn-valider-remb-{dem.id}"
+                            )
+                            ui.button(
+                                "Refuser",
+                                icon="close",
+                                on_click=lambda it=item: _dialogue_decision_remboursement_dashboard(
+                                    client_page,
+                                    it,
+                                    valider=False,
+                                    user_id=user_id,
+                                    apres_decision=apres_decision,
+                                ),
+                            ).props("outline dense no-caps size=xs color=negative").mark(
+                                f"dashboard-btn-refuser-remb-{dem.id}"
+                            )
+
+    if not synthese.est_visible:
+        return
+
+    with (
+        ui.card()
+        .props("flat bordered")
+        .classes("w-full max-w-full rounded-lg p-0 gap-0 min-w-0 overflow-hidden")
+        .mark("carte-paiements-en-ligne")
+    ):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
+        ):
+            ui.label("Paiements en ligne").classes("font-medium")
+            if est_admin:
+                ui.link("Configurer", CHEMIN_PAIEMENTS).classes(
+                    "text-xs font-medium text-primary no-underline hover:underline"
+                )
+        with ui.column().classes("w-full p-3 sm:p-4 gap-2.5"):
+            with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
+                ui.label("Liens en attente").classes("text-slate-700")
+                ui.label(
+                    f"{synthese.nb_liens_en_attente} · {format_euros(synthese.montant_liens_en_attente_centimes)}"
+                ).classes("font-semibold tabular-nums text-slate-900")
+            with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
+                ui.label("Cautions à capturer").classes("text-slate-700")
+                ui.label(str(len(synthese.cautions_a_capturer))).classes("font-semibold tabular-nums text-slate-900")
+            with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
+                ui.label("Litiges ouverts").classes("text-slate-700")
+                if synthese.nb_litiges_ouverts > 0:
+                    badge(str(synthese.nb_litiges_ouverts), "negative")
+                else:
+                    ui.label("0").classes("font-semibold tabular-nums text-positive")
+
+            if synthese.litiges_ouverts:
+                ui.separator()
+                ui.label("Litiges ouverts").classes("text-xs font-semibold text-negative")
+                for litige in synthese.litiges_ouverts:
+                    with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
+                        nom = litige.client_nom or f"Réservation #{litige.reservation_id}"
+                        if litige.reservation_uuid:
+                            ui.link(nom, f"/reservations/{litige.reservation_uuid}").classes(
+                                "text-primary font-medium no-underline hover:underline"
+                            )
+                        else:
+                            ui.label(nom).classes("font-medium")
+                        ui.label(format_euros(litige.montant_centimes)).classes(
+                            "font-semibold text-negative tabular-nums"
+                        )
+
+            if synthese.cautions_a_capturer:
+                ui.separator()
+                ui.label("Cautions à capturer").classes("text-xs font-semibold text-slate-700")
+                for caution in synthese.cautions_a_capturer:
+                    with ui.column().classes("w-full gap-0.5"):
+                        with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
+                            nom = caution.client_nom or f"Réservation #{caution.reservation_id}"
+                            if caution.reservation_uuid:
+                                ui.link(nom, f"/reservations/{caution.reservation_uuid}").classes(
+                                    "text-primary font-medium no-underline hover:underline"
+                                )
+                            else:
+                                ui.label(nom).classes("font-medium")
+                            ui.label(format_euros(caution.montant_centimes)).classes("font-semibold tabular-nums")
+                        with ui.row().classes("w-full items-center gap-1.5 flex-wrap text-[11px] text-ardoise"):
+                            if caution.capture_expire_le is not None:
+                                ui.label(f"Avant le {date_heure(caution.capture_expire_le.astimezone(fuseau))}")
+                            if caution.expire_bientot:
+                                with ui.element("span").mark(f"badge-caution-urgente-{caution.lien_id}"):
+                                    badge("Expire bientôt", "warning")
+
+            if synthese.derniers_paiements:
+                ui.separator()
+                ui.label("Derniers paiements reçus").classes("text-xs font-semibold text-slate-700")
+                for p in synthese.derniers_paiements:
+                    with ui.row().classes("w-full items-center justify-between gap-2 text-xs flex-wrap"):
+                        with ui.column().classes("gap-0 min-w-0 flex-1"):
+                            nom = p.client_nom or f"Réservation #{p.reservation_id}"
+                            if p.reservation_uuid:
+                                ui.link(nom, f"/reservations/{p.reservation_uuid}").classes(
+                                    "text-primary font-medium no-underline hover:underline truncate"
+                                )
+                            else:
+                                ui.label(nom).classes("font-medium truncate")
+                            if p.paye_le is not None:
+                                ui.label(
+                                    f"{date_heure(p.paye_le.astimezone(fuseau))} · {p.motif}"
+                                ).classes("text-[11px] text-ardoise truncate")
+                        ui.label(format_euros(p.montant_centimes)).classes("font-semibold text-positive tabular-nums")

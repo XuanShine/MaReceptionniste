@@ -19,6 +19,8 @@ from ma_receptionniste.models import (
     StatutCollecteTaxe,
     StatutReservation,
     TypeDestinataire,
+    TypeModeleEmailPaiement,
+    TypeOperationPaiement,
     ZoomPlanning,
 )
 from ma_receptionniste.reservations_internet import (
@@ -412,6 +414,36 @@ class ReglementPatchIn(SchemaBase):
     mode: str
     montant_centimes: int
     jour: date
+
+
+# --- Paiements en ligne ---
+
+
+class LienPaiementCreationIn(SchemaBase):
+    montant_centimes: int = Field(gt=0)
+    motif: str
+    type_operation: TypeOperationPaiement = TypeOperationPaiement.encaissement
+    configuration_paiement_id: int | None = None
+    expire_le: datetime | None = None
+    duree_validite_heures: int = Field(default=72, ge=1, le=365 * 24)
+    description_client: str | None = None
+
+
+class LienPaiementEnvoiEmailIn(SchemaBase):
+    email: str | None = None
+    sujet: str | None = None
+    message: str | None = None
+    cc: list[str] = Field(default_factory=list)
+    type_modele: TypeModeleEmailPaiement | None = None
+
+
+class PreautorisationCaptureIn(SchemaBase):
+    montant_centimes: int | None = Field(default=None, gt=0)
+
+
+class RemboursementPropositionIn(SchemaBase):
+    montant_centimes: int = Field(gt=0)
+    motif: str
 
 
 # --- Facturation & Devis ---

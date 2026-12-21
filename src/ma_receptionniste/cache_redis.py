@@ -91,6 +91,7 @@ _DERNIER_TTL_NICEGUI: dict[str, float] = {}
 _INTERVALLE_TTL_NICEGUI_SEC = 60.0
 
 _ABONNES_DESACTIVATION: list[Callable[[int | None, int], None]] = []
+_ABONNES_PAIEMENTS: list[Callable[[int, dict[str, Any]], None]] = []
 _TACHE_PUBSUB: asyncio.Task[None] | None = None
 
 
@@ -539,11 +540,60 @@ def publier_desactivation_compte(hotel_id: int | None, user_id: int) -> None:
             client.publish(_cle("comptes:desactive"), payload)
 
 
+def enregistrer_ecoute_evenement_paiement(callback: Callable[[int, dict[str, Any]], None]) -> None:
+    if callback not in _ABONNES_PAIEMENTS:
+        _ABONNES_PAIEMENTS.append(callback)
+
+
+def publier_evenement_paiement(hotel_id: int, evenement: dict[str, Any]) -> None:
+    for callback in list(_ABONNES_PAIEMENTS):
+        with suppress(Exception):
+            callback(hotel_id, evenement)
+    client = _client_texte()
+    if client is not None:
+        with suppress(Exception):
+            payload = json.dumps(
+                {"instance": _INSTANCE_ID, "hotel_id": int(hotel_id), "evenement": evenement},
+                ensure_ascii=False,
+            )
+            client.publish(_cle("paiements:evenement"), payload)
+
+
+def _traiter_message_pubsub(
+    canal: str,
+    brut: str,
+    *,
+    canal_comptes: str,
+    canal_paiements: str,
+) -> bool:
+    donnees = json.loads(brut)
+    if not isinstance(donnees, dict) or donnees.get("instance") == _INSTANCE_ID:
+        return False
+    if canal == canal_comptes:
+        hotel_id = donnees.get("hotel_id")
+        user_id = int(donnees["user_id"])
+        for callback in list(_ABONNES_DESACTIVATION):
+            with suppress(Exception):
+                callback(hotel_id, user_id)
+        return True
+    if canal == canal_paiements:
+        hotel_id_p = int(donnees["hotel_id"])
+        evenement = donnees.get("evenement")
+        if not isinstance(evenement, dict):
+            return False
+        for callback in list(_ABONNES_PAIEMENTS):
+            with suppress(Exception):
+                callback(hotel_id_p, dict(evenement))
+        return True
+    return False
+
+
 async def _boucle_pubsub() -> None:
     url = _url_redis()
     if not url:
         return
-    canal = _cle("comptes:desactive")
+    canal_comptes = _cle("comptes:desactive")
+    canal_paiements = _cle("paiements:evenement")
     while True:
         client = None
         pubsub = None
@@ -555,18 +605,16 @@ async def _boucle_pubsub() -> None:
                 socket_connect_timeout=5,
             )
             pubsub = client.pubsub()
-            await pubsub.subscribe(canal)
+            await pubsub.subscribe(canal_comptes, canal_paiements)
             async for message in pubsub.listen():
                 if message.get("type") != "message":
                     continue
-                donnees = json.loads(message["data"])
-                if donnees.get("instance") == _INSTANCE_ID:
-                    continue
-                hotel_id = donnees.get("hotel_id")
-                user_id = int(donnees["user_id"])
-                for callback in list(_ABONNES_DESACTIVATION):
-                    with suppress(Exception):
-                        callback(hotel_id, user_id)
+                _traiter_message_pubsub(
+                    str(message.get("channel") or ""),
+                    str(message["data"]),
+                    canal_comptes=canal_comptes,
+                    canal_paiements=canal_paiements,
+                )
         except asyncio.CancelledError:
             raise
         except Exception:

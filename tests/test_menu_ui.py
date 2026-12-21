@@ -137,6 +137,7 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     await user.should_not_see("Analyse")
     assert "/parametres/utilisateurs" not in hrefs_employe
     assert "/parametres/email" not in hrefs_employe
+    assert "/parametres/paiements" not in hrefs_employe
     assert "/parametres/api" not in hrefs_employe
 
     with user.client:
@@ -180,6 +181,13 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     )
     assert any(isinstance(el, ui.label) and el.text == "Compte e-mail" for el in lien_email.descendants())
     assert _labels_visibles(user, "Compte e-mail")
+    lien_paiements = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.link) and el.props.get("href") == "/parametres/paiements"
+    )
+    assert any(isinstance(el, ui.label) and el.text == "Paiements en ligne" for el in lien_paiements.descendants())
+    assert _labels_visibles(user, "Paiements en ligne")
     lien_api = next(
         el for el in menu_bas.descendants() if isinstance(el, ui.link) and el.props.get("href") == "/parametres/api"
     )
@@ -192,6 +200,7 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     assert "/recettes" not in hrefs_parametres
     assert "/parametres/utilisateurs" not in hrefs_parametres
     assert "/parametres/email" not in hrefs_parametres
+    assert "/parametres/paiements" not in hrefs_parametres
     assert "/parametres/api" not in hrefs_parametres
 
     enfants_tiroir = list(_tiroir(user).default_slot.children)
@@ -235,6 +244,19 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
         isinstance(el, ui.tooltip)
         and el.text == "Compte e-mail"
         and el.props.get("target") == f"#{lien_email_reduit.html_id}"
+        for el in menu_bas.descendants()
+    )
+    lien_paiements_reduit = next(
+        el
+        for el in menu_bas.descendants()
+        if isinstance(el, ui.link) and el.props.get("href") == "/parametres/paiements"
+    )
+    assert not _labels_visibles(user, "Paiements en ligne")
+    await user.should_see("Paiements en ligne")
+    assert any(
+        isinstance(el, ui.tooltip)
+        and el.text == "Paiements en ligne"
+        and el.props.get("target") == f"#{lien_paiements_reduit.html_id}"
         for el in menu_bas.descendants()
     )
 

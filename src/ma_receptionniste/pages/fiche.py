@@ -64,6 +64,11 @@ from ma_receptionniste.pages.composants.facture import (
     enregistrer_routes_pdf,
     ouvrir_facturation,
 )
+from ma_receptionniste.pages.composants.notifications_paiement import enregistrer_hook_paiement_client
+from ma_receptionniste.pages.composants.paiements_en_ligne import (
+    charger_etat_paiements_en_ligne,
+    monter_bloc_paiements_en_ligne,
+)
 from ma_receptionniste.pages.layout import (
     ACTIF_DETAIL,
     CHEMIN_ETIQUETTES,
@@ -449,6 +454,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
     purgeurs_reglements: list[Callable[[bool], Awaitable[None]]] = []
     suivis_ouverts: set[int] = set()
     produits_vente = await run_io(lister_produits, actifs_seulement=True) or []
+    etat_paiements_en_ligne = (
+        await run_io(charger_etat_paiements_en_ligne, reservation_id)
+        if not est_brouillon and not modifie_dossier
+        else None
+    )
     requete_http = getattr(ui.context.client, "request", None)
     auth_ctx = getattr(requete_http.state, "auth_context", None) if requete_http is not None else None
     if auth_ctx is not None:
@@ -833,6 +843,11 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await historique.refresh()
         compter()
         actualiser_solde_reglement()
+
+    async def rafraichir_historique_paiements() -> None:
+        await recharger_donnees()
+        await historique.refresh()
+        compter()
 
     async def ouvrir_prochaine_chambre_manquante(*, alerte: bool = True) -> bool:
         manquante = next((ligne for ligne in donnees["lignes"] if ligne.get("chambre_id") is None), None)
@@ -1705,7 +1720,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 [
                     [
                         date_courte(heure_locale(ligne["date"])),
-                        ligne["libelle_mode"],
+                        f"{ligne['libelle_mode']} · En ligne" if ligne.get("en_ligne") else ligne["libelle_mode"],
                         format_euros(ligne["montant_centimes"]),
                     ]
                     for ligne in donnees["reglements"]
@@ -3368,6 +3383,26 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 "text-sm text-ardoise"
                             )
                             synchroniser_modes_reglement()
+                        if not est_brouillon and not modifie_dossier and etat_paiements_en_ligne is not None:
+                            rafraichir_paiements = monter_bloc_paiements_en_ligne(
+                                reservation_id=reservation_id,
+                                obtenir_solde_centimes=lambda: donnees["totaux"].solde,
+                                obtenir_email_client=lambda: str(
+                                    valeurs.get("email_occupant") or valeurs.get("email") or ""
+                                ).strip(),
+                                est_admin=est_admin_echanges,
+                                user_id=user_id,
+                                fuseau=fuseau_echanges,
+                                apres_changement_reglements=rafraichir_apres_reglements,
+                                apres_changement_historique=rafraichir_historique_paiements,
+                                donnees_initiales=etat_paiements_en_ligne,
+                            )
+
+                            async def _sur_evenement_paiement_fiche(evt: dict) -> None:
+                                if evt.get("reservation_id") == reservation_id:
+                                    await rafraichir_paiements()
+
+                            enregistrer_hook_paiement_client(_sur_evenement_paiement_fiche)
                     with ui.tab_panel("facturation").classes("p-4"):
                         infos_facture()
                         zone_facturation = (
@@ -4546,6 +4581,31 @@ def _rangee_reglement(
     purgeurs: list[Callable[[bool], Awaitable[None]]],
 ) -> None:
     identifiant = ligne["id"]
+    if ligne.get("en_ligne"):
+        with ui.element("tr").classes("fiche-regl-ligne").mark(f"ligne-reglement-{identifiant}"):
+            with ui.element("td").classes(f"{TD} fiche-regl-date fiche-champ-card").props('data-label="Date"'):
+                ui.label(date_courte(heure_locale(ligne["date"]))).classes("text-sm")
+            with ui.element("td").classes(f"{TD} fiche-regl-mode fiche-champ-card").props('data-label="Mode"'):
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    ui.label(ligne["libelle_mode"]).classes("text-sm")
+                    with ui.element("span").mark(f"badge-reglement-en-ligne-{identifiant}"):
+                        badge("En ligne", "primary")
+            with (
+                ui.element("td")
+                .classes(f"{TD} {A_DROITE} fiche-regl-montant fiche-champ-card tabular-nums font-semibold")
+                .props('data-label="Montant"')
+            ):
+                ui.label(format_euros(ligne["montant_centimes"])).classes("text-sm")
+            with ui.element("td").classes(f"{TD} {A_DROITE} align-middle fiche-regl-actions"):
+                (
+                    ui.icon("lock", size="1.1rem")
+                    .classes("text-ardoise")
+                    .tooltip(
+                        "Paiement en ligne verrouillé : utilisez la section Paiements en ligne pour un remboursement."
+                    )
+                    .mark(f"verrou-reglement-{identifiant}")
+                )
+        return
     verrou_ligne = asyncio.Lock()
     options = {**modes, ligne["mode"]: ligne["libelle_mode"]}
     with ui.element("tr").classes("fiche-regl-ligne").mark(f"ligne-reglement-{identifiant}"):

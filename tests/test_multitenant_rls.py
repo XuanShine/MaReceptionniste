@@ -136,7 +136,7 @@ def test_rls_postgres_et_isolation_compteurs_entre_hotels(base, hotel_defaut_id:
             ),
             {"tables": sorted(TABLES_MULTI_TENANT_SET)},
         ).scalar_one()
-        assert nb_tables_rls == len(TABLES_MULTI_TENANT_SET) == 41
+        assert nb_tables_rls == len(TABLES_MULTI_TENANT_SET) == 47
 
     creation_b = creer_hotel_avec_admin(
         nom="Hôtel Azur",

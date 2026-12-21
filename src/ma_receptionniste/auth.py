@@ -23,6 +23,8 @@ CHEMIN_ADMIN_HOTELS = "/admin/hotels"
 CHEMIN_MOT_DE_PASSE_OUBLIE = "/mot-de-passe-oublie"
 CHEMIN_REINITIALISER_MOT_DE_PASSE = "/reinitialiser-mot-de-passe"
 CHEMIN_OAUTH_MICROSOFT_CALLBACK = "/parametres/email/oauth/microsoft/callback"
+PREFIXE_PAIEMENT_PUBLIC = "/p/"
+PREFIXE_WEBHOOK_PAIEMENT = "/webhooks/paiements/"
 PUBLIC_ROUTES = {
     "/login",
     CHEMIN_VERROUILLAGE,
@@ -370,7 +372,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             CHEMIN_MOT_DE_PASSE_OUBLIE,
             CHEMIN_REINITIALISER_MOT_DE_PASSE,
             CHEMIN_OAUTH_MICROSOFT_CALLBACK,
-        }:
+        } or request.url.path.startswith((PREFIXE_PAIEMENT_PUBLIC, PREFIXE_WEBHOOK_PAIEMENT)):
             reponse.headers["Cache-Control"] = "no-store"
             reponse.headers["Referrer-Policy"] = "no-referrer"
             reponse.headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -383,7 +385,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             client_upload = path.removeprefix("/_nicegui/client/").split("/", 1)[0]
         elif (
             path in PUBLIC_ROUTES
-            or path.startswith(("/_nicegui/", "/_nicegui_ws/"))
+            or path.startswith(("/_nicegui/", "/_nicegui_ws/", PREFIXE_PAIEMENT_PUBLIC, PREFIXE_WEBHOOK_PAIEMENT))
             or path == "/api/v1"
             or path.startswith("/api/v1/")
         ):

@@ -7,6 +7,8 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ## [Non publié]
 
+## [1.1.0] - 2026-12-22
+
 ### Ajouté
 
 - Catégories comptables des produits, avec un taux de TVA commun à toute la catégorie, gérées depuis la page Produits

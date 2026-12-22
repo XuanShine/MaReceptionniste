@@ -12,6 +12,7 @@ from ma_receptionniste.dashboard import charger_dashboard_exploitation
 from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros
 from ma_receptionniste.models import StatutReservation
 from ma_receptionniste.pages.composants.notifications_paiement import enregistrer_hook_paiement_client
+from ma_receptionniste.pages.composants.taches import creer_panneau_taches
 from ma_receptionniste.pages.evenements import formater_periode_incluse
 from ma_receptionniste.pages.layout import (
     CHEMIN_EVENEMENTS,
@@ -31,6 +32,7 @@ from ma_receptionniste.paiements import (
     valider_demande_remboursement,
 )
 from ma_receptionniste.saisie import basculer_etat, cloturer_sejours_j2_soldes, declarer_no_show, enregistrer_fiche
+from ma_receptionniste.taches import taches_du_jour
 from ma_receptionniste.tenant import run_io
 
 _COLONNES_PAR_ONGLET: dict[str, list[dict]] = {
@@ -870,6 +872,8 @@ async def dashboard() -> None:
                     on_click=confirmer_checkout_j2,
                 ).mark("confirmer-checkout-j2")
 
+        afficher_taches = creer_panneau_taches(etat, aujourd_hui, user_id_dash)
+
         conteneur_dashboard = ui.column().classes("w-full gap-4 min-w-0 dashboard-conteneur")
         with conteneur_dashboard:
             # Barre de contrôles du jour
@@ -1059,7 +1063,8 @@ async def dashboard() -> None:
             synthese_paiements = await run_io(
                 partial(charger_synthese_paiements_dashboard, est_admin=est_admin_hotel)
             )
-            if donnees is None or ui.context.client.is_deleted:
+            taches = await run_io(taches_du_jour, etat["jour"])
+            if donnees is None or taches is None or ui.context.client.is_deleted:
                 return
             _maj_controles_jour()
             ind = donnees["indicateurs"]
@@ -1129,6 +1134,7 @@ async def dashboard() -> None:
 
                 with ui.element("div").classes("w-full grid gap-4 items-start min-w-0 dashboard-colonne-laterale"):
                     maj_alertes = _section_alertes(donnees["alertes"], _demander_no_show, _demander_checkout_j2)
+                    afficher_taches(taches)
                     if synthese_paiements is not None:
                         _section_paiements_dashboard(
                             client_dash,

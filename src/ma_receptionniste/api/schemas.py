@@ -238,6 +238,7 @@ class ProduitIn(SchemaBase):
     wubook_addon_id: int | None = None
     wubook_quantite_par_jour: bool = False
     categorie: CategorieProduit | None = None
+    categorie_comptable_id: int | None = None
 
 
 class ActifIn(SchemaBase):

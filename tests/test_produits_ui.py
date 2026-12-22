@@ -7,6 +7,7 @@ from nicegui import ui
 from nicegui.testing import User
 
 from ma_receptionniste.auth import EmailDejaUtilise, register_user
+from ma_receptionniste.categories_comptables import lister_categories_comptables
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.db import get_session
 from ma_receptionniste.saisie import creer_produit
@@ -192,3 +193,41 @@ async def test_creer_et_modifier_un_produit_a_prix_negatif(user: User) -> None:
     modifie = next(produit for produit in lister_produits() if produit.id == remise.id)
     assert modifie.prix_unitaire_centimes == -1875
     await user.should_see("-18,75")
+
+
+async def test_la_categorie_comptable_impose_son_taux_au_produit(user: User) -> None:
+    await _ouvrir(user)
+    await user.open("/produits")
+    user.find(marker="ouvrir-categories").click()
+    await user.should_see("Aucune catégorie comptable", retries=10)
+    _champ(user, "nom-categorie").set_value("Bar page")
+    _champ(user, "tva-categorie").set_value(200)
+    user.find(marker="creer-categorie").click()
+    await user.should_see("Catégorie ajoutée", retries=10)
+    categorie = next(c for c in lister_categories_comptables() if c.nom == "Bar page")
+
+    _champ(user, "nom-produit").set_value("Vin page")
+    _champ(user, "prix-produit").set_value(6)
+    _champ(user, "comptable-produit").set_value(categorie.id)
+    assert _champ(user, "tva-produit").value == 200
+    assert _champ(user, "tva-produit").enabled is False
+    user.find(marker="creer-produit").click()
+    await user.should_see("Produit ajouté", retries=10)
+    assert _champ(user, "tva-produit").enabled is True
+    vin = next(p for p in lister_produits() if p.nom == "Vin page")
+    assert (vin.categorie_comptable_id, vin.taux_tva_pour_mille) == (categorie.id, 200)
+
+    _champ(user, f"tva-categorie-{categorie.id}").set_value(100)
+    user.find(marker=f"enregistrer-categorie-{categorie.id}").click()
+    await user.should_see("Catégorie modifiée", retries=10)
+    assert next(p for p in lister_produits() if p.id == vin.id).taux_tva_pour_mille == 100
+
+    user.find(marker=f"modifier-produit-{vin.id}").click()
+    assert _champ(user, "comptable-edition").value == categorie.id
+    assert _champ(user, "tva-edition").value == 100
+    assert _champ(user, "tva-edition").enabled is False
+    _champ(user, "comptable-edition").set_value(0)
+    assert _champ(user, "tva-edition").enabled is True
+    user.find(marker="enregistrer-produit").click()
+    await user.should_see("Produit modifié", retries=10)
+    assert next(p for p in lister_produits() if p.id == vin.id).categorie_comptable_id is None

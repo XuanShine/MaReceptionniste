@@ -734,7 +734,7 @@ async def recettes() -> PlainTextResponse | None:
                                 with ui.element("thead"):
                                     with ui.element("tr"):
                                         for lib, droite in (
-                                            ("Prestation", False),
+                                            ("Catégorie", False),
                                             ("Quantité", True),
                                             ("HT", True),
                                             ("TVA", True),

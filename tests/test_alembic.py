@@ -53,7 +53,7 @@ def test_alembic_cycle_downgrade_et_upgrade(migrator_engine: Engine) -> None:
             policies = conn.execute(
                 text("SELECT COUNT(*) FROM pg_policies WHERE schemaname = 'public' AND policyname = 'isolation_hotel'")
             ).scalar_one()
-        assert len(rls_tables) == 50
-        assert policies == 50
+        assert len(rls_tables) == 51
+        assert policies == 51
     finally:
         command.upgrade(cfg, "head")

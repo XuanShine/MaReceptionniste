@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import sqlalchemy as sa
-from sqlalchemy import DateTime, Index, UniqueConstraint, text
+from sqlalchemy import DateTime, ForeignKeyConstraint, Index, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import AutoString, Field, Relationship, SQLModel
 
@@ -68,6 +68,7 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "taxe_sejour",
     "sejour_taxe_sejour",
     "sejour_taxe_sejour_date",
+    "categorie_comptable",
     "produit",
     "consommation",
     "consommationdate",
@@ -904,8 +905,32 @@ class SejourTaxeSejour(SQLModel, table=True):
     )
 
 
+class CategorieComptable(SQLModel, table=True):
+    """Regroupe des produits dans les recettes. Ils partagent tous le taux de TVA de la catégorie."""
+
+    __tablename__ = "categorie_comptable"
+    __table_args__ = (
+        UniqueConstraint("hotel_id", "nom", name="uq_categorie_comptable_hotel_nom"),
+        # Cible de la clé étrangère de Produit, qui porte aussi sur le taux.
+        UniqueConstraint("hotel_id", "id", "taux_tva_pour_mille", name="uq_categorie_comptable_hotel_id_taux"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    nom: str
+    taux_tva_pour_mille: int
+
+
 class Produit(SQLModel, table=True):
     __table_args__ = (
+        # La base garantit l'égalité des taux : changer celui de la catégorie change celui de ses produits.
+        ForeignKeyConstraint(
+            ["hotel_id", "categorie_comptable_id", "taux_tva_pour_mille"],
+            ["categorie_comptable.hotel_id", "categorie_comptable.id", "categorie_comptable.taux_tva_pour_mille"],
+            name="fk_produit_categorie_comptable_taux",
+            onupdate="CASCADE",
+            ondelete="RESTRICT",
+        ),
         UniqueConstraint("hotel_id", "nom", name="uq_produit_hotel_nom"),
         Index("uq_produit_hotel_wubook_addon_id", "hotel_id", "wubook_addon_id", unique=True),
     )
@@ -922,7 +947,9 @@ class Produit(SQLModel, table=True):
     recurrent: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     wubook_addon_id: int | None = None
     wubook_quantite_par_jour: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    # Catégorie des statistiques et des métriques, sans rapport avec la catégorie comptable.
     categorie: CategorieProduit | None = Field(default=None, sa_type=AutoString)
+    categorie_comptable_id: int | None = Field(default=None, index=True)
 
 
 class ConsommationDate(SQLModel, table=True):

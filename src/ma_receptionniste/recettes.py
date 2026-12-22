@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, func, select
 
+from ma_receptionniste.analyses.communs import cle_normalisee
 from ma_receptionniste.consultations import STATUT_SEJOUR
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import (
@@ -25,11 +26,13 @@ from ma_receptionniste.facturation import (
     nuits,
 )
 from ma_receptionniste.models import (
+    CategorieComptable,
     CategorieLigne,
     Chambre,
     Consommation,
     Facture,
     Hotel,
+    Produit,
     Reglement,
     Reservation,
     Sejour,
@@ -72,6 +75,7 @@ _ORDRE_STATUTS_RESTES: tuple[tuple[StatutReservation, str], ...] = (
 
 _CLE_HEBERGEMENT = "__hebergement__"
 _LIBELLE_HEBERGEMENT = "Hébergement"
+_LIBELLE_SANS_CATEGORIE = "Sans catégorie"
 _COLLECTEUR_ETABLISSEMENT = ("etablissement", "Établissement")
 _COLLECTEUR_PLATEFORMES = ("plateformes", "Plateformes de réservation")
 
@@ -329,6 +333,25 @@ class RapportRecettes:
     details_reste_cumul_annuel: tuple[DetailResteAEncaisser, ...]
     total_impayes_anterieurs_centimes: int
     details_impayes_anterieurs: tuple[DetailResteAEncaisser, ...]
+
+
+def _categories_par_produit(session: Session) -> dict[str, CategorieComptable]:
+    """Catégorie de chaque produit, par nom : une vente copie le nom du produit sans garder de lien."""
+    lignes = session.exec(
+        select(Produit.nom, CategorieComptable).join(
+            CategorieComptable, CategorieComptable.id == Produit.categorie_comptable_id
+        )
+    ).all()
+    return {cle_normalisee(nom): categorie for nom, categorie in lignes}
+
+
+def _cle_et_libelle_categorie(categorie: CategorieComptable | None, taux: int) -> tuple[str, str]:
+    """Une ligne de recettes ne mélange jamais deux taux, même si la vente a gardé un ancien taux."""
+    if categorie is None:
+        return f"categorie:aucune:{taux}", f"{_LIBELLE_SANS_CATEGORIE} (TVA {libelle_taux(taux)})"
+    if categorie.taux_tva_pour_mille != taux:
+        return f"categorie:{categorie.id}:{taux}", f"{categorie.nom} (TVA {libelle_taux(taux)})"
+    return f"categorie:{categorie.id}:{taux}", categorie.nom
 
 
 def _nom_client(reservation: Reservation) -> str:
@@ -676,6 +699,7 @@ def charger_rapport_recettes(
         hotel_nom = hotel.nom if hotel is not None else ""
         identite = _identite_de_session(session)
         taux_hebergement = identite.taux_hebergement_pour_mille
+        categories = _categories_par_produit(session)
         libelles_mode = libelles_modes(modes_en_session(session))
 
         ids_periode = _ids_reservations_periode(session, date_debut, date_fin)
@@ -767,8 +791,7 @@ def charger_rapport_recettes(
                 taux = conso.taux_tva_pour_mille
                 ht = ht_depuis_ttc(ttc, taux)
                 tva = ttc - ht
-                lib = (conso.libelle or "").strip() or "Autre"
-                cle = f"conso:{lib.casefold()}"
+                cle, lib = _cle_et_libelle_categorie(categories.get(cle_normalisee(conso.libelle)), taux)
                 lignes_revenus.append((cle, lib, conso.quantite, taux, ht, tva, ttc))
         else:
             factures_actives = _factures_actives_reservation(res.factures)
@@ -808,8 +831,9 @@ def charger_rapport_recettes(
                             )
                         )
                     elif cat is CategorieLigne.consommation:
-                        lib = (ligne.libelle or "").strip() or "Autre"
-                        cle = f"conso:{lib.casefold()}"
+                        cle, lib = _cle_et_libelle_categorie(
+                            categories.get(cle_normalisee(ligne.libelle)), ligne.taux_tva_pour_mille
+                        )
                         lignes_revenus.append(
                             (
                                 cle,

@@ -21,6 +21,7 @@ from ma_receptionniste.auth import (
 from ma_receptionniste.db import get_session, get_session_globale, initialiser_donnees_hotel
 from ma_receptionniste.envoi_email import ErreurConfigurationEmail, ErreurEnvoiEmail
 from ma_receptionniste.models import (
+    CategorieComptable,
     CategorieProduit,
     Chambre,
     ChambreChambreVirtuelle,
@@ -349,6 +350,7 @@ def _lire_instantane_template(template_hotel_id: int, *, copier_storage: bool) -
         virtuelles = session.exec(select(ChambreVirtuelle)).all()
         chambres = session.exec(select(Chambre).order_by(Chambre.position, Chambre.id)).all()
         liens_virtuels = session.exec(select(ChambreChambreVirtuelle)).all()
+        categories_comptables = session.exec(select(CategorieComptable)).all()
         produits = session.exec(select(Produit)).all()
         taxes_sejour = session.exec(select(TaxeSejour)).all()
         etiquettes = session.exec(select(Etiquette)).all()
@@ -379,6 +381,7 @@ def _lire_instantane_template(template_hotel_id: int, *, copier_storage: bool) -
             "virtuelles": [_copier_champs(v) for v in virtuelles],
             "chambres": [_copier_champs(c) for c in chambres],
             "liens_virtuels": [_copier_champs(lv) for lv in liens_virtuels],
+            "categories_comptables": [_copier_champs(c) for c in categories_comptables],
             "produits": [_copier_champs(p) for p in produits],
             "taxes_sejour": [_copier_champs(t) for t in taxes_sejour],
             "etiquettes": [_copier_champs(e) for e in etiquettes],
@@ -539,6 +542,15 @@ def _cloner_donnees_template(
             )
         )
 
+    categorie_map: dict[int, int] = {}
+    for item in snapshot["categories_comptables"]:
+        obj = CategorieComptable(
+            hotel_id=hotel.id, nom=item["nom"], taux_tva_pour_mille=item["taux_tva_pour_mille"]
+        )
+        session.add(obj)
+        session.flush()
+        categorie_map[item["id"]] = obj.id
+
     for item in snapshot["produits"]:
         session.add(
             Produit(
@@ -551,6 +563,7 @@ def _cloner_donnees_template(
                 wubook_addon_id=None,
                 wubook_quantite_par_jour=item["wubook_quantite_par_jour"],
                 categorie=item.get("categorie"),
+                categorie_comptable_id=categorie_map.get(item["categorie_comptable_id"]),
             )
         )
 

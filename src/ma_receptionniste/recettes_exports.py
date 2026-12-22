@@ -259,7 +259,7 @@ def _odt_content_xml(rapport: RapportRecettes) -> str:
     entete_b = (
         "<table:table-header-rows>"
         + _ligne(
-            _cellule(_p("Prestation", "EnteteCol"), "Entete"),
+            _cellule(_p("Catégorie", "EnteteCol"), "Entete"),
             _cellule(_p("Quantité", "EnteteColDroite"), "Entete"),
             _cellule(_p("HT", "EnteteColDroite"), "Entete"),
             _cellule(_p("TVA", "EnteteColDroite"), "Entete"),
@@ -685,7 +685,7 @@ def _feuille_synthese(rapport: RapportRecettes) -> _FeuilleExcel:
     f.ajouter_ligne([("B. Détail des recettes", _STYLE_SECTION, "str")])
     f.ajouter_ligne(
         [
-            ("Prestation", _STYLE_HEADER_L, "str"),
+            ("Catégorie", _STYLE_HEADER_L, "str"),
             ("Quantité", _STYLE_HEADER_R, "str"),
             ("HT", _STYLE_HEADER_R, "str"),
             ("TVA", _STYLE_HEADER_R, "str"),
@@ -898,7 +898,7 @@ def _feuille_prestations(rapport: RapportRecettes) -> _FeuilleExcel:
     _ajouter_entete_feuille(f, rapport, "Détail des prestations")
     f.ajouter_ligne(
         [
-            ("Prestation", _STYLE_HEADER_L, "str"),
+            ("Catégorie", _STYLE_HEADER_L, "str"),
             ("N° résa", _STYLE_HEADER_R, "str"),
             ("Client", _STYLE_HEADER_L, "str"),
             ("Chambres", _STYLE_HEADER_L, "str"),

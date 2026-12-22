@@ -203,6 +203,8 @@ async def administration_api() -> PlainTextResponse | None:
                             ui.label(cle.nom).classes("font-semibold [overflow-wrap:anywhere]")
                             ui.label(cle.prefixe).classes("font-mono text-xs bg-slate-100 px-2 py-0.5 rounded")
                             badge(libelle_statut, couleur_statut)
+                            if cle.anonymisee:
+                                badge("Anonymisée", "info")
                         if cle.description:
                             ui.label(cle.description).classes("text-sm text-ardoise [overflow-wrap:anywhere]")
                         with ui.row().classes("items-center gap-1 flex-wrap"):
@@ -491,6 +493,19 @@ def _dialogue_cle(
             .mark("expiration-cle-api")
         )
 
+        anonymisee = (
+            ui.checkbox(
+                "Clé anonymisée (sans noms de clients, pour les bots marketing)",
+                value=bool(cle.anonymisee) if cle else False,
+            )
+            .props("dense")
+            .mark("anonymisee-cle-api")
+        )
+        ui.label(
+            "Elle ne voit que les listes et statistiques sans données personnelles ; "
+            "les fiches, les clients et toute écriture lui sont refusés."
+        ).classes("text-xs text-ardoise")
+
         checkboxes: dict[str, ui.checkbox] = {}
 
         def appliquer_preset(scopes_preset: tuple) -> None:
@@ -538,6 +553,7 @@ def _dialogue_cle(
                     description=description.value,
                     scopes=scopes_selectionnes,
                     expire_le=exp,
+                    anonymisee=bool(anonymisee.value),
                     mot_de_passe_admin=secret,
                 )
             return creer_cle_api(
@@ -545,6 +561,7 @@ def _dialogue_cle(
                 scopes_selectionnes,
                 description=description.value,
                 expire_le=exp,
+                anonymisee=bool(anonymisee.value),
                 mot_de_passe_admin=secret,
             )
 

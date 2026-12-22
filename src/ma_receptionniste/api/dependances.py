@@ -6,6 +6,7 @@ import hashlib
 import os
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
+from datetime import date
 from time import time
 from typing import Annotated
 
@@ -133,8 +134,13 @@ async def exiger_cle_api(
             yield auth
 
 
-def exiger_scope(scope: ScopeApi) -> Callable[[ContexteAuthApi], ContexteAuthApi]:
-    """Construit une dépendance FastAPI vérifiant la présence d'un scope sur la clé authentifiée."""
+def exiger_scope(scope: ScopeApi, *, anonyme_ok: bool = False) -> Callable[[ContexteAuthApi], ContexteAuthApi]:
+    """Construit une dépendance FastAPI vérifiant la présence d'un scope sur la clé authentifiée.
+
+    Une clé anonymisée n'accède qu'aux routes marquées ``anonyme_ok`` : celles qui n'exposent aucune
+    donnée personnelle, ou qui masquent les noms pour elle. Toute autre route (fiches, clients,
+    écritures…) lui est refusée par défaut.
+    """
 
     def _verifier(auth: Annotated[ContexteAuthApi, Depends(exiger_cle_api)]) -> ContexteAuthApi:
         if scope.value not in auth.scopes:
@@ -142,6 +148,12 @@ def exiger_scope(scope: ScopeApi) -> Callable[[ContexteAuthApi], ContexteAuthApi
                 403,
                 "scope_insuffisant",
                 f"Permission requise manquante : {scope.value}",
+            )
+        if auth.anonymisee and not anonyme_ok:
+            raise ErreurApi(
+                403,
+                "cle_anonymisee",
+                "Cette clé est anonymisée : cette route expose des données personnelles et lui est refusée.",
             )
         return auth
 
@@ -173,3 +185,14 @@ def paginer[T](items: Sequence[T], *, limit: int, offset: int) -> dict[str, obje
         "limit": limit,
         "offset": offset,
     }
+
+
+FENETRE_MAX_JOURS = 366
+
+
+def verifier_periode(du: date, au: date) -> None:
+    """Refuse une période inversée ou plus longue que la fenêtre maximale de l'API."""
+    if au < du:
+        raise ErreurApi(422, "periode_invalide", "La date `au` doit être postérieure ou égale à `du`.")
+    if (au - du).days + 1 > FENETRE_MAX_JOURS:
+        raise ErreurApi(422, "periode_trop_longue", f"La période ne peut pas dépasser {FENETRE_MAX_JOURS} jours.")

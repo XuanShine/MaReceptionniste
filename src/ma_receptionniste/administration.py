@@ -523,6 +523,7 @@ def _cloner_donnees_template(
             position=item["position"],
             etage=item["etage"],
             etat=item["etat"],
+            non_vendable=item["non_vendable"],
             type_chambre_id=type_map.get(item["type_chambre_id"]) if item["type_chambre_id"] else None,
             occupation_chambre_id=occ_map.get(item["occupation_chambre_id"]) if item["occupation_chambre_id"] else None,
         )

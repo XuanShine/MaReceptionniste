@@ -23,6 +23,7 @@ from ma_receptionniste.models import (
     SejourTaxeSejour,
     TypeFacture,
 )
+from ma_receptionniste.vendabilite import consommation_vendable
 
 __all__ = [
     "JOURS_COURTS",
@@ -307,6 +308,7 @@ def consommations_ttc_periode(session: Session, debut: date, fin_exclue: date, t
         .where(Consommation.quantite_par_jour.is_not(None))
         .where(ConsommationDate.date >= debut)
         .where(ConsommationDate.date < fin_exclue)
+        .where(consommation_vendable())
     ).all()
     total = 0
     for jour, qte, pu in lignes_recurrentes:
@@ -324,6 +326,7 @@ def consommations_ttc_periode(session: Session, debut: date, fin_exclue: date, t
         .where(Consommation.quantite_par_jour.is_(None))
         .where(Consommation.date >= borne_debut)
         .where(Consommation.date < borne_fin)
+        .where(consommation_vendable())
     ).all()
     for date_conso, qte, pu in ponctuelles:
         jour = en_local(date_conso, tz).date()

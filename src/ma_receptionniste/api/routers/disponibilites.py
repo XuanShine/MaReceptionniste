@@ -35,6 +35,8 @@ def lire_disponibilites_api(
 ) -> dict:
     """Retourne les disponibilités par chambre et agrégées par type de chambre sur `[date_debut, date_fin)`.
 
+    Les chambres non vendables sont exclues.
+
     Fenêtre maximale : 366 jours. Scope requis : `disponibilites:read`.
     """
     _valider_fenetre(date_debut, date_fin)

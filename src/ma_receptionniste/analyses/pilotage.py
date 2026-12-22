@@ -35,6 +35,7 @@ from ma_receptionniste.models import (
     SejourTaxeSejour,
     SejourTaxeSejourDate,
 )
+from ma_receptionniste.vendabilite import sejour_vendable
 
 __all__ = [
     "ErreurObjectif",
@@ -329,6 +330,7 @@ def _calculer_bloc(
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < fin_exclue)
             .where(Sejour.date_fin > debut)
+            .where(sejour_vendable())
         ).all()
         if nb_jours > 0
         else []
@@ -617,6 +619,7 @@ def _construire_saisonnalite(
         .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Sejour.date_debut < fin_2ans)
         .where(Sejour.date_fin > deb_2ans)
+        .where(sejour_vendable())
     ).all()
     for chambre_id, d_deb, d_fin, prix_nuit, montant_tot in lignes_sej:
         for jour_nuit, montant_nuit in montants_par_nuit_valeurs(
@@ -684,7 +687,13 @@ def charger_pilotage(
         mode_comp = "precedent" if comparaison == "precedent" else "n_moins_1"
         d_comp_deb, d_comp_fin_exclue = periode_comparaison(d_deb, d_fin_exclue, mode_comp)
 
-        chambres = list(session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom, Chambre.id)).all())
+        chambres = list(
+            session.exec(
+                select(Chambre)
+                .where(Chambre.non_vendable.is_(False))
+                .order_by(Chambre.position, Chambre.nom, Chambre.id)
+            ).all()
+        )
         commissions_map = charger_commissions_map(session)
 
         bloc = _calculer_bloc(session, d_deb, d_fin_exclue, chambres, commissions_map, tz)

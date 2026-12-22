@@ -43,7 +43,7 @@ def lire_dashboard_pilotage_api(
     (bornes incluses, 366 jours au plus), comparée à la période de même durée qui la précède. Dans ce
     cas `periode` vaut `personnalisee` dans la réponse. Hors `annee_en_cours`, `serie` donne le détail
     jour par jour (`jour`, chambres à vendre `nuits_vendables`, `nuits_occupees`, `taux_occupation`,
-    `ca_hebergement_centimes`) ; `nb_chambres` donne le nombre de chambres de l'hôtel.
+    `ca_hebergement_centimes`) ; `nb_chambres` donne le nombre de chambres vendables de l'hôtel.
 
     Scope requis : `dashboard:read`.
     """

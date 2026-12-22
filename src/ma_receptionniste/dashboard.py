@@ -42,6 +42,13 @@ from ma_receptionniste.saisie import (
     STATUTS_CHECKOUT_J2,
     est_eligible_checkout_j2_solde,
 )
+from ma_receptionniste.vendabilite import (
+    chambres_non_vendables,
+    consommation_vendable,
+    reservation_vendable,
+    sejour_vendable,
+    sejours_vendables,
+)
 
 PERIODE_PERSONNALISEE = "personnalisee"
 PERIODES_PILOTAGE: dict[str, str] = {
@@ -833,6 +840,8 @@ def charger_dashboard_exploitation(jour: date | None = None, *, aujourd_hui: dat
             ev["actif_ce_jour"] = ev["date_debut"] <= jour <= ev["date_fin"]
         evenements_7j.sort(key=lambda ev: (not ev["actif_ce_jour"], ev["rang"], ev["date_debut"], ev["id"] or 0))
 
+        chambres_a_vendre = [ch for ch in chambres if not ch.non_vendable]
+        ids_a_vendre = {ch.id for ch in chambres_a_vendre}
         chambres_ids = [ch.id for ch in chambres if ch.id is not None]
         bloquees_par_date = _bloquees_par_jour(evenements_7j, chambres_ids, jour, fin_7j)
         menage = _construire_menage(chambres, sejours_jour, bloquees_par_date[jour], jour)
@@ -845,12 +854,13 @@ def charger_dashboard_exploitation(jour: date | None = None, *, aujourd_hui: dat
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < fin_7j)
             .where(Sejour.date_fin > jour)
+            .where(sejour_vendable())
         ).all()
 
     matrice = matrice_disponibilites(jour, fin_7j)
     par_type = disponibilites_par_type(matrice)
     prix_par_type = {t.id: round((t.prix_defaut or 0) * 100) for t in types_chambre}
-    total_par_type = Counter(c.type_chambre_id for c in chambres)
+    total_par_type = Counter(c.type_chambre_id for c in chambres_a_vendre)
     ce_soir_par_type = [
         {
             "id": type_info["id"],
@@ -883,8 +893,8 @@ def charger_dashboard_exploitation(jour: date | None = None, *, aujourd_hui: dat
         d = jour + timedelta(days=offset)
         libres = sum(ligne[offset] for ligne in matrice["valeurs"])
         occupees = len(occupees_7j[d])
-        bloquees = len(bloquees_par_date[d])
-        vendables = max(nb_chambres_total - bloquees, 0)
+        bloquees = len(bloquees_par_date[d] & ids_a_vendre)
+        vendables = max(len(chambres_a_vendre) - bloquees, 0)
         to = round(occupees / vendables * 100, 1) if vendables > 0 else 0.0
         prevision_7j.append(
             {
@@ -894,7 +904,7 @@ def charger_dashboard_exploitation(jour: date | None = None, *, aujourd_hui: dat
                 "bloquees": bloquees,
                 "vendables": vendables,
                 "taux_occupation": to,
-                "complet": libres == 0 and nb_chambres_total > 0,
+                "complet": libres == 0 and bool(chambres_a_vendre),
             }
         )
 
@@ -1118,6 +1128,7 @@ def _calculer_metriques_periode(
         .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Sejour.date_debut < fin)
         .where(Sejour.date_fin > debut)
+        .where(sejour_vendable())
     ).all()
 
     paires_occupees: set[tuple[date, int]] = set()
@@ -1185,6 +1196,7 @@ def _calculer_metriques_periode(
         .where(Consommation.quantite_par_jour.is_not(None))
         .where(ConsommationDate.date >= debut)
         .where(ConsommationDate.date < fin)
+        .where(consommation_vendable())
     ).all()
     ca_consommations = sum(int(qte) * int(pu) for qte, pu in lignes_recurrentes if qte is not None)
 
@@ -1196,6 +1208,7 @@ def _calculer_metriques_periode(
         .where(Consommation.quantite_par_jour.is_(None))
         .where(Consommation.date >= borne_debut)
         .where(Consommation.date < borne_fin)
+        .where(consommation_vendable())
     ).all()
     for conso in ponctuelles:
         if debut <= _en_local(conso.date, fuseau_hotel(session)).date() < fin:
@@ -1231,11 +1244,13 @@ def _calculer_metriques_periode(
             .where(Reservation.id.in_(reservations_actives))
             .options(selectinload(Reservation.sejours))
         ).all()
+        non_vendables = chambres_non_vendables(session)
         for res in res_avec_sejours:
-            if not res.sejours:
+            sejours = sejours_vendables(res.sejours, non_vendables)
+            if not sejours:
                 continue
-            d_min = min(s.date_debut for s in res.sejours)
-            d_max = max(s.date_fin for s in res.sejours)
+            d_min = min(s.date_debut for s in sejours)
+            d_max = max(s.date_fin for s in sejours)
             if debut <= d_min < fin:
                 durees.append(nuits(d_min, d_max))
     resultat["duree_moyenne_sejour"] = round(sum(durees) / len(durees), 1) if durees else 0.0
@@ -1361,7 +1376,13 @@ def charger_dashboard_pilotage(
         else:
             cle_periode, debut, fin, debut_prec, fin_prec = _resoudre_periode(periode, aujourd_hui)
         tz = fuseau_hotel(session)
-        chambres = list(session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom, Chambre.id)).all())
+        chambres = list(
+            session.exec(
+                select(Chambre)
+                .where(Chambre.non_vendable.is_(False))
+                .order_by(Chambre.position, Chambre.nom, Chambre.id)
+            ).all()
+        )
         types_map = {
             t.id: t.libelle.strip()
             for t in session.exec(select(TypeChambre)).all()
@@ -1426,17 +1447,20 @@ def charger_dashboard_pilotage(
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Reservation.date_creation >= b_pickup_debut)
             .where(Reservation.date_creation < b_pickup_fin)
+            .where(reservation_vendable())
             .options(selectinload(Reservation.sejours))
         ).all()
 
         pickup_24h = {"reservations": 0, "nuits": 0, "ca_hebergement_centimes": 0}
         pickup_7j = {"reservations": 0, "nuits": 0, "ca_hebergement_centimes": 0, "annulations": 0, "no_shows": 0}
+        non_vendables = chambres_non_vendables(session)
         for res in creees_7j:
             jour_cree = _en_local(res.date_creation, tz).date()
             if not (debut_7j <= jour_cree <= aujourd_hui):
                 continue
-            nuits_res = sum(nuits(s.date_debut, s.date_fin) for s in res.sejours)
-            ca_res = sum(montant_sejour(s) for s in res.sejours)
+            sejours = sejours_vendables(res.sejours, non_vendables)
+            nuits_res = sum(nuits(s.date_debut, s.date_fin) for s in sejours)
+            ca_res = sum(montant_sejour(s) for s in sejours)
             pickup_7j["reservations"] += 1
             pickup_7j["nuits"] += nuits_res
             pickup_7j["ca_hebergement_centimes"] += ca_res
@@ -1452,6 +1476,7 @@ def charger_dashboard_pilotage(
                 .where(Reservation.annulee_le.is_not(None))
                 .where(Reservation.annulee_le >= b_pickup_debut)
                 .where(Reservation.annulee_le < b_pickup_fin)
+                .where(reservation_vendable())
             ).all()
             ids_comptes = {
                 res_id
@@ -1466,6 +1491,7 @@ def charger_dashboard_pilotage(
                 .where(Historique.description.like(f"{prefixe_historique}%"))
                 .where(Historique.date >= b_pickup_debut)
                 .where(Historique.date < b_pickup_fin)
+                .where(reservation_vendable())
             ).all()
             for res_id, moment in historiques:
                 if debut_7j <= _en_local(moment, tz).date() <= aujourd_hui:

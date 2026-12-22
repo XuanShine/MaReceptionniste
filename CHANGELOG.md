@@ -7,6 +7,11 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ## [Non publié]
 
+### Ajouté
+
+- Carte « À faire » du dashboard : tâches régulières, certains jours de la semaine, et tâches ponctuelles, reportées
+  tant qu'elles ne sont pas faites. Chaque tâche cochée indique qui l'a faite et quand.
+
 ## [1.3.0] - 2026-12-22
 
 ### Ajouté

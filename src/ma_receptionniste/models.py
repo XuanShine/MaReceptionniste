@@ -101,6 +101,8 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "configuration_whatsapp",
     "conversation_whatsapp",
     "message_whatsapp",
+    "tache_reception",
+    "realisation_tache",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -619,6 +621,47 @@ class Evenement(SQLModel, table=True):
         link_model=EvenementChambre,
         sa_relationship_kwargs={"passive_deletes": True},
     )
+
+
+class TypeTache(StrEnum):
+    ponctuelle = "ponctuelle"
+    reguliere = "reguliere"
+
+
+class TacheReception(SQLModel, table=True):
+    """Tâche à cocher par la réception, une seule fois ou certains jours de la semaine."""
+
+    __tablename__ = "tache_reception"
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    libelle: str = Field(max_length=200)
+    type_tache: TypeTache = Field(sa_type=AutoString)
+    # Ponctuelle : jour prévu. Régulière : premier jour où la tâche apparaît.
+    date_debut: date
+    # Régulière : jours concernés, de 0 (lundi) à 6 (dimanche). Ponctuelle : liste vide.
+    jours_semaine: list[int] = Field(
+        default_factory=list, sa_type=JSONB, nullable=False, sa_column_kwargs={"server_default": text("'[]'")}
+    )
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+
+class RealisationTache(SQLModel, table=True):
+    """Tâche cochée : une ligne par jour pour une régulière, une seule pour une ponctuelle."""
+
+    __tablename__ = "realisation_tache"
+    __table_args__ = (UniqueConstraint("tache_id", "jour", name="uq_realisation_tache_tache_jour"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    tache_id: int = Field(foreign_key="tache_reception.id", ondelete="CASCADE")
+    jour: date = Field(index=True)
+    fait_le: datetime = Field(default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True))
+    user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
 
 
 class Reservation(SQLModel, table=True):

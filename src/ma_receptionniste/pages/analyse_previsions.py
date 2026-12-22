@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from nicegui import app, ui
 
 from ma_receptionniste.analyses.exports import generer_excel_previsions
@@ -58,7 +58,7 @@ enregistrer_routes_previsions()
 
 
 @ui.page(CHEMIN_ANALYSE_PREVISIONS, response_timeout=15.0)
-async def analyse_previsions() -> PlainTextResponse | None:
+async def analyse_previsions() -> HTMLResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
         return refus

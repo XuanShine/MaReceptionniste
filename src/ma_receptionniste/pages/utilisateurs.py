@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse
 from nicegui import ui
 
 from ma_receptionniste.comptes import (
@@ -17,6 +17,7 @@ from ma_receptionniste.comptes import (
     reinitialiser_mot_de_passe_par_admin,
 )
 from ma_receptionniste.envoi_email import smtp_est_configure
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.pages.layout import CHEMIN_UTILISATEURS, afficher_lien_reinitialisation, badge, page
 from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
 from ma_receptionniste.tenant import run_io
@@ -25,11 +26,11 @@ _CARTE_DIALOGUE = "w-[28rem] max-w-full p-4 sm:p-5 gap-4"
 
 
 @ui.page(CHEMIN_UTILISATEURS)
-async def utilisateurs() -> PlainTextResponse | None:
+async def utilisateurs() -> HTMLResponse | None:
     try:
         comptes = await run_io(lister_comptes) or []
     except AccesUtilisateursRefuse as erreur:
-        return PlainTextResponse(str(erreur), status_code=403)
+        return reponse_acces_refuse(str(erreur))
 
     async def actualiser() -> None:
         try:

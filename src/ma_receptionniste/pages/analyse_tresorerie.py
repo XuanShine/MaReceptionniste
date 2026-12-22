@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from nicegui import app, ui
 
 from ma_receptionniste.analyses.communs import PERIODES_ANALYSE, bornes_periode
@@ -97,7 +97,7 @@ def _entetes(colonnes: tuple[tuple[str, bool], ...]) -> None:
 
 
 @ui.page(CHEMIN_ANALYSE_TRESORERIE, response_timeout=15.0)
-async def analyse_tresorerie() -> PlainTextResponse | None:
+async def analyse_tresorerie() -> HTMLResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
         return refus

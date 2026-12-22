@@ -57,6 +57,7 @@ from ma_receptionniste.facturation_pdf import (
     lire_pdf_devis,
 )
 from ma_receptionniste.models import Devis, RegimeTVA, StatutCompteEmail, TypeDocument, TypeFacture
+from ma_receptionniste.page_erreur import reponse_introuvable
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant, run_io
 
 
@@ -68,12 +69,13 @@ def _pdf(facture_uuid: str):
     with contexte_hotel(etat.hotel_id):
         facture = lire_facture_par_uuid(facture_uuid)
         if facture is None:
-            return PlainTextResponse("Facture introuvable", status_code=404)
+            return reponse_introuvable("Facture introuvable")
         try:
             archive = generer_pdf(facture.id)
         except PdfIndisponible as erreur:
-            code = 404 if str(erreur) == "Facture introuvable" else 503
-            return PlainTextResponse(str(erreur), status_code=code)
+            if str(erreur) == "Facture introuvable":
+                return reponse_introuvable(str(erreur))
+            return PlainTextResponse(str(erreur), status_code=503)
         return Response(
             archive.contenu,
             media_type="application/pdf",
@@ -88,7 +90,7 @@ def _pdf_devis(devis_uuid: str) -> Response:
     with contexte_hotel(etat.hotel_id):
         devis = lire_devis_par_uuid(devis_uuid)
         if devis is None:
-            return PlainTextResponse("Devis introuvable", status_code=404)
+            return reponse_introuvable("Devis introuvable")
         try:
             contenu = lire_pdf_devis(devis)
         except PdfIndisponible as erreur:
@@ -106,7 +108,7 @@ def _pdf_apercu(token: str) -> Response:
         return RedirectResponse("/login", status_code=303)
     contenu = lire_apercu_pdf(token, user_id=etat.user_id, hotel_id=etat.hotel_id)
     if contenu is None:
-        return PlainTextResponse("Aperçu PDF expiré ou introuvable", status_code=404)
+        return reponse_introuvable("Aperçu PDF expiré ou introuvable")
     return Response(
         contenu,
         media_type="application/pdf",

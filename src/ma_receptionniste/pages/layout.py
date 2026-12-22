@@ -26,6 +26,7 @@ from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisat
 from ma_receptionniste.reservation_wubook import wubook_est_branche
 from ma_receptionniste.saisie import creer_reservation
 from ma_receptionniste.tenant import run_io
+from ma_receptionniste.version import VERSION
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 RESERVATION_OUVERTE = "reservation_ouverte"
@@ -370,6 +371,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                 with marque:
                     ui.label(nom_etablissement).classes("text-lg font-semibold text-primary leading-tight truncate")
                     ui.label("Ma Réceptionniste").classes("text-xs text-ardoise tracking-wide")
+                    ui.label(f"v{VERSION}").classes("text-xs text-ardoise").mark("version-application")
             texte_reduction = _texte_reduction(reduit)
             bouton_reduire = (
                 ui.button(

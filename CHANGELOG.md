@@ -20,6 +20,13 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 - La catégorie statistique d'un produit s'affiche de nouveau et n'est plus effacée quand on modifie le produit.
 
+## [1.1.0] - 2026-12-22
+
+### Ajouté
+
+- Option « Non vendable » par chambre : elle l'exclut des statistiques, des disponibilités, des envois WuBook et de
+  l'attribution automatique, tout en gardant les réservations possibles. Lisible et modifiable dans l'API.
+
 ## [1.0.0] - 2026-12-22
 
 Première version suivie. Elle regroupe tout ce qui a été développé depuis octobre 2026.

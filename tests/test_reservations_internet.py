@@ -963,6 +963,90 @@ def test_import_separe_les_periodes_discontinues_sans_perdre_de_centime(base, mo
     assert fiche["consommations"] == []
 
 
+@pytest.mark.parametrize("ancien_format", [False, True])
+@pytest.mark.parametrize("remise", [0, 1500])
+def test_supplements_reservation_creee_ici_ne_deviennent_pas_discount(base, monkeypatch, ancien_format, remise) -> None:
+    arrivee = date(2026, 12, 22)
+    with Session(base) as session:
+        type_chambre = TypeChambre(libelle="Double", wubook_id=329039)
+        session.add(type_chambre)
+        session.flush()
+        session.add(Chambre(nom="101", position=1, type_chambre_id=type_chambre.id))
+        session.add(
+            Produit(
+                nom="Petit-Déjeuner",
+                prix_unitaire_centimes=1000,
+                taux_tva_pour_mille=100,
+                recurrent=True,
+                wubook_addon_id=25344,
+                # Ne doit pas l'emporter sur le « par jour » que nous avons nous-mêmes transmis.
+                wubook_quantite_par_jour=False,
+            )
+        )
+        session.commit()
+
+    if ancien_format:
+        supplements = {
+            "Supplements": {
+                "Petit-Déjeuner": f"2 × {format_euros(1000)} × 2 nuits = {format_euros(4000)}",
+                "Parking": f"1 × {format_euros(1500)} = {format_euros(1500)}",
+            }
+        }
+    else:
+        supplements = {
+            "Supplement (1)": {
+                "Id": "25344",
+                "Nom": "Petit-Déjeuner Continental",
+                "Quantite": "2",
+                "Par jour": "Oui",
+                "Total centimes": "4000",
+            },
+            "Supplement (2)": {
+                "Id": "31344",
+                "Nom": "Parking",
+                "Quantite": "1",
+                "Par jour": "Non",
+                "Total centimes": "1500",
+            },
+        }
+    payload = _payload_wubook(
+        code=8150,
+        arrival=arrivee,
+        departure=arrivee + timedelta(days=2),
+        id_channel=0,
+        amount=175.0 - remise / 100,  # 120 nuits + 40 petits-déjeuners + 15 parking
+        extra={
+            "men": 2,
+            "addons_list": [],
+            "ancillary": {"Origine": {"Source": "Telephone", "Application": "Ma Receptionniste"}, **supplements},
+            "booked_rooms": [
+                {
+                    "room_id": 329039,
+                    "roomdays": [
+                        {"day": (arrivee + timedelta(days=i)).strftime("%d/%m/%Y"), "price": 60.0, "rate_id": 0}
+                        for i in range(2)
+                    ],
+                }
+            ],
+        },
+    )
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(FetchingReservations, "_call", lambda self, method, args: [payload])
+    telecharger_reservations_wubook(aujourd_hui=arrivee, horizon_jours=30)
+
+    brouillon = preparer_brouillon_internet(8150)
+    assert brouillon is not None
+    consommations = brouillon["consommations"]
+    attendu = [("Petit-Déjeuner", 4, 1000, 4000), ("Parking", 1, 1500, 1500)]
+    if remise:
+        attendu.append(("Discount", 1, -remise, -remise))
+    assert [
+        (c["libelle"], c["quantite"], c["prix_unitaire_centimes"], c["montant"]) for c in consommations
+    ] == attendu
+    assert consommations[0]["quantite_par_jour"] == 2
+    assert consommations[0]["dates"] == [arrivee, arrivee + timedelta(days=1)]
+
+
 def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypatch) -> None:
     aujourd_hui = date(2026, 11, 29)
     with Session(base) as session:

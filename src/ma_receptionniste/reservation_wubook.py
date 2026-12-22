@@ -1,8 +1,9 @@
 import html
 import logging
 import math
+import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from xmlrpc.client import Error as XmlRpcError
@@ -34,6 +35,11 @@ _LOGGER = logging.getLogger(__name__)
 SOURCES_APPEL: tuple[str, ...] = ("Telephone", "Email", "Sur Place", "Autre")
 LONGUEUR_MAX_SOURCE_AUTRE = 64
 MAX_QUANTITE_SUPPLEMENT_DEFAUT = 30
+
+APPLICATION_ANCILLARY = "Ma Receptionniste"
+_PREFIXE_SUPPLEMENT_ANCILLARY = "Supplement ("
+# Ancien format texte : « 2 × 10,00 € × 3 nuits = 60,00 € »
+_SUPPLEMENT_ANCILLARY_TEXTE = re.compile(r"(\d+) × [^×=]+(× \d+ nuits? )?= ([\d\s]+),(\d{2})\s€")
 
 LIBELLES_PENSIONS: dict[str, str] = {
     "nb": "Sans repas (NB)",
@@ -219,6 +225,65 @@ def calculer_total_supplement_centimes(supplement: SupplementWubook, quantite: i
         return 0
     facteur_jours = max(1, int(nb_nuits)) if supplement.par_jour else 1
     return int(supplement.prix_centimes) * int(quantite) * facteur_jours
+
+
+def _supplement_vers_ancillary(supplement: SupplementWubook, quantite: int, total_centimes: int) -> dict[str, str]:
+    return {
+        "Id": str(supplement.oid),
+        "Nom": supplement.nom,
+        "Quantite": str(int(quantite)),
+        "Par jour": "Oui" if supplement.par_jour else "Non",
+        "Total centimes": str(int(total_centimes)),
+    }
+
+
+def lire_supplements_ancillary(ancillary: Mapping[str, object]) -> list[dict[str, object]]:
+    """Relit les suppléments des réservations créées ici, au format des lignes ``addons_list`` de WuBook.
+
+    ``new_reservation`` n'accepte aucun extra : WuBook renvoie donc ``addons_list`` vide pour ces réservations.
+    """
+    origine = ancillary.get("Origine")
+    if not isinstance(origine, dict) or origine.get("Application") != APPLICATION_ANCILLARY:
+        return []
+
+    addons: list[dict[str, object]] = []
+    for cle, bloc in ancillary.items():
+        if not cle.startswith(_PREFIXE_SUPPLEMENT_ANCILLARY) or not isinstance(bloc, dict):
+            continue
+        try:
+            quantite = int(bloc["Quantite"])
+            total_centimes = int(bloc["Total centimes"])
+        except (KeyError, TypeError, ValueError):
+            _LOGGER.warning("Supplément illisible dans les données complémentaires WuBook")
+            continue
+        addons.append(
+            {
+                "id": bloc.get("Id"),
+                "name": bloc.get("Nom"),
+                "number": quantite,
+                "perday": int(bloc.get("Par jour") == "Oui"),
+                "price": total_centimes / 100,
+            }
+        )
+    if addons:
+        return addons
+
+    anciens = ancillary.get("Supplements")
+    for nom, texte in anciens.items() if isinstance(anciens, dict) else ():
+        correspondance = _SUPPLEMENT_ANCILLARY_TEXTE.fullmatch(str(texte).strip())
+        if correspondance is None:
+            _LOGGER.warning("Supplément illisible dans les données complémentaires WuBook")
+            continue
+        quantite, par_jour, euros, reste = correspondance.groups()
+        addons.append(
+            {
+                "name": nom,
+                "number": int(quantite),
+                "perday": int(par_jour is not None),
+                "price": int("".join(euros.split()) + reste) / 100,
+            }
+        )
+    return addons
 
 
 def resoudre_source_appel(source_appel: str, source_autre: str = "") -> str:
@@ -841,8 +906,7 @@ def creer_reservation_wubook(
     supplements_selectionnes = tuple(ligne for ligne in demande.supplements if ligne.quantite > 0)
     supplements_offre = {supp.oid: supp for supp in offre.supplements}
     total_supplements = 0
-    details_supplements: dict[str, str] = {}
-    for ligne in supplements_selectionnes:
+    for index, ligne in enumerate(supplements_selectionnes, start=1):
         supp = supplements_offre.get(ligne.oid)
         if supp is None:
             raise ReservationWubookImpossible(f"Le supplément WuBook #{ligne.oid} n'est plus disponible.")
@@ -852,9 +916,8 @@ def creer_reservation_wubook(
             )
         sous_total = calculer_total_supplement_centimes(supp, ligne.quantite, offre.nb_nuits)
         total_supplements += sous_total
-        suffixe = f" × {offre.nb_nuits} nuit{'s' if offre.nb_nuits > 1 else ''}" if supp.par_jour else ""
-        details_supplements[supp.nom] = (
-            f"{ligne.quantite} × {format_euros(supp.prix_centimes)}{suffixe} = {format_euros(sous_total)}"
+        ancillary[f"{_PREFIXE_SUPPLEMENT_ANCILLARY}{index})"] = _supplement_vers_ancillary(
+            supp, ligne.quantite, sous_total
         )
 
     source_libelle = resoudre_source_appel(demande.source_appel, demande.source_autre)
@@ -893,7 +956,7 @@ def creer_reservation_wubook(
 
     ancillary["Origine"] = {
         "Source": source_libelle,
-        "Application": "Ma Receptionniste",
+        "Application": APPLICATION_ANCILLARY,
     }
     ancillary["Tarif"] = {
         "Plan": offre.plan_tarifaire_nom,
@@ -902,8 +965,6 @@ def creer_reservation_wubook(
         "Prix modifie": "Oui" if prix_modifie else "Non",
         "Surbooking": "Oui" if surbooking else "Non",
     }
-    if details_supplements:
-        ancillary["Supplements"] = details_supplements
 
     ville_avec_cp = " ".join(filter(None, ((demande.code_postal or "").strip(), (demande.ville or "").strip())))
     customer = {

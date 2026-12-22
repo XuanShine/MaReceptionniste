@@ -7,7 +7,7 @@ from datetime import datetime
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from nicegui import app, ui
 
 from ma_receptionniste.auth import CHEMIN_OAUTH_MICROSOFT_CALLBACK, current_user, hotel_courant_info, lire_session
@@ -36,6 +36,7 @@ from ma_receptionniste.email_hotel import (
     tester_et_enregistrer_compte_smtp,
 )
 from ma_receptionniste.models import FournisseurEmail, StatutCompteEmail
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.pages.layout import CHEMIN_EMAIL, badge, page
 from ma_receptionniste.tenant import contexte_hotel, run_io
 
@@ -107,7 +108,7 @@ def callback_oauth_microsoft(code: str = "", state: str = "", error: str = ""):
                 erreur=error or None,
             )
         except AccesEmailAdminRefuse as exc:
-            reponse = PlainTextResponse(str(exc), status_code=403)
+            reponse = reponse_acces_refuse(str(exc))
             reponse.headers["Cache-Control"] = "no-store"
             reponse.headers["Referrer-Policy"] = "no-referrer"
             return reponse
@@ -144,11 +145,11 @@ def _charger_donnees_initiales() -> tuple[ResumeCompteEmail | None, ZoneInfo, st
 
 
 @ui.page(CHEMIN_EMAIL)
-async def messagerie_admin(oauth_statut: str = "", oauth_erreur: str = "") -> PlainTextResponse | None:
+async def messagerie_admin(oauth_statut: str = "", oauth_erreur: str = "") -> HTMLResponse | None:
     try:
         compte_init, tz, email_admin, cible_staging = await run_io(_charger_donnees_initiales)  # type: ignore[misc]
     except AccesEmailAdminRefuse as erreur:
-        return PlainTextResponse(str(erreur), status_code=403)
+        return reponse_acces_refuse(str(erreur))
 
     ms_configure = microsoft_oauth_est_configure()
     etat_ui: dict[str, ResumeCompteEmail | None] = {"compte": compte_init}

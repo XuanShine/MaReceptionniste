@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse
 from nicegui import ui
 
 from ma_receptionniste.auth import hotel_courant_info
 from ma_receptionniste.models import FournisseurWhatsApp, StatutConfigurationWhatsApp
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.pages.composants.whatsapp_outils import gerer_reponses
 from ma_receptionniste.pages.layout import CHEMIN_WHATSAPP, CHEMIN_WHATSAPP_ADMIN, badge, page
 from ma_receptionniste.tenant import run_io
@@ -60,11 +61,11 @@ def _charger_initial() -> tuple[ResumeConfigurationWhatsApp | None, ZoneInfo]:
 
 
 @ui.page(CHEMIN_WHATSAPP_ADMIN)
-async def whatsapp_admin_page() -> PlainTextResponse | None:
+async def whatsapp_admin_page() -> HTMLResponse | None:
     try:
         config_init, tz = await run_io(_charger_initial)  # type: ignore[misc]
     except AccesWhatsAppAdminRefuse as erreur:
-        return PlainTextResponse(str(erreur), status_code=403)
+        return reponse_acces_refuse(str(erreur))
 
     etat: dict[str, ResumeConfigurationWhatsApp | None] = {"config": config_init}
 

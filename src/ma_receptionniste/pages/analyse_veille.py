@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from nicegui import app, ui
 
 from ma_receptionniste.analyses.exports import generer_excel_veille
@@ -90,7 +90,7 @@ _COULEUR_SIGNAL = {
 
 
 @ui.page(CHEMIN_ANALYSE_VEILLE, response_timeout=15.0)
-async def analyse_veille() -> PlainTextResponse | None:
+async def analyse_veille() -> HTMLResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
         return refus

@@ -283,7 +283,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | `GET` | `/api/v1/chambres` | `chambres:read` | Liste paginée des chambres (filtres `etage`, `type_chambre_id`, `etat`, `limit`, `offset`) |
 | `POST` | `/api/v1/chambres` | `chambres:write` | Crée une chambre physique |
 | `GET` | `/api/v1/chambres/{chambre_id}` | `chambres:read` | Détail d’une chambre physique |
-| `PATCH` | `/api/v1/chambres/{chambre_id}` | `chambres:write` | Modifie partiellement étage, type, occupation, virtuelles ou état ménage |
+| `PATCH` | `/api/v1/chambres/{chambre_id}` | `chambres:write` | Modifie partiellement étage, type, occupation, virtuelles, `non_vendable` (exclut la chambre des statistiques, des disponibilités et des envois WuBook) ou état ménage |
 | `PATCH` | `/api/v1/chambres/{chambre_id}/etat` | `chambres:write` | Change l’état ménage (`pret` / `non_pret`) |
 | `PUT` | `/api/v1/chambres/ordre` | `chambres:write` | Réordonne toutes les chambres physiques (`ordre: [id, ...]`) |
 | `GET` | `/api/v1/types-chambre` | `chambres:read` | Liste les types de chambres et leurs chambres virtuelles |

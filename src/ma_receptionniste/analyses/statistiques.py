@@ -40,6 +40,7 @@ from ma_receptionniste.models import (
     TypeChambre,
     TypeDestinataire,
 )
+from ma_receptionniste.vendabilite import consommation_vendable, reservation_vendable, sejour_vendable
 
 __all__ = [
     "AnalyseAnnulations",
@@ -371,7 +372,13 @@ def charger_statistiques(
         del aujourd_hui
         tz = fuseau_hotel(session)
         commissions_map = charger_commissions_map(session)
-        chambres = list(session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom, Chambre.id)).all())
+        chambres = list(
+            session.exec(
+                select(Chambre)
+                .where(Chambre.non_vendable.is_(False))
+                .order_by(Chambre.position, Chambre.nom, Chambre.id)
+            ).all()
+        )
         chambres_ids = [ch.id for ch in chambres if ch.id is not None]
         chambres_map = {ch.id: ch for ch in chambres if ch.id is not None}
         types_list = list(session.exec(select(TypeChambre)).all())
@@ -392,6 +399,7 @@ def charger_statistiques(
                 .where(Reservation.statut.notin_(STATUTS_INACTIFS))
                 .where(Sejour.date_debut < fin_exclue)
                 .where(Sejour.date_fin > debut)
+                .where(sejour_vendable())
             ).all()
         )
 
@@ -413,6 +421,7 @@ def charger_statistiques(
             .where(Reservation.statut.in_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < fin_exclue)
             .where(Sejour.date_fin > debut)
+            .where(sejour_vendable())
         ).all()
 
         # Agrégations actives
@@ -632,6 +641,7 @@ def charger_statistiques(
             .where(Consommation.quantite_par_jour.is_not(None))
             .where(ConsommationDate.date >= debut)
             .where(ConsommationDate.date < fin_exclue)
+            .where(consommation_vendable())
         ).all()
         for libelle_c, res_id_c, importee_wb, qte_pj, pu_c in consos_rec:
             qte = int(qte_pj or 0)
@@ -656,6 +666,7 @@ def charger_statistiques(
             .where(Consommation.quantite_par_jour.is_(None))
             .where(Consommation.date >= b_deb)
             .where(Consommation.date < b_fin)
+            .where(consommation_vendable())
         ).all()
         for libelle_c, res_id_c, importee_wb, qte_raw, pu_c, date_c in consos_ponc:
             if debut <= en_local(date_c, tz).date() < fin_exclue:
@@ -776,7 +787,10 @@ def charger_statistiques(
 
         # Particuliers vs Professionnels via factures actives émises sur la période
         factures_periode = session.exec(
-            select(Facture).where(Facture.date_emission >= debut).where(Facture.date_emission < fin_exclue)
+            select(Facture)
+            .where(Facture.date_emission >= debut)
+            .where(Facture.date_emission < fin_exclue)
+            .where(reservation_vendable(Facture.reservation_id))
         ).all()
         factures_par_res: dict[int, list[Facture]] = defaultdict(list)
         for fac in factures_periode:

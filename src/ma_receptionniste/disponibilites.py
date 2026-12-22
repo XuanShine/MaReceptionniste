@@ -12,13 +12,15 @@ from ma_receptionniste.models import (
     Sejour,
     TypeChambre,
 )
+from ma_receptionniste.vendabilite import sejour_vendable
 
 
 def matrice_disponibilites(date_debut: date, date_fin: date) -> dict:
     """Retourne dates, chambres, types et valeurs (lignes chambres, colonnes nuits).
 
     La période est [date_debut, date_fin). Chaque valeur vaut 1 si la chambre
-    est libre, 0 sinon (séjour actif ou événement bloquant). Les types correspondent
+    est libre, 0 sinon (séjour actif ou événement bloquant). Les chambres non vendables
+    sont absentes. Les types correspondent
     aux affectations actuelles. Quatre requêtes chargent les données ; les nuits sont
     calculées en mémoire.
     """
@@ -39,7 +41,11 @@ def matrice_disponibilites(date_debut: date, date_fin: date) -> dict:
                 "type_chambre_id": chambre.type_chambre_id,
                 "type_chambre": libelles.get(chambre.type_chambre_id),
             }
-            for chambre in session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom, Chambre.id))
+            for chambre in session.exec(
+                select(Chambre)
+                .where(Chambre.non_vendable.is_(False))
+                .order_by(Chambre.position, Chambre.nom, Chambre.id)
+            )
         ]
         sejours = session.exec(
             select(Sejour.chambre_id, Sejour.date_debut, Sejour.date_fin)
@@ -47,6 +53,7 @@ def matrice_disponibilites(date_debut: date, date_fin: date) -> dict:
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < date_fin)
             .where(Sejour.date_fin > date_debut)
+            .where(sejour_vendable())
         ).all()
         blocages = session.exec(
             select(

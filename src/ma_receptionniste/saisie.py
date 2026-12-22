@@ -352,6 +352,7 @@ def creer_chambre(
     occupation_chambre_id: int | None = None,
     etage: int = 0,
     chambres_virtuelles_ids: list[int] | None = None,
+    non_vendable: bool = False,
 ) -> int:
     etage = _exiger_etage(etage)
     with get_session() as session:
@@ -365,6 +366,7 @@ def creer_chambre(
             nom=nom.strip(),
             position=position,
             etage=etage,
+            non_vendable=non_vendable,
             type_chambre_id=type_chambre_id,
             occupation_chambre_id=occupation_chambre_id,
         )
@@ -413,6 +415,21 @@ def modifier_etage_chambre(chambre_id: int, etage: int) -> bool:
         session.add(chambre)
         session.commit()
         return True
+
+
+def definir_chambre_non_vendable(chambre_id: int, non_vendable: bool) -> bool:
+    """Exclut (ou réintègre) la chambre des statistiques, des disponibilités et des envois WuBook."""
+    with get_session() as session:
+        chambre = session.get(Chambre, chambre_id)
+        if chambre is None:
+            raise CatalogueInvalide("Cette chambre est introuvable")
+        if chambre.non_vendable == non_vendable:
+            return False
+        chambre.non_vendable = non_vendable
+        session.add(chambre)
+        session.commit()
+    signaler_modification_catalogue_disponibilites()
+    return True
 
 
 def _exiger_etage(etage: int) -> int:

@@ -564,6 +564,7 @@ class Chambre(SQLModel, table=True):
     position: int
     etage: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     etat: EtatChambre = Field(default=EtatChambre.non_pret, sa_type=AutoString)
+    non_vendable: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     type_chambre_id: int | None = Field(default=None, foreign_key="type_chambre.id", ondelete="RESTRICT", index=True)
     occupation_chambre_id: int | None = Field(
         default=None, foreign_key="occupation_chambre.id", ondelete="RESTRICT", index=True

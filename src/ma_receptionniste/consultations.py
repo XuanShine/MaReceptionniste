@@ -172,6 +172,7 @@ def _chambre_dict(chambre: Chambre) -> dict:
         "etage": chambre.etage,
         "etat": etat,
         "etat_label": ETAT_LABEL.get(EtatChambre(etat), etat),
+        "non_vendable": chambre.non_vendable,
         "type_chambre": _libelle_type(type_chambre),
         "type_chambre_id": chambre.type_chambre_id,
         "type_description": (type_chambre.description or "").strip() if type_chambre else "",
@@ -1419,7 +1420,9 @@ def rechercher_clients(
 
 def options_chambres(chambres: list[dict] | None = None) -> dict[int, str]:
     return {
-        chambre["id"]: " · ".join(filter(None, (chambre["nom"], chambre["type_chambre"])))
+        chambre["id"]: " · ".join(
+            filter(None, (chambre["nom"], chambre["type_chambre"], "non vendable" if chambre["non_vendable"] else None))
+        )
         for chambre in (lister_chambres() if chambres is None else chambres)
     }
 

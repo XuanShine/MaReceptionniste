@@ -30,6 +30,7 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
 )
+from ma_receptionniste.vendabilite import sejour_vendable
 
 __all__ = [
     "ErreurVeille",
@@ -442,7 +443,7 @@ def charger_veille_tarifaire(
         actifs = [c for c in concurrents if c.actif and c.id is not None]
         actifs_map = {c.id: c.nom for c in actifs if c.id is not None}
 
-        chambres = list(session.exec(select(Chambre)).all())
+        chambres = list(session.exec(select(Chambre).where(Chambre.non_vendable.is_(False))).all())
         chambres_ids = [ch.id for ch in chambres if ch.id is not None]
         types = {t.id: t for t in session.exec(select(TypeChambre)).all() if t.id is not None}
         prix_defauts = [
@@ -466,6 +467,7 @@ def charger_veille_tarifaire(
             .where(Reservation.statut != StatutReservation.option_devis)
             .where(Sejour.date_debut < fin)
             .where(Sejour.date_fin > ref)
+            .where(sejour_vendable())
         ).all()
         occ_jour: dict[date, list[int]] = defaultdict(lambda: [0, 0])  # [nuits, ca]
         for d_deb, d_fin, prix_nuit, montant_tot in sejours:

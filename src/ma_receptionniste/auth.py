@@ -15,6 +15,7 @@ from ma_receptionniste.cache_redis import doit_rafraichir_ttl_session_nicegui, r
 from ma_receptionniste.chiffrement import est_production
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.models import Hotel, User, UtilisateurHotel
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
 
 CHEMIN_VERROUILLAGE = "/session/verrouillee"
@@ -441,7 +442,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         if path == CHEMIN_ADMIN_HOTELS or path.startswith("/admin/"):
             if not user.est_super_admin:
-                return PlainTextResponse("Accès réservé au super-administrateur.", status_code=403)
+                return reponse_acces_refuse("Accès réservé au super-administrateur.")
             request.state.session_reception = etat
             request.state.auth_context = ContexteRequeteAuth(
                 user=user,

@@ -7,7 +7,7 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ## [Non publié]
 
-## [1.1.0] - 2026-12-22
+## [1.3.0] - 2026-12-22
 
 ### Ajouté
 
@@ -21,6 +21,20 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 ### Corrigé
 
 - La catégorie statistique d'un produit s'affiche de nouveau et n'est plus effacée quand on modifie le produit.
+
+## [1.2.0] - 2026-12-22
+
+### Modifié
+
+- Un accès refusé, une adresse inconnue ou un document PDF introuvable affiche une page avec le message d'erreur,
+  une explication, un bouton de retour et une redirection automatique vers l'accueil.
+
+## [1.1.0] - 2026-12-22
+
+### Ajouté
+
+- Option « Non vendable » par chambre : elle l'exclut des statistiques, des disponibilités, des envois WuBook et de
+  l'attribution automatique, tout en gardant les réservations possibles. Lisible et modifiable dans l'API.
 
 ## [1.0.0] - 2026-12-22
 

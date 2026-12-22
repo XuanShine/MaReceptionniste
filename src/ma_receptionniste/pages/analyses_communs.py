@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date
 
-from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from nicegui import ui
 
 from ma_receptionniste.auth import est_admin_hotel_courant, lire_session
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.tenant import contexte_hotel, run_io
 
 MSG_ACCES_REFUSE = "Accès réservé aux administrateurs actifs."
@@ -34,9 +35,9 @@ def parser_bornes_dates(debut: str | None, fin: str | None) -> tuple[date | None
     return d_debut, d_fin
 
 
-async def verifier_admin_page() -> PlainTextResponse | None:
+async def verifier_admin_page() -> HTMLResponse | None:
     if not await run_io(est_admin_hotel_courant):
-        return PlainTextResponse(MSG_ACCES_REFUSE, status_code=403)
+        return reponse_acces_refuse(MSG_ACCES_REFUSE)
     return None
 
 
@@ -46,7 +47,7 @@ def executer_route_admin(callback: Callable[[], Response]) -> Response:
         return RedirectResponse("/login", status_code=303)
     with contexte_hotel(etat.hotel_id):
         if not est_admin_hotel_courant():
-            return PlainTextResponse(MSG_ACCES_REFUSE, status_code=403)
+            return reponse_acces_refuse(MSG_ACCES_REFUSE)
         return callback()
 
 

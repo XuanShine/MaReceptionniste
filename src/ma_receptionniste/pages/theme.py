@@ -832,24 +832,24 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 @container chambres (min-width: 820px) {
   .chambres-type-ligne { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-@container chambres (min-width: 960px) {
+@container chambres (min-width: 1020px) {
   .chambres-form-ajout {
     grid-template-columns:
-      minmax(8rem, 1fr) minmax(8.5rem, 1fr) minmax(10rem, 1.2fr) minmax(8.5rem, 1fr) 5.5rem auto;
+      minmax(8rem, 1fr) minmax(8.5rem, 1fr) minmax(10rem, 1.2fr) minmax(8.5rem, 1fr) 5.5rem auto auto;
   }
 }
-@container chambres (min-width: 1020px) {
+@container chambres (min-width: 1120px) {
   .chambres-liste-entete {
     display: grid;
     grid-template-columns:
-      4.5rem 5.5rem 4.5rem minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr) 6.5rem 9.5rem;
+      4.5rem 5.5rem 4.5rem minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr) 6.5rem 6.5rem 9.5rem;
   }
   .chambres-liste-entete > div { padding: 0.5rem 0.625rem; }
   .chambres-liste-entete > div:first-child { padding-left: 1rem; }
   .chambres-liste-entete > div:last-child { padding-right: 1rem; }
   .chambres-liste-ligne {
     grid-template-columns:
-      4.5rem 5.5rem 4.5rem minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr) 6.5rem 9.5rem;
+      4.5rem 5.5rem 4.5rem minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr) 6.5rem 6.5rem 9.5rem;
     gap: 0;
     padding: 0;
   }

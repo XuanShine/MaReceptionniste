@@ -21,6 +21,7 @@ from ma_receptionniste.email_hotel import (
 )
 from ma_receptionniste.envoi_email import ErreurConfigurationEmail, valider_configuration_smtp
 from ma_receptionniste.facturation_odt import sante_gotenberg
+from ma_receptionniste.page_erreur import enregistrer_page_introuvable
 from ma_receptionniste.paiements import enregistrer_routes_paiements_publiques
 from ma_receptionniste.stockage import obtenir_stockage
 from ma_receptionniste.whatsapp import enregistrer_routes_whatsapp
@@ -167,6 +168,7 @@ def main(reload: bool = False) -> None:
     app.on_startup(demarrer_snapshots_otb_auto)
     app.on_shutdown(arreter_snapshots_otb_auto)
     app.add_middleware(AuthMiddleware)
+    enregistrer_page_introuvable()
     enregistrer_controle_evenements()
 
     serveur = est_deploiement_serveur()

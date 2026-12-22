@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from nicegui import app, ui
 
 from ma_receptionniste.analyses.communs import MOIS_LONGS, PERIODES_ANALYSE
@@ -70,7 +70,7 @@ enregistrer_routes_pilotage()
 
 
 @ui.page(CHEMIN_ANALYSE_PILOTAGE, response_timeout=15.0)
-async def analyse_pilotage() -> PlainTextResponse | None:
+async def analyse_pilotage() -> HTMLResponse | None:
     refus = await verifier_admin_page()
     if refus is not None:
         return refus

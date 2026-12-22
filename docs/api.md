@@ -261,7 +261,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 ---
 
-## 7. Référence complète des endpoints (112 opérations)
+## 7. Référence complète des endpoints (113 opérations)
 
 ### Système & Hôtel
 
@@ -333,6 +333,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | `POST` | `/api/v1/produits` | `produits:write` | Crée un produit (centimes, TVA en pour-mille, `recurrent`) |
 | `PUT` | `/api/v1/produits/{produit_id}` | `produits:write` | Met à jour un produit |
 | `PATCH` | `/api/v1/produits/{produit_id}/actif` | `produits:write` | Active ou désactive un produit |
+| `GET` | `/api/v1/categories-comptables` | `produits:read` | Liste les catégories comptables ; `taux_tva_pour_mille` d'un produit doit être celui de sa `categorie_comptable_id` |
 | `GET` | `/api/v1/taxes-sejour` | `taxes_sejour:read` | Liste les règles de taxes de séjour (`actives_seulement`) |
 | `GET` | `/api/v1/taxes-sejour/estimation` | `taxes_sejour:read` | Estime la taxe de séjour sur `[date_debut, date_fin)` pour `adultes` et `enfants` |
 | `POST` | `/api/v1/taxes-sejour` | `taxes_sejour:write` | Crée une règle de taxe de séjour |

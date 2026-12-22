@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date
 from typing import Annotated
 
@@ -20,6 +21,7 @@ from ma_receptionniste.api.schemas import (
     TaxeSejourMajIn,
 )
 from ma_receptionniste.api_cles import ContexteAuthApi, ScopeApi
+from ma_receptionniste.categories_comptables import lister_categories_comptables
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.etiquettes import (
     creer_etiquette,
@@ -60,6 +62,7 @@ def _produit_dict(produit) -> dict:
         "wubook_addon_id": produit.wubook_addon_id,
         "wubook_quantite_par_jour": bool(produit.wubook_quantite_par_jour),
         "categorie": produit.categorie.value if hasattr(produit.categorie, "value") else produit.categorie,
+        "categorie_comptable_id": produit.categorie_comptable_id,
     }
 
 
@@ -87,6 +90,17 @@ def lister_produits_api(
     return [_produit_dict(p) for p in lister_produits(actifs_seulement=actifs_seulement)]
 
 
+@router.get("/categories-comptables")
+def lister_categories_comptables_api(
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.produits_read, anonyme_ok=True))],
+) -> list[dict]:
+    """Liste les catégories comptables et leur taux de TVA, commun à tous leurs produits.
+
+    Scope requis : `produits:read`.
+    """
+    return [asdict(categorie) for categorie in lister_categories_comptables()]
+
+
 @router.post("/produits", status_code=201)
 def creer_produit_api(
     corps: ProduitIn,
@@ -104,6 +118,7 @@ def creer_produit_api(
         wubook_addon_id=corps.wubook_addon_id,
         wubook_quantite_par_jour=corps.wubook_quantite_par_jour,
         categorie=corps.categorie,
+        categorie_comptable_id=corps.categorie_comptable_id,
     )
     return _produit_dict(next(p for p in lister_produits() if p.id == produit_id))
 
@@ -127,6 +142,9 @@ def modifier_produit_api(
         wubook_addon_id=corps.wubook_addon_id if "wubook_addon_id" in corps.model_fields_set else INCHANGE,
         wubook_quantite_par_jour=corps.wubook_quantite_par_jour,
         categorie=corps.categorie if "categorie" in corps.model_fields_set else INCHANGE,
+        categorie_comptable_id=(
+            corps.categorie_comptable_id if "categorie_comptable_id" in corps.model_fields_set else INCHANGE
+        ),
     )
     return _produit_dict(next(p for p in lister_produits() if p.id == produit_id))
 

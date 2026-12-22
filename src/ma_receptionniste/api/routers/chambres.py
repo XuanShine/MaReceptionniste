@@ -29,6 +29,7 @@ from ma_receptionniste.saisie import (
     creer_chambre_virtuelle,
     creer_occupation_chambre,
     creer_type_chambre,
+    definir_chambre_non_vendable,
     definir_etat_chambre,
     enregistrer_chambre_virtuelle,
     enregistrer_type_chambre,
@@ -130,6 +131,7 @@ def creer_chambre_api(
         occupation_chambre_id=corps.occupation_chambre_id,
         etage=corps.etage,
         chambres_virtuelles_ids=corps.chambres_virtuelles_ids,
+        non_vendable=corps.non_vendable,
     )
     return _trouver_chambre(chambre_id)
 
@@ -140,7 +142,7 @@ def modifier_chambre_api(
     corps: ChambrePatchIn,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
 ) -> dict:
-    """Modifie partiellement une chambre (`etage`, type, occupation, chambres virtuelles ou état ménage).
+    """Modifie partiellement une chambre (`etage`, type, occupation, virtuelles, `non_vendable` ou état ménage).
 
     Scope requis : `chambres:write`.
     """
@@ -156,6 +158,10 @@ def modifier_chambre_api(
         attribuer_occupation_chambre(chambre_id, corps.occupation_chambre_id)
     if "chambres_virtuelles_ids" in champs:
         attribuer_chambres_virtuelles(chambre_id, corps.chambres_virtuelles_ids or [])
+    if "non_vendable" in champs:
+        if corps.non_vendable is None:
+            raise ErreurApi(400, "catalogue_invalide", "`non_vendable` doit être vrai ou faux.")
+        definir_chambre_non_vendable(chambre_id, corps.non_vendable)
     if "etat" in champs:
         if corps.etat is None:
             raise ErreurApi(400, "catalogue_invalide", "L'état de chambre ne peut pas être vide.")

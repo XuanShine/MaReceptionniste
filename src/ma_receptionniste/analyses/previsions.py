@@ -45,6 +45,7 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
+from ma_receptionniste.vendabilite import chambres_non_vendables, sejour_vendable, sejours_vendables
 
 __all__ = [
     "DetailMouvementPickup",
@@ -252,6 +253,7 @@ def _calculer_otb_par_jour(
         .where(Reservation.statut.notin_(STATUTS_INACTIFS))
         .where(Sejour.date_debut < fin_exclue)
         .where(Sejour.date_fin > debut)
+        .where(sejour_vendable())
     ).all()
 
     par_jour: dict[date, dict] = {}
@@ -298,7 +300,7 @@ def capturer_snapshot_otb(
             d_snap = date_snapshot or aujourd_hui_hotel(session)
             horizon = max(1, min(int(horizon_jours), 730))
             d_fin = d_snap + timedelta(days=horizon)
-            chambres = list(session.exec(select(Chambre)).all())
+            chambres = list(session.exec(select(Chambre).where(Chambre.non_vendable.is_(False))).all())
             otb = _calculer_otb_par_jour(session, d_snap, d_fin, chambres)
 
             existants = {
@@ -432,6 +434,7 @@ def _stly_par_jour(
         .where(Reservation.date_creation < limite_utc)
         .where(Sejour.date_debut < fin_n1_exclue)
         .where(Sejour.date_fin > debut_n1)
+        .where(sejour_vendable())
     ).all()
 
     agg: dict[date, list[int]] = defaultdict(lambda: [0, 0])
@@ -487,6 +490,7 @@ def _construire_pickup(
         .options(selectinload(Reservation.sejours), selectinload(Reservation.client))
     ).all()
 
+    non_vendables = chambres_non_vendables(session)
     debut_7j = aujourd_hui - timedelta(days=6)
     pickup_7j_par_date: dict[date, int] = defaultdict(int)
 
@@ -505,11 +509,14 @@ def _construire_pickup(
         j_cree = en_local(res.date_creation, tz).date()
         if not (debut_f <= j_cree <= aujourd_hui):
             continue
+        sejours = sejours_vendables(res.sejours, non_vendables)
+        if res.sejours and not sejours:
+            continue
         canal = res.partenaire or "Non renseigné"
         n_res = 0
         ca_res = 0
-        d_arr = min((s.date_debut for s in res.sejours), default=None)
-        for s in res.sejours:
+        d_arr = min((s.date_debut for s in sejours), default=None)
+        for s in sejours:
             n_s = nuits(s.date_debut, s.date_fin)
             if n_s <= 0:
                 continue
@@ -559,7 +566,7 @@ def _construire_pickup(
             j_cree = en_local(res.date_creation, tz).date()
             if not (debut_7j <= j_cree <= aujourd_hui):
                 continue
-            for s in res.sejours:
+            for s in sejours_vendables(res.sejours, non_vendables):
                 courant = s.date_debut
                 while courant < s.date_fin:
                     pickup_7j_par_date[courant] += 1
@@ -571,11 +578,14 @@ def _construire_pickup(
         j_ann = en_local(res.annulee_le, tz).date()
         if not (debut_f <= j_ann <= aujourd_hui):
             continue
+        sejours = sejours_vendables(res.sejours, non_vendables)
+        if res.sejours and not sejours:
+            continue
         canal = res.partenaire or "Non renseigné"
         n_res = 0
         ca_res = 0
-        d_arr = min((s.date_debut for s in res.sejours), default=None)
-        for s in res.sejours:
+        d_arr = min((s.date_debut for s in sejours), default=None)
+        for s in sejours:
             n_s = nuits(s.date_debut, s.date_fin)
             if n_s <= 0:
                 continue
@@ -673,7 +683,13 @@ def charger_previsions(
     with get_session() as session:
         ref = aujourd_hui or aujourd_hui_hotel(session)
         tz = fuseau_hotel(session)
-        chambres = list(session.exec(select(Chambre).order_by(Chambre.position, Chambre.nom, Chambre.id)).all())
+        chambres = list(
+            session.exec(
+                select(Chambre)
+                .where(Chambre.non_vendable.is_(False))
+                .order_by(Chambre.position, Chambre.nom, Chambre.id)
+            ).all()
+        )
         chambres_ids = [ch.id for ch in chambres if ch.id is not None]
         types = list(session.exec(select(TypeChambre)).all())
         types_map = {t.id: t for t in types if t.id is not None}
@@ -833,6 +849,7 @@ def charger_previsions(
             .where(Reservation.statut.notin_(STATUTS_INACTIFS))
             .where(Sejour.date_debut < fin_horizon)
             .where(Sejour.date_fin > debut_horizon)
+            .where(sejour_vendable())
         ).all()
         details_par_jour: dict[date, list[DetailReservationJour]] = defaultdict(list)
         occ_par_jour_ch: dict[date, set[int]] = defaultdict(set)

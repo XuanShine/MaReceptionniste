@@ -172,6 +172,7 @@ def _chambre_dict(chambre: Chambre) -> dict:
         "etage": chambre.etage,
         "etat": etat,
         "etat_label": ETAT_LABEL.get(EtatChambre(etat), etat),
+        "non_vendable": chambre.non_vendable,
         "type_chambre": _libelle_type(type_chambre),
         "type_chambre_id": chambre.type_chambre_id,
         "type_description": (type_chambre.description or "").strip() if type_chambre else "",
@@ -1263,6 +1264,8 @@ def lister_produits(*, actifs_seulement: bool = False) -> list[Produit]:
             Produit.recurrent,
             Produit.wubook_addon_id,
             Produit.wubook_quantite_par_jour,
+            Produit.categorie,
+            Produit.categorie_comptable_id,
         )
         if actifs_seulement:
             requete = requete.where(Produit.actif.is_(True))
@@ -1277,8 +1280,21 @@ def lister_produits(*, actifs_seulement: bool = False) -> list[Produit]:
             recurrent=bool(recurrent),
             wubook_addon_id=addon_id,
             wubook_quantite_par_jour=par_jour,
+            categorie=categorie,
+            categorie_comptable_id=categorie_comptable_id,
         )
-        for identifiant, nom, prix, taux, actif, recurrent, addon_id, par_jour in lignes
+        for (
+            identifiant,
+            nom,
+            prix,
+            taux,
+            actif,
+            recurrent,
+            addon_id,
+            par_jour,
+            categorie,
+            categorie_comptable_id,
+        ) in lignes
     ]
     copies.sort(key=lambda produit: (produit.nom.casefold(), produit.id or 0))
     return copies
@@ -1404,7 +1420,9 @@ def rechercher_clients(
 
 def options_chambres(chambres: list[dict] | None = None) -> dict[int, str]:
     return {
-        chambre["id"]: " · ".join(filter(None, (chambre["nom"], chambre["type_chambre"])))
+        chambre["id"]: " · ".join(
+            filter(None, (chambre["nom"], chambre["type_chambre"], "non vendable" if chambre["non_vendable"] else None))
+        )
         for chambre in (lister_chambres() if chambres is None else chambres)
     }
 

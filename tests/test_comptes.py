@@ -29,6 +29,7 @@ from ma_receptionniste.comptes import (
     verifier_releve,
 )
 from ma_receptionniste.models import Historique, User, UtilisateurHotel
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
 
 _MOT_DE_PASSE = "mot-de-passe-de-test"
@@ -444,3 +445,28 @@ async def test_page_utilisateurs_est_interdite_au_personnel(user: UtilisateurNic
     await user.should_see("Aujourd'hui", retries=30)
     reponse = await user.http_client.get(_CHEMIN)
     assert reponse.status_code == 403
+    assert reponse.headers["content-type"].startswith("text/html")
+    assert "Accès refusé" in reponse.text
+    assert "demandez à un administrateur" in reponse.text
+    assert 'id="retour" href="/"' in reponse.text
+    assert "window.location.replace" in reponse.text
+
+    # Adresse inconnue : même présentation pour la navigation, comportement d'origine sinon.
+    navigation = {"accept": "text/html"}
+    inconnue = await user.http_client.get("/page-inconnue", headers=navigation)
+    assert inconnue.status_code == 404
+    assert "Cette page n’existe pas." in inconnue.text
+    assert 'id="retour" href="/"' in inconnue.text
+    facture = await user.http_client.get("/factures/inconnue.pdf", headers=navigation)
+    assert facture.status_code == 404
+    assert "Facture introuvable" in facture.text
+    assert 'id="retour"' in facture.text
+    public = await user.http_client.get("/p/lien/inconnu", headers=navigation)
+    assert public.status_code == 404
+    assert 'id="retour"' not in public.text
+
+
+def test_page_erreur_echappe_le_message() -> None:
+    page = reponse_acces_refuse("<script>alert(1)</script>").body.decode()
+    assert "<script>alert(1)" not in page
+    assert "&lt;script&gt;alert(1)" in page

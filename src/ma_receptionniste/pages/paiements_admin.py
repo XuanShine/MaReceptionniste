@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from functools import partial
 from zoneinfo import ZoneInfo
 
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse
 from nicegui import context, ui
 
 from ma_receptionniste.auth import hotel_courant_info
@@ -20,6 +20,7 @@ from ma_receptionniste.models import (
     TypeModeleEmailPaiement,
 )
 from ma_receptionniste.modes_paiement import lister_modes_paiement
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.pages.layout import CHEMIN_PAIEMENTS, badge, etat_vide, page
 from ma_receptionniste.paiements import (
     VARIABLES_EMAIL_PAIEMENT,
@@ -116,11 +117,11 @@ def _charger_donnees_initiales() -> tuple[
 
 
 @ui.page(CHEMIN_PAIEMENTS)
-async def paiements_admin() -> PlainTextResponse | None:
+async def paiements_admin() -> HTMLResponse | None:
     try:
         configs_init, modeles_init, modes_init, tz, cible_staging = await run_io(_charger_donnees_initiales)  # type: ignore[misc]
     except AccesPaiementAdminRefuse as erreur:
-        return PlainTextResponse(str(erreur), status_code=403)
+        return reponse_acces_refuse(str(erreur))
 
     client_page = context.client
     etat_ui: dict = {"configs": configs_init, "modes": modes_init}

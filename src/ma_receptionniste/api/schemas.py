@@ -146,6 +146,7 @@ class ChambreCreationIn(SchemaBase):
     occupation_chambre_id: int | None = None
     etage: int = 0
     chambres_virtuelles_ids: list[int] = Field(default_factory=list)
+    non_vendable: bool = False
 
 
 class ChambrePatchIn(SchemaBase):
@@ -153,6 +154,7 @@ class ChambrePatchIn(SchemaBase):
     type_chambre_id: int | None = None
     occupation_chambre_id: int | None = None
     chambres_virtuelles_ids: list[int] | None = None
+    non_vendable: bool | None = None
     etat: EtatChambre | None = None
 
 
@@ -238,6 +240,7 @@ class ProduitIn(SchemaBase):
     wubook_addon_id: int | None = None
     wubook_quantite_par_jour: bool = False
     categorie: CategorieProduit | None = None
+    categorie_comptable_id: int | None = None
 
 
 class ActifIn(SchemaBase):

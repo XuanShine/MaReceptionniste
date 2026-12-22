@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse
 from nicegui import ui
 
 from ma_receptionniste.administration import (
@@ -31,6 +31,7 @@ from ma_receptionniste.auth import (
     selectionner_hotel,
 )
 from ma_receptionniste.envoi_email import smtp_est_configure
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.layout import (
     afficher_lien_reinitialisation,
@@ -44,17 +45,17 @@ _CARTE_DIALOGUE = "w-[36rem] max-w-[94vw] p-4 sm:p-5 gap-4"
 
 
 @ui.page(CHEMIN_ADMIN_HOTELS)
-async def console_admin_hotels() -> PlainTextResponse | None:
+async def console_admin_hotels() -> HTMLResponse | None:
     if not est_super_admin_courant():
-        return PlainTextResponse("Accès réservé au super-administrateur.", status_code=403)
+        return reponse_acces_refuse("Accès réservé au super-administrateur.")
     utilisateur = current_user()
     if utilisateur is None or utilisateur.id is None:
-        return PlainTextResponse("Accès réservé au super-administrateur.", status_code=403)
+        return reponse_acces_refuse("Accès réservé au super-administrateur.")
 
     try:
         hotels = await run_io(lister_hotels_admin) or []
     except AccesSuperAdminRefuse as erreur:
-        return PlainTextResponse(str(erreur), status_code=403)
+        return reponse_acces_refuse(str(erreur))
 
     mes_hotels = await run_io(hotels_actifs_utilisateur, utilisateur.id) or []
 

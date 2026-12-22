@@ -1,5 +1,13 @@
 from nicegui import ui
 
+from ma_receptionniste.categories_comptables import (
+    CategorieComptableInvalide,
+    LigneCategorieComptable,
+    creer_categorie_comptable,
+    lister_categories_comptables,
+    modifier_categorie_comptable,
+    supprimer_categorie_comptable,
+)
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.facturation import centimes, format_euros
 from ma_receptionniste.models import LIBELLES_CATEGORIE_PRODUIT, CategorieProduit, Produit
@@ -59,12 +67,17 @@ def _taux_saisi(valeur: int | None) -> int | None:
 
 def _champ_categorie(valeur: str | None = None, *, classes: str = "w-full min-w-0") -> ui.select:
     options = {"": "Aucune"} | {cat.value: lib for cat, lib in LIBELLES_CATEGORIE_PRODUIT.items()}
-    return ui.select(options, label="Catégorie", value=valeur or "").classes(classes)
+    return ui.select(options, label="Catégorie statistique", value=valeur or "").classes(classes)
 
 
 def _categorie_saisie(valeur: str | None) -> str | None:
     propre = (valeur or "").strip()
     return propre or None
+
+
+def _options_comptables(categories: list[LigneCategorieComptable]) -> dict[int, str]:
+    # 0 vaut « aucune » : NiceGUI affiche une option None comme un champ vide.
+    return {0: "Aucune"} | {c.id: f"{c.nom} · TVA {_libelle_taux(c.taux_tva_pour_mille)}" for c in categories}
 
 
 def _libelle_categorie(categorie: CategorieProduit | str | None) -> str | None:
@@ -80,6 +93,7 @@ def _libelle_categorie(categorie: CategorieProduit | str | None) -> str | None:
 @ui.page("/produits")
 async def produits() -> None:
     catalogue = await run_io(lister_produits)
+    categories = await run_io(lister_categories_comptables)
     texte = ""
     ecriture = False
     produit_edite: int | None = None
@@ -96,6 +110,13 @@ async def produits() -> None:
         if nombre == 1:
             return "1 produit"
         return f"{nombre} produits"
+
+    def appliquer_taux_categorie(champ_categorie: ui.select, champ_tva: ui.select) -> None:
+        """Le taux vient de la catégorie choisie ; il ne se saisit que pour un produit sans catégorie."""
+        choisie = next((c for c in categories if c.id == champ_categorie.value), None)
+        if choisie is not None:
+            champ_tva.set_value(choisie.taux_tva_pour_mille)
+        champ_tva.set_enabled(choisie is None)
 
     @ui.refreshable
     def tableau() -> None:
@@ -121,10 +142,11 @@ async def produits() -> None:
                 ("", ""),
             ):
                 ui.label(titre).classes("text-xs font-semibold text-ardoise" + classes)
+        noms_categories = {c.id: c.nom for c in categories}
         for produit in lignes:
-            _ligne(produit)
+            _ligne(produit, noms_categories.get(produit.categorie_comptable_id))
 
-    def _ligne(produit: Produit) -> None:
+    def _ligne(produit: Produit, categorie_comptable: str | None) -> None:
         def modifier_celui_ci(produit: Produit = produit) -> None:
             ouvrir_edition(produit)
 
@@ -138,6 +160,8 @@ async def produits() -> None:
         ):
             with ui.element("div").classes("prod-cell-nom flex items-center gap-2 flex-wrap"):
                 ui.label(produit.nom).mark(f"nom-produit-{produit.id}")
+                if categorie_comptable:
+                    badge(categorie_comptable, "primary")
                 lib_cat = _libelle_categorie(produit.categorie)
                 if lib_cat:
                     badge(lib_cat, "ardoise")
@@ -176,6 +200,86 @@ async def produits() -> None:
         catalogue = produits_lus
         await tableau.refresh()
 
+    async def recharger_categories() -> None:
+        nonlocal categories
+        lues = await run_io(lister_categories_comptables)
+        if lues is None:
+            return
+        categories = lues
+        options = _options_comptables(categories)
+        for champ, champ_tva in ((comptable, tva), (comptable_edition, tva_edition)):
+            champ.set_options(options, value=champ.value if champ.value in options else 0)
+            appliquer_taux_categorie(champ, champ_tva)
+        await liste_categories.refresh()
+        # Un nouveau taux de catégorie change aussi celui de ses produits.
+        await recharger_catalogue()
+
+    async def ecrire_categorie(message: str, fonction, *arguments) -> bool:
+        nonlocal ecriture
+        if ecriture:
+            return False
+        ecriture = True
+        try:
+            resultat = await run_io(fonction, *arguments)
+        except CategorieComptableInvalide as erreur:
+            ui.notify(str(erreur), type="warning")
+            return False
+        finally:
+            ecriture = False
+        await recharger_categories()
+        if resultat is not False:
+            ui.notify(message, type="positive")
+        return True
+
+    async def ajouter_categorie() -> None:
+        if await ecrire_categorie(
+            "Catégorie ajoutée", creer_categorie_comptable, nom_categorie.value, _taux_saisi(tva_categorie.value)
+        ):
+            nom_categorie.set_value("")
+
+    @ui.refreshable
+    def liste_categories() -> None:
+        if not categories:
+            etat_vide("category", "Aucune catégorie comptable. Ajoutez-en une ci-dessus.")
+            return
+        for categorie in categories:
+            _ligne_categorie(categorie)
+
+    def _ligne_categorie(categorie: LigneCategorieComptable) -> None:
+        async def enregistrer_celle_ci() -> None:
+            await ecrire_categorie(
+                "Catégorie modifiée",
+                modifier_categorie_comptable,
+                categorie.id,
+                champ_nom.value,
+                _taux_saisi(champ_taux.value),
+            )
+
+        async def supprimer_celle_ci() -> None:
+            await ecrire_categorie("Catégorie supprimée", supprimer_categorie_comptable, categorie.id)
+
+        with ui.row().classes("w-full items-center gap-2 flex-wrap border-b border-slate-100 pb-2"):
+            champ_nom = (
+                ui.input("Nom", value=categorie.nom)
+                .classes("grow min-w-[10rem]")
+                .mark(f"nom-categorie-{categorie.id}")
+            )
+            champ_taux = _champ_tva(categorie.taux_tva_pour_mille, classes="w-24").mark(
+                f"tva-categorie-{categorie.id}"
+            )
+            ui.label(phrase(categorie.nb_produits)).classes("text-xs text-ardoise w-24")
+            ui.button("Enregistrer", on_click=enregistrer_celle_ci).props("flat dense color=primary").mark(
+                f"enregistrer-categorie-{categorie.id}"
+            )
+            suppression = (
+                ui.button("Supprimer", on_click=supprimer_celle_ci)
+                .props("flat dense color=ardoise")
+                .mark(f"supprimer-categorie-{categorie.id}")
+            )
+            if categorie.nb_produits:
+                suppression.disable()
+                suppression.tooltip("Retirez d'abord ses produits")
+
     async def filtrer(evenement) -> None:
         nonlocal texte
         texte = evenement.value or ""
@@ -194,6 +298,8 @@ async def produits() -> None:
             produit.categorie.value if isinstance(produit.categorie, CategorieProduit) else (produit.categorie or "")
         )
         categorie_edition.set_value(str(cat_val))
+        comptable_edition.set_value(produit.categorie_comptable_id or 0)
+        appliquer_taux_categorie(comptable_edition, tva_edition)
         dialogue.open()
 
     async def ajouter() -> None:
@@ -223,12 +329,14 @@ async def produits() -> None:
                 wubook_addon_id=wubook.value,
                 wubook_quantite_par_jour=bool(wubook_par_jour.value),
                 categorie=_categorie_saisie(categorie.value),
+                categorie_comptable_id=comptable.value or None,
             )
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
         else:
             nom.set_value("")
             prix.set_value(None)
+            comptable.set_value(0)
             tva.set_value(TAUX_TVA_DEFAUT)
             recurrent.set_value(False)
             wubook.set_value("")
@@ -268,6 +376,7 @@ async def produits() -> None:
                 wubook_addon_id=wubook_edition.value,
                 wubook_quantite_par_jour=bool(wubook_par_jour_edition.value),
                 categorie=_categorie_saisie(categorie_edition.value),
+                categorie_comptable_id=comptable_edition.value or None,
             )
         except ProduitInvalide as erreur:
             ui.notify(str(erreur), type="warning")
@@ -332,12 +441,34 @@ async def produits() -> None:
             )
             tableau_wubook.props["no-data-label"] = "Aucun supplément WuBook"
             ui.button("Fermer", on_click=dialogue_wubook.close).props("flat").classes("self-end")
+        with (
+            ui.dialog().mark("dialogue-categories") as dialogue_categories,
+            ui.card().classes("w-[40rem] max-w-full gap-3 p-4 sm:p-5"),
+        ):
+            ui.label("Catégories comptables").classes("text-base font-semibold")
+            ui.label(
+                "Les recettes sont regroupées par catégorie. Tous les produits d'une catégorie ont son taux de TVA : "
+                "le modifier change aussi celui de ses produits, sans toucher aux ventes déjà notées."
+            ).classes("text-xs text-ardoise")
+            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                nom_categorie = ui.input("Nouvelle catégorie").classes("grow min-w-[10rem]").mark("nom-categorie")
+                tva_categorie = _champ_tva(classes="w-24").mark("tva-categorie")
+                ui.button("Ajouter", icon="add", on_click=ajouter_categorie).mark("creer-categorie")
+            with ui.column().classes("w-full gap-2 max-h-[50vh] overflow-y-auto flex-nowrap"):
+                liste_categories()
+            ui.button("Fermer", on_click=dialogue_categories.close).props("flat").classes("self-end")
         with ui.dialog() as dialogue, ui.card().classes("w-[28rem] max-w-full gap-3 p-4 sm:p-5"):
             ui.label("Modifier le produit").classes("text-base font-semibold")
             nom_edition = ui.input("Nom").classes("w-full").mark("nom-edition")
             with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-3"):
                 prix_edition = _champ_prix("Prix TTC").classes("w-full min-w-0").mark("prix-edition")
                 tva_edition = _champ_tva().mark("tva-edition")
+            comptable_edition = (
+                ui.select(_options_comptables(categories), label="Catégorie comptable", value=0)
+                .classes("w-full")
+                .on_value_change(lambda: appliquer_taux_categorie(comptable_edition, tva_edition))
+                .mark("comptable-edition")
+            )
             wubook_edition = (
                 ui.input("ID du supplément WuBook")
                 .props("inputmode=numeric")
@@ -358,11 +489,15 @@ async def produits() -> None:
             ):
                 with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                     ui.label("Nouveau produit").classes("text-sm font-semibold")
-                    bouton_lister_wubook = (
-                        ui.button("Lister ID produit Channel Manager", icon="list", on_click=lister_ids_wubook)
-                        .props("outline")
-                        .mark("lister-produits-wubook")
-                    )
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        ui.button("Catégories comptables", icon="category", on_click=dialogue_categories.open).props(
+                            "outline"
+                        ).mark("ouvrir-categories")
+                        bouton_lister_wubook = (
+                            ui.button("Lister ID produit Channel Manager", icon="list", on_click=lister_ids_wubook)
+                            .props("outline")
+                            .mark("lister-produits-wubook")
+                        )
                 with ui.element("div").classes("w-full produits-form-champs"):
                     nom = ui.input("Nom").classes("w-full min-w-0").mark("nom-produit")
                     prix = _champ_prix("Prix TTC").classes("w-full min-w-0").mark("prix-produit")
@@ -375,6 +510,12 @@ async def produits() -> None:
                     )
                 with ui.element("div").classes("w-full produits-form-action"):
                     with ui.row().classes("items-center gap-x-4 gap-y-1 flex-wrap"):
+                        comptable = (
+                            ui.select(_options_comptables(categories), label="Catégorie comptable", value=0)
+                            .classes("w-full sm:w-56 min-w-0")
+                            .on_value_change(lambda: appliquer_taux_categorie(comptable, tva))
+                            .mark("comptable-produit")
+                        )
                         categorie = _champ_categorie(classes="w-full sm:w-48 min-w-0").mark("categorie-produit")
                         recurrent = ui.checkbox("Récurrent").mark("recurrent-produit")
                         wubook_par_jour = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-produit")

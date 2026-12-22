@@ -1,0 +1,62 @@
+# Journal des modifications
+
+Les changements notables de Ma Réceptionniste sont consignés ici, du plus récent au plus ancien.
+Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les numéros suivent
+le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre est dans le
+[README](README.md#versions-et-changelog).
+
+## [Non publié]
+
+### Ajouté
+
+- Carte « À faire » du dashboard : tâches régulières, certains jours de la semaine, et tâches ponctuelles, reportées
+  tant qu'elles ne sont pas faites. Chaque tâche cochée indique qui l'a faite et quand.
+
+## [1.3.0] - 2026-12-22
+
+### Ajouté
+
+- Catégories comptables des produits, avec un taux de TVA commun à toute la catégorie, gérées depuis la page Produits
+  et lisibles dans l'API.
+
+### Modifié
+
+- Les recettes et leurs exports PDF et Excel listent les catégories comptables au lieu de chaque produit.
+
+### Corrigé
+
+- La catégorie statistique d'un produit s'affiche de nouveau et n'est plus effacée quand on modifie le produit.
+
+## [1.2.0] - 2026-12-22
+
+### Modifié
+
+- Un accès refusé, une adresse inconnue ou un document PDF introuvable affiche une page avec le message d'erreur,
+  une explication, un bouton de retour et une redirection automatique vers l'accueil.
+
+## [1.1.0] - 2026-12-22
+
+### Ajouté
+
+- Option « Non vendable » par chambre : elle l'exclut des statistiques, des disponibilités, des envois WuBook et de
+  l'attribution automatique, tout en gardant les réservations possibles. Lisible et modifiable dans l'API.
+
+## [1.0.0] - 2026-12-22
+
+Première version suivie. Elle regroupe tout ce qui a été développé depuis octobre 2026.
+
+### Ajouté
+
+- Planning des chambres avec événements, étiquettes de couleur, délogement et réglages d'affichage.
+- Fiche réservation : séjours, occupants, consommations ponctuelles et récurrentes, règlements, no-shows,
+  duplication, séparation des séjours et aide au check-in.
+- Devis, factures et avoirs en PDF, avec modèles personnalisables et envoi par e-mail.
+- WuBook : import, modification, annulation et création de réservations, envoi des disponibilités.
+- Paiements en ligne : liens de paiement, cautions, QR codes et notifications.
+- Messagerie e-mail par hôtel et conversations WhatsApp avec réponses rapides.
+- Dashboard, recettes et leurs exports, analyses de pilotage, prévisions, statistiques, trésorerie
+  et veille tarifaire.
+- API REST v1 avec clés à permissions, clés anonymisées, journal d'appels et métriques marketing.
+- Gestion multi-hôtels, comptes et rôles, relève par code à quatre chiffres et réinitialisation du mot de passe.
+- Déploiement Docker en production et en pré-production, avec sauvegardes chiffrées.
+- Numéro de version affiché dans le menu et journal des modifications.

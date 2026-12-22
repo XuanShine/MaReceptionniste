@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date
 
-from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from nicegui import app, ui
 
 from ma_receptionniste.auth import est_admin_hotel_courant, lire_session
 from ma_receptionniste.facturation import PdfIndisponible, aujourd_hui_hotel, format_euros, libelle_taux
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.pages.layout import CHEMIN_RECETTES, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte
 from ma_receptionniste.recettes import (
@@ -66,7 +67,7 @@ def _exporter_route(debut: str | None, fin: str | None, *, format_export: str) -
         return RedirectResponse("/login", status_code=303)
     with contexte_hotel(etat.hotel_id):
         if not est_admin_hotel_courant():
-            return PlainTextResponse(_MSG_ACCES_REFUSE, status_code=403)
+            return reponse_acces_refuse(_MSG_ACCES_REFUSE)
         try:
             d_debut, d_fin = _parser_bornes(debut, fin)
         except ValueError as erreur:
@@ -119,9 +120,9 @@ enregistrer_routes_recettes()
 
 
 @ui.page(CHEMIN_RECETTES)
-async def recettes() -> PlainTextResponse | None:
+async def recettes() -> HTMLResponse | None:
     if not await run_io(est_admin_hotel_courant):
-        return PlainTextResponse(_MSG_ACCES_REFUSE, status_code=403)
+        return reponse_acces_refuse(_MSG_ACCES_REFUSE)
     if ui.context.client.is_deleted:
         return None
     aujourd_hui = await run_io(aujourd_hui_hotel)
@@ -734,7 +735,7 @@ async def recettes() -> PlainTextResponse | None:
                                 with ui.element("thead"):
                                     with ui.element("tr"):
                                         for lib, droite in (
-                                            ("Prestation", False),
+                                            ("Catégorie", False),
                                             ("Quantité", True),
                                             ("HT", True),
                                             ("TVA", True),

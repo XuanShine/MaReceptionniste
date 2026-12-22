@@ -32,6 +32,7 @@ from ma_receptionniste.facturation import (
     emettre_facture,
     format_euros,
     fuseau_hotel,
+    libelle_taux,
     nuits,
     numero_sans_archive,
     obtenir_facture_courante,
@@ -42,6 +43,7 @@ from ma_receptionniste.facturation import (
 from ma_receptionniste.models import (
     LIBELLES_MODES_PAR_DEFAUT,
     STATUTS_INACTIFS,
+    CategorieComptable,
     CategorieProduit,
     Chambre,
     ChambreVirtuelle,
@@ -350,6 +352,7 @@ def creer_chambre(
     occupation_chambre_id: int | None = None,
     etage: int = 0,
     chambres_virtuelles_ids: list[int] | None = None,
+    non_vendable: bool = False,
 ) -> int:
     etage = _exiger_etage(etage)
     with get_session() as session:
@@ -363,6 +366,7 @@ def creer_chambre(
             nom=nom.strip(),
             position=position,
             etage=etage,
+            non_vendable=non_vendable,
             type_chambre_id=type_chambre_id,
             occupation_chambre_id=occupation_chambre_id,
         )
@@ -411,6 +415,21 @@ def modifier_etage_chambre(chambre_id: int, etage: int) -> bool:
         session.add(chambre)
         session.commit()
         return True
+
+
+def definir_chambre_non_vendable(chambre_id: int, non_vendable: bool) -> bool:
+    """Exclut (ou réintègre) la chambre des statistiques, des disponibilités et des envois WuBook."""
+    with get_session() as session:
+        chambre = session.get(Chambre, chambre_id)
+        if chambre is None:
+            raise CatalogueInvalide("Cette chambre est introuvable")
+        if chambre.non_vendable == non_vendable:
+            return False
+        chambre.non_vendable = non_vendable
+        session.add(chambre)
+        session.commit()
+    signaler_modification_catalogue_disponibilites()
+    return True
 
 
 def _exiger_etage(etage: int) -> int:
@@ -1387,6 +1406,20 @@ def _exiger_categorie_produit(categorie: CategorieProduit | str | None) -> Categ
         raise ProduitInvalide("Catégorie de produit invalide") from erreur
 
 
+def _verifier_categorie_comptable(session: Session, categorie_id: int | None, taux: int) -> int | None:
+    if categorie_id is None:
+        return None
+    categorie = session.get(CategorieComptable, categorie_id)
+    if categorie is None:
+        raise ProduitInvalide("Cette catégorie comptable est introuvable")
+    if categorie.taux_tva_pour_mille != taux:
+        raise ProduitInvalide(
+            f"Le taux de TVA doit être celui de la catégorie « {categorie.nom} » "
+            f"({libelle_taux(categorie.taux_tva_pour_mille)})"
+        )
+    return categorie_id
+
+
 def creer_produit(
     nom: str,
     prix_unitaire_centimes: int,
@@ -1396,6 +1429,7 @@ def creer_produit(
     wubook_addon_id: int | str | None = None,
     wubook_quantite_par_jour: bool = False,
     categorie: CategorieProduit | str | None = None,
+    categorie_comptable_id: int | None = None,
 ) -> int:
     propre = _exiger_nom_produit(nom)
     prix = _exiger_centimes(prix_unitaire_centimes)
@@ -1405,6 +1439,7 @@ def creer_produit(
     with get_session() as session:
         if _produit_nom_pris(session, propre):
             raise ProduitInvalide("Ce produit existe déjà")
+        cat_comptable = _verifier_categorie_comptable(session, categorie_comptable_id, taux)
         produit = Produit(
             nom=propre,
             prix_unitaire_centimes=prix,
@@ -1414,6 +1449,7 @@ def creer_produit(
             wubook_addon_id=addon_id,
             wubook_quantite_par_jour=wubook_quantite_par_jour,
             categorie=cat,
+            categorie_comptable_id=cat_comptable,
         )
         session.add(produit)
         _commit_produit(session)
@@ -1430,6 +1466,7 @@ def modifier_produit(
     wubook_addon_id: Any = INCHANGE,
     wubook_quantite_par_jour: bool | None = None,
     categorie: Any = INCHANGE,
+    categorie_comptable_id: Any = INCHANGE,
 ) -> bool:
     propre = _exiger_nom_produit(nom)
     prix = _exiger_centimes(prix_unitaire_centimes)
@@ -1445,6 +1482,11 @@ def modifier_produit(
         )
         par_jour = produit.wubook_quantite_par_jour if wubook_quantite_par_jour is None else wubook_quantite_par_jour
         cat = produit.categorie if categorie is INCHANGE else _exiger_categorie_produit(categorie)
+        cat_comptable = _verifier_categorie_comptable(
+            session,
+            produit.categorie_comptable_id if categorie_comptable_id is INCHANGE else categorie_comptable_id,
+            taux,
+        )
         if (
             produit.nom == propre
             and produit.prix_unitaire_centimes == prix
@@ -1453,6 +1495,7 @@ def modifier_produit(
             and produit.wubook_addon_id == addon_id
             and produit.wubook_quantite_par_jour == par_jour
             and produit.categorie == cat
+            and produit.categorie_comptable_id == cat_comptable
         ):
             return False
         if produit.nom != propre and _produit_nom_pris(session, propre, sauf=produit_id):
@@ -1464,6 +1507,7 @@ def modifier_produit(
         produit.wubook_addon_id = addon_id
         produit.wubook_quantite_par_jour = par_jour
         produit.categorie = cat
+        produit.categorie_comptable_id = cat_comptable
         session.add(produit)
         _commit_produit(session)
         return True
@@ -2233,6 +2277,8 @@ def _commit_produit(session: Session) -> None:
             if "wubook_addon_id" in contrainte or "wubook_addon_id" in str(erreur.orig):
                 raise ProduitInvalide("Cet identifiant de supplément WuBook est déjà lié à un produit") from erreur
             raise ProduitInvalide("Ce produit existe déjà") from erreur
+        if est_violation_cle_etrangere(erreur):
+            raise ProduitInvalide("La catégorie comptable vient de changer. Rechargez la page.") from erreur
         raise
 
 

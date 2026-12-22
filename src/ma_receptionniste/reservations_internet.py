@@ -1724,7 +1724,7 @@ def _construire_lignes_sejours(
         type_chambre, candidates = _type_et_chambres_wubook(session, booked_room.room_id)
         chambre_choisie: Chambre | None = None
         for candidate in sorted(candidates, key=lambda chambre: chambre.id not in chambres_precedentes):
-            if candidate.id is None:
+            if candidate.id is None or (candidate.non_vendable and candidate.id not in chambres_precedentes):
                 continue
             deja_attribuees = occupations_locales.get(candidate.id, ())
             if any(

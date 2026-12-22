@@ -374,6 +374,14 @@ async def test_etage_chambre_modifiable(user: User, base, catalogue_parametres, 
     assert next(iter(champ.elements)).value == etage
 
 
+async def test_chambre_non_vendable_modifiable(user: User, base, catalogue_parametres) -> None:
+    _, _, chambre_id = catalogue_parametres
+    await _ouvrir_parametres(user, base)
+    user.find(marker=f"non-vendable-chambre-{chambre_id}").click()
+    await user.should_see("Chambre non vendable")
+    assert ecran_parametres()["chambres"][0]["non_vendable"] is True
+
+
 async def test_creation_chambre_avec_etage(user: User, base) -> None:
     creer_chambre("301", 20)
     await _ouvrir_parametres(user, base)

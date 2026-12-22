@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse
 from nicegui import ui
 
 from ma_receptionniste.api_cles import (
@@ -29,6 +29,7 @@ from ma_receptionniste.api_cles import (
     revoquer_cle_api,
 )
 from ma_receptionniste.auth import hotel_courant_info
+from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.pages.layout import CHEMIN_API, badge, etat_vide, page
 from ma_receptionniste.tenant import run_io
 
@@ -81,11 +82,11 @@ def _charger_donnees_initiales() -> tuple[EtatApiHotel, list[ResumeCleApi], Page
 
 
 @ui.page(CHEMIN_API)
-async def administration_api() -> PlainTextResponse | None:
+async def administration_api() -> HTMLResponse | None:
     try:
         etat_init, cles_init, journal_init, tz = await run_io(_charger_donnees_initiales)  # type: ignore[misc]
     except AccesApiAdminRefuse as erreur:
-        return PlainTextResponse(str(erreur), status_code=403)
+        return reponse_acces_refuse(str(erreur))
 
     filtres_journal: dict[str, object] = {
         "cle_id": "toutes",

@@ -60,6 +60,7 @@ from ma_receptionniste.saisie import (
     creer_chambre,
     creer_chambre_virtuelle,
     creer_occupation_chambre,
+    definir_chambre_non_vendable,
     enregistrer_chambre_virtuelle,
     enregistrer_type_chambre,
     modifier_etage_chambre,
@@ -94,6 +95,10 @@ _CHAMP = "borderless dense hide-bottom-space"
 _CHAMP_CLASSES = "w-full rounded px-2 hover:bg-slate-100 focus-within:bg-slate-100"
 _ENTETE = "text-xs font-semibold text-ardoise"
 _LOGGER = logging.getLogger(__name__)
+_AIDE_NON_VENDABLE = (
+    "Une chambre non vendable est exclue des statistiques, des disponibilités et des mises à jour WuBook. "
+    "Vous pouvez toujours y placer des réservations."
+)
 
 _CSS_ORDRE_CHAMBRES = """
 [data-chambre-en-deplacement] { opacity: 0.5; }
@@ -903,6 +908,7 @@ async def parametres() -> None:
                     "Type",
                     "Chambres virtuelles",
                     "Occupation",
+                    "Non vendable",
                     "État",
                     "",
                 ):
@@ -1010,6 +1016,21 @@ async def parametres() -> None:
             )
 
         select_occupation.on_value_change(changer_occupation)
+        with ui.element("div").classes("chambres-champ-cell").props('data-label="Non vendable"'):
+            case_non_vendable = (
+                ui.checkbox(value=chambre["non_vendable"])
+                .props("dense")
+                .mark(f"non-vendable-chambre-{chambre['id']}")
+            )
+            case_non_vendable.props["aria-label"] = f"Chambre {chambre['nom']} non vendable"
+
+        async def changer_non_vendable() -> None:
+            await _sauver(
+                lambda: run_io(definir_chambre_non_vendable, chambre["id"], bool(case_non_vendable.value)),
+                "Chambre non vendable" if case_non_vendable.value else "Chambre de nouveau vendable",
+            )
+
+        case_non_vendable.on_value_change(changer_non_vendable)
         with ui.element("div").classes("chambres-champ-cell").props('data-label="État"'):
             with ui.element("div"):
                 badge(chambre["etat_label"], "positive" if prete else "warning")
@@ -1079,6 +1100,7 @@ async def parametres() -> None:
                 occupation_chambre_id=_lien(occupation_nouvelle.value),
                 etage=etage_nouveau.value,
                 chambres_virtuelles_ids=[int(valeur) for valeur in virtuelles_nouvelle.value],
+                non_vendable=bool(non_vendable_nouvelle.value),
             )
         except CatalogueInvalide as erreur:
             ui.notify(str(erreur), type=_ton(str(erreur)))
@@ -1093,6 +1115,7 @@ async def parametres() -> None:
         type_nouvelle.value = None
         occupation_nouvelle.value = None
         virtuelles_nouvelle.value = []
+        non_vendable_nouvelle.value = False
         await corps.refresh()
         ui.notify("Chambre ajoutée", type="positive")
 
@@ -1157,6 +1180,7 @@ async def parametres() -> None:
                     "w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"
                 ):
                     ui.label("Chambres").classes("text-sm font-semibold")
+                    ui.label(_AIDE_NON_VENDABLE).classes("text-sm text-ardoise")
                     with ui.element("div").classes("w-full chambres-form-ajout").mark("ajout-chambre"):
                         nom = (
                             ui.input("Nom ou numéro *")
@@ -1180,6 +1204,7 @@ async def parametres() -> None:
                             .classes("w-full min-w-0")
                             .mark("etage-nouvelle-chambre")
                         )
+                        non_vendable_nouvelle = ui.checkbox("Non vendable").mark("non-vendable-nouvelle-chambre")
                         ui.button("Ajouter", icon="add", on_click=ajouter_chambre).classes(
                             "w-full sm:w-auto shrink-0"
                         )

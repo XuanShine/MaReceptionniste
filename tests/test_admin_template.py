@@ -24,7 +24,9 @@ from ma_receptionniste.auth import (
     logout_user,
     register_user,
 )
+from ma_receptionniste.categories_comptables import creer_categorie_comptable
 from ma_receptionniste.models import (
+    CategorieComptable,
     Chambre,
     Client,
     CompteurFacture,
@@ -44,6 +46,8 @@ from ma_receptionniste.models import (
     User,
     UtilisateurHotel,
 )
+from ma_receptionniste.saisie import creer_produit
+from ma_receptionniste.tenant import contexte_hotel
 
 _MDP_SUPER = "SuperAdminPass2026!"
 _MDP_HOTEL = "HotelAdminPass2026!"
@@ -205,6 +209,15 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
         assert session_v.exec(select(Reservation)).all() == []
         assert session_v.get(CompteurFacture, vierge.hotel.id).dernier_numero == 0
 
+    with contexte_hotel(template_1.id):
+        creer_produit(
+            "Produit classé",
+            500,
+            taux_tva_pour_mille=200,
+            categorie_comptable_id=creer_categorie_comptable("Bar", 200),
+        )
+    nb_produits += 1
+
     # 2. Hôtel cloné depuis le template : catalogue + réservations décalées de +10 jours + employés propres.
     clone = creer_hotel_avec_admin(
         nom="Hôtel Clone",
@@ -235,6 +248,10 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
     with db.get_session(clone.hotel.id) as session_c:
         assert len(session_c.exec(select(Chambre)).all()) == nb_chambres
         assert len(session_c.exec(select(Produit)).all()) == nb_produits
+        categorie_clone = session_c.exec(select(CategorieComptable)).one()
+        produit_classe = session_c.exec(select(Produit).where(Produit.nom == "Produit classé")).one()
+        assert (categorie_clone.nom, categorie_clone.hotel_id) == ("Bar", clone.hotel.id)
+        assert produit_classe.categorie_comptable_id == categorie_clone.id
         assert len(session_c.exec(select(TaxeSejour)).all()) == nb_taxes
         assert len(session_c.exec(select(Reservation)).all()) == len(resas_tpl)
         assert len(session_c.exec(select(SejourTaxeSejour)).all()) == len(sejour_taxes_tpl)

@@ -17,11 +17,12 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 
 COMMIT="$(git rev-parse --short HEAD)"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 BUNDLE="$(mktemp /tmp/mr-deploy-XXXXXX.bundle)"
 trap 'rm -f "$BUNDLE"' EXIT
 
-echo "==> [1/3] Envoi de ${BRANCH} (${COMMIT}) vers ${REMOTE}:${REMOTE_DIR}..."
+echo "==> [1/3] Envoi de la version ${VERSION}, ${BRANCH} (${COMMIT}), vers ${REMOTE}:${REMOTE_DIR}..."
 git bundle create "$BUNDLE" HEAD
 scp -q "$BUNDLE" "${REMOTE}:/tmp/mr-deploy.bundle"
 
@@ -42,4 +43,4 @@ ssh -o BatchMode=yes "$REMOTE" "
 
 echo "==> [3/3] Vérification /readyz..."
 ssh -o BatchMode=yes "$REMOTE" "curl -fsS http://127.0.0.1:8085/readyz && echo"
-echo "Déployé (${BRANCH} @ ${COMMIT}) -> ${STAGING_URL}"
+echo "Déployé (v${VERSION}, ${BRANCH} @ ${COMMIT}) -> ${STAGING_URL}"

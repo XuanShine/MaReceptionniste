@@ -76,6 +76,23 @@ Sans rechargement auto : `uv run ma-receptionniste`.
 
 Le test d'interface (`tests/test_fiche_ui.py`) utilise la fixture `User` de NiceGUI, sans navigateur. `pyproject.toml` charge le plugin (`-p nicegui.testing.user_plugin`) et désigne `main.py` comme fichier principal.
 
+## Versions et changelog
+
+La version de l'application est définie dans `pyproject.toml` et s'affiche dans le menu, sous le nom de l'hôtel.
+Celle de l'API REST, visible dans sa documentation, évolue séparément.
+
+Chaque changement visible ajoute une ligne à la section « Non publié » de [`CHANGELOG.md`](CHANGELOG.md),
+sous `### Ajouté`, `### Modifié`, `### Corrigé` ou `### Supprimé`. Pour publier une version :
+
+```bash
+uv run python scripts/publier_version.py patch   # corrections : 1.0.0 → 1.0.1
+uv run python scripts/publier_version.py minor   # nouveautés : 1.0.0 → 1.1.0
+uv run python scripts/publier_version.py major   # rupture ou étape majeure : 1.0.0 → 2.0.0
+```
+
+Le script met à jour `pyproject.toml`, `uv.lock` et le changelog, puis affiche les commandes Git
+pour le commit et le tag `vX.Y.Z`.
+
 ## Données de démonstration
 
 Pour remplir une base de démonstration autour de la semaine courante, lancez :

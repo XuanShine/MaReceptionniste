@@ -4,6 +4,7 @@ from nicegui.testing import User
 from sqlmodel import Session
 
 from ma_receptionniste.auth import logout_user, register_user
+from ma_receptionniste.version import VERSION
 
 EMAIL = "menu@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-menu"
@@ -53,6 +54,7 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     await user.should_see("Données")
     await user.should_see("Hôtel Panorama")
     assert _labels_visibles(user, "Clients")
+    assert _labels_visibles(user, f"v{VERSION}")
 
     user.find(marker="reduire-menu").click()
     tiroir = _tiroir(user)
@@ -63,6 +65,7 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     await user.should_not_see("Données")
     await user.should_not_see("Hôtel Panorama")
     await user.should_not_see("Ma Réceptionniste")
+    assert not _labels_visibles(user, f"v{VERSION}")
     assert not _labels_visibles(user, "Clients")
     await user.should_see("Clients")
     hrefs = {lien.props.get("href") for lien in user.find(ui.link).elements}

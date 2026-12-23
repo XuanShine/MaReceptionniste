@@ -28,7 +28,7 @@ Ajoutez ces variables au fichier `.env` existant ou définissez-les dans votre e
 
 - `APP_BIND_IP` indique l'adresse IPv4 du serveur sur le réseau de l'hôtel.
 - `STORAGE_SECRET` signe les cookies de session. Générez une valeur avec `openssl rand -hex 32` et conservez-la entre les démarrages.
-- `APP_ENV=prod` sur le serveur de production pour autoriser l'upload des disponibilités vers WuBook (par défaut `test`, qui bloque toute écriture sur WuBook).
+- `APP_ENV=prod` sur le serveur de production pour autoriser l'upload des disponibilités et des tarifs vers WuBook (par défaut `test`, qui bloque toute écriture sur WuBook).
 
 ```bash
 docker compose up -d --build
@@ -116,7 +116,7 @@ Variables d'environnement :
 | `HOST`         | `127.0.0.1`                       |
 | `PORT`         | `8080`                            |
 | `TAXE_SEJOUR_CENTIMES` | `200` : taxe de séjour par adulte et par nuit, en centimes. Les enfants en sont exonérés. |
-| `APP_ENV` | `test` par défaut : seul `prod` (ou `production`) autorise l'envoi des disponibilités sur WuBook |
+| `APP_ENV` | `test` par défaut : seul `prod` (ou `production`) autorise l'envoi des disponibilités et des tarifs sur WuBook |
 | `WUBOOK_SYNC_AUTO` | `1` (actif en `APP_ENV=prod` dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver) |
 | `WUBOOK_SYNC_DELAI_SECONDES` | `600` : délai d'attente après la dernière modification |
 | `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `600` : délai maximal entre la première modification et l'envoi automatique |
@@ -146,6 +146,9 @@ src/ma_receptionniste/
   facturation.py              nuits, montants, taxe de séjour, totaux, format_euros
   consultations.py            lectures prêtes à afficher : planning, listes, fiche_sejour, statut affiché
   saisie.py                   écritures journalisées : fiche, occupant, lignes, facture
+  tarifs.py                   prix par jour, plans tarifaires et variations entre chambres
+  tarifs_wubook.py            lecture, comparaison, envoi et téléchargement des tarifs WuBook
+  wired.py                    client de l'API officielle de WuBook (XML-RPC), pour les tarifs
   pages/                      paquet des pages NiceGUI
     theme.py                  palette, police, props par défaut, formats de date
     layout.py                 page(actif, titre) : menu latéral et barre de titre
@@ -155,6 +158,7 @@ src/ma_receptionniste/
     reservations.py           /reservations
     fiche.py                  /reservations/{id} (fiche séjour)
     clients.py                /clients
+    tarifs.py                 /tarifs (prix par jour, un onglet par plan tarifaire)
     chambres.py               /chambres
 tests/
 ```
@@ -198,6 +202,29 @@ réservations Internet sont encore en attente), puis n'envoie que le delta (`upd
   traitée par lots 10 minutes après la première modification avec les réglages par défaut. En mode automatique, les hausses
   de disponibilité sont retenues sur les nuits couvertes par une réservation Internet en attente afin d'éviter
   les surréservations.
+
+## Tarifs synchronisés avec WuBook
+
+La page **Données → Tarifs** gère les prix par jour et par chambre, avec un onglet par plan tarifaire. Elle appelle
+directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html), sans le paquet Python `wubook`.
+
+1. **Télécharger depuis WuBook** lit les chambres réelles et virtuelles, les plans tarifaires et les prix, d'aujourd'hui
+   à l'horizon de synchronisation de l'hôtel. Une lecture n'écrase jamais une valeur modifiée ici.
+2. Les prix, les plans et les variations se modifient dans la page. Rien ne part vers WuBook à ce moment-là.
+3. **Synchroniser**, grisé tant que tout est identique, liste les différences selon l'endroit où elles sont nées (ici,
+   sur WuBook ou des deux côtés) et demande s'il faut envoyer ou télécharger. L'envoi relit d'abord WuBook : si les
+   différences ne sont plus celles affichées, rien ne part. Il relit ensuite les prix pour vérifier qu'ils ont été gardés.
+
+- **Plan virtuel** : il n'a pas de prix propre et applique une variation (`-10 %`, `+12`) à un autre plan. Son onglet
+  affiche les prix calculés et leur écart avec le plan d'origine.
+- **Variation entre chambres** : dans un plan journalier, une chambre peut suivre le prix d'une autre. Cette règle
+  n'existe qu'ici, WuBook reçoit les prix obtenus. Un prix saisi à la main fait exception ; vider la case y met fin.
+- **Envoi réservé à la production** : comme pour les disponibilités, il faut `APP_ENV=prod`. Le téléchargement est
+  possible partout.
+- **Limites de l'API** : le plan d'origine d'un plan virtuel ne se change pas, WuBook calcule lui-même le prix des
+  chambres ancrées à une autre (`anchorate`), et les anciens plans « intensifs » sont en lecture seule.
+- **Chambres distinctes du planning** : cette page garde sa propre copie des chambres WuBook. La mettre à jour ne change
+  ni les types de chambres ni les séjours.
 
 ## Évolution du schéma
 

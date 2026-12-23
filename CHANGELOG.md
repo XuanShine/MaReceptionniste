@@ -11,6 +11,9 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 - Carte « À faire » du dashboard : tâches régulières, certains jours de la semaine, et tâches ponctuelles, reportées
   tant qu'elles ne sont pas faites. Chaque tâche cochée indique qui l'a faite et quand.
+- Page « Tarifs » : prix par jour et par chambre, avec un onglet par plan tarifaire. Les plans virtuels montrent leurs
+  prix calculés et leur écart, et une chambre peut suivre le prix d'une autre à une variation près. Un bouton télécharge
+  les chambres, les plans et les prix de WuBook ; un autre explique les différences et demande dans quel sens les régler.
 
 ## [1.3.0] - 2026-12-22
 

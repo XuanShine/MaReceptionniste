@@ -501,6 +501,30 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   background: #f8fafc;
   box-shadow: inset -1px 0 0 #e2e8f0;
 }
+.grille-tarifs { width: 100%; height: max(24rem, calc(100vh - 25rem)); }
+.grille-tarifs .ag-root-wrapper { border-radius: 8px; border-color: #e2e8f0; }
+.grille-tarifs .ag-header { background: #f8fafc; }
+.onglet-tarif .q-tab__content { gap: 6px; }
+.onglet-tarif .q-tab__icon { font-size: 18px; }
+.onglet-tarif .q-badge--floating { top: 3px; right: auto; left: calc(100% + 1px); }
+.grille-tarifs .ag-header-cell { padding: 0 8px; }
+.grille-tarifs .ag-cell { padding: 0 8px; font-variant-numeric: tabular-nums; }
+.grille-tarifs .ag-row { font-size: 14px; }
+.grille-tarifs .ag-row.tarif-week-end { background: #f8fafc; }
+.grille-tarifs .ag-row.tarif-debut-mois { border-top: 2px solid #cbd5e1; }
+.tarif-entete { line-height: 1.3; padding: 6px 0; white-space: normal; }
+.tarif-entete-nom { font-size: 13px; font-weight: 600; color: #1e293b; }
+.tarif-entete-id { font-size: 11px; font-weight: 400; color: #64748b; }
+.tarif-entete-suit { font-size: 11px; font-weight: 500; color: #7c6fb0; }
+.tarif-ecart { margin-left: 8px; font-size: 11px; color: #64748b; }
+.tarif-ici { background: #f8f0e0; }
+.tarif-wubook { background: #eeecf7; }
+.tarif-deux { background: #fbe9e9; }
+.tarif-exception .tarif-ecart { color: #b7791f; font-weight: 600; }
+.tarif-calcule { color: #475569; }
+.tarif-estime { font-style: italic; }
+.tarif-hors-limites .tarif-prix { color: #c53030; font-weight: 600; }
+.tarif-pastille { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid #cbd5e1; }
 .clients-conteneur { container-type: inline-size; container-name: clients; }
 .clients-form-grille {
   display: grid;

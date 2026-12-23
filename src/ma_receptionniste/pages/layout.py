@@ -36,6 +36,7 @@ CHEMIN_EVENEMENTS = "/evenements"
 CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
 CHEMIN_DEVIS_FACTURES = "/devis-factures"
 CHEMIN_RECETTES = "/recettes"
+CHEMIN_TARIFS = "/tarifs"
 CHEMIN_ANALYSE_PILOTAGE = "/analyse/pilotage"
 CHEMIN_ANALYSE_PREVISIONS = "/analyse/previsions"
 CHEMIN_ANALYSE_STATISTIQUES = "/analyse/statistiques"
@@ -213,6 +214,7 @@ def _entrees_analyse() -> tuple[_Entree, ...]:
 def _entrees_donnees() -> tuple[_Entree, ...]:
     return (
         ("/disponibilites", "Disponibilités", "event_available", "/disponibilites"),
+        (CHEMIN_TARIFS, "Tarifs", "sell", CHEMIN_TARIFS),
         ("/reservations", "Réservations", "book_online", "/reservations"),
         ("/clients", "Clients", "people", "/clients"),
     )

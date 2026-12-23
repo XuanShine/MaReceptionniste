@@ -103,6 +103,10 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "message_whatsapp",
     "tache_reception",
     "realisation_tache",
+    "chambre_tarif",
+    "plan_tarifaire",
+    "prix_journalier",
+    "variation_chambre",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -392,6 +396,8 @@ class Hotel(SQLModel, table=True):
     wubook_sync_delai_secondes: int = Field(default=600, sa_column_kwargs={"server_default": sa.text("600")})
     wubook_sync_delai_max_secondes: int = Field(default=600, sa_column_kwargs={"server_default": sa.text("600")})
     wubook_sync_horizon_jours: int = Field(default=365, sa_column_kwargs={"server_default": sa.text("365")})
+    # Dernière lecture complète des chambres, plans tarifaires et prix sur WuBook.
+    wubook_tarifs_lus_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     cree_le: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
         sa_type=DateTime(timezone=True),
@@ -662,6 +668,85 @@ class RealisationTache(SQLModel, table=True):
     jour: date = Field(index=True)
     fait_le: datetime = Field(default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=True))
     user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+
+
+class TypePlanTarifaire(StrEnum):
+    journalier = "journalier"
+    virtuel = "virtuel"
+    intensif = "intensif"
+
+
+class ChambreTarif(SQLModel, table=True):
+    """Chambre réelle ou virtuelle lue sur WuBook : une colonne du tableau des prix."""
+
+    __tablename__ = "chambre_tarif"
+    __table_args__ = (UniqueConstraint("hotel_id", "wubook_id", name="uq_chambre_tarif_hotel_wubook_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    wubook_id: int
+    nom: str
+    # Chambre virtuelle : chambre réelle dont elle partage la disponibilité.
+    parent_wubook_id: int | None = None
+    # Chambre dont WuBook dérive lui-même le prix : l'API ne permet pas de le modifier.
+    ancrage_wubook_id: int | None = None
+    prix_mini_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    prix_maxi_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    position: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+
+
+class PlanTarifaire(SQLModel, table=True):
+    """Plan tarifaire géré ici et comparé à WuBook.
+
+    `etat_wubook` est le nom et la variation lus sur le serveur, `etat_reference` ceux de la dernière égalité :
+    leur comparaison dit de quel côté vient une différence.
+    """
+
+    __tablename__ = "plan_tarifaire"
+    __table_args__ = (UniqueConstraint("hotel_id", "wubook_id", name="uq_plan_tarifaire_hotel_wubook_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    # Vide tant que le plan n'existe pas sur WuBook. 0 : la parité, présente sur tous les comptes.
+    wubook_id: int | None = None
+    nom: str
+    type_plan: TypePlanTarifaire = Field(sa_type=AutoString)
+    # Plan virtuel : plan dont il dérive et variation en centièmes d'euro ou de pour cent.
+    parent_id: int | None = Field(default=None, foreign_key="plan_tarifaire.id", ondelete="CASCADE", index=True)
+    variation: int | None = None
+    variation_pourcent: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    a_supprimer: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    etat_reference: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
+    etat_wubook: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
+
+
+class PrixJournalier(SQLModel, table=True):
+    """Prix d'une chambre pour une nuit dans un plan journalier : ici, sur WuBook, et à la dernière égalité."""
+
+    __tablename__ = "prix_journalier"
+
+    plan_id: int = Field(foreign_key="plan_tarifaire.id", ondelete="CASCADE", primary_key=True)
+    chambre_id: int = Field(foreign_key="chambre_tarif.id", ondelete="CASCADE", primary_key=True, index=True)
+    jour: date = Field(primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    prix_centimes: int
+    prix_reference_centimes: int | None = None
+    prix_wubook_centimes: int | None = None
+    # Prix saisi à la main alors que la chambre suit une variation.
+    exception: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+
+
+class VariationChambre(SQLModel, table=True):
+    """Règle locale « cette chambre vaut une autre chambre plus ou moins une variation », pour un plan journalier."""
+
+    __tablename__ = "variation_chambre"
+
+    plan_id: int = Field(foreign_key="plan_tarifaire.id", ondelete="CASCADE", primary_key=True)
+    chambre_id: int = Field(foreign_key="chambre_tarif.id", ondelete="CASCADE", primary_key=True, index=True)
+    hotel_id: int | None = champ_hotel_id()
+    reference_id: int = Field(foreign_key="chambre_tarif.id", ondelete="CASCADE", index=True)
+    variation: int
+    variation_pourcent: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
 
 
 class Reservation(SQLModel, table=True):

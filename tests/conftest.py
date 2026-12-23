@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config
+from faux_wubook import JETON, LCODE, FauxWubook, servir
 from handling_rooms import HandlingRooms
 from nicegui import Client
 from nicegui.testing import User
@@ -66,12 +67,14 @@ for _cle_externe in (
 ):
     os.environ.pop(_cle_externe, None)
 
-from ma_receptionniste import db, stockage  # noqa: E402
+from ma_receptionniste import db, stockage, wired  # noqa: E402
 from ma_receptionniste.cache_redis import reinitialiser_cache_tests  # noqa: E402
 from ma_receptionniste.consultations import uuid_reservation  # noqa: E402
 from ma_receptionniste.disponibilites_wubook import reinitialiser_etat_sync_disponibilites  # noqa: E402
+from ma_receptionniste.facturation import aujourd_hui_hotel  # noqa: E402
 from ma_receptionniste.models import Hotel  # noqa: E402
 from ma_receptionniste.tenant import contexte_hotel  # noqa: E402
+from ma_receptionniste.wubook import enregistrer_config_wubook_hotel  # noqa: E402
 
 _RACINE = Path(__file__).resolve().parents[1]
 
@@ -174,6 +177,16 @@ def hotel_defaut_id(_environnement_test: int) -> int:
 def base(_environnement_test: int) -> Engine:
     """Moteur PostgreSQL applicatif (app_runtime sous RLS) prêt avec Hôtel Panorama actif."""
     return db.engine
+
+
+@pytest.fixture
+def faux_wubook(base: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[FauxWubook]:
+    """Serveur WuBook simulé, auquel l'hôtel est relié avec un horizon de dix jours."""
+    enregistrer_config_wubook_hotel(lcode=str(LCODE), token=JETON, sync_horizon_jours=10)
+    faux = FauxWubook(aujourd_hui_hotel())
+    with servir(faux) as url:
+        monkeypatch.setattr(wired, "URL_WIRED", url)
+        yield faux
 
 
 @pytest.fixture

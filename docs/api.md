@@ -47,7 +47,7 @@ Une clé cochée **anonymisée** (`cle_api.anonymisee`, exposé par `/moi` dans 
 
 - `GET /reservations` : le champ `client` vaut `null` et le filtre `client_id` est refusé ;
 - `GET /encaissements`, `GET /dashboard/pilotage`, `GET /dashboard/petits-dejeuners` ;
-- `GET /hotel`, la structure des chambres (`/chambres`, `/types-chambre`, `/chambres-virtuelles`, `/occupations`) et les catalogues (`/produits`, `/taxes-sejour`, `/etiquettes`, `/modes-paiement`).
+- `GET /hotel`, la structure des chambres (`/chambres`, `/types-chambre`, `/chambres-virtuelles`, `/occupations`), les lectures de tarifs (`GET /tarifs/*`) et les catalogues (`/produits`, `/taxes-sejour`, `/etiquettes`, `/modes-paiement`).
 
 Toute autre route (fiche d’une réservation, clients, dashboard d’exploitation, écritures…) répond `403 cle_anonymisee`.
 
@@ -70,7 +70,7 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 - Format validé par `authentifier_jeton_api` : préfixe `mr_`, UUID de l’hôtel sur 32 caractères hexadécimaux, identifiant public de clé sur 8 caractères hexadécimaux, puis secret URL-safe (32 à 128 caractères).
 - Les réponses API hors documentation incluent `Cache-Control: no-store`.
 
-### Les 24 scopes granulaires (`ScopeApi`)
+### Les 26 scopes granulaires (`ScopeApi`)
 
 | Domaine | Scope | Accès autorisé |
 | --- | --- | --- |
@@ -79,6 +79,8 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 | Chambres & ménage | `chambres:read` | Chambres physiques, types de chambres, chambres virtuelles et occupations |
 | Chambres & ménage | `chambres:write` | Création/modification de chambres, état ménage, ordre, types, virtuelles, occupations |
 | Disponibilités & planning | `disponibilites:read` | Matrice de disponibilités, grille planning, résumé du jour (`/resume-jour`) |
+| Tarifs | `tarifs:read` | Chambres tarifaires, plans, grille des prix et état de la synchronisation WuBook |
+| Tarifs | `tarifs:write` | Modification des prix (cellules ou plages) et lecture depuis WuBook |
 | Clients | `clients:read` | Liste, recherche et fiche client |
 | Clients | `clients:write` | Création et modification partielle de fiches clients |
 | Réservations & séjours | `reservations:read` | Liste et détail complet des réservations, file d’attente WuBook (Réservations Internet) et consolidation par date |
@@ -105,11 +107,11 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 
 | Préréglage | Scopes inclus |
 | --- | --- |
-| `lecture_seule` (« Lecture seule ») | Tous les scopes `*:read` (12 scopes) |
+| `lecture_seule` (« Lecture seule ») | Tous les scopes `*:read` (13 scopes) |
 | `reception` (« Réception / Opérations ») | `hotel:read`, `chambres:read`, `chambres:write`, `disponibilites:read`, `clients:read`, `clients:write`, `reservations:read`, `reservations:write`, `reglements:read`, `reglements:write`, `paiements:read`, `paiements:write`, `factures:read`, `evenements:read`, `produits:read`, `taxes_sejour:read`, `referentiels:read` |
 | `menage` (« Ménage / Gouvernante ») | `chambres:read`, `chambres:write`, `disponibilites:read`, `reservations:read` |
 | `comptabilite` (« Comptabilité / Facturation ») | `hotel:read`, `clients:read`, `reservations:read`, `reglements:read`, `reglements:write`, `paiements:read`, `factures:read`, `factures:write`, `produits:read`, `taxes_sejour:read`, `referentiels:read`, `dashboard:read` |
-| `complet` (« Accès complet ») | Les 24 scopes en lecture et écriture |
+| `complet` (« Accès complet ») | Les 26 scopes en lecture et écriture |
 
 ---
 
@@ -193,6 +195,9 @@ En cas d’erreur de validation Pydantic/FastAPI (`422`), le champ additionnel `
 | `400` | `cle_idempotence_invalide` | La clé d’idempotence n’est pas un UUID valide |
 | `400` / `404` / `409` | `sejour_invalide` / `conflit_sejour` | Date incohérente, chambre indisponible/bloquée, séjour introuvable |
 | `400` / `404` / `409` | `fiche_invalide`, `catalogue_invalide`, `produit_invalide`, `reglement_invalide`, `evenement_invalide`, `etiquette_invalide`, `taxe_sejour_invalide`, `mode_paiement_invalide` | Règle métier non satisfaite sur le domaine correspondant |
+| `400` / `404` / `409` | `tarif_invalide` | Règle tarifaire non satisfaite (plan virtuel/intensif, chambre ancrée, doublon, prix hors limites ou ressource introuvable) |
+| `409` | `differences_perimees` | Les écarts tarifaires avec WuBook ont changé entre la lecture et l’action demandée |
+| `400` / `409` / `502` | `synchronisation_tarifs_impossible` | Échange WuBook tarifs refusé, désactivé, déjà en cours ou impossible |
 | `400` / `404` / `409` | `paiement_invalide`, `configuration_paiement_invalide`, `email_invalide` | Règle métier de paiement en ligne ou d’envoi d’e-mail non satisfaite |
 | `401` | `authentification_requise` | En-tête `Authorization: Bearer ...` absent ou mal formé (`WWW-Authenticate: Bearer`) |
 | `401` | `cle_api_invalide` | Clé inconnue, suspendue, expirée ou révoquée (`WWW-Authenticate: Bearer`) |
@@ -261,7 +266,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 ---
 
-## 7. Référence complète des endpoints (113 opérations)
+## 7. Référence complète des endpoints (120 opérations)
 
 ### Système & Hôtel
 
@@ -306,6 +311,18 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | `GET` | `/api/v1/disponibilites` | `disponibilites:read` | Matrice par chambre et par type sur `[date_debut, date_fin)` (max 366 jours) |
 | `GET` | `/api/v1/planning` | `disponibilites:read` | Grille complète du planning (chambres, séjours, événements, couleurs) |
 | `GET` | `/api/v1/resume-jour` | `disponibilites:read` | Compteurs du jour (`arrivees`, `departs`, `en_maison`, `chambres_non_pretes`) |
+
+### Tarifs
+
+| Méthode | Chemin | Scope requis | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/tarifs/chambres` | `tarifs:read` | Liste les chambres réelles et virtuelles utilisées dans la grille des tarifs |
+| `GET` | `/api/v1/tarifs/plans` | `tarifs:read` | Liste les plans tarifaires, la période gérée et la date de dernière lecture WuBook |
+| `GET` | `/api/v1/tarifs/plans/{plan_id}/prix` | `tarifs:read` | Grille des prix par jour et par chambre (`du`, `au`, `chambre_ids`, max 366 jours inclusifs) |
+| `PUT` | `/api/v1/tarifs/plans/{plan_id}/prix` | `tarifs:write` | Met à jour des prix cellule par cellule et planifie l’envoi asynchrone vers WuBook |
+| `PATCH` | `/api/v1/tarifs/plans/{plan_id}/prix/plage` | `tarifs:write` | Applique un prix ou une variation sur une plage de dates et planifie l’envoi asynchrone vers WuBook |
+| `GET` | `/api/v1/tarifs/sync-wubook` | `tarifs:read` | État de la file asynchrone et compteurs d’écarts tarifs avec WuBook |
+| `POST` | `/api/v1/tarifs/wubook/lire` | `tarifs:write` | Relit les chambres, plans et prix depuis WuBook sans écraser les modifications locales |
 
 ### Clients
 
@@ -444,3 +461,5 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | --- | --- | --- |
 | `API_RATE_LIMIT_PAR_MINUTE` | `120` | Nombre maximal de requêtes par minute et par clé API |
 | `API_JOURNAL_RETENTION_JOURS` | `90` | Durée de conservation des entrées de `journal_api` en jours (`0` désactive la purge automatique) |
+| `WUBOOK_TARIFS_SYNC_DELAI_SECONDES` | `15` | Délai de regroupement (debounce) avant l’envoi asynchrone des tarifs modifiés via l’API vers WuBook |
+| `WUBOOK_TARIFS_SYNC_DELAI_MAX_SECONDES` | `60` | Délai maximal avant l’envoi asynchrone d’un lot continu de modifications tarifaires API vers WuBook |

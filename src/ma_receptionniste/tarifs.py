@@ -9,7 +9,7 @@ Les échanges avec le serveur sont dans `tarifs_wubook`.
 
 import re
 import statistics
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from enum import StrEnum
@@ -258,9 +258,9 @@ class MatricePrix:
                 elif ligne is not None:
                     ligne.exception = True
 
-    def enregistrer(self) -> int:
-        """Écrit les lignes modifiées et renvoie le nombre de prix changés."""
-        nb_prix = 0
+    def enregistrer_avec_cellules(self) -> tuple[int, set[tuple[int, date]]]:
+        """Écrit les lignes modifiées et renvoie (nombre de prix changés, cellules changées)."""
+        cellules_changees: set[tuple[int, date]] = set()
         valeurs = []
         for (chambre_id, jour), ligne in self.lignes.items():
             if ligne.prix == ligne.wubook:
@@ -268,7 +268,8 @@ class MatricePrix:
             initiale = self._initiales.get((chambre_id, jour))
             if ligne == initiale:
                 continue
-            nb_prix += initiale is None or initiale.prix != ligne.prix
+            if initiale is None or initiale.prix != ligne.prix:
+                cellules_changees.add((chambre_id, jour))
             valeurs.append(
                 {
                     "plan_id": self.plan_id,
@@ -285,10 +286,141 @@ class MatricePrix:
             cles = ("plan_id", "chambre_id", "jour")
             remplacement = {colonne: ajout.excluded[colonne] for colonne in valeurs[0] if colonne not in cles}
             self._session.execute(ajout.on_conflict_do_update(index_elements=cles, set_=remplacement), valeurs)
-        return nb_prix
+        return len(cellules_changees), cellules_changees
+
+    def enregistrer(self) -> int:
+        """Écrit les lignes modifiées et renvoie le nombre de prix changés."""
+        return self.enregistrer_avec_cellules()[0]
 
 
 # Modification des prix
+
+
+@dataclass(frozen=True, slots=True)
+class CelluleModification:
+    """Demande de modification d'une cellule tarifaire par prix absolu (centimes) ou saisie texte."""
+
+    chambre_id: int
+    jour: date
+    prix_centimes: int | None = None
+    saisie: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResultatModificationPrix:
+    """Bilan d'une écriture tarifaire locale et cellules à synchroniser vers WuBook."""
+
+    plan_id: int
+    nb_prix_modifies: int
+    cellules_a_synchroniser: frozenset[tuple[int, date]]
+
+
+def _cellules_a_synchroniser(
+    matrice: MatricePrix,
+    connues: Mapping[int, ChambreTarif],
+    candidates: Iterable[tuple[int, date]],
+) -> frozenset[tuple[int, date]]:
+    resultat: set[tuple[int, date]] = set()
+    for chambre_id, jour in candidates:
+        chambre = connues.get(chambre_id)
+        ligne = matrice.lignes.get((chambre_id, jour))
+        if chambre is None or chambre.ancrage_wubook_id is not None or ligne is None:
+            continue
+        if ligne.prix != ligne.wubook:
+            resultat.add((chambre_id, jour))
+    return frozenset(resultat)
+
+
+def _resoudre_voulu(
+    prix_centimes: int | None, saisie: str | None, *, exiger_un_des_deux: bool = False
+) -> int | Variation | None:
+    if prix_centimes is not None and saisie is not None:
+        raise TarifInvalide("Précisez soit un prix en centimes, soit une saisie texte")
+    if exiger_un_des_deux and prix_centimes is None and saisie is None:
+        raise TarifInvalide("Précisez soit un prix en centimes, soit une saisie texte")
+    if prix_centimes is not None:
+        return _exiger_prix(prix_centimes)
+    return lire_saisie(saisie) if (saisie or "").strip() else None
+
+
+def modifier_prix_plage(
+    plan_id: int,
+    chambres: Collection[int],
+    debut: date,
+    fin: date,
+    *,
+    saisie: str | None = None,
+    prix_centimes: int | None = None,
+    jours_semaine: Collection[int] = range(7),
+    arrondir: bool = False,
+) -> ResultatModificationPrix:
+    """Applique un prix ou une saisie à des chambres et à des jours (fin incluse).
+
+    « 95 » fixe le prix. « +10 » et « -5 % » partent du prix actuel ou, si la chambre en suit une autre, du prix de
+    celle-ci. Une saisie vide rend la chambre à sa variation.
+    """
+    voulu = _resoudre_voulu(prix_centimes, saisie)
+    with get_session() as session:
+        plan = exiger_plan(session, plan_id)
+        if plan.type_plan != TypePlanTarifaire.journalier:
+            raise TarifInvalide("Les prix de ce plan ne se modifient pas jour par jour")
+        if plan.a_supprimer:
+            raise TarifInvalide("Ce plan tarifaire est marqué à supprimer")
+        premier, dernier = periode_tarifs(session)
+        if debut < premier or fin > dernier:
+            raise TarifInvalide(f"Les prix se modifient du {premier:%d/%m/%Y} au {dernier:%d/%m/%Y}")
+        if fin < debut:
+            raise TarifInvalide("La date de fin doit suivre la date de début")
+        connues = {chambre.id: chambre for chambre in chambres_tarifs(session)}
+        for chambre_id in chambres:
+            if chambre_id not in connues:
+                raise TarifInvalide("Cette chambre n'existe plus sur WuBook")
+            if connues[chambre_id].ancrage_wubook_id is not None:
+                raise TarifInvalide(f"WuBook calcule lui-même le prix de {connues[chambre_id].nom}")
+        matrice = MatricePrix(session, plan_id, debut, fin)
+        if voulu is None and any(chambre_id not in matrice.variations for chambre_id in chambres):
+            raise TarifInvalide("Saisissez un prix")
+
+        derivees = ordre_de_calcul({chambre: regle[0] for chambre, regle in matrice.variations.items()})
+        cibles_appliquees: set[tuple[int, date]] = set()
+        # Une chambre de référence change avant celles qui la suivent.
+        for chambre_id in sorted(chambres, key=lambda chambre: derivees.index(chambre) if chambre in derivees else -1):
+            for jour in matrice.jours:
+                if jour.weekday() not in jours_semaine:
+                    continue
+                ligne = matrice.lignes.get((chambre_id, jour))
+                if ligne is None:
+                    if prix_centimes is None:
+                        continue
+                    prix = (voulu + 50) // 100 * 100 if arrondir else voulu
+                    prix = _exiger_prix(prix, f" : {connues[chambre_id].nom}, le {jour:%d/%m/%Y}")
+                    matrice.lignes[chambre_id, jour] = LignePrix(prix, exception=chambre_id in matrice.variations)
+                    cibles_appliquees.add((chambre_id, jour))
+                    continue
+                if voulu is None:
+                    ligne.exception = False
+                    cibles_appliquees.add((chambre_id, jour))
+                    continue
+                if isinstance(voulu, Variation):
+                    regle = matrice.variations.get(chambre_id)
+                    source = matrice.lignes.get((regle[0], jour)) if regle else ligne
+                    prix = voulu.appliquer((source or ligne).prix)
+                else:
+                    prix = voulu
+                if arrondir:
+                    prix = (prix + 50) // 100 * 100
+                ligne.prix = _exiger_prix(prix, f" : {connues[chambre_id].nom}, le {jour:%d/%m/%Y}")
+                ligne.exception = chambre_id in matrice.variations
+                cibles_appliquees.add((chambre_id, jour))
+            matrice.deriver()
+        nb_prix, cellules_changees = matrice.enregistrer_avec_cellules()
+        a_synchroniser = _cellules_a_synchroniser(matrice, connues, cellules_changees | cibles_appliquees)
+        session.commit()
+        return ResultatModificationPrix(
+            plan_id=plan_id,
+            nb_prix_modifies=nb_prix,
+            cellules_a_synchroniser=a_synchroniser,
+        )
 
 
 def modifier_prix(
@@ -306,35 +438,79 @@ def modifier_prix(
     « 95 » fixe le prix. « +10 » et « -5 % » partent du prix actuel ou, si la chambre en suit une autre, du prix de
     celle-ci. Une saisie vide rend la chambre à sa variation.
     """
-    voulu = lire_saisie(saisie) if (saisie or "").strip() else None
+    return modifier_prix_plage(
+        plan_id,
+        chambres,
+        debut,
+        fin,
+        saisie=saisie,
+        jours_semaine=jours_semaine,
+        arrondir=arrondir,
+    ).nb_prix_modifies
+
+
+def modifier_prix_cellules(
+    plan_id: int,
+    modifications: Sequence[CelluleModification],
+    *,
+    arrondir: bool = False,
+) -> ResultatModificationPrix:
+    """Applique une liste de modifications cellule par cellule sur un plan journalier."""
+    if not modifications:
+        raise TarifInvalide("Fournissez au moins une modification de prix")
+
+    voulus: dict[tuple[int, date], int | Variation | None] = {}
+    for mod in modifications:
+        cle = (mod.chambre_id, mod.jour)
+        if cle in voulus:
+            raise TarifInvalide(f"Doublon pour la chambre {mod.chambre_id} le {mod.jour:%d/%m/%Y}")
+        voulus[cle] = _resoudre_voulu(mod.prix_centimes, mod.saisie, exiger_un_des_deux=True)
+
     with get_session() as session:
         plan = exiger_plan(session, plan_id)
         if plan.type_plan != TypePlanTarifaire.journalier:
             raise TarifInvalide("Les prix de ce plan ne se modifient pas jour par jour")
+        if plan.a_supprimer:
+            raise TarifInvalide("Ce plan tarifaire est marqué à supprimer")
         premier, dernier = periode_tarifs(session)
-        if debut < premier or fin > dernier:
-            raise TarifInvalide(f"Les prix se modifient du {premier:%d/%m/%Y} au {dernier:%d/%m/%Y}")
-        if fin < debut:
-            raise TarifInvalide("La date de fin doit suivre la date de début")
         connues = {chambre.id: chambre for chambre in chambres_tarifs(session)}
-        for chambre_id in chambres:
+        for chambre_id, jour in voulus:
+            if not premier <= jour <= dernier:
+                raise TarifInvalide(f"Les prix se modifient du {premier:%d/%m/%Y} au {dernier:%d/%m/%Y}")
             if chambre_id not in connues:
                 raise TarifInvalide("Cette chambre n'existe plus sur WuBook")
             if connues[chambre_id].ancrage_wubook_id is not None:
                 raise TarifInvalide(f"WuBook calcule lui-même le prix de {connues[chambre_id].nom}")
-        matrice = MatricePrix(session, plan_id, debut, fin)
-        if voulu is None and any(chambre_id not in matrice.variations for chambre_id in chambres):
-            raise TarifInvalide("Saisissez un prix")
+
+        min_jour = min(jour for _, jour in voulus)
+        max_jour = max(jour for _, jour in voulus)
+        matrice = MatricePrix(session, plan_id, min_jour, max_jour)
+        par_chambre: dict[int, list[tuple[date, int | Variation | None]]] = {}
+        for (chambre_id, jour), voulu in voulus.items():
+            if voulu is None and chambre_id not in matrice.variations:
+                raise TarifInvalide("Saisissez un prix")
+            par_chambre.setdefault(chambre_id, []).append((jour, voulu))
 
         derivees = ordre_de_calcul({chambre: regle[0] for chambre, regle in matrice.variations.items()})
-        # Une chambre de référence change avant celles qui la suivent.
-        for chambre_id in sorted(chambres, key=lambda chambre: derivees.index(chambre) if chambre in derivees else -1):
-            for jour in matrice.jours:
+        cibles_appliquees: set[tuple[int, date]] = set()
+        for chambre_id in sorted(
+            par_chambre, key=lambda chambre: derivees.index(chambre) if chambre in derivees else -1
+        ):
+            for jour, voulu in par_chambre[chambre_id]:
                 ligne = matrice.lignes.get((chambre_id, jour))
-                if ligne is None or jour.weekday() not in jours_semaine:
-                    continue
+                if ligne is None:
+                    if isinstance(voulu, int):
+                        prix = (voulu + 50) // 100 * 100 if arrondir else voulu
+                        prix = _exiger_prix(prix, f" : {connues[chambre_id].nom}, le {jour:%d/%m/%Y}")
+                        matrice.lignes[chambre_id, jour] = LignePrix(prix, exception=chambre_id in matrice.variations)
+                        cibles_appliquees.add((chambre_id, jour))
+                        continue
+                    raise TarifInvalide(
+                        f"Aucun prix de base existant pour {connues[chambre_id].nom} le {jour:%d/%m/%Y}"
+                    )
                 if voulu is None:
                     ligne.exception = False
+                    cibles_appliquees.add((chambre_id, jour))
                     continue
                 if isinstance(voulu, Variation):
                     regle = matrice.variations.get(chambre_id)
@@ -346,10 +522,16 @@ def modifier_prix(
                     prix = (prix + 50) // 100 * 100
                 ligne.prix = _exiger_prix(prix, f" : {connues[chambre_id].nom}, le {jour:%d/%m/%Y}")
                 ligne.exception = chambre_id in matrice.variations
+                cibles_appliquees.add((chambre_id, jour))
             matrice.deriver()
-        nb_prix = matrice.enregistrer()
+        nb_prix, cellules_changees = matrice.enregistrer_avec_cellules()
+        a_synchroniser = _cellules_a_synchroniser(matrice, connues, cellules_changees | cibles_appliquees)
         session.commit()
-        return nb_prix
+        return ResultatModificationPrix(
+            plan_id=plan_id,
+            nb_prix_modifies=nb_prix,
+            cellules_a_synchroniser=a_synchroniser,
+        )
 
 
 @dataclass(frozen=True, slots=True)

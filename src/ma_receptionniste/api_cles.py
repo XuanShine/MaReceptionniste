@@ -34,6 +34,8 @@ class ScopeApi(StrEnum):
     chambres_read = "chambres:read"
     chambres_write = "chambres:write"
     disponibilites_read = "disponibilites:read"
+    tarifs_read = "tarifs:read"
+    tarifs_write = "tarifs:write"
     clients_read = "clients:read"
     clients_write = "clients:write"
     reservations_read = "reservations:read"
@@ -79,6 +81,13 @@ DOMAINES_SCOPES: tuple[tuple[str, str, ScopeApi | None, ScopeApi | None, str], .
         ScopeApi.disponibilites_read,
         None,
         "Matrice de disponibilités par chambre/type, vue planning et résumé du jour.",
+    ),
+    (
+        "tarifs",
+        "Tarifs",
+        ScopeApi.tarifs_read,
+        ScopeApi.tarifs_write,
+        "Chambres tarifaires, plans tarifaires, grille des prix, modifications de prix et synchronisation WuBook.",
     ),
     (
         "clients",

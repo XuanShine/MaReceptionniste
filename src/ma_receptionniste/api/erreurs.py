@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -39,6 +40,8 @@ from ma_receptionniste.saisie import (
     ReglementInvalide,
 )
 from ma_receptionniste.sejours import SejourInvalide
+from ma_receptionniste.tarifs import TarifInvalide
+from ma_receptionniste.tarifs_wubook import DifferencesPerimees, SynchronisationImpossible
 from ma_receptionniste.taxes_sejour import TaxeSejourInvalide
 
 _LOGGER = logging.getLogger(__name__)
@@ -123,7 +126,7 @@ def enregistrer_gestionnaires_erreurs(api_app: FastAPI) -> None:
             422,
             "validation_invalide",
             "Paramètres ou corps de requête invalides.",
-            extra={"erreurs": exc.errors()},
+            extra={"erreurs": jsonable_encoder(exc.errors(), custom_encoder={Exception: str})},
         )
 
     @api_app.exception_handler(SejourInvalide)
@@ -200,6 +203,32 @@ def enregistrer_gestionnaires_erreurs(api_app: FastAPI) -> None:
             return _reponse_erreur(request, 502, "envoi_email_impossible", message)
         statut = _statut_metier(message, defaut=400)
         return _reponse_erreur(request, statut, "email_invalide", message)
+
+    @api_app.exception_handler(TarifInvalide)
+    async def _gerer_tarif_invalide(request: Request, exc: TarifInvalide) -> JSONResponse:
+        message = str(exc)
+        texte = message.casefold()
+        if "introuvable" in texte or "n'existe plus" in texte:
+            statut = 404
+        else:
+            statut = _statut_metier(message, defaut=400)
+        return _reponse_erreur(request, statut, "tarif_invalide", message)
+
+    @api_app.exception_handler(DifferencesPerimees)
+    async def _gerer_differences_perimees(request: Request, exc: DifferencesPerimees) -> JSONResponse:
+        return _reponse_erreur(request, 409, "differences_perimees", str(exc))
+
+    @api_app.exception_handler(SynchronisationImpossible)
+    async def _gerer_synchro_tarifs_impossible(request: Request, exc: SynchronisationImpossible) -> JSONResponse:
+        message = str(exc)
+        texte = message.casefold()
+        if "déjà en cours" in texte or "désactivé" in texte:
+            statut = 409
+        elif "renseignez" in texte or "configurez" in texte or "invalide" in texte:
+            statut = 400
+        else:
+            statut = 502
+        return _reponse_erreur(request, statut, "synchronisation_tarifs_impossible", message)
 
     for exc_classe, code in (
         (FicheInvalide, "fiche_invalide"),

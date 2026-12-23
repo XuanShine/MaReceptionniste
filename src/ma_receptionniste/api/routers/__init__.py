@@ -16,6 +16,7 @@ from ma_receptionniste.api.routers.reglements import router as reglements_router
 from ma_receptionniste.api.routers.reservations import router as reservations_router
 from ma_receptionniste.api.routers.reservations_internet import router as reservations_internet_router
 from ma_receptionniste.api.routers.systeme import router as systeme_router
+from ma_receptionniste.api.routers.tarifs import router as tarifs_router
 
 
 def tous_les_routeurs() -> tuple[APIRouter, ...]:
@@ -23,6 +24,7 @@ def tous_les_routeurs() -> tuple[APIRouter, ...]:
         systeme_router,
         chambres_router,
         disponibilites_router,
+        tarifs_router,
         clients_router,
         evenements_router,
         catalogues_router,

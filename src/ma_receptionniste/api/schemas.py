@@ -6,7 +6,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ma_receptionniste.models import (
     CategorieProduit,
@@ -21,6 +21,7 @@ from ma_receptionniste.models import (
     TypeDestinataire,
     TypeModeleEmailPaiement,
     TypeOperationPaiement,
+    TypePlanTarifaire,
     ZoomPlanning,
 )
 from ma_receptionniste.reservations_internet import (
@@ -28,6 +29,8 @@ from ma_receptionniste.reservations_internet import (
     StatutRapprochementWubook,
     StatutReservationInternet,
 )
+from ma_receptionniste.tarifs import PRIX_MAXI_CENTIMES, PRIX_MINI_CENTIMES, Origine, StatutPlan
+from ma_receptionniste.tarifs_wubook import StatutSyncAutoTarif
 
 
 class SchemaBase(BaseModel):
@@ -650,3 +653,161 @@ class ConsolidationWubookOut(BaseModel):
     rcodes_modifications_sur_pms: list[int]
     rcodes_annulations_sur_pms: list[int]
     par_date: list[ConsolidationJourWubookOut]
+
+
+# --- Tarifs ---
+
+
+class ChambreTarifOut(BaseModel):
+    id: int
+    wubook_id: int
+    nom: str
+    parent_wubook_id: int | None
+    est_virtuelle: bool
+    ancrage_wubook_id: int | None
+    modifiable: bool
+    prix_mini_centimes: int
+    prix_maxi_centimes: int
+    position: int
+
+
+class PlanTarifaireOut(BaseModel):
+    id: int
+    wubook_id: int | None
+    nom: str
+    type_plan: TypePlanTarifaire
+    modifiable: bool
+    parent_id: int | None
+    parent_nom: str | None
+    variation_valeur: int | None
+    variation_pourcent: bool
+    variation_libelle: str | None
+    statut: StatutPlan
+
+
+class PlansTarifairesOut(BaseModel):
+    periode_debut: date
+    periode_fin: date
+    wubook_tarifs_lus_le: datetime | None
+    plans: list[PlanTarifaireOut]
+
+
+class ColonneTarifOut(BaseModel):
+    chambre_id: int
+    wubook_id: int
+    nom: str
+    chambre_reelle: str | None
+    suit: str | None
+    variation_valeur: int | None
+    variation_pourcent: bool
+    ancree: bool
+    modifiable: bool
+
+
+class CelluleTarifOut(BaseModel):
+    chambre_id: int
+    wubook_id: int
+    prix_centimes: int
+    prix_wubook_centimes: int | None
+    ecart_centimes: int | None
+    origine_ecart: Origine | None
+    exception: bool
+    estimation: bool
+    hors_limites: bool
+
+
+class JourTarifsOut(BaseModel):
+    jour: date
+    prix: list[CelluleTarifOut]
+
+
+class GrilleTarifsOut(BaseModel):
+    plan: PlanTarifaireOut
+    du: date
+    au: date
+    periode_debut: date
+    periode_fin: date
+    wubook_tarifs_lus_le: datetime | None
+    chambres: list[ColonneTarifOut]
+    jours: list[JourTarifsOut]
+
+
+class ModificationPrixCelluleIn(SchemaBase):
+    chambre_id: int
+    jour: date
+    prix_centimes: int | None = Field(default=None, ge=PRIX_MINI_CENTIMES, le=PRIX_MAXI_CENTIMES)
+    saisie: str | None = None
+
+    @model_validator(mode="after")
+    def _verifier_valeur(self) -> ModificationPrixCelluleIn:
+        if (self.prix_centimes is not None) == (self.saisie is not None):
+            raise ValueError("Précisez exactement un des deux champs : `prix_centimes` ou `saisie`.")
+        return self
+
+
+class MajPrixCellulesIn(SchemaBase):
+    modifications: list[ModificationPrixCelluleIn] = Field(min_length=1, max_length=15_000)
+    arrondir: bool = False
+
+
+class MajPrixPlageIn(SchemaBase):
+    chambre_ids: list[int] = Field(min_length=1)
+    du: date
+    au: date
+    prix_centimes: int | None = Field(default=None, ge=PRIX_MINI_CENTIMES, le=PRIX_MAXI_CENTIMES)
+    saisie: str | None = None
+    jours_semaine: list[int] | None = None
+    arrondir: bool = False
+
+    @model_validator(mode="after")
+    def _verifier_plage(self) -> MajPrixPlageIn:
+        if (self.prix_centimes is not None) == (self.saisie is not None):
+            raise ValueError("Précisez exactement un des deux champs : `prix_centimes` ou `saisie`.")
+        if self.jours_semaine is not None:
+            if not self.jours_semaine:
+                raise ValueError("`jours_semaine` ne peut pas être vide.")
+            if any(jour < 0 or jour > 6 for jour in self.jours_semaine):
+                raise ValueError("Chaque valeur de `jours_semaine` doit être comprise entre 0 (lundi) et 6 (dimanche).")
+        return self
+
+
+class ResultatMajPrixOut(BaseModel):
+    plan_id: int
+    nb_prix_modifies: int
+    nb_cellules_planifiees: int
+    wubook_envoye: bool
+    wubook_planifie: bool
+    wubook_statut: StatutSyncAutoTarif
+    prochain_envoi_le: datetime | None
+
+
+class ResultatEnvoiAutoTarifsOut(BaseModel):
+    nb_plans: int
+    nb_prix: int
+    nb_non_retenus: int
+    envoye_le: datetime
+
+
+class EtatSyncTarifsOut(BaseModel):
+    environnement: str
+    upload_autorise: bool
+    auto_active: bool
+    wubook_tarifs_lus_le: datetime | None
+    nb_ecarts_plans: int
+    nb_ecarts_prix: int
+    nb_cellules_en_attente: int
+    plans_en_attente: list[int]
+    prochain_envoi_le: datetime | None
+    dernier_envoi_le: datetime | None
+    dernier_resultat: ResultatEnvoiAutoTarifsOut | None
+    derniere_erreur: str | None
+
+
+class ResultatLectureTarifsWubookOut(BaseModel):
+    nb_chambres_reelles: int
+    nb_chambres_virtuelles: int
+    nb_plans: int
+    nb_prix: int
+    lue_le: datetime | None
+    nb_ecarts_plans: int
+    nb_ecarts_prix: int

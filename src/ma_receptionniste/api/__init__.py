@@ -38,6 +38,13 @@ TAGS_OPENAPI: list[dict[str, str]] = [
         "description": "Matrice de disponibilités par chambre et par type, vue planning et résumé du jour.",
     },
     {
+        "name": "Tarifs",
+        "description": (
+            "Chambres tarifaires, plans tarifaires, lecture et écriture des prix (cellule par cellule ou par plage) "
+            "avec synchronisation asynchrone vers WuBook."
+        ),
+    },
+    {
         "name": "Clients",
         "description": "Consultation, recherche, création et modification partielle des fiches clients.",
     },
@@ -97,7 +104,7 @@ API REST multi-tenant de **Ma Réceptionniste** montée sous `/api/v1`.
 - **Activation par établissement** : désactivée par défaut ; activée/désactivée par
   l'administrateur dans **Paramètres → API** (`/parametres/api`).
 - **Authentification** : en-tête `Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>`.
-- **Permissions granulaires** : 24 scopes en lecture/écriture par domaine vérifiés sur chaque route.
+- **Permissions granulaires** : 26 scopes en lecture/écriture par domaine vérifiés sur chaque route.
 - **Isolation multi-tenant** : chaque clé est liée à un unique hôtel sous PostgreSQL Row-Level Security (RLS).
 - **Clés anonymisées** : une clé marquée « anonymisée » (bots marketing) ne voit aucun nom de client.
   Elle n'accède qu'aux routes sans données personnelles (liste des réservations avec `client` à `null`,

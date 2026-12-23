@@ -258,7 +258,7 @@ def test_documentation_openapi_et_markdown_completes() -> None:
             motif_tableau = f"| `{methode.upper()}` | `/api/v1{chemin}` |"
             assert motif_tableau in doc_md, f"Route absente de docs/api.md : {motif_tableau}"
 
-    assert nb_operations == 113
+    assert nb_operations == 120
     for scope in ScopeApi:
         assert f"`{scope.value}`" in doc_md, f"Scope absent de docs/api.md : {scope.value}"
     for prereglage in PREREGLAGES_SCOPES:

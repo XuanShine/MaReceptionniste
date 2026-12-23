@@ -4,18 +4,23 @@ Une lecture n'écrase jamais une valeur d'ici : elle adopte ce qui est nouveau s
 côté de chaque valeur. Les différences se lisent ensuite en base, sans appel réseau, et l'utilisateur décide du sens.
 """
 
+import asyncio
+import logging
+import os
+import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 
 import sqlalchemy as sa
+from nicegui import run
 from sqlmodel import Session, select
 
-from ma_receptionniste.cache_redis import verrou_distribue
-from ma_receptionniste.db import get_session
+from ma_receptionniste.cache_redis import ecrire_json, lire_json, supprimer_cle, verrou_distribue
+from ma_receptionniste.db import get_session, get_session_globale
 from ma_receptionniste.disponibilites_wubook import environnement_instance, upload_disponibilites_autorise
 from ma_receptionniste.models import (
     ChambreTarif,
@@ -38,7 +43,7 @@ from ma_receptionniste.tarifs import (
     origine_ecart,
     periode_tarifs,
 )
-from ma_receptionniste.tenant import exiger_hotel_id
+from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id, hotel_id_courant
 from ma_receptionniste.wired import PLAN_PARITE, ChambreWired, ClientWired, ErreurWired, PlanWired
 from ma_receptionniste.wubook import ImportWubookImpossible, identifiants_wubook_hotel
 
@@ -50,6 +55,55 @@ MAX_PRIX_PAR_APPEL = 15_000
 MAX_JOURS_PAR_CHAMBRE = 4_380
 # Un trou plus court est renvoyé avec le prix lu sur WuBook, pour regrouper les jours en moins d'appels.
 MAX_JOURS_COMBLES = 14
+
+DELAI_SYNC_AUTO_TARIFS_DEFAUT = 15
+DELAI_SYNC_AUTO_TARIFS_MAX_DEFAUT = 60
+DELAI_REPRISE_QUOTA_TARIFS_SECONDES = 185
+INTERVALLE_VERIFICATION_SYNC_AUTO_TARIFS = 5.0
+BACKOFF_INIT_TARIFS_SECONDES = 60
+BACKOFF_MAX_TARIFS_SECONDES = 1800
+_VALEURS_FAUSSES = {"0", "false", "non", "no", "off"}
+
+_LOGGER = logging.getLogger(__name__)
+_tache_sync_auto_tarifs: asyncio.Task[None] | None = None
+
+
+class StatutSyncAutoTarif(StrEnum):
+    planifie = "planifie"
+    aucun_changement = "aucun_changement"
+    hors_prod = "hors_prod"
+    sync_desactivee = "sync_desactivee"
+    wubook_non_configure = "wubook_non_configure"
+    plan_non_synchronise = "plan_non_synchronise"
+
+
+@dataclass(frozen=True, slots=True)
+class ResultatPlanificationTarifs:
+    statut: StatutSyncAutoTarif
+    planifie: bool
+    nb_cellules_planifiees: int
+    prochain_envoi_le: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ResultatEnvoiAutoTarifs:
+    nb_plans: int
+    nb_prix: int
+    nb_non_retenus: int
+    envoye_le: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class EtatSyncTarifs:
+    environnement: str
+    upload_autorise: bool
+    auto_active: bool
+    nb_cellules_en_attente: int
+    plans_en_attente: tuple[int, ...]
+    prochain_envoi_le: datetime | None
+    dernier_envoi_le: datetime | None
+    dernier_resultat: ResultatEnvoiAutoTarifs | None
+    derniere_erreur: str | None
 
 
 class SynchronisationImpossible(ValueError):
@@ -309,12 +363,20 @@ def _client_wubook() -> Iterator[ClientWired]:
         raise SynchronisationImpossible(str(erreur)) from erreur
 
 
-def _lire_prix(client: ClientWired, plan_wubook_id: int, debut: date, fin: date, nb_chambres: int) -> dict:
+def _lire_prix(
+    client: ClientWired,
+    plan_wubook_id: int,
+    debut: date,
+    fin: date,
+    nb_chambres: int,
+    *,
+    chambres: Sequence[int] = (),
+) -> dict:
     prix: dict[int, list[int]] = defaultdict(list)
     pas = max(MAX_PRIX_PAR_APPEL // max(nb_chambres, 1), 1)
     while debut <= fin:
         dernier = min(debut + timedelta(days=pas - 1), fin)
-        for chambre, valeurs in client.fetch_plan_prices(plan_wubook_id, debut, dernier).items():
+        for chambre, valeurs in client.fetch_plan_prices(plan_wubook_id, debut, dernier, chambres).items():
             prix[chambre] += valeurs
         debut = dernier + timedelta(days=1)
     return prix
@@ -628,7 +690,12 @@ def _creer_plans(client: ClientWired, choix: Comparaison) -> None:
             session.commit()
 
 
-def _regrouper_envois(a_envoyer: dict[date, int], connus: dict[date, int]) -> Iterator[tuple[date, list[int]]]:
+def _regrouper_envois(
+    a_envoyer: dict[date, int],
+    connus: dict[date, int],
+    *,
+    max_jours_combles: int = MAX_JOURS_COMBLES,
+) -> Iterator[tuple[date, list[int]]]:
     """Suites de prix à écrire d'un seul tenant : (premier jour, prix jour après jour).
 
     WuBook ne sait pas sauter un jour. Un trou court est comblé avec le prix déjà présent sur le serveur.
@@ -638,7 +705,7 @@ def _regrouper_envois(a_envoyer: dict[date, int], connus: dict[date, int]) -> It
     for jour in sorted(a_envoyer):
         if debut is not None:
             trou = [debut + timedelta(days=ecart) for ecart in range(len(suite), (jour - debut).days)]
-            if len(trou) <= MAX_JOURS_COMBLES and all(connus.get(manquant) for manquant in trou):
+            if len(trou) <= max_jours_combles and all(connus.get(manquant) for manquant in trou):
                 suite += [connus[manquant] for manquant in trou]
             else:
                 yield debut, suite
@@ -649,18 +716,29 @@ def _regrouper_envois(a_envoyer: dict[date, int], connus: dict[date, int]) -> It
         yield debut, suite
 
 
-def _envoyer_prix(client: ClientWired, plan_id: int, cellules: set[tuple[int, date]]) -> int:
+def _envoyer_prix(
+    client: ClientWired,
+    plan_id: int,
+    cellules: set[tuple[int, date]],
+    *,
+    combler_trous: bool = True,
+) -> int:
     """Écrit les prix choisis d'un plan. Chaque appel réussi est noté en base avant le suivant."""
     with get_session() as session:
         plan_wubook_id = session.get_one(PlanTarifaire, plan_id).wubook_id
         wubook_ids = {chambre.id: chambre.wubook_id for chambre in chambres_tarifs(session)}
         lignes = MatricePrix(session, plan_id, *periode_tarifs(session)).lignes
     # Un appel couvre plusieurs chambres si leurs suites de prix commencent le même jour.
+    max_combles = MAX_JOURS_COMBLES if combler_trous else 0
     appels: dict[date, dict[int, list[int]]] = defaultdict(dict)
     for chambre_id in sorted({chambre_id for chambre_id, _ in cellules}):
         siennes = {jour: ligne for (chambre, jour), ligne in lignes.items() if chambre == chambre_id}
         prix = {jour: ligne.prix for jour, ligne in siennes.items() if (chambre_id, jour) in cellules}
-        for debut, suite in _regrouper_envois(prix, {jour: ligne.wubook for jour, ligne in siennes.items()}):
+        for debut, suite in _regrouper_envois(
+            prix,
+            {jour: ligne.wubook for jour, ligne in siennes.items()},
+            max_jours_combles=max_combles,
+        ):
             appels[debut][chambre_id] = suite
 
     for debut, suites in sorted(appels.items()):
@@ -736,19 +814,505 @@ def _verifier_envoi(client: ClientWired, envoyes: dict[int, set[tuple[int, date]
     return nb_non_retenus
 
 
+def _chambres_avec_ancrees(chambres: Sequence[ChambreTarif], ids_cibles: set[int]) -> list[ChambreTarif]:
+    inclus_wubook = {chambre.wubook_id for chambre in chambres if chambre.id in ids_cibles}
+    change = True
+    while change:
+        change = False
+        for chambre in chambres:
+            if chambre.ancrage_wubook_id in inclus_wubook and chambre.wubook_id not in inclus_wubook:
+                inclus_wubook.add(chambre.wubook_id)
+                change = True
+    return [chambre for chambre in chambres if chambre.wubook_id in inclus_wubook]
+
+
+def _verifier_envoi_cible(client: ClientWired, envoyes: dict[int, set[tuple[int, date]]]) -> int:
+    """Relit uniquement les chambres et jours envoyés (et leurs chambres ancrées) pour vérifier WuBook."""
+    nb_non_retenus = 0
+    for plan_id, cellules in envoyes.items():
+        if not cellules:
+            continue
+        min_jour = min(jour for _, jour in cellules)
+        max_jour = max(jour for _, jour in cellules)
+        with get_session() as session:
+            chambres = chambres_tarifs(session)
+            chambres_cibles = _chambres_avec_ancrees(chambres, {chambre_id for chambre_id, _ in cellules})
+            plan_wubook_id = session.get_one(PlanTarifaire, plan_id).wubook_id
+        if not chambres_cibles:
+            continue
+        prix = _lire_prix(
+            client,
+            plan_wubook_id,
+            min_jour,
+            max_jour,
+            len(chambres_cibles),
+            chambres=[chambre.wubook_id for chambre in chambres_cibles],
+        )
+        with get_session() as session:
+            session.exec(select(PlanTarifaire).where(PlanTarifaire.id == plan_id).with_for_update()).one()
+            avant = MatricePrix(session, plan_id, min_jour, max_jour).lignes
+            envoye = {cle: avant[cle].wubook for cle in cellules if cle in avant}
+            _enregistrer_prix(session, plan_id, min_jour, max_jour, prix, chambres_cibles)
+            apres = MatricePrix(session, plan_id, min_jour, max_jour).lignes
+            nb_non_retenus += sum(apres[cle].wubook != valeur for cle, valeur in envoye.items())
+            session.commit()
+    return nb_non_retenus
+
+
+# Synchronisation asynchrone en tâche de fond (écritures API)
+
+
+def _wubook_sync_auto_tarifs_global() -> bool:
+    brut = (os.environ.get("WUBOOK_SYNC_AUTO") or "1").strip().lower()
+    return brut not in _VALEURS_FAUSSES
+
+
+def _parametres_sync_tarifs() -> tuple[float, float]:
+    try:
+        delai = max(int((os.environ.get("WUBOOK_TARIFS_SYNC_DELAI_SECONDES") or "").strip()), 1)
+    except ValueError:
+        delai = DELAI_SYNC_AUTO_TARIFS_DEFAUT
+    try:
+        delai_max = max(int((os.environ.get("WUBOOK_TARIFS_SYNC_DELAI_MAX_SECONDES") or "").strip()), delai)
+    except ValueError:
+        delai_max = max(DELAI_SYNC_AUTO_TARIFS_MAX_DEFAUT, delai)
+    return float(delai), float(delai_max)
+
+
+def _cle_etat_tarifs(hotel_id: int) -> str:
+    return f"wubook:tarifs:sync:{hotel_id}"
+
+
+def _cle_verrou_etat_tarifs(hotel_id: int) -> str:
+    return f"wubook:tarifs:etat:{hotel_id}"
+
+
+def _etat_tarifs_vide() -> dict:
+    return {
+        "cellules_en_attente": {},
+        "premiere_modif": None,
+        "derniere_modif": None,
+        "prochain_envoi": None,
+        "backoff_jusqu_a": None,
+        "echecs_consecutifs": 0,
+        "dernier_envoi_le": None,
+        "dernier_resultat": None,
+        "derniere_erreur": None,
+    }
+
+
+def _lire_etat_tarifs_brut(hotel_id: int) -> dict:
+    brut = lire_json(_cle_etat_tarifs(hotel_id))
+    if not isinstance(brut, dict):
+        return _etat_tarifs_vide()
+    etat = _etat_tarifs_vide()
+    etat.update(brut)
+    if not isinstance(etat["cellules_en_attente"], dict):
+        etat["cellules_en_attente"] = {}
+    return etat
+
+
+def _ecrire_etat_tarifs_brut(hotel_id: int, etat: dict) -> None:
+    ecrire_json(_cle_etat_tarifs(hotel_id), etat)
+
+
+def _deserialiser_cellules(brut: dict) -> dict[int, set[tuple[int, date]]]:
+    resultat: dict[int, set[tuple[int, date]]] = {}
+    for plan_cle, items in brut.items():
+        if not isinstance(items, list):
+            continue
+        plan_id = int(plan_cle)
+        cellules = {(int(item[0]), date.fromisoformat(item[1])) for item in items if len(item) == 2}
+        if cellules:
+            resultat[plan_id] = cellules
+    return resultat
+
+
+def _serialiser_cellules(cellules_par_plan: dict[int, set[tuple[int, date]]]) -> dict[str, list[list]]:
+    return {
+        str(plan_id): [[chambre_id, jour.isoformat()] for chambre_id, jour in sorted(cellules)]
+        for plan_id, cellules in sorted(cellules_par_plan.items())
+        if cellules
+    }
+
+
+def _resultat_tarifs_vers_dict(resultat: ResultatEnvoiAutoTarifs) -> dict:
+    return {
+        "nb_plans": resultat.nb_plans,
+        "nb_prix": resultat.nb_prix,
+        "nb_non_retenus": resultat.nb_non_retenus,
+        "envoye_le": resultat.envoye_le.isoformat(),
+    }
+
+
+def _resultat_tarifs_depuis_dict(brut: dict | None) -> ResultatEnvoiAutoTarifs | None:
+    if not isinstance(brut, dict):
+        return None
+    return ResultatEnvoiAutoTarifs(
+        nb_plans=int(brut["nb_plans"]),
+        nb_prix=int(brut["nb_prix"]),
+        nb_non_retenus=int(brut["nb_non_retenus"]),
+        envoye_le=datetime.fromisoformat(brut["envoye_le"]),
+    )
+
+
+def _plan_synchronisable(session: Session, plan_id: int) -> bool:
+    plan = session.get(PlanTarifaire, plan_id)
+    return bool(
+        plan is not None
+        and plan.type_plan == TypePlanTarifaire.journalier
+        and plan.wubook_id is not None
+        and plan.etat_wubook is not None
+        and not plan.a_supprimer
+    )
+
+
+def sync_auto_tarifs_active(hotel_id: int | None = None) -> bool:
+    if not upload_disponibilites_autorise() or not _wubook_sync_auto_tarifs_global():
+        return False
+    hid = hotel_id if hotel_id is not None else hotel_id_courant()
+    if hid is None:
+        return False
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hid)
+        if hotel is None or not hotel.actif:
+            return False
+    try:
+        return identifiants_wubook_hotel(hid) is not None
+    except ImportWubookImpossible:
+        return False
+
+
+def signaler_modification_tarifs(
+    plan_id: int,
+    cellules: Collection[tuple[int, date]],
+) -> ResultatPlanificationTarifs:
+    """Enfile des cellules tarifaires modifiées via l'API pour l'envoi asynchrone vers WuBook."""
+    if not upload_disponibilites_autorise():
+        return ResultatPlanificationTarifs(StatutSyncAutoTarif.hors_prod, False, 0, None)
+    if not _wubook_sync_auto_tarifs_global():
+        return ResultatPlanificationTarifs(StatutSyncAutoTarif.sync_desactivee, False, 0, None)
+    hotel_id = exiger_hotel_id()
+    try:
+        identifiants = identifiants_wubook_hotel(hotel_id)
+    except ImportWubookImpossible:
+        return ResultatPlanificationTarifs(StatutSyncAutoTarif.wubook_non_configure, False, 0, None)
+    if identifiants is None:
+        return ResultatPlanificationTarifs(StatutSyncAutoTarif.wubook_non_configure, False, 0, None)
+
+    with get_session() as session:
+        if not _plan_synchronisable(session, plan_id):
+            return ResultatPlanificationTarifs(StatutSyncAutoTarif.plan_non_synchronise, False, 0, None)
+
+    uniques = set(cellules)
+    if not uniques:
+        return ResultatPlanificationTarifs(StatutSyncAutoTarif.aucun_changement, False, 0, None)
+
+    maintenant = time.time()
+    delai, delai_max = _parametres_sync_tarifs()
+    with verrou_distribue(_cle_verrou_etat_tarifs(hotel_id)):
+        etat = _lire_etat_tarifs_brut(hotel_id)
+        attente = _deserialiser_cellules(etat["cellules_en_attente"])
+        attente.setdefault(plan_id, set()).update(uniques)
+        premiere = etat["premiere_modif"] if etat["premiere_modif"] is not None else maintenant
+        cible = min(maintenant + delai, premiere + delai_max)
+        if etat["backoff_jusqu_a"] is not None:
+            cible = max(cible, float(etat["backoff_jusqu_a"]))
+        etat["cellules_en_attente"] = _serialiser_cellules(attente)
+        etat["premiere_modif"] = premiere
+        etat["derniere_modif"] = maintenant
+        etat["prochain_envoi"] = cible
+        _ecrire_etat_tarifs_brut(hotel_id, etat)
+
+    return ResultatPlanificationTarifs(
+        StatutSyncAutoTarif.planifie,
+        True,
+        len(uniques),
+        datetime.fromtimestamp(cible, UTC),
+    )
+
+
+def etat_sync_tarifs(hotel_id: int | None = None) -> EtatSyncTarifs:
+    hid = exiger_hotel_id() if hotel_id is None else int(hotel_id)
+    etat = _lire_etat_tarifs_brut(hid)
+    attente = _deserialiser_cellules(etat["cellules_en_attente"])
+    prochain_ts = etat["prochain_envoi"]
+    dernier_ts = etat["dernier_envoi_le"]
+    return EtatSyncTarifs(
+        environnement=environnement_instance(),
+        upload_autorise=upload_disponibilites_autorise(),
+        auto_active=sync_auto_tarifs_active(hid),
+        nb_cellules_en_attente=sum(len(cellules) for cellules in attente.values()),
+        plans_en_attente=tuple(sorted(attente)),
+        prochain_envoi_le=datetime.fromtimestamp(prochain_ts, UTC) if prochain_ts is not None else None,
+        dernier_envoi_le=datetime.fromisoformat(dernier_ts) if dernier_ts else None,
+        dernier_resultat=_resultat_tarifs_depuis_dict(etat["dernier_resultat"]),
+        derniere_erreur=etat["derniere_erreur"],
+    )
+
+
+def reinitialiser_etat_sync_tarifs(hotel_id: int | None = None) -> None:
+    hid = hotel_id if hotel_id is not None else hotel_id_courant()
+    if hid is None:
+        return
+    supprimer_cle(_cle_etat_tarifs(hid))
+
+
+def sync_auto_tarifs_due(hotel_id: int | None = None) -> bool:
+    hid = hotel_id if hotel_id is not None else hotel_id_courant()
+    if hid is None or not sync_auto_tarifs_active(hid):
+        return False
+    etat = _lire_etat_tarifs_brut(hid)
+    return (
+        bool(etat["cellules_en_attente"])
+        and etat["prochain_envoi"] is not None
+        and time.time() >= float(etat["prochain_envoi"])
+    )
+
+
+def _filtrer_cellules_a_synchroniser(
+    session: Session,
+    en_attente: dict[int, set[tuple[int, date]]],
+) -> dict[int, set[tuple[int, date]]]:
+    if not en_attente:
+        return {}
+    plans_eligibles = set(
+        session.exec(
+            select(PlanTarifaire.id).where(
+                PlanTarifaire.id.in_(list(en_attente)),
+                PlanTarifaire.type_plan == TypePlanTarifaire.journalier,
+                PlanTarifaire.wubook_id.is_not(None),
+                PlanTarifaire.etat_wubook.is_not(None),
+                PlanTarifaire.a_supprimer == sa.false(),
+            )
+        ).all()
+    )
+    debut, fin = periode_tarifs(session)
+    modifiables = {chambre.id for chambre in chambres_tarifs(session) if chambre.ancrage_wubook_id is None}
+    filtrees: dict[int, set[tuple[int, date]]] = {}
+    for plan_id, cellules in en_attente.items():
+        if plan_id not in plans_eligibles:
+            continue
+        candidates = {
+            (chambre_id, jour) for chambre_id, jour in cellules if chambre_id in modifiables and debut <= jour <= fin
+        }
+        if not candidates:
+            continue
+        chambre_ids = {chambre_id for chambre_id, _ in candidates}
+        min_jour = min(jour for _, jour in candidates)
+        max_jour = max(jour for _, jour in candidates)
+        presentes = {
+            (chambre_id, jour)
+            for chambre_id, jour in session.execute(
+                sa.select(PrixJournalier.chambre_id, PrixJournalier.jour).where(
+                    PrixJournalier.plan_id == plan_id,
+                    PrixJournalier.chambre_id.in_(chambre_ids),
+                    PrixJournalier.jour >= min_jour,
+                    PrixJournalier.jour <= max_jour,
+                    PrixJournalier.prix_centimes.is_distinct_from(PrixJournalier.prix_wubook_centimes),
+                )
+            )
+        }
+        retenues = candidates & presentes
+        if retenues:
+            filtrees[plan_id] = retenues
+    return filtrees
+
+
+def _planifier_reste_quota(hotel_id: int, reste: dict[int, set[tuple[int, date]]]) -> None:
+    maintenant = time.time()
+    with verrou_distribue(_cle_verrou_etat_tarifs(hotel_id)):
+        etat = _lire_etat_tarifs_brut(hotel_id)
+        attente = _deserialiser_cellules(etat["cellules_en_attente"])
+        for plan_id, cellules in reste.items():
+            attente.setdefault(plan_id, set()).update(cellules)
+        etat["cellules_en_attente"] = _serialiser_cellules(attente)
+        etat["premiere_modif"] = etat["premiere_modif"] or maintenant
+        etat["derniere_modif"] = maintenant
+        etat["prochain_envoi"] = max(
+            float(etat["prochain_envoi"] or 0), maintenant + DELAI_REPRISE_QUOTA_TARIFS_SECONDES
+        )
+        _ecrire_etat_tarifs_brut(hotel_id, etat)
+
+
+def _enregistrer_echec_sync_tarifs(
+    hotel_id: int,
+    restantes: dict[int, set[tuple[int, date]]],
+    message_erreur: str,
+) -> None:
+    maintenant = time.time()
+    with verrou_distribue(_cle_verrou_etat_tarifs(hotel_id)):
+        etat = _lire_etat_tarifs_brut(hotel_id)
+        etat["derniere_erreur"] = message_erreur
+        if restantes:
+            attente = _deserialiser_cellules(etat["cellules_en_attente"])
+            for plan_id, cellules in restantes.items():
+                attente.setdefault(plan_id, set()).update(cellules)
+            echecs = int(etat["echecs_consecutifs"]) + 1
+            attente_sec = min(BACKOFF_INIT_TARIFS_SECONDES * (2 ** (echecs - 1)), BACKOFF_MAX_TARIFS_SECONDES)
+            etat["cellules_en_attente"] = _serialiser_cellules(attente)
+            etat["echecs_consecutifs"] = echecs
+            etat["backoff_jusqu_a"] = maintenant + attente_sec
+            etat["premiere_modif"] = etat["premiere_modif"] or maintenant
+            etat["derniere_modif"] = maintenant
+            etat["prochain_envoi"] = max(float(etat["prochain_envoi"] or 0), etat["backoff_jusqu_a"])
+        _ecrire_etat_tarifs_brut(hotel_id, etat)
+
+
+def _enregistrer_succes_sync_tarifs(hotel_id: int, resultat: ResultatEnvoiAutoTarifs) -> None:
+    with verrou_distribue(_cle_verrou_etat_tarifs(hotel_id)):
+        etat = _lire_etat_tarifs_brut(hotel_id)
+        etat["dernier_envoi_le"] = resultat.envoye_le.isoformat()
+        etat["dernier_resultat"] = _resultat_tarifs_vers_dict(resultat)
+        etat["derniere_erreur"] = None
+        etat["echecs_consecutifs"] = 0
+        etat["backoff_jusqu_a"] = None
+        if not etat["cellules_en_attente"]:
+            etat["premiere_modif"] = None
+            etat["derniere_modif"] = None
+            etat["prochain_envoi"] = None
+        _ecrire_etat_tarifs_brut(hotel_id, etat)
+
+
+def executer_sync_auto_tarifs_en_attente(*, forcer: bool = False) -> ResultatEnvoiAutoTarifs | None:
+    """Envoie vers WuBook les cellules tarifaires modifiées via l'API si l'échéance est atteinte."""
+    hotel_id = exiger_hotel_id()
+    if not sync_auto_tarifs_active(hotel_id):
+        return None
+
+    with verrou_distribue(_cle_verrou_etat_tarifs(hotel_id)):
+        etat = _lire_etat_tarifs_brut(hotel_id)
+        en_attente = _deserialiser_cellules(etat["cellules_en_attente"])
+        if not en_attente:
+            return None
+        prochain = etat["prochain_envoi"]
+        if not forcer and (prochain is None or time.time() < float(prochain)):
+            return None
+        etat["cellules_en_attente"] = {}
+        etat["premiere_modif"] = None
+        etat["derniere_modif"] = None
+        etat["prochain_envoi"] = None
+        _ecrire_etat_tarifs_brut(hotel_id, etat)
+
+    with get_session() as session:
+        filtrees = _filtrer_cellules_a_synchroniser(session, en_attente)
+    if not filtrees:
+        return None
+
+    lot: dict[int, set[tuple[int, date]]] = {}
+    reste: dict[int, set[tuple[int, date]]] = {}
+    compteur: Counter[int] = Counter()
+    for plan_id in sorted(filtrees):
+        for chambre_id, jour in sorted(filtrees[plan_id]):
+            if compteur[chambre_id] < MAX_JOURS_PAR_CHAMBRE:
+                lot.setdefault(plan_id, set()).add((chambre_id, jour))
+                compteur[chambre_id] += 1
+            else:
+                reste.setdefault(plan_id, set()).add((chambre_id, jour))
+
+    if reste:
+        _planifier_reste_quota(hotel_id, reste)
+
+    envoyes: dict[int, set[tuple[int, date]]] = {}
+    nb_prix = 0
+    try:
+        with _client_wubook() as client:
+            for plan_id, cellules in sorted(lot.items()):
+                nb_prix += _envoyer_prix(client, plan_id, cellules, combler_trous=False)
+                envoyes[plan_id] = cellules
+            nb_non_retenus = _verifier_envoi_cible(client, envoyes)
+    except SynchronisationImpossible as erreur:
+        _LOGGER.warning("Synchronisation automatique des tarifs WuBook échouée (hotel=%s) : %s", hotel_id, erreur)
+        with get_session() as session:
+            restantes = _filtrer_cellules_a_synchroniser(session, lot)
+        _enregistrer_echec_sync_tarifs(hotel_id, restantes, str(erreur))
+        return None
+
+    resultat = ResultatEnvoiAutoTarifs(
+        nb_plans=len(envoyes),
+        nb_prix=nb_prix,
+        nb_non_retenus=nb_non_retenus,
+        envoye_le=datetime.now(UTC),
+    )
+    _enregistrer_succes_sync_tarifs(hotel_id, resultat)
+    return resultat
+
+
+def _hotels_sync_auto_tarifs_actifs() -> list[int]:
+    if not upload_disponibilites_autorise() or not _wubook_sync_auto_tarifs_global():
+        return []
+    with get_session_globale() as session:
+        return list(
+            session.exec(
+                select(Hotel.id).where(
+                    Hotel.actif.is_(True),
+                    Hotel.wubook_lcode.is_not(None),
+                    Hotel.wubook_token_chiffre.is_not(None),
+                )
+            ).all()
+        )
+
+
+def _traiter_sync_auto_tarifs_tous_hotels() -> None:
+    for hid in _hotels_sync_auto_tarifs_actifs():
+        with contexte_hotel(hid):
+            if sync_auto_tarifs_due(hid):
+                try:
+                    executer_sync_auto_tarifs_en_attente()
+                except Exception:
+                    _LOGGER.exception("Erreur inattendue dans la synchronisation des tarifs de l'hôtel %s", hid)
+
+
+async def _boucle_sync_auto_tarifs() -> None:
+    while True:
+        await asyncio.sleep(INTERVALLE_VERIFICATION_SYNC_AUTO_TARIFS)
+        try:
+            await run.io_bound(_traiter_sync_auto_tarifs_tous_hotels)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Erreur inattendue dans la boucle de synchronisation des tarifs WuBook")
+
+
+def demarrer_sync_auto_tarifs() -> None:
+    global _tache_sync_auto_tarifs
+    if _tache_sync_auto_tarifs is not None and not _tache_sync_auto_tarifs.done():
+        return
+    _tache_sync_auto_tarifs = asyncio.create_task(_boucle_sync_auto_tarifs(), name="wubook-sync-auto-tarifs")
+
+
+def arreter_sync_auto_tarifs() -> None:
+    global _tache_sync_auto_tarifs
+    if _tache_sync_auto_tarifs is not None and not _tache_sync_auto_tarifs.done():
+        _tache_sync_auto_tarifs.cancel()
+    _tache_sync_auto_tarifs = None
+
+
 __all__ = [
     "Comparaison",
     "DifferencesPerimees",
+    "EtatSyncTarifs",
     "GroupeEcarts",
     "NatureEcartPlan",
     "ResultatEnvoi",
+    "ResultatEnvoiAutoTarifs",
     "ResultatLecture",
+    "ResultatPlanificationTarifs",
+    "StatutSyncAutoTarif",
     "SynchronisationImpossible",
     "TarifInvalide",
+    "arreter_sync_auto_tarifs",
     "comparer",
+    "demarrer_sync_auto_tarifs",
     "envoyer",
+    "etat_sync_tarifs",
+    "executer_sync_auto_tarifs_en_attente",
     "lire_wubook",
     "message_envoi_interdit",
+    "reinitialiser_etat_sync_tarifs",
+    "signaler_modification_tarifs",
+    "sync_auto_tarifs_active",
+    "sync_auto_tarifs_due",
     "telecharger",
     "verification_necessaire",
 ]

@@ -1041,6 +1041,27 @@ async def test_infobulle_sejour_mini_carte_structuree_et_masquage_options_par_de
     assert "Attendu" in _texte_infobulle(resp_s2.json()["html"])
 
 
+async def test_infobulle_sejour_forfait_affiche_prix_approximatif_par_nuit(user: User, base) -> None:
+    await _connecter(user, base)
+    jour = date.today()
+    c101 = creer_chambre("101", 1)
+    res_id = creer_reservation(creer_client("Forfait Client"))
+    sejour_id = ajouter_sejour(res_id, c101, jour, jour + timedelta(days=3), prix_nuit_centimes=0)
+    with Session(base) as session:
+        sejour = session.get(Sejour, sejour_id)
+        assert sejour is not None
+        sejour.montant_total_centimes = 25000
+        session.commit()
+
+    await user.open("/")
+    await user.should_see("📁 Forfait Client", retries=20)
+
+    resp = await user.http_client.get(f"/_planning/infobulle/sejour/{sejour_id}")
+    assert resp.status_code == 200
+    texte = _texte_infobulle(resp.json()["html"])
+    assert "Séjour : 250,00 € (forfait) · ≈ 83,33 €/nuit" in texte
+
+
 async def test_infobulle_vue_produits_recurrents_affiche_bandeau_et_details_sejour(user: User, base) -> None:
     user_id = await _connecter(user, base)
     jour = date.today()

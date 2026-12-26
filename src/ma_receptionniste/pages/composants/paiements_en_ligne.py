@@ -1,4 +1,8 @@
-"""Composant NiceGUI « Paiements en ligne & liens » dans l'onglet Règlements de la fiche séjour."""
+"""Composant NiceGUI « Paiements en ligne & liens » dans l'onglet Règlements de la fiche séjour.
+
+Après la suppression d'un dialogue, la suite s'exécute dans le contexte de la page (`with client_page`),
+car celui du bouton disparaît avec le dialogue.
+"""
 
 from __future__ import annotations
 
@@ -318,9 +322,10 @@ def monter_bloc_paiements_en_ligne(
                     erreur_lbl.classes(remove="hidden")
                     bouton.enable()
                     return
-                dialogue.delete()
-                ui.notify(message_succes, type="positive")
-                await actualiser(reglements=maj_reglements, historique=not maj_reglements)
+                with client_page:
+                    dialogue.delete()
+                    ui.notify(message_succes, type="positive")
+                    await actualiser(reglements=maj_reglements, historique=not maj_reglements)
 
             with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
                 ui.button("Retour", on_click=dialogue.delete).props("flat")
@@ -783,32 +788,33 @@ def _dialogue_creer_lien(
                 bouton.enable()
                 return
 
-            dialogue.delete()
-            if peut_envoyer_direct and case_envoi_immediat.value:
-                try:
-                    res = await run_io(
-                        partial(
-                            envoyer_lien_paiement_par_email,
-                            lien.id,
-                            email=email_propre,
-                            user_id=user_id,
+            with client_page:
+                dialogue.delete()
+                if peut_envoyer_direct and case_envoi_immediat.value:
+                    try:
+                        res = await run_io(
+                            partial(
+                                envoyer_lien_paiement_par_email,
+                                lien.id,
+                                email=email_propre,
+                                user_id=user_id,
+                            )
                         )
-                    )
-                except (ErreurPaiement, ErreurEmailHotel) as erreur:
-                    ui.notify(f"Lien créé, mais e-mail non envoyé : {erreur}", type="warning")
+                    except (ErreurPaiement, ErreurEmailHotel) as erreur:
+                        ui.notify(f"Lien créé, mais e-mail non envoyé : {erreur}", type="warning")
+                        await apres_creation()
+                        await ouvrir_partage(lien)
+                        return
+                    if res.resultat_envoi.redirige_staging:
+                        cibles = ", ".join(res.resultat_envoi.destinataires_effectifs)
+                        ui.notify(f"Lien créé et envoyé (redirigé vers {cibles} en test).", type="positive")
+                    else:
+                        ui.notify(f"Lien créé et envoyé par e-mail à {res.destinataire}.", type="positive")
+                    await apres_creation()
+                else:
+                    ui.notify("Lien de paiement créé.", type="positive")
                     await apres_creation()
                     await ouvrir_partage(lien)
-                    return
-                if res.resultat_envoi.redirige_staging:
-                    cibles = ", ".join(res.resultat_envoi.destinataires_effectifs)
-                    ui.notify(f"Lien créé et envoyé (redirigé vers {cibles} en test).", type="positive")
-                else:
-                    ui.notify(f"Lien créé et envoyé par e-mail à {res.destinataire}.", type="positive")
-                await apres_creation()
-            else:
-                ui.notify("Lien de paiement créé.", type="positive")
-                await apres_creation()
-                await ouvrir_partage(lien)
 
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Annuler", on_click=dialogue.delete).props("flat")
@@ -945,14 +951,15 @@ def _dialogue_partage_lien(
                 erreur_lbl.classes(remove="hidden")
                 bouton_envoi.enable()
                 return
-            dialogue.delete()
-            if res.resultat_envoi.redirige_staging:
-                cibles = ", ".join(res.resultat_envoi.destinataires_effectifs)
-                ui.notify(f"E-mail envoyé (redirigé vers {cibles} en test).", type="positive")
-            else:
-                action_txt = "Relance envoyée" if est_relance else "Lien envoyé"
-                ui.notify(f"{action_txt} par e-mail à {res.destinataire}.", type="positive")
-            await apres_envoi()
+            with client_page:
+                dialogue.delete()
+                if res.resultat_envoi.redirige_staging:
+                    cibles = ", ".join(res.resultat_envoi.destinataires_effectifs)
+                    ui.notify(f"E-mail envoyé (redirigé vers {cibles} en test).", type="positive")
+                else:
+                    action_txt = "Relance envoyée" if est_relance else "Lien envoyé"
+                    ui.notify(f"{action_txt} par e-mail à {res.destinataire}.", type="positive")
+                await apres_envoi()
 
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Fermer", on_click=dialogue.delete).props("flat")
@@ -1045,13 +1052,14 @@ def _dialogue_confirmation_email(
                 erreur_lbl.classes(remove="hidden")
                 bouton_envoi.enable()
                 return
-            dialogue.delete()
-            if res.resultat_envoi.redirige_staging:
-                cibles = ", ".join(res.resultat_envoi.destinataires_effectifs)
-                ui.notify(f"Confirmation envoyée (redirigée vers {cibles} en test).", type="positive")
-            else:
-                ui.notify(f"Confirmation envoyée par e-mail à {res.destinataire}.", type="positive")
-            await apres_envoi()
+            with client_page:
+                dialogue.delete()
+                if res.resultat_envoi.redirige_staging:
+                    cibles = ", ".join(res.resultat_envoi.destinataires_effectifs)
+                    ui.notify(f"Confirmation envoyée (redirigée vers {cibles} en test).", type="positive")
+                else:
+                    ui.notify(f"Confirmation envoyée par e-mail à {res.destinataire}.", type="positive")
+                await apres_envoi()
 
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Fermer", on_click=dialogue.delete).props("flat")
@@ -1111,9 +1119,10 @@ def _dialogue_capturer_preautorisation(
                 erreur_lbl.classes(remove="hidden")
                 bouton.enable()
                 return
-            dialogue.delete()
-            ui.notify("Caution capturée et règlement enregistré.", type="positive")
-            await apres_capture()
+            with client_page:
+                dialogue.delete()
+                ui.notify("Caution capturée et règlement enregistré.", type="positive")
+                await apres_capture()
 
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Annuler", on_click=dialogue.delete).props("flat")
@@ -1181,13 +1190,14 @@ def _dialogue_remboursement(
                 erreur_lbl.classes(remove="hidden")
                 bouton.enable()
                 return
-            dialogue.delete()
-            executee = StatutDemandeRemboursement(str(demande.statut)) == StatutDemandeRemboursement.executee
-            if executee:
-                ui.notify("Remboursement exécuté et règlement enregistré.", type="positive")
-            else:
-                ui.notify("Demande de remboursement soumise pour validation.", type="positive")
-            await apres_action(executee)
+            with client_page:
+                dialogue.delete()
+                executee = StatutDemandeRemboursement(str(demande.statut)) == StatutDemandeRemboursement.executee
+                if executee:
+                    ui.notify("Remboursement exécuté et règlement enregistré.", type="positive")
+                else:
+                    ui.notify("Demande de remboursement soumise pour validation.", type="positive")
+                await apres_action(executee)
 
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Annuler", on_click=dialogue.delete).props("flat")
@@ -1243,12 +1253,13 @@ def _dialogue_decision_remboursement(
                 erreur_lbl.classes(remove="hidden")
                 bouton.enable()
                 return
-            dialogue.delete()
-            ui.notify(
-                "Remboursement validé et exécuté." if valider else "Demande de remboursement refusée.",
-                type="positive",
-            )
-            await apres_decision()
+            with client_page:
+                dialogue.delete()
+                ui.notify(
+                    "Remboursement validé et exécuté." if valider else "Demande de remboursement refusée.",
+                    type="positive",
+                )
+                await apres_decision()
 
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Annuler", on_click=dialogue.delete).props("flat")

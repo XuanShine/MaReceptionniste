@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -10,7 +11,9 @@ from email import message_from_bytes, policy
 
 import httpx
 import pytest
+from nicegui import ui
 from nicegui.testing import User
+from nicegui.testing.user_notify import UserNotify
 from sqlmodel import Session, select
 
 from ma_receptionniste import db, email_hotel
@@ -24,6 +27,7 @@ from ma_receptionniste.models import (
     DemandeRemboursement,
     FournisseurEmail,
     FournisseurPaiement,
+    Historique,
     Hotel,
     LienPaiement,
     ModeEnvironnementPaiement,
@@ -93,6 +97,33 @@ def _signer_stripe(payload_brut: bytes, secret: str = _WH_SECRET) -> str:
 
 def _par_marque(user: User, marque: str):
     return next(iter(user.find(marker=marque).elements))
+
+
+@pytest.fixture
+def notify_realiste(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force ui.notify à évaluer ui.context.client comme dans un vrai navigateur.
+
+    Le simulateur NiceGUI remplace ui.notify par UserNotify sans accéder au contexte
+    de la page, ce qui masquait les erreurs après suppression d'un dialogue.
+    """
+    original = UserNotify.__call__
+
+    def appel_avec_contexte(self: UserNotify, *args, **kwargs) -> None:
+        _ = ui.context.client
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(UserNotify, "__call__", appel_avec_contexte)
+
+
+async def _attendre_fin_actualisation(user: User, reservation_id: int) -> None:
+    """Attend la dernière étape du rafraîchissement, sinon la fiche lit encore la base que le test suivant vide."""
+    with db.get_session(1) as session:
+        nombre = len(session.exec(select(Historique).where(Historique.reservation_id == reservation_id)).all())
+    for _ in range(50):
+        if _par_marque(user, "compteur-modifications").text == str(nombre):
+            return
+        await asyncio.sleep(0.1)
+    pytest.fail(f"La fiche n'affiche pas les {nombre} modifications attendues.")
 
 
 async def _connecter(user: User, base, email: str, nom: str, *, est_admin: bool) -> None:
@@ -307,6 +338,7 @@ async def test_admin_paiements_acces_multi_psp_webhook_staging_et_modeles(
     await user.should_see("Modèle « Lien de paiement » réinitialisé par défaut.", retries=15)
 
 
+@pytest.mark.usefixtures("notify_realiste")
 async def test_fiche_creation_partage_qr_eml_email_sans_email_et_annulation(
     user: User,
     base,
@@ -350,6 +382,10 @@ async def test_fiche_creation_partage_qr_eml_email_sans_email_et_annulation(
 
     # Dialogue Partager ouvert automatiquement après création.
     await user.should_see("Partager le lien de paiement", retries=15)
+    await user.should_see("Lien de paiement créé.", retries=15)
+    with contexte_hotel(1):
+        [lien] = lister_liens_paiement_reservation(res_id)
+    await user.should_see(marker=f"btn-partager-lien-{lien.id}", retries=15)
     await user.should_see(marker="qr-code-lien")
     url_pub = _par_marque(user, "partage-url-lien").value or ""
     assert url_pub.startswith("https://resa.hotel-panorama.fr/p/")
@@ -405,6 +441,52 @@ async def test_fiche_creation_partage_qr_eml_email_sans_email_et_annulation(
     await user.should_see(marker="qr-code-lien")
 
 
+@pytest.mark.usefixtures("notify_realiste")
+async def test_fiche_creation_avec_envoi_immediat_actualise_la_liste(
+    user: User,
+    base,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    appels: list[tuple[str, str, dict | None]] = []
+    messages_smtp: list[object] = []
+    _installer_faux_stripe(monkeypatch, appels)
+    monkeypatch.setenv("APP_PUBLIC_URL", "https://resa.hotel-panorama.fr")
+    monkeypatch.setattr(email_hotel.socket, "getaddrinfo", _dns_public)
+    monkeypatch.setattr(email_hotel.smtplib, "SMTP", lambda *a, **kw: _FauxSMTP(messages_smtp))
+    monkeypatch.setattr(email_hotel.smtplib, "SMTP_SSL", lambda *a, **kw: _FauxSMTP(messages_smtp))
+
+    await _connecter(user, base, "admin.envoi.immediat@hotel-panorama.fr", "Admin Envoi", est_admin=True)
+    with contexte_hotel(1):
+        with user.client:
+            creer_configuration_paiement(
+                fournisseur=FournisseurPaiement.stripe,
+                nom="Stripe Hôtel",
+                mode_environnement=ModeEnvironnementPaiement.test,
+                mode_paiement_code="carte",
+                cle_secrete=_CLE_TEST_1,
+                webhook_secret=_WH_SECRET,
+                tester_connexion=False,
+            )
+        _activer_compte_email_smtp(1)
+        res_id, _ = _preparer_sejour(1, email_client="client.ui@example.com", suffixe="envoi-immediat")
+
+    await user.open(url_reservation(res_id))
+    await user.should_see("Paiements en ligne & liens", retries=20)
+    user.find(marker="btn-creer-lien-paiement").click()
+    await user.should_see("Créer un lien de paiement", retries=15)
+    _par_marque(user, "creer-lien-envoyer-immediatement").set_value(True)
+    user.find(marker="btn-valider-creer-lien").click()
+
+    await user.should_see("Lien créé et envoyé par e-mail à client.ui@example.com.", retries=15)
+    assert len(messages_smtp) == 1
+    with contexte_hotel(1):
+        [lien] = lister_liens_paiement_reservation(res_id)
+    await user.should_see(marker=f"btn-partager-lien-{lien.id}", retries=15)
+    await user.should_see("Envoyé 1×", retries=15)
+    await _attendre_fin_actualisation(user, res_id)
+
+
+@pytest.mark.usefixtures("notify_realiste")
 async def test_fiche_caution_capture_liberation_et_verrouillage_reglement_en_ligne(
     user: User,
     base,
@@ -502,6 +584,7 @@ async def test_fiche_caution_capture_liberation_et_verrouillage_reglement_en_lig
     await user.should_see("Caution libérée.", retries=15)
 
 
+@pytest.mark.usefixtures("notify_realiste")
 async def test_fiche_remboursement_maker_checker_direct_et_confirmation_email(
     user: User,
     base,
@@ -657,3 +740,4 @@ async def test_fiche_remboursement_maker_checker_direct_et_confirmation_email(
     user.find(marker="btn-envoyer-confirmation-email").click()
     await user.should_see("Confirmation envoyée par e-mail à alice.remb@example.com.", retries=15)
     assert len(messages_smtp) == 1
+    await _attendre_fin_actualisation(user, res_id)

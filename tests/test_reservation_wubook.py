@@ -496,7 +496,17 @@ def test_creer_reservation_wubook_prod_payload_complet_sans_ecriture_locale(base
     assert ancillary["Origine"] == {"Source": "Office de tourisme", "Application": "Ma Receptionniste"}
     assert ancillary["Tarif"]["Prix modifie"] == "Oui"
     assert ancillary["Tarif"]["Surbooking"] == "Non"
-    assert "Supplements" in ancillary
+    assert ancillary["Supplement (1)"] == {
+        "Id": "1",
+        "Nom": "Petit-Déjeuner",
+        "Quantite": "1",
+        "Par jour": "Oui",
+        "Total centimes": "2000",
+    }
+    assert rw.lire_supplements_ancillary(ancillary) == [
+        {"id": "1", "name": "Petit-Déjeuner", "number": 1, "perday": 1, "price": 20.0},
+        {"id": "2", "name": "Parking", "number": 1, "perday": 0, "price": 15.0},
+    ]
 
     with Session(base) as session:
         assert session.exec(select(Reservation)).all() == []

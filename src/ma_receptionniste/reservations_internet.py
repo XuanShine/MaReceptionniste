@@ -67,6 +67,7 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.modes_paiement import modes_en_session
+from ma_receptionniste.reservation_wubook import lire_supplements_ancillary
 from ma_receptionniste.saisie import (
     CHAMPS_CLIENT,
     CHAMPS_FICHE,
@@ -1850,6 +1851,10 @@ def _construire_consommations(
 
     if reservation.id_channel == 0:
         addons = reservation.rest.get("addons_list")
+        # Nos propres suppléments ne reviennent que dans ancillary, avec un « par jour » sans ambiguïté.
+        supplements_locaux = [] if addons else lire_supplements_ancillary(reservation.ancillary)
+        if supplements_locaux:
+            addons = supplements_locaux
         nuits_totales = max(nuits(reservation.arrival, reservation.departure), 1)
         chambre_recurrente, dates_recurrentes = _chambre_et_dates_recurrentes(sejours)
         if isinstance(addons, list):
@@ -1859,6 +1864,8 @@ def _construire_consommations(
                 total_centimes = round(float(addon["price"]) * 100)
                 quantite_wubook = max(int(addon.get("number") or 1), 1)
                 libelle, taux_tva, recurrent, par_jour = _resoudre_addon(addon, produits_par_nom, produits_par_addon)
+                if supplements_locaux:
+                    par_jour = bool(addon["perday"])
                 qte_demandee = quantite_wubook * nuits_totales if par_jour else quantite_wubook
                 if total_centimes % qte_demandee == 0:
                     quantite = qte_demandee

@@ -1,4 +1,5 @@
 import asyncio
+from contextvars import Context
 from datetime import date, timedelta
 
 import pytest
@@ -9,6 +10,7 @@ from nicegui.testing import User
 from sqlmodel import Session, select, update
 
 from ma_receptionniste.auth import register_user
+from ma_receptionniste.cache_redis import publier_reservations_internet
 from ma_receptionniste.consultations import fiche_sejour
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import (
@@ -25,7 +27,9 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.reservations_internet import (
+    StatutReservationInternet,
     _assainir_payload_wubook,
+    definir_reservation_internet_ignoree,
     ecrire_cache_reservations_internet,
     traiter_annulation_internet,
     vider_cache_reservations_internet,
@@ -1192,3 +1196,150 @@ async def test_dialogue_ligne_brouillon_marque_chambre_occupee_par_autre_sejour(
     opts = {select_chambre._values[item["value"]]: item for item in select_chambre._props["options"]}
     assert opts[chambre_1_id]["occupee"] is False
     assert opts[chambre_2_id]["occupee"] is True
+
+
+def _publier_hors_page(hotel_id: int) -> None:
+    """Publie comme la vérification horaire : sans page, ni session, ni hôtel courant."""
+    Context().run(publier_reservations_internet, hotel_id)
+
+
+def _lien_reservations_internet(user: User) -> ui.link:
+    return next(
+        lien
+        for lien in user.find(ui.link).elements
+        if lien.props.get("href") == "/reservations-internet" and "menu-entree" in lien.classes
+    )
+
+
+async def test_voyant_menu_reservations_internet_temps_reel_et_reduction(
+    user: User, base_import, hotel_defaut_id: int
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base_import) as session:
+        register_user(session, "voyant@hotel-panorama.fr", "Réception", "panorama-voyant")
+
+    ecrire_cache_reservations_internet(
+        {
+            9701: _reservation(
+                "fetch_bookings",
+                _payload(code=9701, status=1, arrival=aujourd_hui, customer_name="Alice", customer_surname="Un"),
+            ),
+            9702: _reservation(
+                "fetch_bookings",
+                _payload(
+                    code=9702,
+                    status=1,
+                    arrival=aujourd_hui + timedelta(days=1),
+                    customer_name="Bob",
+                    customer_surname="Modif",
+                    modified_reservations=[9700],
+                ),
+            ),
+        }
+    )
+
+    await user.open("/login")
+    user.find("Email").type("voyant@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-voyant")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/dashboard")
+    await user.should_see(marker="reservations-internet-a-ajouter", retries=20)
+    pastille = next(iter(user.find(marker="reservations-internet-a-ajouter").elements))
+    assert pastille.text == "2"
+    assert pastille.props.get("aria-label") == "2 réservations à ajouter"
+    assert "menu-entree-allumee" in _lien_reservations_internet(user).classes
+
+    # Réduction puis agrandissement du menu : le voyant reste allumé
+    user.find(marker="reduire-menu").click()
+    await user.should_see(marker="reservations-internet-a-ajouter", retries=20)
+    pastille_reduite = next(iter(user.find(marker="reservations-internet-a-ajouter").elements))
+    assert pastille_reduite.text == "2"
+    assert "menu-entree-allumee" in _lien_reservations_internet(user).classes
+
+    user.find(marker="reduire-menu").click()
+    await user.should_see(marker="reservations-internet-a-ajouter", retries=20)
+    assert "menu-entree-allumee" in _lien_reservations_internet(user).classes
+
+    # Ignorer les deux réservations éteint le voyant sans recharger la page
+    definir_reservation_internet_ignoree(9701, StatutReservationInternet.nouvelle, ignoree=True)
+    for _ in range(20):
+        pastille = next(iter(user.find(marker="reservations-internet-a-ajouter").elements))
+        if pastille.text == "1":
+            break
+        await asyncio.sleep(0.05)
+    assert pastille.text == "1"
+    assert pastille.props.get("aria-label") == "1 réservation à ajouter"
+
+    definir_reservation_internet_ignoree(9702, StatutReservationInternet.modification, ignoree=True)
+    await user.should_not_see(marker="reservations-internet-a-ajouter", retries=20)
+    assert "menu-entree-allumee" not in _lien_reservations_internet(user).classes
+
+    # Une annulation seule n'allume pas le voyant
+    ecrire_cache_reservations_internet(
+        {
+            9703: _reservation(
+                "fetch_bookings",
+                _payload(
+                    code=9703,
+                    status=5,
+                    arrival=aujourd_hui,
+                    customer_name="Claire",
+                    customer_surname="Annulee",
+                    was_modified=0,
+                ),
+            )
+        }
+    )
+    _publier_hors_page(hotel_defaut_id)
+    await asyncio.sleep(0.1)
+    await user.should_not_see(marker="reservations-internet-a-ajouter", retries=10)
+    assert "menu-entree-allumee" not in _lien_reservations_internet(user).classes
+
+    # Nouvelle réservation en cache + publication : se rallume sans recharger
+    ecrire_cache_reservations_internet(
+        {
+            9704: _reservation(
+                "fetch_bookings",
+                _payload(code=9704, status=1, arrival=aujourd_hui, customer_name="David", customer_surname="Nouveau"),
+            )
+        }
+    )
+    _publier_hors_page(hotel_defaut_id)
+    await user.should_see(marker="reservations-internet-a-ajouter", retries=20)
+    pastille = next(iter(user.find(marker="reservations-internet-a-ajouter").elements))
+    assert pastille.text == "1"
+    assert "menu-entree-allumee" in _lien_reservations_internet(user).classes
+
+
+async def test_page_reservations_internet_suit_publication_sans_recharger(
+    user: User, base_import, hotel_defaut_id: int
+) -> None:
+    aujourd_hui = date.today()
+    with Session(base_import) as session:
+        register_user(session, "live-internet@hotel-panorama.fr", "Réception", "panorama-live")
+
+    await user.open("/login")
+    user.find("Email").type("live-internet@hotel-panorama.fr")
+    user.find("Mot de passe").type("panorama-live")
+    user.find("Se connecter").click()
+    await user.should_see("Aujourd'hui", retries=30)
+
+    await user.open("/reservations-internet")
+    await user.should_see("Aucun téléchargement effectué", retries=20)
+
+    ecrire_cache_reservations_internet(
+        {
+            9801: _reservation(
+                "fetch_bookings",
+                _payload(code=9801, status=1, arrival=aujourd_hui, customer_name="Emma", customer_surname="Live"),
+            )
+        }
+    )
+    _publier_hors_page(hotel_defaut_id)
+
+    await user.should_see("1 réservation en attente", retries=20)
+    tableau = next(iter(user.find(ui.table).elements))
+    assert [ligne["rcode"] for ligne in tableau.rows] == [9801]
+    assert tableau.rows[0]["client"] == "Emma Live"

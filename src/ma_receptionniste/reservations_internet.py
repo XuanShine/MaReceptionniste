@@ -2,7 +2,7 @@ import logging
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum, StrEnum
@@ -26,7 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from ma_receptionniste.cache_redis import ecrire_json, lire_json, supprimer_cle
+from ma_receptionniste.cache_redis import ecrire_json, lire_json, publier_reservations_internet, supprimer_cle
 from ma_receptionniste.consommation_recurrente import (
     chambres_du_sejour,
     definir_dates,
@@ -263,16 +263,23 @@ def _decoder_cache(valeur: Any) -> Any:
     return valeur
 
 
+def _decoder_reservations(payload: dict, *, sauf: Container[int] = ()) -> dict[int, WubookReservation]:
+    resas: dict[int, WubookReservation] = {}
+    for cle, item in (payload.get("reservations") or {}).items():
+        code = int(cle)
+        if code in sauf:
+            continue
+        resas[code] = WubookReservation.model_validate(_decoder_cache(item))
+    return resas
+
+
 def _lire_cache_reservations(hotel_id: int | None = None) -> tuple[dict[int, WubookReservation], datetime | None]:
     payload = lire_json(_cle_cache_resas(hotel_id))
     if not isinstance(payload, dict):
         return {}, None
     brut_ts = payload.get("telecharge_le")
     telecharge_le = datetime.fromisoformat(brut_ts) if isinstance(brut_ts, str) else None
-    resas: dict[int, WubookReservation] = {}
-    for cle, item in (payload.get("reservations") or {}).items():
-        resas[int(cle)] = WubookReservation.model_validate(_decoder_cache(item))
-    return resas, telecharge_le
+    return _decoder_reservations(payload), telecharge_le
 
 
 def ecrire_cache_reservations_internet(
@@ -521,6 +528,7 @@ def telecharger_reservations_wubook(
             _ecrire_cache_chambres_wubook(noms_distants, hotel_id=hid)
         elif _lire_cache_chambres_wubook(hid) is None:
             _ecrire_cache_chambres_wubook({}, hotel_id=hid, ttl_secondes=_TTL_CACHE_ECHEC_CHAMBRES_SECONDES)
+    publier_reservations_internet(hid)
     return len(nouvelles)
 
 
@@ -589,6 +597,7 @@ def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationIn
         elif not ignoree and marque is not None:
             session.delete(marque)
         session.commit()
+    publier_reservations_internet(hid)
 
 
 def traiter_annulation_internet(rcode: int) -> int | None:
@@ -743,6 +752,41 @@ def lister_reservations_internet(
 
     lignes.sort(key=lambda ligne: (ligne["date_debut"], -ligne["rcode"]))
     return lignes, telecharge_le
+
+
+def compter_reservations_internet_a_ajouter(*, aujourd_hui: date | None = None) -> int:
+    """Compte les réservations et modifications WuBook absentes du PMS et non ignorées."""
+    payload = lire_json(_cle_cache_resas())
+    if not isinstance(payload, dict) or not payload.get("reservations"):
+        return 0
+
+    with get_session() as session:
+        veille = (aujourd_hui or aujourd_hui_hotel(session)) - timedelta(days=1)
+        codes_pms = {
+            rcode
+            for rcode in session.exec(select(Reservation.rcode).where(Reservation.rcode.is_not(None)))
+            if rcode is not None
+        }
+        ignorees = {
+            (rcode, statut)
+            for rcode, statut in session.exec(
+                select(ReservationInternetIgnoree.rcode, ReservationInternetIgnoree.statut)
+            )
+        }
+
+    # Le décodage Pydantic est coûteux (~100 ms pour 300 réservations), d'où l'exclusion préalable des codes en base.
+    resas = _decoder_reservations(payload, sauf=codes_pms)
+    total = 0
+    for reservation in resas.values():
+        if reservation.arrival < veille:
+            continue
+        statut = classer_reservation_wubook(reservation)
+        if statut not in (StatutReservationInternet.nouvelle, StatutReservationInternet.modification):
+            continue
+        if (reservation.code, statut.value) in ignorees:
+            continue
+        total += 1
+    return total
 
 
 def _codes_remplaces(source: WubookReservation, codes_locaux: set[int]) -> tuple[int, ...]:
@@ -1400,6 +1444,7 @@ def enregistrer_reservation_internet(
         anciennes_periodes.update((ligne["date_debut"], ligne["date_fin"]) for ligne in sejours)
     for debut, fin in sorted(anciennes_periodes):
         signaler_modification_disponibilites(debut, fin)
+    publier_reservations_internet(hid)
     return ResultatImportInternet(reservation_id, avertissement, reservation_uuid=reservation_uuid)
 
 

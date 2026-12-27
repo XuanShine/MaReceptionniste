@@ -48,6 +48,18 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   color: #1f4e5f;
   font-weight: 600;
 }
+.menu-entree.menu-entree-allumee,
+.menu-entree.menu-entree-allumee:hover {
+  background: #fdecc8 !important;
+  color: #7c4a08;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px #e9b949, 0 0 10px rgba(233, 185, 73, 0.45);
+  position: sticky;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+}
+.menu-entree-allumee .q-badge { background: #7c4a08; color: #fff; }
 .q-drawer.menu-reduit .q-drawer__content { overflow-x: hidden; }
 .tableau-reservations-internet.q-table--dense .q-table th,
 .tableau-reservations-internet.q-table--dense .q-table td,

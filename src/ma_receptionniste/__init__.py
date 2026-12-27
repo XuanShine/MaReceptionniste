@@ -28,6 +28,10 @@ from ma_receptionniste.tarifs_wubook import (
     arreter_sync_auto_tarifs,
     demarrer_sync_auto_tarifs,
 )
+from ma_receptionniste.verification_reservations_internet import (
+    arreter_verification_reservations_internet,
+    demarrer_verification_reservations_internet,
+)
 from ma_receptionniste.whatsapp import enregistrer_routes_whatsapp
 
 _LOGGER = logging.getLogger(__name__)
@@ -171,6 +175,8 @@ def main(reload: bool = False) -> None:
     app.on_shutdown(arreter_sync_auto_disponibilites)
     app.on_startup(demarrer_sync_auto_tarifs)
     app.on_shutdown(arreter_sync_auto_tarifs)
+    app.on_startup(demarrer_verification_reservations_internet)
+    app.on_shutdown(arreter_verification_reservations_internet)
     app.on_startup(demarrer_snapshots_otb_auto)
     app.on_shutdown(arreter_snapshots_otb_auto)
     app.add_middleware(AuthMiddleware)

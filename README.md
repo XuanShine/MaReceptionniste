@@ -117,7 +117,7 @@ Variables d'environnement :
 | `PORT`         | `8080`                            |
 | `TAXE_SEJOUR_CENTIMES` | `200` : taxe de séjour par adulte et par nuit, en centimes. Les enfants en sont exonérés. |
 | `APP_ENV` | `test` par défaut : seul `prod` (ou `production`) autorise l'envoi des disponibilités et des tarifs sur WuBook |
-| `WUBOOK_SYNC_AUTO` | `1` (actif en `APP_ENV=prod` dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver) |
+| `WUBOOK_SYNC_AUTO` | `1` (actif en `APP_ENV=prod` dès que `WUBOOK_TOKEN` et `WUBOOK_LCODE` sont définis ; mettre `0` pour désactiver l'envoi automatique et la vérification horaire des réservations Internet) |
 | `WUBOOK_SYNC_DELAI_SECONDES` | `600` : délai d'attente après la dernière modification |
 | `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `600` : délai maximal entre la première modification et l'envoi automatique |
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |

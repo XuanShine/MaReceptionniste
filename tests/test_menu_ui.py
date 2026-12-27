@@ -206,11 +206,19 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     assert "/parametres/paiements" not in hrefs_parametres
     assert "/parametres/api" not in hrefs_parametres
 
+    # Les entrées du haut et du bas défilent ensemble : celles du bas ne peuvent pas masquer « Réservations Internet ».
+    defilement = next(iter(user.find(marker="menu-defilement").elements))
+    assert "overflow-y-auto" in defilement.classes
+    haut, _, bas = defilement.default_slot.children
+    assert bas is menu_bas
+    assert "/reservations-internet" in {el.props.get("href") for el in haut.descendants() if isinstance(el, ui.link)}
+    assert all("overflow-y-auto" not in bloc.classes for bloc in (haut, bas))
+
     enfants_tiroir = list(_tiroir(user).default_slot.children)
-    idx_bas = enfants_tiroir.index(menu_bas)
+    idx_defilement = enfants_tiroir.index(defilement)
     utilisateur_actif = next(iter(user.find(marker="utilisateur-actif").elements))
     idx_pied = next(i for i, enfant in enumerate(enfants_tiroir) if utilisateur_actif in enfant.descendants())
-    assert idx_pied == idx_bas + 1
+    assert idx_pied == idx_defilement + 1
 
     user.find(marker="reduire-menu").click()
     menu_bas = next(iter(user.find(marker="menu-bas").elements))

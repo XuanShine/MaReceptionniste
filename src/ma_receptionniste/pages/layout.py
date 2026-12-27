@@ -20,6 +20,7 @@ from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.composants.notifications_paiement import ControleurNotificationsPaiement
 from ma_receptionniste.pages.composants.releve import Releve
+from ma_receptionniste.pages.composants.reservations_internet import VoyantReservationsInternet
 from ma_receptionniste.pages.composants.whatsapp_outils import pastille_non_lus
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
@@ -339,6 +340,11 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
         est_admin=admin_hotel,
         fuseau=fuseau_notifs,
     )
+    voyant_internet = (
+        VoyantReservationsInternet(releve.etat_montage.hotel_id)
+        if releve.etat_montage.hotel_id is not None
+        else None
+    )
 
     reduit = _menu_reduit()
     tiroir = (
@@ -385,9 +391,13 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             )
             bouton_reduire.props["aria-label"] = texte_reduction
             info_reduire = _infobulle(bouton_reduire, texte_reduction)
-        conteneur_entrees = ui.column().classes("w-full gap-1 px-3 min-h-0 overflow-y-auto")
-        ui.space()
-        barre_bas = ui.column().classes("w-full gap-1 px-3 py-2 shrink-0").mark("menu-bas")
+        # Une seule zone défile : sinon les entrées du bas, plus nombreuses, masquent celles du haut.
+        # « contents » : l'entrée allumée reste collée dans toute la zone, pas seulement parmi les entrées du haut.
+        with ui.column().classes("w-full flex-1 min-h-0 gap-1 px-3 no-wrap overflow-y-auto") as defilement:
+            defilement.mark("menu-defilement")
+            conteneur_entrees = ui.element("div").classes("contents")
+            ui.space()
+            barre_bas = ui.column().classes("w-full gap-1 py-2 shrink-0").mark("menu-bas")
         pied = ui.row().classes("w-full items-center gap-2 px-4 py-3 border-t border-slate-200 no-wrap")
 
         def remplir_bas() -> None:
@@ -395,9 +405,10 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                 return
             est_reduit = _menu_reduit()
             barre_bas.set_visibility(admin_hotel or nb_hotels > 1 or super_admin)
-            barre_bas.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
             barre_bas.clear()
             with barre_bas:
+                if est_reduit:
+                    _separateur_menu()
                 if nb_hotels > 1:
                     _entree_menu(
                         CHEMIN_CHOIX_HOTEL,
@@ -460,7 +471,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
             if conteneur_entrees.is_deleted:
                 return
             est_reduit = _menu_reduit()
-            conteneur_entrees.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
+            defilement.classes(add="px-1" if est_reduit else "px-3", remove="px-3" if est_reduit else "px-1")
             conteneur_entrees.clear()
             with conteneur_entrees:
                 for cible, libelle, icone, cle in _entrees_principales():
@@ -471,6 +482,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                         courant=cle == actif,
                         reduit=est_reduit,
                         hotel_id=releve.etat_montage.hotel_id,
+                        voyant=voyant_internet if cible == CHEMIN_RESERVATIONS_INTERNET else None,
                     )
                 if est_reduit:
                     _separateur_menu()
@@ -560,7 +572,7 @@ def _groupe(libelle: str, icone: str, entrees: tuple[_Entree, ...], actif: str, 
 
 
 def _separateur_menu() -> None:
-    ui.element("div").classes("w-8 h-px bg-slate-200 mx-auto my-2")
+    ui.element("div").classes("w-8 h-px shrink-0 bg-slate-200 mx-auto my-2")
 
 
 def _entree_menu(
@@ -572,6 +584,7 @@ def _entree_menu(
     sous_menu: bool = False,
     reduit: bool = False,
     hotel_id: int | None = None,
+    voyant: VoyantReservationsInternet | None = None,
 ) -> None:
     if cible is None:
         style = "text-slate-300 cursor-default"
@@ -597,6 +610,8 @@ def _entree_menu(
         ui.icon(icone, size="1.25rem")
         if not reduit:
             ui.label(libelle)
+        if voyant is not None:
+            voyant.monter(conteneur, reduit=reduit)
         if cible == CHEMIN_WHATSAPP and hotel_id:
             conteneur.classes("relative")
             pastille_non_lus(hotel_id, reduit)

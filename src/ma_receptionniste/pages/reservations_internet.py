@@ -4,6 +4,7 @@ from nicegui import app, ui
 
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import format_euros
+from ma_receptionniste.pages.composants.reservations_internet import suivre_reservations_internet
 from ma_receptionniste.pages.layout import CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte, date_heure
 from ma_receptionniste.reservations_internet import (
@@ -14,7 +15,7 @@ from ma_receptionniste.reservations_internet import (
     telecharger_reservations_wubook,
     traiter_annulation_internet,
 )
-from ma_receptionniste.tenant import run_io
+from ma_receptionniste.tenant import exiger_hotel_id, run_io
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 COLONNES = [
@@ -283,6 +284,7 @@ def _texte_en_attente(lignes: list[dict]) -> str:
 
 @ui.page(CHEMIN_RESERVATIONS_INTERNET)
 async def reservations_internet() -> None:
+    hotel_id = exiger_hotel_id()
     lignes, telecharge_le = await run_io(lister_reservations_internet, afficher_ignorees=True)
     telechargement_en_cours = False
     verrou_actualisation = asyncio.Lock()
@@ -290,7 +292,13 @@ async def reservations_internet() -> None:
     async def actualiser_liste() -> None:
         nonlocal lignes, telecharge_le
         async with verrou_actualisation:
-            lignes, telecharge_le = await run_io(lister_reservations_internet, afficher_ignorees=True)
+            resultat = await run_io(lister_reservations_internet, afficher_ignorees=True)
+            if resultat is None:
+                return
+            nouvelles_lignes, nouvelle_date = resultat
+            if (nouvelles_lignes, nouvelle_date) == (lignes, telecharge_le):
+                return
+            lignes, telecharge_le = nouvelles_lignes, nouvelle_date
             libelle_telechargement.set_text(_texte_telechargement(telecharge_le))
             compteur.set_text(_texte_en_attente(lignes))
             await contenu.refresh()
@@ -419,6 +427,8 @@ async def reservations_internet() -> None:
                 recherche.bind_value_to(tableau, "filter")
 
             contenu()
+
+    suivre_reservations_internet(hotel_id, actualiser_liste)
 
     flash = app.storage.user.pop(CLE_FLASH_RESERVATION_WUBOOK, None)
     if isinstance(flash, (list, tuple)) and len(flash) == 2 and flash[0]:

@@ -93,6 +93,7 @@ _INTERVALLE_TTL_NICEGUI_SEC = 60.0
 _ABONNES_DESACTIVATION: list[Callable[[int | None, int], None]] = []
 _ABONNES_PAIEMENTS: list[Callable[[int, dict[str, Any]], None]] = []
 _ABONNES_WHATSAPP: list[Callable[[int, int | None, str], None]] = []
+_ABONNES_RESERVATIONS_INTERNET: list[Callable[[int], None]] = []
 _TACHE_PUBSUB: asyncio.Task[None] | None = None
 
 
@@ -588,6 +589,28 @@ def publier_evenement_whatsapp(hotel_id: int, conversation_id: int | None, type_
             client.publish(_cle("whatsapp:evenement"), payload)
 
 
+def enregistrer_ecoute_reservations_internet(callback: Callable[[int], None]) -> None:
+    if callback not in _ABONNES_RESERVATIONS_INTERNET:
+        _ABONNES_RESERVATIONS_INTERNET.append(callback)
+
+
+def desinscrire_ecoute_reservations_internet(callback: Callable[[int], None]) -> None:
+    with suppress(ValueError):
+        _ABONNES_RESERVATIONS_INTERNET.remove(callback)
+
+
+def publier_reservations_internet(hotel_id: int) -> None:
+    hid = int(hotel_id)
+    for callback in list(_ABONNES_RESERVATIONS_INTERNET):
+        with suppress(Exception):
+            callback(hid)
+    client = _client_texte()
+    if client is not None:
+        with suppress(Exception):
+            payload = json.dumps({"instance": _INSTANCE_ID, "hotel_id": hid})
+            client.publish(_cle("reservations-internet:evenement"), payload)
+
+
 def _traiter_message_pubsub(
     canal: str,
     brut: str,
@@ -595,6 +618,7 @@ def _traiter_message_pubsub(
     canal_comptes: str,
     canal_paiements: str,
     canal_whatsapp: str,
+    canal_reservations_internet: str | None = None,
 ) -> bool:
     donnees = json.loads(brut)
     if not isinstance(donnees, dict) or donnees.get("instance") == _INSTANCE_ID:
@@ -624,6 +648,12 @@ def _traiter_message_pubsub(
             with suppress(Exception):
                 callback(hotel_id, conversation_id, type_evt)
         return True
+    if canal_reservations_internet is not None and canal == canal_reservations_internet:
+        hotel_id = int(donnees["hotel_id"])
+        for callback in list(_ABONNES_RESERVATIONS_INTERNET):
+            with suppress(Exception):
+                callback(hotel_id)
+        return True
     return False
 
 
@@ -634,6 +664,7 @@ async def _boucle_pubsub() -> None:
     canal_comptes = _cle("comptes:desactive")
     canal_paiements = _cle("paiements:evenement")
     canal_whatsapp = _cle("whatsapp:evenement")
+    canal_reservations_internet = _cle("reservations-internet:evenement")
     while True:
         client = None
         pubsub = None
@@ -645,7 +676,7 @@ async def _boucle_pubsub() -> None:
                 socket_connect_timeout=5,
             )
             pubsub = client.pubsub()
-            await pubsub.subscribe(canal_comptes, canal_paiements, canal_whatsapp)
+            await pubsub.subscribe(canal_comptes, canal_paiements, canal_whatsapp, canal_reservations_internet)
             async for message in pubsub.listen():
                 if message.get("type") != "message":
                     continue
@@ -655,6 +686,7 @@ async def _boucle_pubsub() -> None:
                     canal_comptes=canal_comptes,
                     canal_paiements=canal_paiements,
                     canal_whatsapp=canal_whatsapp,
+                    canal_reservations_internet=canal_reservations_internet,
                 )
         except asyncio.CancelledError:
             raise

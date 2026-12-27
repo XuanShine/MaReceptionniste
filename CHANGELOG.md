@@ -9,6 +9,8 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ### Ajouté
 
+- Vérification automatique des réservations Internet toutes les heures : l'entrée « Réservations Internet » du menu
+  s'allume, avec le nombre concerné, tant que des réservations ou modifications ne sont pas dans le planning.
 - Carte « À faire » du dashboard : tâches régulières, certains jours de la semaine, et tâches ponctuelles, reportées
   tant qu'elles ne sont pas faites. Chaque tâche cochée indique qui l'a faite et quand.
 - Page « Tarifs » : prix par jour et par chambre, avec un onglet par plan tarifaire. Les plans virtuels montrent leurs
@@ -19,6 +21,8 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 - Après la création d'un lien de paiement, la fiche affiche tout de suite le lien et la fenêtre de partage, sans
   recharger la page ; même correction pour l'envoi par e-mail, l'annulation, les cautions et les remboursements.
+- Menu réduit d'un administrateur sur un écran peu haut : les entrées du haut ne sont plus masquées par celles du bas,
+  tout le menu défile ensemble. Une entrée « Réservations Internet » allumée reste toujours visible.
 
 ## [1.3.0] - 2026-12-22
 

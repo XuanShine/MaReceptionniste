@@ -24,6 +24,9 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ### Corrigé
 
+- Réservations Internet : le PMS ne dépasse plus la limite de téléchargements de WuBook. Il fait moins d'appels par
+  vérification, garde une réserve pour le bouton de téléchargement et, si la limite est atteinte, indique l'heure du
+  prochain essai.
 - Après la création d'un lien de paiement, la fiche affiche tout de suite le lien et la fenêtre de partage, sans
   recharger la page ; même correction pour l'envoi par e-mail, l'annulation, les cautions et les remboursements.
 - Menu réduit d'un administrateur sur un écran peu haut : les entrées du haut ne sont plus masquées par celles du bas,

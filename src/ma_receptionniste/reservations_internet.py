@@ -2,7 +2,7 @@ import logging
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum, StrEnum
@@ -26,7 +26,13 @@ from sqlalchemy import text
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from ma_receptionniste.cache_redis import ecrire_json, lire_json, publier_reservations_internet, supprimer_cle
+from ma_receptionniste.cache_redis import (
+    ecrire_json,
+    lire_json,
+    publier_reservations_internet,
+    supprimer_cle,
+    verrou_distribue,
+)
 from ma_receptionniste.consommation_recurrente import (
     chambres_du_sejour,
     definir_dates,
@@ -94,6 +100,14 @@ from ma_receptionniste.tenant import exiger_hotel_id
 from ma_receptionniste.wubook import ImportWubookImpossible, identifiants_wubook_hotel
 
 _FENETRE_JOURS = 60
+# WuBook tronque à 120 réservations ; viser en dessous évite de redemander la tranche.
+_RESERVATIONS_PAR_TRANCHE = 90
+_FENETRE_QUOTA = timedelta(hours=12)
+# Quota WuBook de 288 appels par 12 h et par établissement ; l'écart est réservé aux téléchargements manuels.
+PLAFOND_APPELS_MANUEL = 270
+PLAFOND_APPELS_AUTO = 200
+_PAUSE_QUOTA_REFUSE = timedelta(hours=1)
+_MOTIF_QUOTA_WUBOOK = re.compile(r"calls in the last \d+ seconds", re.IGNORECASE)
 HORIZON_JOURS_DEFAUT = 365
 _LOGGER = logging.getLogger(__name__)
 
@@ -141,6 +155,19 @@ class _PaiementBookingWubook:
 
 class ErreurImportInternet(ValueError):
     """Une réservation Internet ne peut pas être enregistrée en base."""
+
+
+class QuotaWubookAtteint(ImportWubookImpossible):
+    """Le quota WuBook de téléchargement des réservations est atteint."""
+
+    def __init__(self, reprise_le: datetime) -> None:
+        self.reprise_le = reprise_le.replace(tzinfo=UTC) if reprise_le.tzinfo is None else reprise_le.astimezone(UTC)
+        reprise_locale = self.reprise_le.astimezone(fuseau_hotel())
+        super().__init__(
+            f"La limite de téléchargements de WuBook est atteinte. "
+            f"Nouvel essai possible le {reprise_locale:%d/%m} à {reprise_locale:%H:%M}. "
+            f"La dernière liste téléchargée est conservée."
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -487,10 +514,124 @@ def _recuperer_noms_chambres_wubook(token: str, lcode: str) -> dict[int, str] | 
     return noms
 
 
+class _JournalAppels:
+    """Suit les appels fetch_bookings sur 12 h glissantes pour un établissement WuBook."""
+
+    def __init__(self, lcode: str, plafond: int, maintenant: datetime) -> None:
+        self._cle = f"wubook:appels-reservations:{lcode}"
+        self._plafond = plafond
+        self._maintenant = maintenant.replace(tzinfo=UTC) if maintenant.tzinfo is None else maintenant.astimezone(UTC)
+        self._maintenant_ts = self._maintenant.timestamp()
+        self._appels, self._bloque_jusqu_a = self._charger()
+
+    def _charger(self) -> tuple[list[float], float | None]:
+        donnees = lire_json(self._cle)
+        if not isinstance(donnees, dict):
+            return [], None
+        brut_appels = donnees.get("appels")
+        brut_blocage = donnees.get("bloque_jusqu_a")
+        if not isinstance(brut_appels, list):
+            return [], None
+        seuil = self._maintenant_ts - _FENETRE_QUOTA.total_seconds()
+        appels: list[float] = []
+        for ts in brut_appels:
+            if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+                return [], None
+            if float(ts) > seuil:
+                appels.append(float(ts))
+        appels.sort()
+        if brut_blocage is None:
+            bloque_jusqu_a = None
+        elif (
+            isinstance(brut_blocage, bool)
+            or not isinstance(brut_blocage, (int, float))
+            or not math.isfinite(brut_blocage)
+        ):
+            return [], None
+        else:
+            bloque_jusqu_a = float(brut_blocage) if float(brut_blocage) > self._maintenant_ts else None
+        return appels, bloque_jusqu_a
+
+    def _enregistrer(self) -> None:
+        ecrire_json(
+            self._cle,
+            {"appels": self._appels, "bloque_jusqu_a": self._bloque_jusqu_a},
+            ttl_secondes=int(_FENETRE_QUOTA.total_seconds()),
+        )
+
+    def verifier(self, nb_appels: int) -> None:
+        if self._bloque_jusqu_a is not None and self._bloque_jusqu_a > self._maintenant_ts:
+            raise QuotaWubookAtteint(datetime.fromtimestamp(self._bloque_jusqu_a, UTC))
+        if len(self._appels) + nb_appels > self._plafond and self._appels:
+            a_liberer = len(self._appels) + nb_appels - self._plafond
+            indice = min(a_liberer - 1, len(self._appels) - 1)
+            raise QuotaWubookAtteint(datetime.fromtimestamp(self._appels[indice], UTC) + _FENETRE_QUOTA)
+
+    def enregistrer_appel(self) -> None:
+        self.verifier(1)
+        self._appels.append(self._maintenant_ts)
+        self._enregistrer()
+
+    def bloquer(self) -> datetime:
+        reprise = self._maintenant + _PAUSE_QUOTA_REFUSE
+        self._bloque_jusqu_a = reprise.timestamp()
+        self._enregistrer()
+        return reprise
+
+
+def _planifier_tranches(debut: date, fin: date, arrivees: Iterable[date]) -> list[tuple[date, date]]:
+    if debut > fin:
+        return []
+    par_jour = Counter(jour for jour in arrivees if debut <= jour <= fin)
+    tranches: list[tuple[date, date]] = []
+    tranche_debut = debut
+    nb_jours = 1
+    nb_resas = par_jour[debut]
+    jour = debut + timedelta(days=1)
+    while jour <= fin:
+        du_jour = par_jour[jour]
+        if nb_jours >= _FENETRE_JOURS or nb_resas + du_jour > _RESERVATIONS_PAR_TRANCHE:
+            tranches.append((tranche_debut, jour - timedelta(days=1)))
+            tranche_debut = jour
+            nb_jours = 1
+            nb_resas = du_jour
+        else:
+            nb_jours += 1
+            nb_resas += du_jour
+        jour += timedelta(days=1)
+    tranches.append((tranche_debut, fin))
+    return tranches
+
+
+def _arrivees_en_cache(hotel_id: int | None = None) -> list[date]:
+    try:
+        payload = lire_json(_cle_cache_resas(hotel_id))
+    except Exception:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    brut_resas = payload.get("reservations")
+    if not isinstance(brut_resas, dict):
+        return []
+    arrivees: list[date] = []
+    for item in brut_resas.values():
+        if not isinstance(item, dict) or "arrival" not in item:
+            continue
+        try:
+            arrivee = _decoder_cache(item["arrival"])
+        except Exception:
+            continue
+        if type(arrivee) is date:
+            arrivees.append(arrivee)
+    return arrivees
+
+
 def telecharger_reservations_wubook(
     *,
     aujourd_hui: date | None = None,
     horizon_jours: int = HORIZON_JOURS_DEFAUT,
+    plafond_appels: int = PLAFOND_APPELS_MANUEL,
+    maintenant: datetime | None = None,
 ) -> int:
     hid = exiger_hotel_id()
     identifiants = identifiants_wubook_hotel(hid)
@@ -498,18 +639,59 @@ def telecharger_reservations_wubook(
         raise ImportWubookImpossible("Configurez les identifiants WuBook (LCODE et token) avant le téléchargement")
     token, lcode = identifiants
 
+    verrou_acquis = False
+    try:
+        with verrou_distribue(f"wubook:telechargement-internet:{lcode}", ttl_secondes=300, attente_max=60):
+            verrou_acquis = True
+            return _telecharger_sous_verrou(
+                hid,
+                token=token,
+                lcode=lcode,
+                aujourd_hui=aujourd_hui,
+                horizon_jours=horizon_jours,
+                plafond_appels=plafond_appels,
+                maintenant=maintenant,
+            )
+    except TimeoutError as erreur:
+        if not verrou_acquis:
+            raise ImportWubookImpossible(
+                "Un téléchargement WuBook est déjà en cours. Réessayez dans un instant."
+            ) from erreur
+        raise
+
+
+def _telecharger_sous_verrou(
+    hid: int,
+    *,
+    token: str,
+    lcode: str,
+    aujourd_hui: date | None,
+    horizon_jours: int,
+    plafond_appels: int,
+    maintenant: datetime | None,
+) -> int:
     reference = aujourd_hui or aujourd_hui_hotel()
     debut = reference - timedelta(days=1)
     fin = reference + timedelta(days=horizon_jours)
+
+    journal = _JournalAppels(lcode, plafond_appels, datetime.now(UTC) if maintenant is None else maintenant)
+    tranches = _planifier_tranches(debut, fin, _arrivees_en_cache(hid))
+    journal.verifier(len(tranches))
 
     client = _ClientWubook()
     client.token = token
     client.lcode = lcode
     try:
-        nouvelles = _recuperer_plage(client, debut, fin)
+        nouvelles = _recuperer_plage(client, tranches, avant_appel=journal.enregistrer_appel)
+    except QuotaWubookAtteint:
+        raise
     except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
-        _LOGGER.exception("Échec du téléchargement des réservations WuBook")
         detail = _resumer_erreur_wubook(erreur, secret=token)
+        if _MOTIF_QUOTA_WUBOOK.search(str(erreur)):
+            _LOGGER.warning("Quota WuBook atteint lors du téléchargement des réservations (%s)", detail)
+            reprise = journal.bloquer()
+            raise QuotaWubookAtteint(reprise) from erreur
+        _LOGGER.exception("Échec du téléchargement des réservations WuBook")
         raise ImportWubookImpossible(
             f"Impossible de télécharger les réservations WuBook ({detail}). Le cache précédent est conservé."
         ) from erreur
@@ -532,13 +714,15 @@ def telecharger_reservations_wubook(
     return len(nouvelles)
 
 
-def _recuperer_plage(client: FetchingReservations, debut: date, fin: date) -> dict[int, WubookReservation]:
+def _recuperer_plage(
+    client: FetchingReservations,
+    tranches: Iterable[tuple[date, date]],
+    *,
+    avant_appel: Callable[[], None],
+) -> dict[int, WubookReservation]:
     collectees: dict[int, WubookReservation] = {}
-    curseur = debut
-    while curseur <= fin:
-        tranche_fin = min(curseur + timedelta(days=_FENETRE_JOURS - 1), fin)
-        _recuperer_tranche(client, curseur, tranche_fin, collectees)
-        curseur = tranche_fin + timedelta(days=1)
+    for debut, fin in tranches:
+        _recuperer_tranche(client, debut, fin, collectees, avant_appel=avant_appel)
     return collectees
 
 
@@ -547,12 +731,15 @@ def _recuperer_tranche(
     debut: date,
     fin: date,
     collectees: dict[int, WubookReservation],
+    *,
+    avant_appel: Callable[[], None],
 ) -> None:
+    avant_appel()
     lot = client.fetch_bookings(debut, fin, axis="arrival")
     if lot.overflow and debut < fin:
         milieu = debut + timedelta(days=(fin - debut).days // 2)
-        _recuperer_tranche(client, debut, milieu, collectees)
-        _recuperer_tranche(client, milieu + timedelta(days=1), fin, collectees)
+        _recuperer_tranche(client, debut, milieu, collectees, avant_appel=avant_appel)
+        _recuperer_tranche(client, milieu + timedelta(days=1), fin, collectees, avant_appel=avant_appel)
         return
     for reservation in lot.reservations:
         collectees[reservation.code] = reservation

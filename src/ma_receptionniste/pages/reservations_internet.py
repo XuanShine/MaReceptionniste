@@ -9,6 +9,7 @@ from ma_receptionniste.pages.layout import CHEMIN_RESERVATIONS_INTERNET, etat_vi
 from ma_receptionniste.pages.theme import date_courte, date_heure
 from ma_receptionniste.reservations_internet import (
     ErreurImportInternet,
+    QuotaWubookAtteint,
     StatutReservationInternet,
     definir_reservation_internet_ignoree,
     lister_reservations_internet,
@@ -312,6 +313,9 @@ async def reservations_internet() -> None:
         try:
             total = await run_io(telecharger_reservations_wubook)
             await actualiser_liste()
+        except QuotaWubookAtteint as erreur:
+            ui.notify(str(erreur), type="warning")
+            return
         except ImportWubookImpossible as erreur:
             ui.notify(str(erreur), type="negative")
             return

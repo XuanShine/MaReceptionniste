@@ -17,6 +17,7 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.reservations_internet import (
+    QuotaWubookAtteint,
     StatutReservationInternet,
     _assainir_payload_wubook,
     compter_reservations_internet_a_ajouter,
@@ -314,3 +315,108 @@ def test_publication_reservations_internet_et_pubsub(
         assert recus == [99]
     finally:
         cache_redis.desinscrire_ecoute_reservations_internet(abonnee)
+
+
+def test_verifier_reservations_internet_espace_les_echecs_consecutifs(base, monkeypatch: pytest.MonkeyPatch) -> None:
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    echouer = True
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        if echouer:
+            raise Fault(500, "WuBook indisponible")
+        return DatedBatch(reservations=())
+
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    with pytest.raises(ImportWubookImpossible):
+        verifier_reservations_internet(maintenant=t0)
+
+    # Premier échec : reprise à 15 min.
+    assert verifier_reservations_internet(maintenant=t0 + timedelta(minutes=14)) is False
+    t1 = t0 + timedelta(minutes=15)
+    with pytest.raises(ImportWubookImpossible):
+        verifier_reservations_internet(maintenant=t1)
+
+    # Deuxième échec consécutif : reprise espacée à 1 h.
+    assert verifier_reservations_internet(maintenant=t1 + timedelta(minutes=15)) is False
+    assert verifier_reservations_internet(maintenant=t1 + timedelta(minutes=59)) is False
+    echouer = False
+    t2 = t1 + timedelta(hours=1)
+    assert verifier_reservations_internet(maintenant=t2) is True
+
+    # Après un succès, un nouvel échec revient à une reprise à 15 min.
+    echouer = True
+    t3 = t2 + timedelta(hours=1)
+    with pytest.raises(ImportWubookImpossible):
+        verifier_reservations_internet(maintenant=t3)
+    assert verifier_reservations_internet(maintenant=t3 + timedelta(minutes=14)) is False
+    echouer = False
+    assert verifier_reservations_internet(maintenant=t3 + timedelta(minutes=15)) is True
+
+
+def test_simulation_24h_echec_permanent_au_7e_appel_respecte_quota_wubook(
+    base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    horodatages_appels: list[datetime] = []
+    courant: datetime = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    appel_dans_tentative = 0
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        nonlocal appel_dans_tentative
+        horodatages_appels.append(courant)
+        appel_dans_tentative += 1
+        if appel_dans_tentative >= 7:
+            raise Fault(500, "Erreur sur la 7e tranche")
+        return DatedBatch(reservations=())
+
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    t0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    for pas in range(24 * 4 + 1):
+        courant = t0 + timedelta(minutes=15 * pas)
+        appel_dans_tentative = 0
+        try:
+            verifier_reservations_internet(maintenant=courant)
+        except ImportWubookImpossible:
+            pass
+
+    assert horodatages_appels
+    for ts in horodatages_appels:
+        debut_fenetre = ts - timedelta(hours=12)
+        dans_fenetre = sum(1 for autre in horodatages_appels if debut_fenetre < autre <= ts)
+        assert dans_fenetre <= 288
+
+
+def test_verifier_reservations_internet_quota_refuse_attend_la_reprise(base, monkeypatch: pytest.MonkeyPatch) -> None:
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    refuser = True
+    appels = 0
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        nonlocal appels
+        appels += 1
+        if refuser:
+            raise ConnectionError(
+                "fetch_bookings failed (-21): More than 288 (299+) fetch_bookings() calls "
+                "in the last 43200 seconds for 123456 (client=1.2.3.4)."
+            )
+        return DatedBatch(reservations=())
+
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    with pytest.raises(QuotaWubookAtteint) as exc_info:
+        verifier_reservations_internet(maintenant=t0)
+    reprise = exc_info.value.reprise_le
+    assert reprise == t0 + timedelta(hours=1)
+    assert appels == 1
+
+    assert verifier_reservations_internet(maintenant=t0 + timedelta(minutes=15)) is False
+    assert verifier_reservations_internet(maintenant=reprise - timedelta(minutes=1)) is False
+    assert appels == 1
+
+    refuser = False
+    assert verifier_reservations_internet(maintenant=reprise) is True
+    assert appels > 1

@@ -152,6 +152,9 @@ def lister_reservations_api(
     `hebergement_centimes` (chambre brute), `remises_centimes` (≤ 0), `hebergement_net_centimes`
     (chambre seule remises déduites), `taxe_sejour_centimes` et `consommations_centimes` (hors remises).
 
+    `sejours` détaille chaque séjour : `chambre`, `date_debut`, `date_fin` (jour du départ) et `montant_centimes`
+    (chambre brute, avant remises). Il les contient tous, même quand `jour` limite `chambres`, et aucun nom de client.
+
     Avec une clé anonymisée, `client` vaut `null` et le filtre `client_id` est refusé.
     Scope requis : `reservations:read`.
     """

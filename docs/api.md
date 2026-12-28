@@ -45,7 +45,7 @@ Depuis l’entrée **API** (`/parametres/api`) en bas du menu latéral, un admin
 
 Une clé cochée **anonymisée** (`cle_api.anonymisee`, exposé par `/moi` dans `cle.anonymisee`) reste limitée par ses scopes et, en plus, n’accède qu’aux routes qui n’exposent aucune donnée personnelle :
 
-- `GET /reservations` : le champ `client` vaut `null` et le filtre `client_id` est refusé ;
+- `GET /reservations` : le champ `client` vaut `null`, le filtre `client_id` est refusé et `sejours` ne contient aucun nom ;
 - `GET /encaissements`, `GET /dashboard/pilotage`, `GET /dashboard/petits-dejeuners` ;
 - `GET /hotel`, la structure des chambres (`/chambres`, `/types-chambre`, `/chambres-virtuelles`, `/occupations`), les lectures de tarifs (`GET /tarifs/*`) et les catalogues (`/produits`, `/taxes-sejour`, `/etiquettes`, `/modes-paiement`).
 
@@ -378,7 +378,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 | Méthode | Chemin | Scope requis | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/reservations` | `reservations:read` | Liste paginée (`statut`, `client_id`, `rcode`, `partenaire`, `date_debut`, `date_fin`, `jour`, date de réservation `reservee_du`–`reservee_au` incluse, `limit`, `offset`) ; chaque ligne donne `rcode`, `date_creation`, `date_reservation`, `annulee_le`, `encaisse_centimes`, `hebergement_centimes`, `remises_centimes`, `hebergement_net_centimes`, `taxe_sejour_centimes`, `consommations_centimes` |
+| `GET` | `/api/v1/reservations` | `reservations:read` | Liste paginée (`statut`, `client_id`, `rcode`, `partenaire`, `date_debut`, `date_fin`, `jour`, date de réservation `reservee_du`–`reservee_au` incluse, `limit`, `offset`) ; chaque ligne donne `rcode`, `date_creation`, `date_reservation`, `annulee_le`, `encaisse_centimes`, `hebergement_centimes`, `remises_centimes`, `hebergement_net_centimes`, `taxe_sejour_centimes`, `consommations_centimes` et `sejours` (tous les séjours, avec `chambre`, `date_debut`, `date_fin`, `montant_centimes` avant remises) |
 | `POST` | `/api/v1/reservations` | `reservations:write` | Création atomique d’une réservation et de ses séjours initiaux |
 | `GET` | `/api/v1/reservations/{reservation_uuid}` | `reservations:read` | Fiche séjour complète (réservation, client, lignes, consommations, règlements, totaux, historique) |
 | `PATCH` | `/api/v1/reservations/{reservation_uuid}` | `reservations:write` | Modification partielle de la fiche réservation (et champs client liés si rattaché) |

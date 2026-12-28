@@ -251,3 +251,66 @@ async def test_api_marketing_dates_encaissements_dashboard_petits_dejeuners_et_a
         ("/api/v1/dashboard/petits-dejeuners", {"du": "2026-07-10", "au": "2026-07-12"}),
     ):
         assert (await http.get(chemin, headers=headers_anonyme, params=params)).status_code == 200, chemin
+
+
+async def test_api_reservations_detaille_les_sejours_sans_nom(
+    user: NiceguiUser,
+    base,
+    hotel_defaut_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers, headers_anonyme = _preparer_cles(base, hotel_defaut_id, monkeypatch)
+    http = user.http_client
+    chambres = [
+        (await http.post("/api/v1/chambres", headers=headers, json={"nom": nom})).json()["id"] for nom in ("201", "202")
+    ]
+    # Changement de chambre le 12 juillet : une seule chambre occupée chaque nuit. Le second séjour est saisi d'abord.
+    creation = await http.post(
+        "/api/v1/reservations",
+        headers=headers,
+        json={
+            "nom_occupant": "DUPONT",
+            "sejours": [
+                {
+                    "chambre_id": chambres[1],
+                    "date_debut": "2026-07-12",
+                    "date_fin": "2026-07-13",
+                    "nom_client": "SECRETNOM",
+                    "prix_nuit_centimes": 8000,
+                },
+                {
+                    "chambre_id": chambres[0],
+                    "date_debut": "2026-07-10",
+                    "date_fin": "2026-07-12",
+                    "nom_client": "SECRETNOM",
+                    "prix_nuit_centimes": 10000,
+                },
+            ],
+        },
+    )
+    assert creation.status_code == 201
+    remise = await http.post(
+        f"/api/v1/reservations/{creation.json()['uuid']}/consommations",
+        headers=headers,
+        json={"libelle": "Discount", "quantite": 1, "prix_unitaire_centimes": -1500},
+    )
+    assert remise.status_code == 201
+
+    attendu = [
+        {"chambre": "201", "date_debut": "2026-07-10", "date_fin": "2026-07-12", "montant_centimes": 20000},
+        {"chambre": "202", "date_debut": "2026-07-12", "date_fin": "2026-07-13", "montant_centimes": 8000},
+    ]
+    [ligne] = (await http.get("/api/v1/reservations", headers=headers)).json()["items"]
+    assert ligne["sejours"] == attendu
+    assert ligne["hebergement_centimes"] == 28000
+    assert ligne["hebergement_net_centimes"] == 26500
+
+    anonyme = await http.get("/api/v1/reservations", headers=headers_anonyme)
+    assert anonyme.json()["items"][0]["client"] is None
+    assert anonyme.json()["items"][0]["sejours"] == attendu
+    assert "SECRETNOM" not in anonyme.text and "DUPONT" not in anonyme.text
+
+    # Le filtre `jour` limite `chambres`, jamais `sejours`.
+    [du_jour] = (await http.get("/api/v1/reservations", headers=headers, params={"jour": "2026-07-10"})).json()["items"]
+    assert du_jour["chambres"] == "201"
+    assert du_jour["sejours"] == attendu

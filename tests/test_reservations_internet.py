@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 from xmlrpc.client import Fault
 
@@ -46,11 +46,15 @@ from ma_receptionniste.models import (
     TypeChambre,
 )
 from ma_receptionniste.reservations_internet import (
+    PLAFOND_APPELS_AUTO,
+    PLAFOND_APPELS_MANUEL,
     STATUT_RESERVATION_INTERNET,
     ErreurImportInternet,
+    QuotaWubookAtteint,
     StatutReservationInternet,
     _assainir_payload_wubook,
     _ClientWubook,
+    _planifier_tranches,
     classer_reservation_wubook,
     definir_reservation_internet_ignoree,
     ecrire_cache_reservations_internet,
@@ -2194,3 +2198,195 @@ def test_modification_wubook_preserve_partenaire_si_fount_inconnu_ou_absent(
         dossier_maj = session.get(Reservation, dossier_id)
         assert dossier_maj is not None
         assert dossier_maj.partenaire == partenaire_attendu
+
+
+def _verifier_couverture_tranches(tranches: list[tuple[date, date]], debut: date, fin: date) -> None:
+    assert tranches
+    assert tranches[0][0] == debut
+    assert tranches[-1][1] == fin
+    for i, (d, f) in enumerate(tranches):
+        assert d <= f
+        if i > 0:
+            assert d == tranches[i - 1][1] + timedelta(days=1)
+
+
+def test_planifier_tranches_sans_arrivees_conserve_decoupage_60_jours() -> None:
+    debut = date(2026, 11, 28)
+    fin = debut + timedelta(days=366)  # 367 jours inclus
+
+    tranches = _planifier_tranches(debut, fin, [])
+
+    assert len(tranches) == 7
+    _verifier_couverture_tranches(tranches, debut, fin)
+    assert [(f - d).days + 1 for d, f in tranches] == [60, 60, 60, 60, 60, 60, 7]
+
+
+def test_planifier_tranches_arrivees_denses_et_jour_sature() -> None:
+    debut = date(2026, 7, 1)
+    fin = debut + timedelta(days=29)
+    arrivees_denses = [debut + timedelta(days=j) for j in range(30) for _ in range(10)]
+
+    tranches = _planifier_tranches(debut, fin, arrivees_denses)
+    _verifier_couverture_tranches(tranches, debut, fin)
+    for d, f in tranches:
+        assert sum(1 for jour in arrivees_denses if d <= jour <= f) <= 90
+
+    # Un seul jour au-dessus de 90 réservations forme sa propre tranche, même suivi d'un jour vide.
+    jour_sature = debut + timedelta(days=2)
+    arrivees_saturees = [debut] * 5 + [jour_sature] * 95 + [debut + timedelta(days=4)] * 5
+    tranches_saturees = _planifier_tranches(debut, debut + timedelta(days=4), arrivees_saturees)
+    _verifier_couverture_tranches(tranches_saturees, debut, debut + timedelta(days=4))
+    assert (jour_sature, jour_sature) in tranches_saturees
+
+
+def test_telecharger_utilise_cache_pour_eviter_overflows_au_second_appel(monkeypatch) -> None:
+    aujourd_hui = date(2026, 7, 2)
+    veille = aujourd_hui - timedelta(days=1)
+    toutes = [
+        _resa_wubook(code=95000 + j * 10 + k, arrival=veille + timedelta(days=j))
+        for j in range(30)
+        for k in range(10)
+    ]
+
+    appels: list[tuple[date, date, bool]] = []
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        filtrees = [r for r in toutes if dfrom <= r.arrival <= dto]
+        lot = DatedBatch(reservations=tuple(filtrees[:FETCH_CAP]))
+        appels.append((dfrom, dto, lot.overflow))
+        return lot
+
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    t0 = datetime(2026, 7, 2, 10, 0, tzinfo=UTC)
+    total_1 = telecharger_reservations_wubook(aujourd_hui=aujourd_hui, horizon_jours=28, maintenant=t0)
+    appels_1 = list(appels)
+    appels.clear()
+
+    total_2 = telecharger_reservations_wubook(
+        aujourd_hui=aujourd_hui, horizon_jours=28, maintenant=t0 + timedelta(minutes=5)
+    )
+    appels_2 = list(appels)
+
+    assert total_1 == len(toutes)
+    assert total_2 == total_1
+    assert any(overflow for _, _, overflow in appels_1)
+    assert len(appels_2) < len(appels_1)
+    assert not any(overflow for _, _, overflow in appels_2)
+
+
+def test_quota_refuse_par_wubook_bloque_pendant_une_heure_et_conserve_cache(base, monkeypatch) -> None:
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+
+    mode = "ok"
+    appels = 0
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        nonlocal appels
+        appels += 1
+        if mode == "quota":
+            raise ConnectionError(
+                "fetch_bookings failed (-21): More than 288 (299+) fetch_bookings() calls "
+                "in the last 43200 seconds for 123456 (client=1.2.3.4). Please wait."
+            )
+        return DatedBatch(reservations=(_resa_wubook(code=7101 if mode == "ok" else 7102),))
+
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    assert telecharger_reservations_wubook(horizon_jours=1, maintenant=t0) == 1
+    assert obtenir_reservation_internet(7101) is not None
+
+    mode = "quota"
+    t_refus = t0 + timedelta(minutes=10)
+    with pytest.raises(QuotaWubookAtteint) as exc_info:
+        telecharger_reservations_wubook(horizon_jours=1, maintenant=t_refus)
+    assert exc_info.value.reprise_le == t_refus + timedelta(hours=1)
+    assert obtenir_reservation_internet(7101) is not None
+
+    appels_avant_blocage = appels
+    with pytest.raises(QuotaWubookAtteint) as exc_bloque:
+        telecharger_reservations_wubook(horizon_jours=1, maintenant=t_refus + timedelta(minutes=30))
+    assert exc_bloque.value.reprise_le == t_refus + timedelta(hours=1)
+    assert appels == appels_avant_blocage
+
+    mode = "reprise"
+    assert telecharger_reservations_wubook(horizon_jours=1, maintenant=t_refus + timedelta(hours=1)) == 1
+    assert appels == appels_avant_blocage + 1
+    assert obtenir_reservation_internet(7102) is not None
+
+
+def test_erreur_concurrence_wubook_code_21_nest_pas_traitee_comme_quota(base, monkeypatch) -> None:
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    echouer = True
+    appels = 0
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        nonlocal appels
+        appels += 1
+        if echouer:
+            raise ConnectionError("fetch_bookings failed (-21): too many concurrent calls for the same property")
+        return DatedBatch(reservations=(_resa_wubook(code=7201),))
+
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    with pytest.raises(ImportWubookImpossible) as exc_info:
+        telecharger_reservations_wubook(horizon_jours=1, maintenant=t0)
+    assert not isinstance(exc_info.value, QuotaWubookAtteint)
+
+    echouer = False
+    assert telecharger_reservations_wubook(horizon_jours=1, maintenant=t0 + timedelta(seconds=5)) == 1
+    assert appels == 2
+
+
+def test_journal_plafond_auto_manuel_et_expiration_12h(base, monkeypatch) -> None:
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
+    appels = 0
+
+    def faux_fetch_bookings(self, dfrom: date, dto: date, *, axis: str = "created") -> DatedBatch:
+        nonlocal appels
+        appels += 1
+        return DatedBatch(reservations=())
+
+    monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
+
+    t0 = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    # 70 appels à t0, puis 126 appels à t0 + 1 h = 196 appels sur la fenêtre de 12 h.
+    for _ in range(10):
+        telecharger_reservations_wubook(maintenant=t0)
+    t1 = t0 + timedelta(hours=1)
+    for _ in range(18):
+        telecharger_reservations_wubook(maintenant=t1)
+    assert appels == 196
+
+    # À t0 + 2 h, un téléchargement auto (7 tranches -> 203 > 200) est refusé sans aucun appel réseau.
+    t2 = t0 + timedelta(hours=2)
+    with pytest.raises(QuotaWubookAtteint) as exc_auto:
+        telecharger_reservations_wubook(plafond_appels=PLAFOND_APPELS_AUTO, maintenant=t2)
+    assert appels == 196
+    assert exc_auto.value.reprise_le == t0 + timedelta(hours=12)
+
+    # Le téléchargement manuel dispose encore de sa réserve jusqu'à 270 appels.
+    assert telecharger_reservations_wubook(plafond_appels=PLAFOND_APPELS_MANUEL, maintenant=t2) == 0
+    assert appels == 203
+
+    # On atteint 266 appels ; un nouvel essai manuel (266 + 7 > 270) est refusé sans appel.
+    for _ in range(9):
+        telecharger_reservations_wubook(plafond_appels=PLAFOND_APPELS_MANUEL, maintenant=t2)
+    assert appels == 266
+    with pytest.raises(QuotaWubookAtteint) as exc_manuel:
+        telecharger_reservations_wubook(plafond_appels=PLAFOND_APPELS_MANUEL, maintenant=t2 + timedelta(minutes=10))
+    assert appels == 266
+    assert exc_manuel.value.reprise_le == t0 + timedelta(hours=12)
+
+    # 12 h après t0, les 70 appels de t0 sortent de la fenêtre : le manuel repart.
+    assert (
+        telecharger_reservations_wubook(plafond_appels=PLAFOND_APPELS_MANUEL, maintenant=t0 + timedelta(hours=12)) == 0
+    )
+    assert appels == 273
+
+    # 12 h après t1, les 126 appels de t1 sortent aussi : l'automatique repart.
+    assert telecharger_reservations_wubook(plafond_appels=PLAFOND_APPELS_AUTO, maintenant=t1 + timedelta(hours=12)) == 0
+    assert appels == 280

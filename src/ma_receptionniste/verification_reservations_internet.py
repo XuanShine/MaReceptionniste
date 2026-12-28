@@ -9,14 +9,18 @@ from ma_receptionniste.cache_redis import ecrire_json, lire_json, verrou_distrib
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.disponibilites_wubook import _wubook_sync_auto_global, est_instance_production
 from ma_receptionniste.models import Hotel
-from ma_receptionniste.reservations_internet import telecharger_reservations_wubook
+from ma_receptionniste.reservations_internet import (
+    PLAFOND_APPELS_AUTO,
+    QuotaWubookAtteint,
+    telecharger_reservations_wubook,
+)
 from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id
 from ma_receptionniste.wubook import ImportWubookImpossible
 
 _LOGGER = logging.getLogger(__name__)
 
 INTERVALLE_VERIFICATION = timedelta(hours=1)
-# WuBook limite fetch_bookings à 288 appels par 12 h, et une vérification en fait environ 7.
+# WuBook limite fetch_bookings à 288 appels par 12 h ; au-delà d'un premier échec, la reprise passe à 1 h.
 DELAI_REPRISE_ECHEC = timedelta(minutes=15)
 PAS_BOUCLE_SECONDES = 30.0
 
@@ -31,8 +35,18 @@ def _utc(moment: datetime) -> datetime:
     return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
-def _programmer(hotel_id: int, moment: datetime) -> None:
-    ecrire_json(_cle_etat(hotel_id), {"prochaine_le": _utc(moment).isoformat()})
+def _programmer(hotel_id: int, moment: datetime, *, echecs: int = 0) -> None:
+    ecrire_json(_cle_etat(hotel_id), {"prochaine_le": _utc(moment).isoformat(), "echecs": max(int(echecs), 0)})
+
+
+def _echecs_consecutifs(hotel_id: int) -> int:
+    etat = lire_json(_cle_etat(hotel_id))
+    if not isinstance(etat, dict):
+        return 0
+    valeur = etat.get("echecs")
+    if isinstance(valeur, bool) or not isinstance(valeur, int) or valeur < 0:
+        return 0
+    return valeur
 
 
 def verification_due(hotel_id: int, *, maintenant: datetime | None = None) -> bool:
@@ -56,10 +70,16 @@ def verifier_reservations_internet(*, maintenant: datetime | None = None) -> boo
     with verrou_distribue(f"wubook:verification-internet:{hid}", ttl_secondes=300, attente_max=0):
         if not verification_due(hid, maintenant=ref):
             return False
+        echecs_precedents = _echecs_consecutifs(hid)
+        delai_echec = DELAI_REPRISE_ECHEC if echecs_precedents == 0 else INTERVALLE_VERIFICATION
         # Écrit l'échéance de reprise avant l'appel pour éviter une boucle en cas d'échec ou d'arrêt brutal.
-        _programmer(hid, ref + DELAI_REPRISE_ECHEC)
-        telecharger_reservations_wubook()
-        _programmer(hid, ref + INTERVALLE_VERIFICATION)
+        _programmer(hid, ref + delai_echec, echecs=echecs_precedents + 1)
+        try:
+            telecharger_reservations_wubook(plafond_appels=PLAFOND_APPELS_AUTO, maintenant=ref)
+        except QuotaWubookAtteint as erreur:
+            _programmer(hid, max(erreur.reprise_le, ref + DELAI_REPRISE_ECHEC), echecs=echecs_precedents)
+            raise
+        _programmer(hid, ref + INTERVALLE_VERIFICATION, echecs=0)
         return True
 
 

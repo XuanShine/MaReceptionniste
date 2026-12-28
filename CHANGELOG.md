@@ -17,6 +17,11 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
   prix calculés et leur écart, et une chambre peut suivre le prix d'une autre à une variation près. Un bouton télécharge
   les chambres, les plans et les prix de WuBook ; un autre explique les différences et demande dans quel sens les régler.
 
+### Modifié
+
+- « Nouvelle réservation » crée de nouveau un brouillon de réservation vide et ouvre sa fiche, même quand WuBook est
+  configuré.
+
 ### Corrigé
 
 - Après la création d'un lien de paiement, la fiche affiche tout de suite le lien et la fenêtre de partage, sans

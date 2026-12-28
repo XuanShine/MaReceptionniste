@@ -163,6 +163,28 @@ async def test_sans_wubook_clic_nouvelle_reservation_garde_fiche_locale_vide(use
         assert len(session.exec(select(Reservation)).all()) == 1
 
 
+async def test_avec_wubook_les_boutons_creent_un_brouillon_local_vide(user: User, base, monkeypatch) -> None:
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-test", plan_tarifaire_id=231177)
+    compteur = _mock_lecture_wubook(monkeypatch, date.today())
+
+    await _connecter(user, base)
+    user.find("Nouvelle réservation").click()
+    await user.should_see("Fiche séjour", retries=30)
+    await user.should_see(marker="client-vide")
+
+    await user.open("/reservations")
+    user.find(marker="creer-reservation").click()
+    await user.should_see("Fiche séjour", retries=30)
+    await user.should_see(marker="client-vide")
+
+    assert compteur == {"rooms": 0, "dispo": 0, "prix": 0}
+    with Session(base) as session:
+        reservations = session.exec(select(Reservation)).all()
+        assert len(reservations) == 2
+        assert all(reservation.client_id is None for reservation in reservations)
+        assert session.exec(select(Sejour)).all() == []
+
+
 async def test_avec_wubook_ouverture_masque_formulaire_et_actualiser_affiche_tableau(
     user: User, base, monkeypatch
 ) -> None:
@@ -171,7 +193,7 @@ async def test_avec_wubook_ouverture_masque_formulaire_et_actualiser_affiche_tab
     compteur = _mock_lecture_wubook(monkeypatch, date.today(), avail_100=2, avail_102=0)
 
     await _connecter(user, base)
-    user.find("Nouvelle réservation").click()
+    await user.open("/nouvelle-reservation")
     await user.should_see("Nouvelle réservation (WuBook)", retries=30)
     await user.should_see(marker="bandeau-wubook-hors-prod")
     await user.should_see(marker="resa-wb-rechercher")
@@ -353,7 +375,7 @@ async def test_avec_wubook_prod_surbooking_multi_pension_et_email_confirmation(
     monkeypatch.setattr(FetchingReservations, "fetch_bookings", faux_fetch_bookings)
 
     await _connecter(user, base)
-    user.find("Nouvelle réservation").click()
+    await user.open("/nouvelle-reservation")
     await user.should_see(marker="resa-wb-rechercher", retries=30)
     user.find(marker="resa-wb-rechercher").click()
     await user.should_see("Double Standard", retries=20)

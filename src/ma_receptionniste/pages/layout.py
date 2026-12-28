@@ -24,11 +24,9 @@ from ma_receptionniste.pages.composants.reservations_internet import VoyantReser
 from ma_receptionniste.pages.composants.whatsapp_outils import pastille_non_lus
 from ma_receptionniste.pages.theme import date_longue
 from ma_receptionniste.reinitialisation_mdp import ResultatEmissionReinitialisation
-from ma_receptionniste.reservation_wubook import wubook_est_branche
 from ma_receptionniste.saisie import creer_reservation
 from ma_receptionniste.tenant import run_io
 from ma_receptionniste.version import VERSION
-from ma_receptionniste.wubook import ImportWubookImpossible
 
 RESERVATION_OUVERTE = "reservation_ouverte"
 ACTIF_DETAIL = "detail"
@@ -620,16 +618,6 @@ def _entree_menu(
 
 
 async def nouvelle_reservation() -> None:
-    try:
-        branche = await run_io(wubook_est_branche)
-    except ImportWubookImpossible as erreur:
-        ui.notify(str(erreur), type="negative")
-        return
-    if branche is None:
-        return
-    if branche:
-        ui.navigate.to(CHEMIN_NOUVELLE_RESERVATION)
-        return
     await ouvrir_nouvelle_reservation()
 
 

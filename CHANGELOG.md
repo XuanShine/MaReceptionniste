@@ -9,6 +9,8 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ### Ajouté
 
+- API : `GET /reservations` donne le détail des séjours (chambre, dates, montant), sans nom de client, pour compter les
+  chambres occupées nuit par nuit même après un changement de chambre.
 - Vérification automatique des réservations Internet toutes les heures : l'entrée « Réservations Internet » du menu
   s'allume, avec le nombre concerné, tant que des réservations ou modifications ne sont pas dans le planning.
 - Carte « À faire » du dashboard : tâches régulières, certains jours de la semaine, et tâches ponctuelles, reportées

@@ -1515,6 +1515,19 @@ def _ligne_liste(reservation: Reservation, *, jour: date | None = None) -> dict:
     return ligne
 
 
+def _sejours_api(reservation: Reservation) -> list[dict]:
+    """Chambre et dates de chaque séjour, sans nom : de quoi compter les chambres occupées nuit par nuit."""
+    return [
+        {
+            "chambre": s.chambre.nom,
+            "date_debut": s.date_debut,
+            "date_fin": s.date_fin,
+            "montant_centimes": montant_sejour(s),
+        }
+        for s in _sejours_tries(reservation)
+    ]
+
+
 def paginer_reservations(
     *,
     limit: int,
@@ -1583,7 +1596,7 @@ def paginer_reservations(
         if offset >= total:
             return [], total
         page = _avec_tout(requete.order_by(*ordre).limit(limit).offset(offset))
-        return [_ligne_liste(r, jour=jour) for r in session.exec(page)], total
+        return [_ligne_liste(r, jour=jour) | {"sejours": _sejours_api(r)} for r in session.exec(page)], total
 
 
 def lister_reservations() -> list[dict]:

@@ -17,7 +17,7 @@ from ma_receptionniste.consultations import (
     charger_planning_initial,
     nom_planning,
 )
-from ma_receptionniste.facturation import centimes, format_euros
+from ma_receptionniste.facturation import centimes, format_euros, prix_nuit_depuis_montant
 from ma_receptionniste.models import EtatChambre, ReglagesPlanning, StatutReservation
 from ma_receptionniste.pages.composants.planning_vue import (
     PlanningGrille,
@@ -1270,12 +1270,15 @@ def _html_reglement_infobulle(sejour: dict) -> str:
     montant_forfait = sejour.get("montant_total_sejour_centimes")
     prix_nuit = sejour.get("prix_nuit_centimes", 0)
     if montant_forfait is not None:
-        morceaux.append(
-            _ligne_html(
-                f"Séjour : {format_euros(sejour.get('montant_sejour_centimes', 0))} (forfait)",
-                "text-ardoise",
-            )
-        )
+        montant_sejour = sejour.get("montant_sejour_centimes", montant_forfait)
+        nb_nuits = sejour.get("nb_nuits")
+        if nb_nuits is None and sejour.get("date_debut") and sejour.get("date_fin"):
+            nb_nuits = (sejour["date_fin"] - sejour["date_debut"]).days
+        libelle_forfait = f"Séjour : {format_euros(montant_sejour)} (forfait)"
+        if nb_nuits and nb_nuits > 0:
+            prix_nuit_approx = prix_nuit_depuis_montant(montant_sejour, nb_nuits)
+            libelle_forfait += f" · ≈\u00a0{format_euros(prix_nuit_approx)}/nuit"
+        morceaux.append(_ligne_html(libelle_forfait, "text-ardoise"))
     elif prix_nuit > 0:
         morceaux.append(_ligne_html(f"Chambre : {format_euros(prix_nuit)}/nuit", "text-ardoise"))
     return "".join(morceaux)

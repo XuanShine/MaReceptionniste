@@ -605,8 +605,13 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 .prod-cell-prix::before { content: "Prix :"; font-size: 0.75rem; font-weight: 600; color: #64748b; }
 .prod-cell-tva::before { content: "TVA :"; font-size: 0.75rem; font-weight: 600; color: #64748b; }
 .prod-cell-recurrent::before { content: "Récurrent :"; font-size: 0.75rem; font-weight: 600; color: #64748b; }
-.prod-cell-wubook::before { content: "ID WuBook :"; font-size: 0.75rem; font-weight: 600; color: #64748b; }
-.prod-cell-parjour::before { content: "Qté/jour WuBook :"; font-size: 0.75rem; font-weight: 600; color: #64748b; }
+.prod-cell-wubook::before { content: "ID Channel Manager :"; font-size: 0.75rem; font-weight: 600; color: #64748b; }
+.prod-cell-parjour::before {
+  content: "Qté/jour Channel Manager :";
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #64748b;
+}
 .prod-cell-actions {
   grid-area: actions;
   display: flex;

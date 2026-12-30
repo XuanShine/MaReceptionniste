@@ -1144,7 +1144,8 @@ async def dashboard() -> None:
                             fuseau=fuseau_dash,
                             apres_decision=vue_exploitation.refresh,
                         )
-                    _section_wubook(donnees["wubook"])
+                    if donnees["wubook"]["actif"]:
+                        _section_wubook(donnees["wubook"])
                     _section_prestations(donnees["prestations"], donnees["jour"], etat)
                     _section_disponibilites(donnees["disponibilites"], changer_jour)
                     _section_evenements(donnees["evenements"])
@@ -1725,7 +1726,7 @@ def _section_wubook(wubook: dict) -> None:
         with ui.row().classes(
             "w-full items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200 flex-wrap"
         ):
-            ui.label("WuBook & Réservations Internet").classes("font-medium")
+            ui.label("Channel Manager & Réservations Internet").classes("font-medium")
             ui.badge("Prod" if wubook["upload_autorise"] else "Test").props(
                 f"color={'positive-soft' if wubook['upload_autorise'] else 'ardoise-soft'} "
                 f"text-color={'positive' if wubook['upload_autorise'] else 'ardoise'}"

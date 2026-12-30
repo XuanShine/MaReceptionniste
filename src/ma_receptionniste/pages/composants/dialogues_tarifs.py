@@ -109,7 +109,7 @@ def ouvrir_nouveau_plan(plans: list[PlanAffiche], plan_courant: PlanAffiche, ter
         else:
             plan_id = await run_io(creer_plan_journalier, nom.value, copier_de=source.value)
         dialogue.delete()
-        await terminer("Plan créé ici. Synchronisez pour le créer sur WuBook.", plan_id)
+        await terminer("Plan créé ici. Synchronisez pour le créer sur le Channel Manager.", plan_id)
 
     def adapter() -> None:
         virtuel = type_plan.value == TypePlanTarifaire.virtuel
@@ -172,14 +172,17 @@ def ouvrir_suppression_plan(plan: PlanAffiche, terminer: Terminer) -> None:
     async def supprimer() -> None:
         immediat = await run_io(supprimer_plan, plan.id)
         dialogue.delete()
-        await terminer("Plan supprimé" if immediat else "Le plan sera supprimé de WuBook à la synchronisation", None)
+        await terminer(
+            "Plan supprimé" if immediat else "Le plan sera supprimé du Channel Manager à la synchronisation",
+            None,
+        )
 
     with _dialogue(f"Supprimer « {plan.nom} » ?", "dialogue-plan") as dialogue:
         ui.label(
-            "Le plan n'a jamais été envoyé à WuBook : il disparaît tout de suite, avec ses prix."
+            "Le plan n'a jamais été envoyé au Channel Manager : il disparaît tout de suite, avec ses prix."
             if plan.wubook_id is None
-            else "Il reste sur WuBook, et vous pouvez le restaurer ici, jusqu'à la prochaine synchronisation. "
-            "WuBook refuse de supprimer un plan utilisé par un canal de vente."
+            else "Il reste sur le Channel Manager, et vous pouvez le restaurer ici, jusqu'à la prochaine "
+            "synchronisation. Le Channel Manager refuse de supprimer un plan utilisé par un canal de vente."
         ).classes("text-sm text-slate-700")
         _actions(dialogue, "Supprimer", supprimer, couleur="negative")
 
@@ -306,7 +309,8 @@ async def ouvrir_variations(plan: PlanAffiche, colonnes: list[ColonneTarif], ter
                 ui.label(f"ID {colonne.wubook_id}").classes("text-xs text-ardoise")
             if colonne.ancree:
                 ui.label(
-                    f"Suit {colonne.suit or 'une autre chambre'} {colonne.variation or ''}, réglé sur WuBook"
+                    f"Suit {colonne.suit or 'une autre chambre'} {colonne.variation or ''}, "
+                    "réglé sur le Channel Manager"
                 ).classes("text-xs text-ardoise sm:col-span-2")
                 return
             suivi = suivis.get(colonne.chambre_id)

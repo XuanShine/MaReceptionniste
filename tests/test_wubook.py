@@ -15,7 +15,7 @@ def test_lister_plans_tarifaires_trie_avec_parite_en_tete(faux_wubook: FauxWuboo
         100: {"id": 100, "name": "Barème Été", "daily": 1},
     }
     assert lister_plans_tarifaires_wubook() == [
-        (0, "Parité WuBook (défaut)"),
+        (0, "Parité Channel Manager (défaut)"),
         (100, "Barème Été"),
         (200, "Non Remboursable"),
     ]
@@ -42,7 +42,7 @@ def test_lister_plans_tarifaires_refus_wubook_et_identifiants_manquants(faux_wub
 
     enregistrer_config_wubook_hotel(lcode="123456", effacer_token=True)
     faux_wubook.appels.clear()
-    with pytest.raises(ImportWubookImpossible, match="Configurez les identifiants"):
+    with pytest.raises(ImportWubookImpossible, match="Renseignez le code établissement"):
         lister_plans_tarifaires_wubook()
     assert faux_wubook.appels == []
 
@@ -72,11 +72,11 @@ def test_lister_supplements_erreurs_et_identifiants_manquants(faux_wubook: FauxW
         raise Refus(-10, "Invalid lcode")
 
     faux_wubook.avant_appel = refuser
-    with pytest.raises(ImportWubookImpossible, match="suppléments WuBook"):
+    with pytest.raises(ImportWubookImpossible, match="suppléments Channel Manager"):
         lister_supplements_wubook()
 
     enregistrer_config_wubook_hotel(lcode=None, token="token-test")
     faux_wubook.appels.clear()
-    with pytest.raises(ImportWubookImpossible, match="Configurez les identifiants"):
+    with pytest.raises(ImportWubookImpossible, match="Renseignez le code établissement"):
         lister_supplements_wubook()
     assert faux_wubook.appels == []

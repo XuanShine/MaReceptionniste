@@ -405,9 +405,14 @@ async def test_detail_dossier_mapping_montants_etats_et_zero_reseau(
     with contexte_hotel(hotel_defaut_id), get_session(hotel_defaut_id) as session:
         res_orig = Reservation(rcode=6001, statut=StatutReservation.confirmee, partenaire="Direct")
         res_modif_integree = Reservation(rcode=6010, statut=StatutReservation.confirmee, partenaire="Booking.com")
+        res_modif_integree_nouveau = Reservation(
+            rcode=6011, statut=StatutReservation.confirmee, partenaire="Booking.com"
+        )
         res_annul_signalee = Reservation(rcode=6020, statut=StatutReservation.confirmee, partenaire="Expedia")
         res_annul_ignoree = Reservation(rcode=6021, statut=StatutReservation.confirmee, partenaire="Expedia")
-        session.add_all([res_orig, res_modif_integree, res_annul_signalee, res_annul_ignoree])
+        session.add_all(
+            [res_orig, res_modif_integree, res_modif_integree_nouveau, res_annul_signalee, res_annul_ignoree]
+        )
         session.flush()
         res_orig_id, res_orig_uuid = res_orig.id, res_orig.uuid
         session.add(
@@ -425,6 +430,13 @@ async def test_detail_dossier_mapping_montants_etats_et_zero_reseau(
                 reservation_id=res_modif_integree.id,
                 description="Modification WuBook (rcode 6009 → 6010)",
                 date=datetime(2026, 12, 18, 14, 22, tzinfo=UTC),
+            )
+        )
+        session.add(
+            Historique(
+                reservation_id=res_modif_integree_nouveau.id,
+                description="Modification Channel Manager (rcode 6008 → 6011)",
+                date=datetime(2026, 12, 19, 10, 15, tzinfo=UTC),
             )
         )
         session.add(AnnulationInternetTraitee(hotel_id=hotel_defaut_id, rcode=6020, confirmee=False))
@@ -492,8 +504,9 @@ async def test_detail_dossier_mapping_montants_etats_et_zero_reseau(
                 }
             ],
         ),
-        # Modification déjà intégrée (avec date dans Historique)
+        # Modification déjà intégrée (avec date dans Historique : ancien et nouveau préfixes)
         6010: _resa_wubook(code=6010, arrival=d0, departure=d1, modified_reservations=[6009]),
+        6011: _resa_wubook(code=6011, arrival=d0, departure=d1, modified_reservations=[6008]),
         # Annulations dans les différents états
         6020: _resa_wubook(code=6020, status=5, arrival=d0, departure=d1, id_channel=1),
         6021: _resa_wubook(code=6021, status=5, arrival=d0, departure=d1, id_channel=1),
@@ -573,12 +586,18 @@ async def test_detail_dossier_mapping_montants_etats_et_zero_reseau(
     assert d6003["chambres"][0]["tarifs_par_nuit"][0]["code_pension"] == "bb"
     assert any(c["petit_dejeuner_inclus"] for c in d6003["consommations"])
 
-    # Modification intégrée -> date_traitement issue d'Historique
+    # Modification intégrée -> date_traitement issue d'Historique (ancien et nouveau libellés)
     r6010 = await user.http_client.get("/api/v1/reservations-internet/6010", headers=headers)
     assert r6010.status_code == 200
     assert r6010.json()["statut_file"] == "traitee"
     assert r6010.json()["date_traitement"] is not None
     assert "2026-12-18T14:22:00" in r6010.json()["date_traitement"]
+
+    r6011 = await user.http_client.get("/api/v1/reservations-internet/6011", headers=headers)
+    assert r6011.status_code == 200
+    assert r6011.json()["statut_file"] == "traitee"
+    assert r6011.json()["date_traitement"] is not None
+    assert "2026-12-19T10:15:00" in r6011.json()["date_traitement"]
 
     # États d'annulation traitées
     assert (await user.http_client.get("/api/v1/reservations-internet/6020", headers=headers)).json()[

@@ -79,7 +79,7 @@ def _infobulle_colonne(colonne: ColonneTarif) -> str:
         f"Chambre virtuelle de {colonne.chambre_reelle}" if colonne.chambre_reelle else "Chambre réelle",
     ]
     if colonne.ancree:
-        phrases.append(f"WuBook calcule son prix à partir de {colonne.suit or 'une autre chambre'}")
+        phrases.append(f"Le Channel Manager calcule son prix à partir de {colonne.suit or 'une autre chambre'}")
     elif colonne.suit is not None:
         phrases.append(f"Son prix suit celui de {colonne.suit}")
     return ". ".join(phrases)
@@ -116,13 +116,13 @@ def _colonnes(grille: GrilleTarifs, *, calcule: bool) -> list[dict]:
 def _infobulle(cellule: CelluleTarif) -> str:
     phrases = []
     if cellule.origine is not None:
-        phrases.append(f"Sur WuBook : {format_montant(cellule.prix_wubook)} €")
+        phrases.append(f"Sur le Channel Manager : {format_montant(cellule.prix_wubook)} €")
     if cellule.estimation:
-        phrases.append("Prix estimé : WuBook le calculera après l'envoi")
+        phrases.append("Prix estimé : le Channel Manager le calculera après l'envoi")
     if cellule.exception:
         phrases.append("Exception à la variation de la chambre. Videz la case pour y revenir")
     if cellule.hors_limites:
-        phrases.append("Hors du prix minimum ou maximum réglé sur WuBook pour cette chambre")
+        phrases.append("Hors du prix minimum ou maximum réglé sur le Channel Manager pour cette chambre")
     return ". ".join(phrases)
 
 

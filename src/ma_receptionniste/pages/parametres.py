@@ -27,7 +27,13 @@ from ma_receptionniste.facturation_pdf import (
     modele_odt_origine,
     modele_odt_personnalise_existe,
 )
-from ma_receptionniste.models import JOURS_CHARGEMENT_PLANNING_MAX, HauteurPlanning, ReglagesPlanning, TypeDocument
+from ma_receptionniste.models import (
+    JOURS_CHARGEMENT_PLANNING_MAX,
+    HauteurPlanning,
+    LiaisonWubook,
+    ReglagesPlanning,
+    TypeDocument,
+)
 from ma_receptionniste.pages.composants.etiquettes import carte_etiquettes
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
 from ma_receptionniste.pages.composants.fiche_type_chambre import ouvrir_fiche_type, ouvrir_fiche_virtuelle
@@ -102,7 +108,7 @@ _CHAMP_CLASSES = "w-full rounded px-2 hover:bg-slate-100 focus-within:bg-slate-1
 _ENTETE = "text-xs font-semibold text-ardoise"
 _LOGGER = logging.getLogger(__name__)
 _AIDE_NON_VENDABLE = (
-    "Une chambre non vendable est exclue des statistiques, des disponibilités et des mises à jour WuBook. "
+    "Une chambre non vendable est exclue des statistiques, des disponibilités et des mises à jour Channel Manager. "
     "Vous pouvez toujours y placer des réservations."
 )
 
@@ -574,9 +580,9 @@ def _badge_wubook(comparaison: ComparaisonTypes, *, virtuelle: bool, objet: dict
     if objet["a_supprimer"] or any(ecart.nature == NatureEcartType.suppression for ecart in ecarts):
         badge("À supprimer", "negative")
     elif any(ecart.nature == NatureEcartType.creation for ecart in ecarts):
-        badge("À créer sur WuBook", "accent")
+        badge("À créer sur le Channel Manager", "accent")
     elif any(ecart.nature == NatureEcartType.disparition for ecart in ecarts):
-        badge("Supprimé sur WuBook", "negative")
+        badge("Supprimé sur le Channel Manager", "negative")
     elif ecarts:
         nb = len(ecarts)
         badge(f"{nb} différence{'s' if nb > 1 else ''}", "warning")
@@ -591,7 +597,7 @@ async def parametres() -> None:
     disponibilites: dict[int, ui.label] = {}
     verrou_disponibilites = Lock()
     cfg_wubook = await run_io(lire_config_wubook_hotel)
-    relie = bool(cfg_wubook and cfg_wubook.lcode and cfg_wubook.token_configure)
+    relie = bool(cfg_wubook and cfg_wubook.relie)
     comparaison_types = ComparaisonTypes(ecarts=(), lue_le=None)
     lecture_types_en_cours = False
     erreur_types_wubook = ""
@@ -626,16 +632,16 @@ async def parametres() -> None:
             with zone_etat_types:
                 if lecture_types_en_cours:
                     ui.spinner(size="sm")
-                    ui.label("Lecture de WuBook…").classes("text-sm text-ardoise")
+                    ui.label("Lecture du Channel Manager…").classes("text-sm text-ardoise")
                 elif comparaison_types.lue_le is not None:
                     identique = nb == 0
                     ui.icon("check_circle" if identique else "sync_problem", size="1.2rem").classes(
                         "text-positive" if identique else "text-warning"
                     )
                     etat = (
-                        "Identique à WuBook"
+                        "Identique au Channel Manager"
                         if identique
-                        else f"{nb} différence{'s' if nb > 1 else ''} avec WuBook"
+                        else f"{nb} différence{'s' if nb > 1 else ''} avec le Channel Manager"
                     )
                     ui.label(f"{etat} · lu le {date_heure(comparaison_types.lue_le)}").classes(
                         "text-sm text-slate-700"
@@ -665,12 +671,13 @@ async def parametres() -> None:
         except Exception:
             _LOGGER.exception("Erreur inattendue pendant la lecture des types WuBook")
             erreur_types_wubook = (
-                "La lecture de WuBook s'est arrêtée sur une erreur inattendue. Vos types de chambres sont intacts."
+                "La lecture du Channel Manager s'est arrêtée sur une erreur inattendue. "
+                "Vos types de chambres sont intacts."
             )
         else:
             if not automatique and not page_courante.is_deleted:
                 with page_courante:
-                    ui.notify("Types téléchargés depuis WuBook", type="positive")
+                    ui.notify("Types téléchargés depuis le Channel Manager", type="positive")
         finally:
             lecture_types_en_cours = False
         await recharger()
@@ -765,7 +772,7 @@ async def parametres() -> None:
                     "Personnes",
                     "Prix",
                     "Disponibles aujourd’hui",
-                    "WuBook",
+                    "Channel Manager",
                 ):
                     ui.label(titre).classes(_ENTETE)
             for ligne in types:
@@ -815,7 +822,7 @@ async def parametres() -> None:
                 disponibilites[ligne["id"]] = (
                     ui.label("—").classes("tabular-nums").mark(f"disponibilite-type-{ligne['id']}")
                 )
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="WuBook"'):
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Channel Manager"'):
                 with ui.element("div"):
                     _badge_wubook(comparaison, virtuelle=False, objet=ligne)
 
@@ -846,7 +853,7 @@ async def parametres() -> None:
                 ui.label(_prix_affiche(virtuelle["prix_defaut"])).classes("tabular-nums")
             with ui.element("div").classes("chambres-champ-cell").props('data-label="Disponibles aujourd’hui"'):
                 ui.label("—").classes("text-ardoise")
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="WuBook"'):
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Channel Manager"'):
                 with ui.element("div"):
                     _badge_wubook(comparaison, virtuelle=True, objet=virtuelle)
 
@@ -1140,7 +1147,7 @@ async def parametres() -> None:
                         if relie:
                             bouton_lire_types = (
                                 ui.button(
-                                    "Télécharger depuis WuBook",
+                                    "Télécharger depuis le Channel Manager",
                                     icon="cloud_download",
                                     on_click=lambda: lire_types(),
                                 )
@@ -1238,26 +1245,39 @@ async def _faits_etablissement() -> None:
 
 async def _carte_wubook() -> None:
     cfg = await run_io(lire_config_wubook_hotel)
+    if cfg is None or cfg.liaison == LiaisonWubook.aucune:
+        return
+
+    est_compte_adherent = cfg.liaison == LiaisonWubook.compte_adherent
+
+    def _libelle_badge(config) -> str:
+        if config.liaison == LiaisonWubook.compte_adherent:
+            return "Compte adhérent"
+        return "Token configuré" if config.token_configure else "Token non configuré"
 
     with ui.card().props("flat bordered").classes("w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-            ui.label("Synchronisation WuBook").classes("text-sm font-semibold")
+            ui.label("Synchronisation Channel Manager").classes("text-sm font-semibold")
             statut_badge = badge(
-                "Token configuré" if cfg.token_configure else "Token non configuré",
+                _libelle_badge(cfg),
                 "positive" if cfg.token_configure else "ardoise",
             )
         with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 gap-3"):
-            lcode = (
-                ui.input("Code établissement WuBook (LCODE)", value=cfg.lcode or "")
-                .classes("w-full min-w-0")
-                .mark("wubook-lcode")
-            )
-            token = (
-                ui.input("Clé API WuBook (laisser vide pour conserver)", password=True)
-                .classes("w-full min-w-0")
-                .mark("wubook-token")
-            )
-            effacer_token = ui.checkbox("Supprimer la clé API enregistrée").classes("sm:col-span-2")
+            lcode: ui.input | None = None
+            token: ui.input | None = None
+            effacer_token: ui.checkbox | None = None
+            if not est_compte_adherent:
+                lcode = (
+                    ui.input("Code établissement Channel Manager (LCODE)", value=cfg.lcode or "")
+                    .classes("w-full min-w-0")
+                    .mark("wubook-lcode")
+                )
+                token = (
+                    ui.input("Clé API Channel Manager (laisser vide pour conserver)", password=True)
+                    .classes("w-full min-w-0")
+                    .mark("wubook-token")
+                )
+                effacer_token = ui.checkbox("Supprimer la clé API enregistrée").classes("sm:col-span-2")
             sync_auto = ui.switch("Synchronisation automatique des disponibilités", value=cfg.sync_auto).classes(
                 "sm:col-span-2"
             )
@@ -1274,7 +1294,7 @@ async def _carte_wubook() -> None:
                 max=730,
                 step=1,
             ).classes("w-full min-w-0")
-            options_plans = {0: "0 — Parité WuBook (défaut)"}
+            options_plans = {0: "0 — Parité Channel Manager (défaut)"}
             if cfg.plan_tarifaire_id != 0:
                 options_plans[cfg.plan_tarifaire_id] = (
                     f"{cfg.plan_tarifaire_id} — Plan tarifaire #{cfg.plan_tarifaire_id}"
@@ -1283,14 +1303,14 @@ async def _carte_wubook() -> None:
                 plan_tarifaire = (
                     ui.select(
                         options_plans,
-                        label="Plan tarifaire WuBook (nouvelles réservations)",
+                        label="Plan tarifaire Channel Manager (nouvelles réservations)",
                         value=cfg.plan_tarifaire_id,
                     )
                     .classes("flex-1 min-w-[16rem]")
                     .mark("wubook-plan-tarifaire")
                 )
                 bouton_charger_plans = (
-                    ui.button("Charger les plans WuBook", icon="sync")
+                    ui.button("Charger les plans Channel Manager", icon="sync")
                     .props("outline no-caps")
                     .classes("w-full sm:w-auto shrink-0")
                     .mark("charger-plans-wubook")
@@ -1322,30 +1342,44 @@ async def _carte_wubook() -> None:
 
         async def enregistrer_wubook() -> None:
             try:
-                await run_io(
-                    enregistrer_config_wubook_hotel,
-                    lcode=lcode.value,
-                    token=token.value,
-                    effacer_token=bool(effacer_token.value),
-                    sync_auto=bool(sync_auto.value),
-                    sync_delai_secondes=int(sync_delai.value or 600),
-                    sync_delai_max_secondes=max(int(sync_delai.value or 600), cfg.sync_delai_max_secondes),
-                    sync_horizon_jours=int(sync_horizon.value or 365),
-                    plan_tarifaire_id=int(plan_tarifaire.value or 0),
-                )
+                if est_compte_adherent:
+                    await run_io(
+                        enregistrer_config_wubook_hotel,
+                        lcode=None,
+                        sync_auto=bool(sync_auto.value),
+                        sync_delai_secondes=int(sync_delai.value or 600),
+                        sync_delai_max_secondes=max(int(sync_delai.value or 600), cfg.sync_delai_max_secondes),
+                        sync_horizon_jours=int(sync_horizon.value or 365),
+                        plan_tarifaire_id=int(plan_tarifaire.value or 0),
+                    )
+                else:
+                    assert lcode is not None and token is not None and effacer_token is not None
+                    await run_io(
+                        enregistrer_config_wubook_hotel,
+                        lcode=lcode.value,
+                        token=token.value,
+                        effacer_token=bool(effacer_token.value),
+                        sync_auto=bool(sync_auto.value),
+                        sync_delai_secondes=int(sync_delai.value or 600),
+                        sync_delai_max_secondes=max(int(sync_delai.value or 600), cfg.sync_delai_max_secondes),
+                        sync_horizon_jours=int(sync_horizon.value or 365),
+                        plan_tarifaire_id=int(plan_tarifaire.value or 0),
+                    )
             except ImportWubookImpossible as erreur:
                 ui.notify(str(erreur), type="warning")
                 return
-            token.set_value("")
-            effacer_token.set_value(False)
+            if token is not None:
+                token.set_value("")
+            if effacer_token is not None:
+                effacer_token.set_value(False)
             nouvelle = await run_io(lire_config_wubook_hotel)
             if nouvelle is not None and statut_badge is not None:
-                statut_badge.set_text("Token configuré" if nouvelle.token_configure else "Token non configuré")
-            ui.notify("Configuration WuBook enregistrée.", type="positive")
+                statut_badge.set_text(_libelle_badge(nouvelle))
+            ui.notify("Configuration Channel Manager enregistrée.", type="positive")
 
-        ui.button("Enregistrer WuBook", on_click=enregistrer_wubook).classes("w-full sm:w-auto self-start").mark(
-            "enregistrer-wubook"
-        )
+        ui.button("Enregistrer Channel Manager", on_click=enregistrer_wubook).classes(
+            "w-full sm:w-auto self-start"
+        ).mark("enregistrer-wubook")
 
 
 def _fait(titre: str, valeur: str) -> None:

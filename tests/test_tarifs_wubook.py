@@ -95,8 +95,10 @@ def test_premiere_lecture(faux_wubook, jour) -> None:
     ]
     with get_session() as session:
         noms = session.exec(select(ChambreTarif.nom).order_by(ChambreTarif.position)).all()
+        plan_parite = session.exec(select(PlanTarifaire).where(PlanTarifaire.wubook_id == PARITE)).one()
     # Chaque chambre virtuelle se range derrière sa chambre réelle.
     assert noms == ["Double Classique", "Single Classique", "Double Balcon", "Single Balcon"]
+    assert plan_parite.nom == "Parité Channel Manager"
     comparaison = comparer()
     assert len(comparaison) == 0
     assert datetime.now(UTC) - comparaison.lue_le < timedelta(minutes=1)
@@ -121,9 +123,9 @@ def test_une_lecture_n_ecrase_pas_les_prix_d_ici(tarifs, jour) -> None:
     lire_wubook()
 
     assert resume(comparer()) == [
-        (Origine.ici, "Parité WuBook", "Double Classique", 1),
-        (Origine.deux, "Parité WuBook", "Double Balcon", 1),
-        (Origine.wubook, "Parité WuBook", "Single Balcon", 1),
+        (Origine.ici, "Parité Channel Manager", "Double Classique", 1),
+        (Origine.deux, "Parité Channel Manager", "Double Balcon", 1),
+        (Origine.wubook, "Parité Channel Manager", "Single Balcon", 1),
     ]
     assert cellule(plan_local(PARITE), DOUBLE_BALCON, jour).prix == 11000
     assert cellule(plan_local(PARITE), SINGLE_BALCON, demain).prix == 9200
@@ -137,7 +139,7 @@ def test_les_valeurs_redevenues_egales_ne_different_plus(tarifs, jour) -> None:
     assert len(comparer()) == 0
     # L'égalité retrouvée sert de nouvelle référence.
     modifier(PARITE, DOUBLE_CLASSIQUE, jour, "99")
-    assert resume(comparer()) == [(Origine.ici, "Parité WuBook", "Double Classique", 1)]
+    assert resume(comparer()) == [(Origine.ici, "Parité Channel Manager", "Double Classique", 1)]
 
 
 def test_ce_qui_est_nouveau_sur_wubook_est_adopte_sans_difference(tarifs, jour) -> None:
@@ -214,7 +216,7 @@ def test_envoyer_une_partie_des_differences(tarifs, jour) -> None:
     envoyer(objets(comparer(), {"Double Classique"}))
     assert tarifs.prix_du(PARITE, DOUBLE_CLASSIQUE, jour) == 95
     assert tarifs.prix_du(PARITE, DOUBLE_BALCON, jour) == 100
-    assert resume(comparer()) == [(Origine.ici, "Parité WuBook", "Double Balcon", 1)]
+    assert resume(comparer()) == [(Origine.ici, "Parité Channel Manager", "Double Balcon", 1)]
 
 
 def test_les_jours_intermediaires_gardent_le_prix_de_wubook(tarifs, jour) -> None:
@@ -227,7 +229,7 @@ def test_les_jours_intermediaires_gardent_le_prix_de_wubook(tarifs, jour) -> Non
 
     [envoi] = [appel for appel in tarifs.appels if appel[0] == "update_plan_prices"]
     assert envoi[3] == {str(DOUBLE_CLASSIQUE): [95.0, 87.0, 96.0]}
-    assert resume(comparer()) == [(Origine.wubook, "Parité WuBook", "Double Classique", 1)]
+    assert resume(comparer()) == [(Origine.wubook, "Parité Channel Manager", "Double Classique", 1)]
 
 
 def test_un_long_trou_separe_les_envois(faux_wubook, jour, monkeypatch) -> None:
@@ -261,7 +263,7 @@ def test_rien_n_est_envoye_si_wubook_a_change_entre_temps(tarifs, jour) -> None:
     with pytest.raises(DifferencesPerimees):
         envoyer(vues)
     assert tarifs.prix_du(PARITE, DOUBLE_CLASSIQUE, jour) == 120
-    assert resume(comparer()) == [(Origine.deux, "Parité WuBook", "Double Classique", 1)]
+    assert resume(comparer()) == [(Origine.deux, "Parité Channel Manager", "Double Classique", 1)]
     # Les différences à jour, elles, peuvent partir.
     envoyer(comparer())
     assert tarifs.prix_du(PARITE, DOUBLE_CLASSIQUE, jour) == 95
@@ -300,7 +302,7 @@ def test_un_prix_modifie_pendant_l_envoi_reste_a_envoyer(tarifs, jour) -> None:
     envoyer(choix)
     assert tarifs.prix_du(PARITE, DOUBLE_CLASSIQUE, jour) == 95
     assert cellule(plan_local(PARITE), DOUBLE_CLASSIQUE, jour).prix == 9900
-    assert resume(comparer()) == [(Origine.ici, "Parité WuBook", "Double Classique", 1)]
+    assert resume(comparer()) == [(Origine.ici, "Parité Channel Manager", "Double Classique", 1)]
 
 
 def test_les_prix_non_retenus_par_wubook_sont_signales(tarifs, jour) -> None:
@@ -310,7 +312,7 @@ def test_les_prix_non_retenus_par_wubook_sont_signales(tarifs, jour) -> None:
     tarifs.prix_du = lambda plan, chambre, le: max(prix_du(plan, chambre, le), 70.0)
     resultat = envoyer(comparer())
     assert (resultat.nb_prix, resultat.nb_non_retenus) == (2, 1)
-    assert resume(comparer()) == [(Origine.wubook, "Parité WuBook", "Double Classique", 1)]
+    assert resume(comparer()) == [(Origine.wubook, "Parité Channel Manager", "Double Classique", 1)]
     assert cellule(plan_local(PARITE), DOUBLE_CLASSIQUE, jour).prix_wubook == 7000
 
 
@@ -352,7 +354,7 @@ def test_une_chambre_qui_en_suit_une_autre_reste_coherente(tarifs, jour) -> None
     assert cellule(parite, SINGLE_CLASSIQUE, jour).prix == 10200
     exception = cellule(parite, SINGLE_CLASSIQUE, demain)
     assert (exception.prix, exception.exception) == (7000, True)
-    assert resume(comparer()) == [(Origine.ici, "Parité WuBook", "Single Classique", 1)]
+    assert resume(comparer()) == [(Origine.ici, "Parité Channel Manager", "Single Classique", 1)]
 
     envoyer(comparer())
     assert tarifs.prix_du(PARITE, SINGLE_CLASSIQUE, jour) == 102
@@ -367,7 +369,7 @@ def test_les_nouveaux_jours_suivent_la_variation(tarifs, jour) -> None:
     enregistrer_config_wubook_hotel(lcode=str(LCODE), sync_horizon_jours=11)
     lire_wubook()
     assert cellule(parite, SINGLE_CLASSIQUE, jour + timedelta(days=10)).prix == 7500
-    assert resume(comparer()) == [(Origine.ici, "Parité WuBook", "Single Classique", 1)]
+    assert resume(comparer()) == [(Origine.ici, "Parité Channel Manager", "Single Classique", 1)]
 
 
 def test_une_variation_impossible_sur_un_prix_de_wubook_devient_une_exception(tarifs, jour) -> None:
@@ -397,16 +399,16 @@ def test_chambre_ancree_sur_wubook(tarifs, jour) -> None:
     assert variations_chambres(parite) == {}
     colonne = next(c for c in charger_grille(parite, jour, jour).colonnes if c.chambre_id == single)
     assert (colonne.ancree, colonne.suit, colonne.variation) == (True, "Double Classique", Variation(-800))
-    with pytest.raises(TarifInvalide, match="WuBook calcule lui-même le prix de Single Classique"):
+    with pytest.raises(TarifInvalide, match="Le Channel Manager calcule lui-même le prix de Single Classique"):
         modifier_prix(parite, [single], jour, jour, "80")
-    with pytest.raises(TarifInvalide, match="WuBook calcule lui-même le prix de Single Classique"):
+    with pytest.raises(TarifInvalide, match="Le Channel Manager calcule lui-même le prix de Single Classique"):
         definir_variations(parite, {single: SuiviChambre(double, Variation(-500))})
 
     # Tant que le double n'est pas envoyé, le prix du single est estimé et ne compte pas comme une différence.
     modifier(PARITE, DOUBLE_CLASSIQUE, jour, "95")
     estimee = cellule(parite, SINGLE_CLASSIQUE, jour)
     assert (estimee.prix, estimee.prix_wubook, estimee.estimation) == (8700, 7700, True)
-    assert resume(comparer()) == [(Origine.ici, "Parité WuBook", "Double Classique", 1)]
+    assert resume(comparer()) == [(Origine.ici, "Parité Channel Manager", "Double Classique", 1)]
     envoyer(comparer())
     calculee = cellule(parite, SINGLE_CLASSIQUE, jour)
     assert (calculee.prix, calculee.estimation, calculee.origine) == (8700, False, None)
@@ -460,7 +462,7 @@ def test_modifier_nom_et_variation(tarifs, jour) -> None:
         (Origine.wubook, "Agences", "Nom du plan", 1),
     ]
     [ecart] = comparaison.groupes()[1].periodes
-    assert (ecart.wubook, ecart.ici) == ("Parité WuBook -12\u00a0%", "Parité WuBook -15\u00a0%")
+    assert (ecart.wubook, ecart.ici) == ("Parité Channel Manager -12\u00a0%", "Parité Channel Manager -15\u00a0%")
 
     telecharger(comparaison.restreindre({comparaison.groupes()[2].cle}))
     assert next(plan.nom for plan in lister_plans() if plan.id == agences) == "Agences de voyage"
@@ -497,7 +499,7 @@ def test_supprimer_des_plans_sur_wubook(tarifs) -> None:
     supprimer_plan(plan_local(AGENCES))
     envoyer(comparer())
     assert set(tarifs.plans) == {PARITE, NON_REMBOURSABLE}
-    assert [plan.nom for plan in lister_plans()] == ["Parité WuBook", "Non remboursable"]
+    assert [plan.nom for plan in lister_plans()] == ["Parité Channel Manager", "Non remboursable"]
 
 
 def test_plan_supprime_sur_wubook(tarifs, jour) -> None:
@@ -505,11 +507,11 @@ def test_plan_supprime_sur_wubook(tarifs, jour) -> None:
     del tarifs.plans[AGENCES], tarifs.plans[NON_REMBOURSABLE]
     lire_wubook()
     assert resume(comparer()) == [
-        (Origine.wubook, "Non remboursable", "Plan supprimé sur WuBook", 1),
-        (Origine.wubook, "Agences", "Plan supprimé sur WuBook", 1),
+        (Origine.wubook, "Non remboursable", "Plan supprimé sur le Channel Manager", 1),
+        (Origine.wubook, "Agences", "Plan supprimé sur le Channel Manager", 1),
     ]
     telecharger(comparer().restreindre({g.cle for g in comparer().groupes() if g.plan == "Non remboursable"}))
-    assert [plan.nom for plan in lister_plans()] == ["Parité WuBook", "Agences"]
+    assert [plan.nom for plan in lister_plans()] == ["Parité Channel Manager", "Agences"]
 
     # Envoyer le recrée avec ses prix, sous un nouvel identifiant.
     envoyer(comparer())

@@ -41,7 +41,7 @@ TAGS_OPENAPI: list[dict[str, str]] = [
         "name": "Tarifs",
         "description": (
             "Chambres tarifaires, plans tarifaires, lecture et écriture des prix (cellule par cellule ou par plage) "
-            "avec synchronisation asynchrone vers WuBook."
+            "avec synchronisation asynchrone vers le Channel Manager."
         ),
     },
     {
@@ -68,9 +68,9 @@ TAGS_OPENAPI: list[dict[str, str]] = [
         ),
     },
     {
-        "name": "Réservations Internet (WuBook)",
+        "name": "Réservations Internet (Channel Manager)",
         "description": (
-            "Lecture de la file d'attente WuBook (liste paginée, détail par `rcode`, consolidation par date "
+            "Lecture de la file d'attente Channel Manager (liste paginée, détail par `rcode`, consolidation par date "
             "dédoublonnée avec la BDD PMS), sans appel réseau sortant ni exposition de données bancaires/VCC."
         ),
     },

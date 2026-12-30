@@ -15,7 +15,7 @@ from ma_receptionniste.reservations_internet import (
     telecharger_reservations_wubook,
 )
 from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id
-from ma_receptionniste.wubook import ImportWubookImpossible
+from ma_receptionniste.wubook import ImportWubookImpossible, condition_hotel_relie
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -91,8 +91,7 @@ def _hotels_a_verifier() -> list[int]:
             session.exec(
                 select(Hotel.id).where(
                     Hotel.actif.is_(True),
-                    Hotel.wubook_lcode.is_not(None),
-                    Hotel.wubook_token_chiffre.is_not(None),
+                    condition_hotel_relie(),
                 )
             ).all()
         )

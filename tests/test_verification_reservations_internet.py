@@ -12,6 +12,7 @@ from ma_receptionniste.models import (
     Chambre,
     Client,
     Hotel,
+    LiaisonWubook,
     Reservation,
     StatutReservation,
     TypeChambre,
@@ -195,7 +196,12 @@ def test_verifier_tous_hotels_continue_apres_echec_du_premier(
 ) -> None:
     enregistrer_config_wubook_hotel(lcode="111111", token="token-1", hotel_id=hotel_defaut_id)
     with get_session_globale() as session:
-        hotel_2 = Hotel(slug="hotel-second", nom="Hôtel Second", actif=True)
+        hotel_2 = Hotel(
+            slug="hotel-second",
+            nom="Hôtel Second",
+            actif=True,
+            wubook_liaison=LiaisonWubook.cle_api,
+        )
         session.add(hotel_2)
         session.commit()
         hotel_2_id = hotel_2.id

@@ -10,7 +10,7 @@ from ma_receptionniste.categories_comptables import (
 )
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.facturation import centimes, format_euros
-from ma_receptionniste.models import LIBELLES_CATEGORIE_PRODUIT, CategorieProduit, Produit
+from ma_receptionniste.models import LIBELLES_CATEGORIE_PRODUIT, CategorieProduit, LiaisonWubook, Produit
 from ma_receptionniste.pages.layout import badge, etat_vide, page
 from ma_receptionniste.saisie import (
     TAUX_TVA_DEFAUT,
@@ -21,7 +21,7 @@ from ma_receptionniste.saisie import (
     modifier_produit,
 )
 from ma_receptionniste.tenant import run_io
-from ma_receptionniste.wubook import ImportWubookImpossible, lister_supplements_wubook
+from ma_receptionniste.wubook import ImportWubookImpossible, liaison_wubook_hotel, lister_supplements_wubook
 
 _ESPACE_FINE = "\u202f"
 
@@ -94,9 +94,12 @@ def _libelle_categorie(categorie: CategorieProduit | str | None) -> str | None:
 async def produits() -> None:
     catalogue = await run_io(lister_produits)
     categories = await run_io(lister_categories_comptables)
+    liaison = await run_io(liaison_wubook_hotel)
+    wubook_actif = liaison is not None and liaison != LiaisonWubook.aucune
     texte = ""
     ecriture = False
     produit_edite: int | None = None
+    bouton_lister_wubook: ui.button | None = None
 
     def correspondants() -> list[Produit]:
         requete = " ".join(texte.casefold().split())
@@ -136,8 +139,8 @@ async def produits() -> None:
                 ("Prix TTC", " text-right"),
                 ("TVA", " text-right"),
                 ("Récurrent", ""),
-                ("ID WuBook", ""),
-                ("Qté/jour WuBook", ""),
+                ("ID Channel Manager", ""),
+                ("Qté/jour Channel Manager", ""),
                 ("État", ""),
                 ("", ""),
             ):
@@ -424,12 +427,12 @@ async def produits() -> None:
             ui.dialog().mark("dialogue-supplements-wubook") as dialogue_wubook,
             ui.card().classes("w-[36rem] max-w-full gap-3 p-4 sm:p-5"),
         ):
-            ui.label("Suppléments WuBook").classes("text-base font-semibold")
+            ui.label("Suppléments Channel Manager").classes("text-base font-semibold")
             tableau_wubook = (
                 ui.table(
                     columns=[
                         {"name": "nom", "label": "Produit", "field": "nom", "align": "left"},
-                        {"name": "id", "label": "ID WuBook", "field": "id", "align": "right"},
+                        {"name": "id", "label": "ID Channel Manager", "field": "id", "align": "right"},
                     ],
                     rows=[],
                     row_key="id",
@@ -439,7 +442,7 @@ async def produits() -> None:
                 .classes("w-full max-w-full max-h-[60vh] select-text")
                 .mark("supplements-wubook")
             )
-            tableau_wubook.props["no-data-label"] = "Aucun supplément WuBook"
+            tableau_wubook.props["no-data-label"] = "Aucun supplément Channel Manager"
             ui.button("Fermer", on_click=dialogue_wubook.close).props("flat").classes("self-end")
         with (
             ui.dialog().mark("dialogue-categories") as dialogue_categories,
@@ -470,13 +473,13 @@ async def produits() -> None:
                 .mark("comptable-edition")
             )
             wubook_edition = (
-                ui.input("ID du supplément WuBook")
+                ui.input("ID du supplément Channel Manager")
                 .props("inputmode=numeric")
                 .classes("w-full")
                 .mark("wubook-edition")
             )
             categorie_edition = _champ_categorie(classes="w-full").mark("categorie-edition")
-            wubook_par_jour_edition = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-edition")
+            wubook_par_jour_edition = ui.checkbox("Quantité par jour (Channel Manager)").mark("wubook-par-jour-edition")
             recurrent_edition = ui.checkbox("Récurrent").mark("recurrent-edition")
             with ui.row().classes("w-full justify-end gap-2 pt-2 flex-wrap"):
                 ui.button("Annuler", on_click=dialogue.close).props("flat color=ardoise")
@@ -493,17 +496,18 @@ async def produits() -> None:
                         ui.button("Catégories comptables", icon="category", on_click=dialogue_categories.open).props(
                             "outline"
                         ).mark("ouvrir-categories")
-                        bouton_lister_wubook = (
-                            ui.button("Lister ID produit Channel Manager", icon="list", on_click=lister_ids_wubook)
-                            .props("outline")
-                            .mark("lister-produits-wubook")
-                        )
+                        if wubook_actif:
+                            bouton_lister_wubook = (
+                                ui.button("Lister ID produit Channel Manager", icon="list", on_click=lister_ids_wubook)
+                                .props("outline")
+                                .mark("lister-produits-wubook")
+                            )
                 with ui.element("div").classes("w-full produits-form-champs"):
                     nom = ui.input("Nom").classes("w-full min-w-0").mark("nom-produit")
                     prix = _champ_prix("Prix TTC").classes("w-full min-w-0").mark("prix-produit")
                     tva = _champ_tva().mark("tva-produit")
                     wubook = (
-                        ui.input("ID du supplément WuBook")
+                        ui.input("ID du supplément Channel Manager")
                         .props("inputmode=numeric")
                         .classes("w-full min-w-0")
                         .mark("wubook-produit")
@@ -518,7 +522,9 @@ async def produits() -> None:
                         )
                         categorie = _champ_categorie(classes="w-full sm:w-48 min-w-0").mark("categorie-produit")
                         recurrent = ui.checkbox("Récurrent").mark("recurrent-produit")
-                        wubook_par_jour = ui.checkbox("Quantité par jour (WuBook)").mark("wubook-par-jour-produit")
+                        wubook_par_jour = ui.checkbox("Quantité par jour (Channel Manager)").mark(
+                            "wubook-par-jour-produit"
+                        )
                     bouton_creer = (
                         ui.button("Ajouter le produit", icon="add", on_click=ajouter)
                         .classes("produits-bouton-creer shrink-0")

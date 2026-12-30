@@ -227,7 +227,7 @@ def test_crud_catalogue_validite_et_chevauchement(base) -> None:
         par_defaut=True,
         wubook_addon_id="99",
     )
-    with pytest.raises(TaxeSejourInvalide, match="WuBook"):
+    with pytest.raises(TaxeSejourInvalide, match="Channel Manager"):
         creer_taxe_sejour("Taxe doublon wubook", 100, wubook_addon_id=99)
 
     # Chevauchement même sur 1 jour (2026-12-31) refusé

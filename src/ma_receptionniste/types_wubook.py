@@ -25,6 +25,7 @@ from ma_receptionniste.models import (
     ChambreTarif,
     ChambreVirtuelle,
     Hotel,
+    LiaisonWubook,
     NatureHebergement,
     Sejour,
     TypeChambre,
@@ -34,7 +35,12 @@ from ma_receptionniste.photos_types import cles_photos, effacer_fichiers
 from ma_receptionniste.tarifs import Origine, chambres_tarifs, format_montant, origine_ecart
 from ma_receptionniste.tenant import exiger_hotel_id
 from ma_receptionniste.wired import ChambreWired, ClientWired, ErreurWired
-from ma_receptionniste.wubook import ImportWubookImpossible, identifiants_wubook_hotel
+from ma_receptionniste.wubook import (
+    ImportWubookImpossible,
+    identifiants_wubook_hotel,
+    liaison_wubook_hotel,
+    message_identifiants_absents,
+)
 
 # WuBook limite les lectures par jour : au-delà de ce délai, la page vérifie d'elle-même les différences.
 DELAI_VERIFICATION = timedelta(minutes=30)
@@ -153,7 +159,7 @@ def message_envoi_interdit() -> str | None:
     if upload_disponibilites_autorise():
         return None
     return (
-        f"Instance « {environnement_instance()} » : l'envoi vers WuBook est désactivé "
+        f"Instance « {environnement_instance()} » : l'envoi vers le Channel Manager est désactivé "
         "(APP_ENV=prod requis dans .env). Le téléchargement reste possible."
     )
 
@@ -161,18 +167,20 @@ def message_envoi_interdit() -> str | None:
 @contextmanager
 def client_wubook() -> Iterator[ClientWired]:
     """Connexion exclusive : deux échanges simultanés pour un même hôtel se marcheraient dessus."""
+    if liaison_wubook_hotel() == LiaisonWubook.aucune:
+        raise SynchronisationImpossible("Le Channel Manager n'est pas activé pour cet hôtel.")
     try:
         identifiants = identifiants_wubook_hotel()
     except ImportWubookImpossible as erreur:
         raise SynchronisationImpossible(str(erreur)) from erreur
     if identifiants is None:
-        raise SynchronisationImpossible("Renseignez le code établissement et la clé API WuBook dans les paramètres.")
+        raise SynchronisationImpossible(message_identifiants_absents())
     try:
         with verrou_distribue(f"wubook:tarifs:{exiger_hotel_id()}", ttl_secondes=300, attente_max=2.0):
             with ClientWired(*identifiants) as client:
                 yield client
     except TimeoutError as erreur:
-        raise SynchronisationImpossible("Une synchronisation avec WuBook est déjà en cours.") from erreur
+        raise SynchronisationImpossible("Une synchronisation avec le Channel Manager est déjà en cours.") from erreur
     except ErreurWired as erreur:
         raise SynchronisationImpossible(str(erreur)) from erreur
 
@@ -487,7 +495,9 @@ def lire_types_wubook() -> None:
         lues = client.fetch_rooms()
         with get_session() as session:
             if not lues and session.exec(select(ChambreTarif.id).limit(1)).first() is not None:
-                raise SynchronisationImpossible("WuBook n'a renvoyé aucune chambre. Rien n'a été modifié.")
+                raise SynchronisationImpossible(
+                    "Le Channel Manager n'a renvoyé aucune chambre. Rien n'a été modifié."
+                )
             enregistrer_chambres(session, lues)
             session.commit()
 
@@ -525,7 +535,7 @@ def _comparer_objet(
             wubook_id=None,
             nom=nom,
             champ=None,
-            libelle="Absent de WuBook",
+            libelle="Absent du Channel Manager",
             ici="Présent",
             wubook="Absent",
             envoyable=True,
@@ -543,7 +553,7 @@ def _comparer_objet(
             wubook_id=objet.wubook_id,
             nom=nom,
             champ=None,
-            libelle="Supprimé sur WuBook",
+            libelle="Supprimé sur le Channel Manager",
             ici="Présent",
             wubook="Absent",
             envoyable=True,
@@ -616,8 +626,10 @@ def comparer_types(session: Session | None = None) -> ComparaisonTypes:
     if session is None:
         with get_session() as nouvelle:
             return comparer_types(nouvelle)
-    lue_le = session.exec(select(Hotel.wubook_chambres_lues_le).where(Hotel.id == exiger_hotel_id())).one()
-    if lue_le is None:
+    liaison, lue_le = session.exec(
+        select(Hotel.wubook_liaison, Hotel.wubook_chambres_lues_le).where(Hotel.id == exiger_hotel_id())
+    ).one()
+    if LiaisonWubook(liaison) == LiaisonWubook.aucune or lue_le is None:
         return ComparaisonTypes(ecarts=(), lue_le=None)
 
     chambres_lues = [
@@ -755,7 +767,7 @@ def telecharger_types(choix: ComparaisonTypes) -> None:
                             wb["nom_raccourci"] is not None and _texte(existant.nom_raccourci) == wb["nom_raccourci"]
                         ):
                             raise SynchronisationImpossible(
-                                f"« {existant.libelle} » existe déjà ici : reliez-le au type WuBook "
+                                f"« {existant.libelle} » existe déjà ici : reliez-le au type Channel Manager "
                                 "au lieu de le télécharger."
                             )
                     nouveau_type = TypeChambre(
@@ -786,7 +798,7 @@ def telecharger_types(choix: ComparaisonTypes) -> None:
                             continue
                         if wb["nom_raccourci"] is not None and _texte(existante.nom_raccourci) == wb["nom_raccourci"]:
                             raise SynchronisationImpossible(
-                                f"« {_nom_affiche(existante)} » existe déjà ici : reliez-le au type WuBook "
+                                f"« {_nom_affiche(existante)} » existe déjà ici : reliez-le au type Channel Manager "
                                 "au lieu de le télécharger."
                             )
                     nouvelle_virtuelle = ChambreVirtuelle(
@@ -914,7 +926,7 @@ def _valider_chambre_envoi(chambre: ChambreWired, nom_secours: str, *, modificat
     if modification and chambre.champs_inconnus:
         champs = ", ".join(chambre.champs_inconnus)
         raise SynchronisationImpossible(
-            f"« {nom} » contient une information que l'application ne sait pas renvoyer à WuBook "
+            f"« {nom} » contient une information que l'application ne sait pas renvoyer au Channel Manager "
             f"({champs}). Rien n'a été envoyé pour ne pas l'effacer."
         )
     if not chambre.nom.strip():
@@ -1009,7 +1021,7 @@ def _preparer_envoi(
         for chambre in lues:
             if chambre.parent_id == type_wubook_id and chambre.id not in wubook_ids_supprimes:
                 raise SynchronisationImpossible(
-                    f"« {type_.libelle} » a encore une chambre virtuelle sur WuBook (« {chambre.nom} ») : "
+                    f"« {type_.libelle} » a encore une chambre virtuelle sur le Channel Manager (« {chambre.nom} ») : "
                     "supprimez-la d'abord."
                 )
 
@@ -1067,7 +1079,7 @@ def _preparer_envoi(
         vus[raccourci] = nom
 
     if len(finales) > MAX_CHAMBRES_WUBOOK:
-        raise SynchronisationImpossible(f"WuBook accepte {MAX_CHAMBRES_WUBOOK} chambres au maximum.")
+        raise SynchronisationImpossible(f"Le Channel Manager accepte {MAX_CHAMBRES_WUBOOK} chambres au maximum.")
 
     return supp_virtuelles, supp_types, modifications, creations_types, creations_virtuelles
 
@@ -1077,7 +1089,7 @@ def envoyer_types(choix: ComparaisonTypes) -> ResultatEnvoiTypes:
     if (interdit := message_envoi_interdit()) is not None:
         raise SynchronisationImpossible(interdit)
     if any(not ecart.envoyable for ecart in choix.ecarts):
-        raise SynchronisationImpossible("Une différence choisie ne peut pas être envoyée vers WuBook.")
+        raise SynchronisationImpossible("Une différence choisie ne peut pas être envoyée vers le Channel Manager.")
     if not choix.ecarts:
         return ResultatEnvoiTypes(0, 0, 0, ())
 
@@ -1085,7 +1097,9 @@ def envoyer_types(choix: ComparaisonTypes) -> ResultatEnvoiTypes:
         lues = client.fetch_rooms()
         with get_session() as session:
             if not lues and session.exec(select(ChambreTarif.id).limit(1)).first() is not None:
-                raise SynchronisationImpossible("WuBook n'a renvoyé aucune chambre. Rien n'a été modifié.")
+                raise SynchronisationImpossible(
+                    "Le Channel Manager n'a renvoyé aucune chambre. Rien n'a été modifié."
+                )
             enregistrer_chambres(session, lues)
             session.commit()
 
@@ -1237,19 +1251,23 @@ def relier(virtuelle: bool, objet_id: int, wubook_id: int) -> None:
                 "Cette chambre virtuelle est introuvable." if virtuelle else "Ce type de chambre est introuvable."
             )
         if objet.wubook_id is not None:
-            raise SynchronisationImpossible("Cet élément est déjà relié à WuBook.")
+            raise SynchronisationImpossible("Cet élément est déjà relié au Channel Manager.")
 
         chambre_tarif = session.exec(select(ChambreTarif).where(ChambreTarif.wubook_id == wubook_id)).first()
         if chambre_tarif is None or chambre_tarif.definition is None:
-            raise SynchronisationImpossible("Cette chambre WuBook est inconnue : relisez d'abord WuBook.")
+            raise SynchronisationImpossible(
+                "Cette chambre Channel Manager est inconnue : relisez d'abord le Channel Manager."
+            )
         lue = _chambre_wired_depuis_definition(chambre_tarif.definition)
 
         if (lue.parent_id is not None) != virtuelle:
-            raise SynchronisationImpossible("Cette chambre WuBook n'est pas de la même nature (réelle ou virtuelle).")
+            raise SynchronisationImpossible(
+                "Cette chambre Channel Manager n'est pas de la même nature (réelle ou virtuelle)."
+            )
 
         deja_lie = session.exec(select(modele.id).where(modele.wubook_id == wubook_id).limit(1)).first()
         if deja_lie is not None:
-            raise SynchronisationImpossible("Cette chambre WuBook est déjà reliée à un autre élément ici.")
+            raise SynchronisationImpossible("Cette chambre Channel Manager est déjà reliée à un autre élément ici.")
 
         if virtuelle:
             parent = session.get_one(TypeChambre, objet.type_chambre_id)

@@ -30,8 +30,16 @@ from ma_receptionniste.auth import (
     logout_user,
     selectionner_hotel,
 )
+from ma_receptionniste.comptes_wubook import (
+    EtatCleAdministrateur,
+    enregistrer_cle_administrateur,
+    etat_cle_administrateur,
+    lister_comptes_wubook,
+)
 from ma_receptionniste.envoi_email import smtp_est_configure
+from ma_receptionniste.models import LiaisonWubook
 from ma_receptionniste.page_erreur import reponse_acces_refuse
+from ma_receptionniste.pages.composants.liaison_wubook import ouvrir_liaison_wubook
 from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.layout import (
     afficher_lien_reinitialisation,
@@ -39,9 +47,16 @@ from ma_receptionniste.pages.layout import (
     bandeau_staging,
     prefixe_titre_staging,
 )
+from ma_receptionniste.pages.theme import date_heure
 from ma_receptionniste.tenant import run_io
 
 _CARTE_DIALOGUE = "w-[36rem] max-w-[94vw] p-4 sm:p-5 gap-4"
+
+_BADGES_LIAISON_WUBOOK: dict[LiaisonWubook, tuple[str, str]] = {
+    LiaisonWubook.aucune: ("Sans Channel Manager", "ardoise"),
+    LiaisonWubook.cle_api: ("Channel Manager : clé API", "positive"),
+    LiaisonWubook.compte_adherent: ("Channel Manager : compte adhérent", "positive"),
+}
 
 
 @ui.page(CHEMIN_ADMIN_HOTELS)
@@ -54,8 +69,11 @@ async def console_admin_hotels() -> HTMLResponse | None:
 
     try:
         hotels = await run_io(lister_hotels_admin) or []
+        etat_cle = await run_io(etat_cle_administrateur)
     except AccesSuperAdminRefuse as erreur:
         return reponse_acces_refuse(str(erreur))
+    if etat_cle is None:
+        etat_cle = EtatCleAdministrateur(enregistree=False, modifie_le=None)
 
     mes_hotels = await run_io(hotels_actifs_utilisateur, utilisateur.id) or []
 
@@ -66,6 +84,15 @@ async def console_admin_hotels() -> HTMLResponse | None:
             ui.navigate.to("/login")
             return
         liste_hotels.refresh(nouveaux)
+
+    async def actualiser_cle() -> None:
+        try:
+            nouvel_etat = await run_io(etat_cle_administrateur)
+        except AccesSuperAdminRefuse:
+            ui.navigate.to("/login")
+            return
+        if nouvel_etat is not None:
+            carte_cle_administrateur.refresh(nouvel_etat)
 
     async def init_template() -> None:
         try:
@@ -90,6 +117,64 @@ async def console_admin_hotels() -> HTMLResponse | None:
     def deconnecter() -> None:
         logout_user()
         ui.navigate.to("/login")
+
+    @ui.refreshable
+    def carte_cle_administrateur(etat: EtatCleAdministrateur) -> None:
+        with (
+            ui.card()
+            .props("flat bordered")
+            .classes("w-full max-w-full min-w-0 p-3 sm:p-4 gap-3")
+            .mark("compte-administrateur-wubook")
+        ):
+            with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                with ui.column().classes("gap-0.5 flex-1 min-w-0"):
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        ui.label("Compte administrateur Channel Manager").classes("text-base font-semibold")
+                        badge(
+                            "Clé enregistrée" if etat.enregistree else "Aucune clé",
+                            "positive" if etat.enregistree else "ardoise",
+                        )
+                    if etat.enregistree and etat.modifie_le is not None:
+                        ui.label(f"Enregistrée le {date_heure(etat.modifie_le)}").classes("text-xs text-ardoise")
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    if etat.enregistree:
+                        bouton_tester = (
+                            ui.button("Tester la clé", icon="verified")
+                            .props("outline no-caps")
+                            .mark("tester-cle-administrateur")
+                        )
+
+                        async def tester_cle() -> None:
+                            client = bouton_tester.client
+                            bouton_tester.props("loading")
+                            try:
+                                comptes = await run_io(lister_comptes_wubook)
+                            except ErreurAdministration as erreur:
+                                with client:
+                                    ui.notify(str(erreur), type="negative")
+                                return
+                            finally:
+                                if not bouton_tester.is_deleted:
+                                    bouton_tester.props(remove="loading")
+                            if comptes is None:
+                                return
+                            nb = len(comptes)
+                            if nb == 0:
+                                message = "Clé valide : aucun compte pour l'instant."
+                            elif nb == 1:
+                                message = "Clé valide : 1 compte."
+                            else:
+                                message = f"Clé valide : {nb} comptes."
+                            with client:
+                                ui.notify(message, type="positive")
+
+                        bouton_tester.on_click(tester_cle)
+
+                    ui.button(
+                        "Remplacer la clé" if etat.enregistree else "Enregistrer la clé",
+                        icon="key",
+                        on_click=lambda e=etat: _ouvrir_dialogue_cle_administrateur(e.enregistree, actualiser_cle),
+                    ).props("outline no-caps").mark("modifier-cle-administrateur")
 
     @ui.refreshable
     def liste_hotels(items: list[ResumeHotelAdmin]) -> None:
@@ -117,6 +202,7 @@ async def console_admin_hotels() -> HTMLResponse | None:
                                 badge("Actif" if h.actif else "Inactif", "positive" if h.actif else "ardoise")
                                 if h.api_active:
                                     badge("API active", "positive")
+                                badge(*_BADGES_LIAISON_WUBOOK[h.liaison_wubook])
                             ui.label(
                                 f"slug: {h.slug} · {h.nb_utilisateurs} compte(s) · "
                                 f"{h.timezone} · {h.devise} · taxe {h.taxe_sejour_centimes / 100:.2f} €"
@@ -133,6 +219,11 @@ async def console_admin_hotels() -> HTMLResponse | None:
                                 icon="group",
                                 on_click=lambda hotel=h: _afficher_membres(hotel),
                             ).props("flat no-caps").mark(f"membres-{h.slug}")
+                            ui.button(
+                                "Channel Manager",
+                                icon="sync_alt",
+                                on_click=lambda hotel=h: ouvrir_liaison_wubook(hotel, actualiser),
+                            ).props("flat no-caps").mark(f"wubook-{h.slug}")
                             ui.button(
                                 "Retirer modèle" if h.est_template else "Définir modèle",
                                 on_click=lambda hotel=h: _confirmer_action_hotel(
@@ -196,6 +287,7 @@ async def console_admin_hotels() -> HTMLResponse | None:
                 on_click=init_template,
             ).props("outline no-caps").mark("btn-init-template")
 
+        carte_cle_administrateur(etat_cle)
         liste_hotels(hotels)
     return None
 
@@ -287,6 +379,63 @@ def _ouvrir_dialogue_reinitialisation_super_admin(membre: MembreHotelAdmin) -> N
         with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
             ui.button("Annuler", on_click=dialogue.delete).props("flat no-caps")
             ui.button("Confirmer", on_click=valider).props("no-caps").mark("admin-reset-mdp-valider")
+    dialogue.open()
+
+
+def _ouvrir_dialogue_cle_administrateur(
+    deja_enregistree: bool,
+    actualiser: Callable[[], object],
+) -> None:
+    titre = (
+        "Remplacer la clé du compte administrateur Channel Manager"
+        if deja_enregistree
+        else "Enregistrer la clé du compte administrateur Channel Manager"
+    )
+    with ui.dialog().props("persistent") as dialogue, ui.card().classes(_CARTE_DIALOGUE):
+        ui.label(titre).classes("text-lg font-semibold")
+        cle_api = (
+            ui.input("Clé API du compte administrateur", password=True)
+            .props("autocomplete=off")
+            .classes("w-full")
+            .mark("cle-administrateur")
+        )
+        mot_de_passe = (
+            ui.input("Votre mot de passe super-admin", password=True)
+            .props("autocomplete=current-password")
+            .classes("w-full")
+            .mark("cle-administrateur-mdp")
+        )
+
+        async def valider() -> None:
+            client = dialogue.client
+            try:
+                await run_io(
+                    enregistrer_cle_administrateur,
+                    cle_api.value or "",
+                    mot_de_passe_super_admin=mot_de_passe.value or "",
+                )
+            except ErreurAdministration as erreur:
+                if not client.is_deleted:
+                    with client:
+                        if not mot_de_passe.is_deleted:
+                            mot_de_passe.value = ""
+                        ui.notify(str(erreur), type="negative")
+                return
+            if client.is_deleted:
+                return
+            with client:
+                res = actualiser()
+                if hasattr(res, "__await__"):
+                    await res
+                if not dialogue.is_deleted:
+                    dialogue.delete()
+                if not client.is_deleted:
+                    ui.notify("Clé du compte administrateur Channel Manager enregistrée.", type="positive")
+
+        mot_de_passe.on("keydown.enter", valider)
+        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+            ui.button("Annuler", on_click=dialogue.delete).props("flat no-caps")
+            ui.button("Enregistrer", on_click=valider).props("no-caps").mark("cle-administrateur-valider")
     dialogue.open()
 
 

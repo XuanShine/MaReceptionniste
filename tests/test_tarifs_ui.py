@@ -115,23 +115,26 @@ def differences() -> list[tuple[str, str]]:
 
 
 async def test_hotel_non_relie_a_wubook(user: User, base) -> None:
-    await ouvrir_tarifs(user, "L'hôtel n'est pas encore relié à WuBook.")
+    await ouvrir_tarifs(user, "L'hôtel n'est pas encore relié au Channel Manager.")
     assert not element(user, "lire-wubook").enabled
     assert not element(user, "synchroniser").enabled
     await user.should_not_see(marker="grille-tarifs")
 
 
 async def test_premier_telechargement(user: User, faux_wubook, jour) -> None:
-    await ouvrir_tarifs(user, "Téléchargez les chambres et les plans tarifaires de WuBook")
+    await ouvrir_tarifs(user, "Téléchargez les chambres et les plans tarifaires du Channel Manager")
     # Rien n'est lu sans que l'utilisateur le demande.
     assert faux_wubook.appels == []
     assert not element(user, "synchroniser").enabled
 
     user.find(marker="lire-wubook").click()
-    await user.should_see("Lu sur WuBook : 2 chambres réelles, 2 chambres virtuelles et 3 plans tarifaires", retries=50)
-    await user.should_see("Identique à WuBook", retries=30)
+    await user.should_see(
+        "Lu sur le Channel Manager : 2 chambres réelles, 2 chambres virtuelles et 3 plans tarifaires",
+        retries=50,
+    )
+    await user.should_see("Identique au Channel Manager", retries=30)
     assert not element(user, "synchroniser").enabled
-    for nom in ("Parité WuBook", "Non remboursable", "-10\u00a0%", "Agences"):
+    for nom in ("Parité Channel Manager", "Non remboursable", "-10\u00a0%", "Agences"):
         await user.should_see(nom)
     assert entetes(user) == [
         ["Double Classique", "ID 1001"],
@@ -188,7 +191,7 @@ async def test_une_lecture_ancienne_est_refaite_a_l_ouverture(user: User, tarifs
         session.commit()
     tarifs.prix[PARITE, DOUBLE_CLASSIQUE, jour] = 88.0
     await ouvrir_tarifs(user)
-    await user.should_see("1 prix diffère de WuBook", retries=50)
+    await user.should_see("1 prix diffère du Channel Manager", retries=50)
     assert affiche(user, DOUBLE_CLASSIQUE, jour) == ("85", None, ["tarif-wubook"])
 
 
@@ -208,13 +211,13 @@ async def test_saisir_puis_envoyer_un_prix(user: User, tarifs, jour) -> None:
     assert affiche(user, DOUBLE_CLASSIQUE, jour)[0] == "85"
 
     user.find(marker="synchroniser").click()
-    await user.should_see("1 prix diffère de WuBook.", retries=30)
-    await user.should_see("Parité WuBook · Double Classique · 1 nuit")
+    await user.should_see("1 prix diffère du Channel Manager.", retries=30)
+    await user.should_see("Parité Channel Manager · Double Classique · 1 nuit")
     await user.should_see(f"{demain:%d/%m/%Y}")
-    await user.should_see("WuBook : 85 €")
+    await user.should_see("Channel Manager : 85 €")
     await user.should_see("Ici : 95 €")
     user.find(marker="synchro-envoyer-ici").click()
-    await user.should_see("Changements envoyés à WuBook et vérifiés", retries=80)
+    await user.should_see("Changements envoyés au Channel Manager et vérifiés", retries=80)
     await user.should_not_see(marker="dialogue-synchro", retries=30)
     assert tarifs.prix_du(PARITE, DOUBLE_CLASSIQUE, demain) == 95
     assert affiche(user, DOUBLE_CLASSIQUE, demain) == ("95", None, [])
@@ -242,7 +245,7 @@ async def test_synchroniser_juste_apres_une_saisie(user: User, tarifs, jour) -> 
     user.find(marker="synchroniser").click()
     user.find(marker="synchroniser").click()
     # Le prix à peine tapé est compris, et un double clic n'ouvre qu'un dialogue.
-    await user.should_see("2 prix diffèrent de WuBook.", retries=50)
+    await user.should_see("2 prix diffèrent du Channel Manager.", retries=50)
     await user.should_see("Synchroniser (2)", retries=30)
     assert len(user.find(marker="dialogue-synchro").elements) == 1
 
@@ -334,7 +337,7 @@ async def test_chambre_calculee_par_wubook(user: User, faux_wubook, jour) -> Non
     # WuBook ne la recalculera qu'après l'envoi : le prix affiché est une estimation.
     await attendre(lambda: affiche(user, DOUBLE_BALCON, jour) == ("110", "+15", ["tarif-ici", "tarif-estime"]))
     user.find(marker="variations-chambres").click()
-    await user.should_see("Suit Double Classique +15\u00a0€, réglé sur WuBook", retries=30)
+    await user.should_see("Suit Double Classique +15\u00a0€, réglé sur le Channel Manager", retries=30)
 
 
 async def test_changer_de_dates(user: User, tarifs, jour) -> None:
@@ -365,8 +368,8 @@ async def test_plan_virtuel(user: User, tarifs, jour) -> None:
 
     # Son prix se modifie dans le plan d'origine, après confirmation.
     saisir(user, DOUBLE_CLASSIQUE, jour, "90")
-    await user.should_see("Modifier le prix dans « Parité WuBook » ?", retries=30)
-    await user.should_see("passe de 85 € à 100 € dans Parité WuBook")
+    await user.should_see("Modifier le prix dans « Parité Channel Manager » ?", retries=30)
+    await user.should_see("passe de 85 € à 100 € dans Parité Channel Manager")
     user.find(marker="annuler-tarifs").click()
     await user.should_not_see(marker="dialogue-prix-virtuel")
     assert len(comparer()) == 0
@@ -374,7 +377,7 @@ async def test_plan_virtuel(user: User, tarifs, jour) -> None:
     saisir(user, DOUBLE_CLASSIQUE, jour, "90")
     await user.should_see(marker="dialogue-prix-virtuel", retries=30)
     user.find(marker="valider-tarifs").click()
-    await user.should_see("Prix modifié dans Parité WuBook", retries=30)
+    await user.should_see("Prix modifié dans Parité Channel Manager", retries=30)
     await attendre(lambda: affiche(user, DOUBLE_CLASSIQUE, jour) == ("90", "-10", ["tarif-ici"]))
     assert cellule(plan_local(PARITE), DOUBLE_CLASSIQUE, jour).prix == 10000
 
@@ -389,7 +392,7 @@ async def test_ancien_plan_intensif(user: User, faux_wubook) -> None:
     await ouvrir_tarifs(user)
     await user.should_see(marker="grille-tarifs")
     user.find(marker=f"onglet-{plan_local(13)}").click()
-    await user.should_see("WuBook ne permet plus de lire ni de modifier ses prix jour par jour", retries=30)
+    await user.should_see("le Channel Manager ne permet plus de lire ni de modifier ses prix jour par jour", retries=30)
     for marque in ("grille-tarifs", "tarifs-debut", "saisie-groupee"):
         await user.should_not_see(marker=marque)
     user.find(marker=f"onglet-{plan_local(PARITE)}").click()
@@ -406,7 +409,7 @@ async def test_creer_modifier_supprimer_et_restaurer_un_plan(user: User, tarifs,
     await user.should_see("Un plan s'appelle déjà « Agences »", retries=30)
     element(user, "plan-nom").set_value("Long séjour")
     user.find(marker="valider-tarifs").click()
-    await user.should_see("À créer sur WuBook", retries=30)
+    await user.should_see("À créer sur le Channel Manager", retries=30)
     assert affiche(user, DOUBLE_CLASSIQUE, jour)[:2] == ("72,25", "-12,75")
 
     user.find(marker="nouveau-plan").click()
@@ -418,7 +421,7 @@ async def test_creer_modifier_supprimer_et_restaurer_un_plan(user: User, tarifs,
     await attendre(lambda: element(user, "plan-courant").text == "Groupes")
     # Jamais envoyé, il disparaît tout de suite.
     user.find(marker="supprimer-plan").click()
-    await user.should_see("Le plan n'a jamais été envoyé à WuBook")
+    await user.should_see("Le plan n'a jamais été envoyé au Channel Manager")
     user.find(marker="valider-tarifs").click()
     await user.should_see("Plan supprimé", retries=30)
 
@@ -433,23 +436,23 @@ async def test_creer_modifier_supprimer_et_restaurer_un_plan(user: User, tarifs,
 
     user.find(marker="supprimer-plan").click()
     user.find(marker="valider-tarifs").click()
-    await user.should_see("Le plan sera supprimé de WuBook à la synchronisation", retries=30)
+    await user.should_see("Le plan sera supprimé du Channel Manager à la synchronisation", retries=30)
     user.find(marker=f"onglet-{plan_local(NON_REMBOURSABLE)}").click()
-    await user.should_see("À supprimer de WuBook", retries=30)
+    await user.should_see("À supprimer du Channel Manager", retries=30)
     user.find(marker="restaurer-plan").click()
     await user.should_see("Plan restauré", retries=30)
     statuts = {plan.nom: plan.statut for plan in lister_plans()}
     assert statuts == {
-        "Parité WuBook": StatutPlan.synchronise,
+        "Parité Channel Manager": StatutPlan.synchronise,
         "Long séjour": StatutPlan.a_creer,
         "Non remboursable": StatutPlan.modifie,
         "Agences": StatutPlan.synchronise,
     }
 
     user.find(marker="synchroniser").click()
-    await user.should_see("2 plans tarifaires diffèrent de WuBook.", retries=30)
+    await user.should_see("2 plans tarifaires diffèrent du Channel Manager.", retries=30)
     user.find(marker="synchro-envoyer-ici").click()
-    await user.should_see("Changements envoyés à WuBook et vérifiés", retries=80)
+    await user.should_see("Changements envoyés au Channel Manager et vérifiés", retries=80)
     await user.should_not_see(marker="dialogue-synchro", retries=30)
     envoyes = {plan["name"]: (plan.get("vpid"), plan.get("variation")) for plan in tarifs.plans.values()}
     assert envoyes["Long séjour"] == (PARITE, 15)
@@ -469,7 +472,7 @@ async def test_chaque_origine_se_regle_a_part(user: User, tarifs, jour) -> None:
     await ouvrir_tarifs(user)
 
     user.find(marker="synchroniser").click()
-    for titre in ("Modifié ici (1)", "Modifié sur WuBook (1)", "Modifié des deux côtés (1)"):
+    for titre in ("Modifié ici (1)", "Modifié sur le Channel Manager (1)", "Modifié des deux côtés (1)"):
         await user.should_see(titre, retries=30)
     user.find(marker="synchro-envoyer-ici").click()
     # Le dialogue reste ouvert sur ce qu'il reste à régler, et l'envoi n'a rien écrasé d'autre sur WuBook.
@@ -479,7 +482,7 @@ async def test_chaque_origine_se_regle_a_part(user: User, tarifs, jour) -> None:
     assert tarifs.prix_du(PARITE, SINGLE_BALCON, jour) == 90
 
     user.find(marker="synchro-telecharger-wubook").click()
-    await user.should_not_see("Modifié sur WuBook (1)", retries=80)
+    await user.should_not_see("Modifié sur le Channel Manager (1)", retries=80)
     assert cellule(parite, SINGLE_BALCON, jour).prix == 9000
     user.find(marker="synchro-envoyer-deux").click()
     await user.should_not_see(marker="dialogue-synchro", retries=80)
@@ -532,7 +535,7 @@ async def test_des_differences_perimees_sont_reaffichees(user: User, tarifs, jou
     user.find(marker="synchro-envoyer-ici").click()
     await user.should_see("Des tarifs ont changé entre-temps.", retries=80)
     await user.should_see("Modifié des deux côtés (1)")
-    await user.should_see("WuBook : 91 €")
+    await user.should_see("Channel Manager : 91 €")
     assert tarifs.prix_du(PARITE, DOUBLE_CLASSIQUE, jour) == 91
 
 
@@ -544,7 +547,7 @@ async def test_hors_production_seul_le_telechargement_est_possible(user: User, f
     await user.should_see(marker="synchro-envoi-interdit", retries=30)
     assert not element(user, "synchro-envoyer-ici").enabled
     user.find(marker="synchro-telecharger-ici").click()
-    await user.should_see("Valeurs de WuBook reprises", retries=50)
+    await user.should_see("Valeurs du Channel Manager reprises", retries=50)
     await user.should_not_see(marker="dialogue-synchro", retries=30)
     assert affiche(user, DOUBLE_CLASSIQUE, jour) == ("85", None, [])
 
@@ -556,7 +559,7 @@ async def test_les_tarifs_d_un_autre_horizon_restent_a_jour(user: User, tarifs, 
     assert len(grille(user).options["rowData"]) == 20
     assert f"chambre_{chambre_locale(DOUBLE_CLASSIQUE)}" not in grille(user).options["rowData"][-1]
     user.find(marker="lire-wubook").click()
-    await user.should_see("Lu sur WuBook", retries=50)
+    await user.should_see("Lu sur le Channel Manager", retries=50)
     dernier_jour = jour + timedelta(days=19)
     await attendre(lambda: f"chambre_{chambre_locale(DOUBLE_CLASSIQUE)}" in grille(user).options["rowData"][-1])
     assert affiche(user, DOUBLE_CLASSIQUE, dernier_jour)[0] == "85"

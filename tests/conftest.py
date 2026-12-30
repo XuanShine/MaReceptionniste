@@ -73,7 +73,7 @@ from ma_receptionniste.cache_redis import reinitialiser_cache_tests  # noqa: E40
 from ma_receptionniste.consultations import uuid_reservation  # noqa: E402
 from ma_receptionniste.disponibilites_wubook import reinitialiser_etat_sync_disponibilites  # noqa: E402
 from ma_receptionniste.facturation import aujourd_hui_hotel  # noqa: E402
-from ma_receptionniste.models import Hotel  # noqa: E402
+from ma_receptionniste.models import Hotel, LiaisonWubook  # noqa: E402
 from ma_receptionniste.tarifs_wubook import reinitialiser_etat_sync_tarifs  # noqa: E402
 from ma_receptionniste.tenant import contexte_hotel  # noqa: E402
 from ma_receptionniste.wubook import enregistrer_config_wubook_hotel  # noqa: E402
@@ -156,7 +156,12 @@ def _environnement_test(monkeypatch: pytest.MonkeyPatch, migrator_engine: Engine
     _vider_tables_postgres(migrator_engine)
 
     with db.get_session_globale() as session:
-        hotel = Hotel(slug="hotel-panorama", nom="Hôtel Panorama", actif=True)
+        hotel = Hotel(
+            slug="hotel-panorama",
+            nom="Hôtel Panorama",
+            actif=True,
+            wubook_liaison=LiaisonWubook.cle_api,
+        )
         session.add(hotel)
         session.commit()
         hotel_id = hotel.id

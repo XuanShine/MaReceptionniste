@@ -1,6 +1,11 @@
+import socketserver
+import threading
+import xmlrpc.client
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
+from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 
 import pytest
 from faux_wubook import (
@@ -8,6 +13,7 @@ from faux_wubook import (
     DOUBLE_BALCON,
     DOUBLE_CLASSIQUE,
     JETON,
+    JETON_ADMINISTRATEUR,
     LCODE,
     NON_REMBOURSABLE,
     PARITE,
@@ -19,7 +25,18 @@ from faux_wubook import (
 
 from ma_receptionniste import wired
 from ma_receptionniste.models import NatureHebergement, TypePlanTarifaire
-from ma_receptionniste.wired import ChambreWired, ClientWired, ErreurWired
+from ma_receptionniste.wired import (
+    ChambreWired,
+    ClientWired,
+    ClientWiredAdministrateur,
+    CompteCree,
+    CompteWired,
+    ErreurWired,
+    EtablissementACreer,
+    EtablissementWired,
+    ProprietaireACreer,
+    ReponseIncertaine,
+)
 
 JOUR = date(2026, 12, 22)
 
@@ -391,3 +408,437 @@ def test_fetch_opportunities_filtre_supplements_et_rejette_format_illisible(faux
         faux._api_fetch_opportunities = lambda *_, r=reponse: r
         with pytest.raises(ErreurWired, match="illisible"):
             client.fetch_opportunities()
+
+
+def test_client_administrateur_comptes_vide_et_formes_acceptees(faux) -> None:
+    with servir(faux) as url, ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin:
+        # Compte vide : le vrai WuBook renvoie -100, traité comme aucun compte.
+        assert client_admin.comptes() == []
+        assert faux.appels[-1] == ("corporate_fetch_accounts",)
+
+        faux.comptes = {
+            "ACC2": {
+                "email": "zoe@hotel.fr",
+                "prepaid_amount": 0,
+                "properties": [123456, "654321"],
+                "autres": ["ignore"],
+            },
+            "ACC1": {
+                "email": "alice@hotel.fr",
+                "prepaid_amount": 10,
+                "hotels": [
+                    {"lcode": 111111, "name": " Hôtel Nord "},
+                    {"id": "222222"},
+                ],
+            },
+            "ACC0": {
+                "email": "ALICE@hotel.fr",
+                "properties": [],
+            },
+        }
+        assert client_admin.comptes() == [
+            CompteWired(code="ACC0", email="ALICE@hotel.fr", etablissements=()),
+            CompteWired(
+                code="ACC1",
+                email="alice@hotel.fr",
+                etablissements=(
+                    EtablissementWired(lcode=111111, nom="Hôtel Nord"),
+                    EtablissementWired(lcode=222222, nom=""),
+                ),
+            ),
+            CompteWired(
+                code="ACC2",
+                email="zoe@hotel.fr",
+                etablissements=(
+                    EtablissementWired(lcode=123456, nom=""),
+                    EtablissementWired(lcode=654321, nom=""),
+                ),
+            ),
+        ]
+
+        for vide in ({}, []):
+            faux._api_corporate_fetch_accounts = lambda *_, v=vide: v
+            assert client_admin.comptes() == []
+
+
+@pytest.mark.parametrize(
+    "reponse",
+    [
+        "pas un dictionnaire",
+        ["non vide"],
+        {"ACC1": "pas un dictionnaire"},
+        {"ACC1": {"email": "a@b.fr"}},
+        {"ACC1": {"email": "a@b.fr", "properties": "pas une liste"}},
+        {"ACC1": {"email": "a@b.fr", "a": [1], "b": [2]}},
+        {"ACC1": {"email": 123, "properties": []}},
+        {"ACC1": {"email": "a@b.fr", "properties": [True]}},
+        {"ACC1": {"email": "a@b.fr", "properties": [0]}},
+        {"ACC1": {"email": "a@b.fr", "properties": [-5]}},
+        {"ACC1": {"email": "a@b.fr", "properties": [12.5]}},
+        {"ACC1": {"email": "a@b.fr", "properties": ["abc"]}},
+        {"ACC1": {"email": "a@b.fr", "properties": [{"name": "sans identifiant"}]}},
+        {"ACC1": {"email": "a@b.fr", "properties": [{"lcode": "abc"}]}},
+        {"ACC1": {"email": "a@b.fr", "properties": [{"lcode": 123, "name": 99}]}},
+    ],
+)
+def test_client_administrateur_reponses_refusees(faux, reponse) -> None:
+    faux._api_corporate_fetch_accounts = lambda *_: reponse
+    with servir(faux) as url, ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin:
+        with pytest.raises(ErreurWired, match="illisible"):
+            client_admin.comptes()
+
+
+def test_client_administrateur_erreurs_et_jeton_masque(faux) -> None:
+    jeton_faux = "jeton-secret-invalide-987"
+    with servir(faux) as url:
+        with ClientWiredAdministrateur(jeton_faux, url=url) as mauvais:
+            assert jeton_faux not in repr(mauvais)
+            with pytest.raises(
+                ErreurWired, match="la clé du compte administrateur est refusée"
+            ) as refus:
+                mauvais.comptes()
+            assert refus.value.code == -1
+            assert jeton_faux not in str(refus.value)
+
+        def refus_droits(_methode: str) -> None:
+            raise Refus(-22, f"Denied for {JETON_ADMINISTRATEUR}")
+
+        faux.avant_appel = refus_droits
+        with ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin:
+            with pytest.raises(ErreurWired, match="n'a pas le droit de faire cette opération") as refus:
+                client_admin.comptes()
+            assert refus.value.code == -22
+            assert JETON_ADMINISTRATEUR not in str(refus.value)
+
+        def erreur_avec_jeton(_methode: str) -> None:
+            raise Refus(-20, f"Too many calls for {JETON_ADMINISTRATEUR}")
+
+        faux.avant_appel = erreur_avec_jeton
+        with ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin:
+            with pytest.raises(ErreurWired, match="Too many calls") as refus:
+                client_admin.comptes()
+            assert JETON_ADMINISTRATEUR not in str(refus.value)
+
+
+def _etablissement_test(*, fuseau: str | None = "Europe/Paris") -> EtablissementACreer:
+    return EtablissementACreer(
+        nom="Hôtel du Soleil",
+        adresse="12 rue des Lilas",
+        code_postal="06130",
+        ville="Grasse",
+        pays="FR",
+        telephone="+33 4 93 00 00 00",
+        site="https://hotel-soleil.fr",
+        email_contact="contact@hotel-soleil.fr",
+        email_reservation="resa@hotel-soleil.fr",
+        fuseau=fuseau,
+    )
+
+
+def _proprietaire_test() -> ProprietaireACreer:
+    return ProprietaireACreer(
+        prenom="Claire",
+        nom="Martin",
+        telephone="+33 6 11 22 33 44",
+        email="claire.martin@hotel-soleil.fr",
+        langue="fr",
+        devise="EUR",
+    )
+
+
+def test_client_administrateur_creer_compte_et_usage_jeton_admin(faux) -> None:
+    with servir(faux) as url, ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin:
+        cree = client_admin.creer_compte(_etablissement_test(), _proprietaire_test())
+        assert isinstance(cree, CompteCree)
+        assert cree.lcode > 0
+        assert cree.acode
+        assert cree.mot_de_passe
+        assert cree.mot_de_passe not in repr(cree)
+
+        methode, lodg, woodoo_only, account = faux.appels[-1]
+        assert methode == "corporate_new_account_and_property"
+        assert woodoo_only == 0
+        assert lodg == {
+            "name": "Hôtel du Soleil",
+            "address": "12 rue des Lilas",
+            "url": "https://hotel-soleil.fr",
+            "zip": "06130",
+            "city": "Grasse",
+            "phone": "+33 4 93 00 00 00",
+            "contact_email": "contact@hotel-soleil.fr",
+            "booking_email": "resa@hotel-soleil.fr",
+            "country": "FR",
+            "timezone": "Europe/Paris",
+        }
+        assert account == {
+            "first_name": "Claire",
+            "last_name": "Martin",
+            "phone": "+33 6 11 22 33 44",
+            "lang": "fr",
+            "email": "claire.martin@hotel-soleil.fr",
+            "currency": "EUR",
+        }
+
+        # Sans fuseau : la clé timezone est absente.
+        cree_sans_fuseau = client_admin.creer_compte(_etablissement_test(fuseau=None), _proprietaire_test())
+        assert "timezone" not in faux.appels[-1][1]
+        assert cree_sans_fuseau.lcode != cree.lcode
+
+        # Le jeton administrateur fonctionne sur les méthodes ordinaires pour un établissement créé.
+        with ClientWired(JETON_ADMINISTRATEUR, cree.lcode, url=url) as client_hotel:
+            chambres = client_hotel.fetch_rooms()
+            assert len(chambres) == 4
+
+        # Un lcode inconnu est refusé même avec le jeton administrateur.
+        with ClientWired(JETON_ADMINISTRATEUR, 999_999, url=url) as client_inconnu:
+            with pytest.raises(ErreurWired) as refus:
+                client_inconnu.fetch_rooms()
+            assert refus.value.code == -1
+
+
+def test_client_administrateur_creer_compte_refus_et_reponses_incertaines(faux) -> None:
+    with servir(faux) as url:
+        # Refus WuBook (code non nul) -> ErreurWired normale, pas ReponseIncertaine.
+        with ClientWiredAdministrateur("mauvais-jeton-secret", url=url) as mauvais:
+            with pytest.raises(ErreurWired, match="la clé du compte administrateur est refusée") as refus:
+                mauvais.creer_compte(_etablissement_test(), _proprietaire_test())
+            assert not isinstance(refus.value, ReponseIncertaine)
+            assert refus.value.code == -1
+            assert "mauvais-jeton-secret" not in str(refus.value)
+        assert faux.comptes == {}
+
+        # Réponse sans mot de passe ou illisible -> ReponseIncertaine, mot de passe absent du message.
+        mdp_secret = "MotDePasseConfidentiel99!"
+        for mauvaise_reponse in (
+            "pas un dict",
+            {"lcode": 700001, "acode": "AC1"},
+            {"lcode": 700001, "acode": "AC1", "password": "   "},
+            {"lcode": 0, "acode": "AC1", "password": mdp_secret},
+            {"lcode": 700001, "acode": "", "password": mdp_secret},
+            {"lcode": "abc", "acode": "AC1", "password": mdp_secret},
+        ):
+            faux._api_corporate_new_account_and_property = lambda *_, r=mauvaise_reponse: r
+            with ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin:
+                with pytest.raises(ReponseIncertaine, match="illisible") as err:
+                    client_admin.creer_compte(_etablissement_test(), _proprietaire_test())
+                assert mdp_secret not in str(err.value)
+                assert JETON_ADMINISTRATEUR not in str(err.value)
+
+    # Serveur injoignable -> ReponseIncertaine.
+    with ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url="http://127.0.0.1:9/xrws/") as hors_ligne:
+        with pytest.raises(ReponseIncertaine, match="n'a pas répondu") as err:
+            hors_ligne.creer_compte(_etablissement_test(), _proprietaire_test())
+        assert JETON_ADMINISTRATEUR not in str(err.value)
+
+
+def test_faux_wubook_valide_arguments_creation(faux) -> None:
+    lodg_ok = {
+        "name": "Hôtel",
+        "address": "1 rue A",
+        "url": "https://a.fr",
+        "zip": "75001",
+        "city": "Paris",
+        "phone": "0102030405",
+        "contact_email": "a@a.fr",
+        "booking_email": "b@a.fr",
+        "country": "FR",
+    }
+    account_ok = {
+        "first_name": "Jean",
+        "last_name": "Dupont",
+        "phone": "0600000000",
+        "lang": "fr",
+        "email": "jean@a.fr",
+        "currency": "EUR",
+    }
+    with pytest.raises(Refus) as err:
+        faux._api_corporate_new_account_and_property(lodg_ok, 1, account_ok)
+    assert err.value.code == -13
+
+    with pytest.raises(Refus):
+        faux._api_corporate_new_account_and_property({**lodg_ok, "inconnu": "x"}, 0, account_ok)
+
+    sans_nom = dict(lodg_ok)
+    del sans_nom["name"]
+    with pytest.raises(Refus):
+        faux._api_corporate_new_account_and_property(sans_nom, 0, account_ok)
+
+    with pytest.raises(Refus):
+        faux._api_corporate_new_account_and_property(lodg_ok, 0, {**account_ok, "extra": "x"})
+
+    sans_devise = dict(account_ok)
+    del sans_devise["currency"]
+    with pytest.raises(Refus):
+        faux._api_corporate_new_account_and_property(lodg_ok, 0, sans_devise)
+
+
+class _ServeurHttp11(socketserver.ThreadingMixIn, SimpleXMLRPCServer):
+    daemon_threads = True
+
+
+@contextmanager
+def _serveur_http11(gestionnaire):
+    serveur = _ServeurHttp11(("127.0.0.1", 0), gestionnaire, logRequests=False)
+    serveur.handle_error = lambda *_args: None
+    fil = threading.Thread(target=serveur.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    fil.start()
+    try:
+        yield f"http://127.0.0.1:{serveur.server_address[1]}/xrws/"
+    finally:
+        serveur.shutdown()
+        fil.join()
+        serveur.server_close()
+
+
+def _repondre_xmlrpc(requete: SimpleXMLRPCRequestHandler, resultat) -> None:
+    corps = xmlrpc.client.dumps((resultat,), methodresponse=True).encode()
+    requete.send_response(200)
+    requete.send_header("Content-Type", "text/xml")
+    requete.send_header("Content-Length", str(len(corps)))
+    requete.end_headers()
+    requete.wfile.write(corps)
+
+
+def test_creer_compte_coupure_sans_reponse_ne_relance_jamais() -> None:
+    creations: list[int] = []
+
+    class GestionnaireCoupure(SimpleXMLRPCRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            corps = self.rfile.read(int(self.headers["Content-Length"]))
+            if b"corporate_new_account_and_property" in corps:
+                creations.append(1)
+                self.close_connection = True
+                self.connection.close()
+                return
+            _repondre_xmlrpc(self, [-100, "Invalid Input"])
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    with (
+        _serveur_http11(GestionnaireCoupure) as url,
+        ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin,
+    ):
+        assert client_admin.comptes() == []
+        with pytest.raises(ReponseIncertaine, match="n'a pas répondu"):
+            client_admin.creer_compte(_etablissement_test(), _proprietaire_test())
+    assert len(creations) == 1
+
+
+def test_creer_compte_apres_fermeture_connexion_lecture_aboutit_une_fois() -> None:
+    creations: list[int] = []
+
+    class GestionnaireFermetureApresLecture(SimpleXMLRPCRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            corps = self.rfile.read(int(self.headers["Content-Length"]))
+            if b"corporate_new_account_and_property" in corps:
+                creations.append(1)
+                _repondre_xmlrpc(self, [0, {"lcode": 701001, "acode": "AC701", "password": "secret"}])
+                return
+            _repondre_xmlrpc(self, [-100, "Invalid Input"])
+            # Le serveur ferme la connexion après la lecture des comptes (sans en-tête Connection: close).
+            self.close_connection = True
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    with (
+        _serveur_http11(GestionnaireFermetureApresLecture) as url,
+        ClientWiredAdministrateur(JETON_ADMINISTRATEUR, url=url) as client_admin,
+    ):
+        assert client_admin.comptes() == []
+        cree = client_admin.creer_compte(_etablissement_test(), _proprietaire_test())
+    assert cree == CompteCree(lcode=701001, acode="AC701", mot_de_passe="secret")
+    assert len(creations) == 1
+
+
+def test_fetch_rooms_format_reel_traductions_et_renvoi_mod_room(faux, client) -> None:
+    reponse_reelle = [
+        {
+            "id": DOUBLE_CLASSIQUE,
+            "name": "Double Classique",
+            "shortname": "DC",
+            "occupancy": 2,
+            "men": 2,
+            "children": 0,
+            "subroom": 0,
+            "anchorate": 0,
+            "price": 85.0,
+            "availability": 1,
+            "board": "nb",
+            "boards": "",
+            "woodoo": 0,
+            "dec_avail": 0,
+            "min_price": 0,
+            "max_price": 0,
+            "rtype": 1,
+            "rtype_name": "Room",
+            "name_en": "Double Trial EN",
+            "name_fr": "Double Essai FR",
+            "descr_en": "Quiet room",
+            "descr_fr": "Chambre calme",
+        },
+        {
+            "id": DOUBLE_BALCON,
+            "name": "Double Balcon",
+            "shortname": "DB",
+            "occupancy": 2,
+            "men": 2,
+            "children": 0,
+            "subroom": 0,
+            "anchorate": 0,
+            "price": 100.0,
+            "availability": 1,
+            "board": "nb",
+            "boards": "",
+            "woodoo": 0,
+            "dec_avail": 0,
+            "min_price": 0,
+            "max_price": 0,
+            "rtype": 1,
+            "rtype_name": "Room",
+            "name_en": 42,
+            "descr_fr": ["pas du texte"],
+            "name_": "langue vide",
+            "descr_": "langue vide",
+            "names": {"en": "Ancien format"},
+            "descriptions": {"fr": "Ancien format"},
+        },
+    ]
+    original_fetch = faux._api_fetch_rooms
+    faux._api_fetch_rooms = lambda *_args: reponse_reelle
+    chambres = {chambre.id: chambre for chambre in client.fetch_rooms()}
+    faux._api_fetch_rooms = original_fetch
+
+    traduite = chambres[DOUBLE_CLASSIQUE]
+    assert traduite.pensions == {}
+    assert traduite.noms == {"en": "Double Trial EN", "fr": "Double Essai FR"}
+    assert traduite.descriptions == {"en": "Quiet room", "fr": "Chambre calme"}
+    assert traduite.champs_inconnus == ()
+
+    invalide = chambres[DOUBLE_BALCON]
+    assert invalide.noms == {}
+    assert invalide.descriptions == {}
+    assert invalide.champs_inconnus == ("descr_", "descr_fr", "descriptions", "name_", "name_en", "names")
+    with pytest.raises(ErreurWired, match="effacer"):
+        client.mod_room(invalide)
+
+    # mod_room renvoie toutes les traductions lues, et faux_wubook les ressort en format réel.
+    client.mod_room(replace(traduite, prix_defaut_centimes=9900))
+    assert faux.appels[-1][8] == {"en": "Double Trial EN", "fr": "Double Essai FR"}
+    assert faux.appels[-1][9] == {"en": "Quiet room", "fr": "Chambre calme"}
+
+    brut_avec = {c["id"]: c for c in faux._api_fetch_rooms(1)}[DOUBLE_CLASSIQUE]
+    assert brut_avec["boards"] == ""
+    assert brut_avec["name_en"] == "Double Trial EN"
+    assert brut_avec["name_fr"] == "Double Essai FR"
+    assert brut_avec["descr_en"] == "Quiet room"
+    assert brut_avec["descr_fr"] == "Chambre calme"
+    assert "names" not in brut_avec and "descriptions" not in brut_avec
+
+    brut_sans = {c["id"]: c for c in faux._api_fetch_rooms(0)}[DOUBLE_CLASSIQUE]
+    assert not any(cle.startswith(("name_", "descr_")) or cle in ("names", "descriptions") for cle in brut_sans)

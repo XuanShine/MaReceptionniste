@@ -1227,7 +1227,7 @@ def _html_details_infobulle(sejour: dict, chambre: dict, reglages: ReglagesPlann
         partenaire = (sejour.get("partenaire") or "").strip() or None
         num_part = sejour.get("numero_reservation_partenaire")
         rcode = sejour.get("rcode")
-        ref = f"Réf. {num_part}" if num_part else (f"WuBook #{rcode}" if rcode is not None else None)
+        ref = f"Réf. {num_part}" if num_part else (f"Channel Manager #{rcode}" if rcode is not None else None)
         ligne_partenaire = " · ".join(filter(None, (partenaire, ref)))
         if ligne_partenaire:
             lignes.append(_ligne_html(ligne_partenaire, "text-slate-700"))

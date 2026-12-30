@@ -21,12 +21,17 @@ from wubook.updating_availability import (
 )
 
 from ma_receptionniste.cache_redis import ecrire_json, lire_json, supprimer_cle, verrou_distribue
-from ma_receptionniste.chiffrement import ErreurChiffrement, dechiffrer_secret
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.disponibilites import disponibilites_par_type, matrice_disponibilites
 from ma_receptionniste.facturation import aujourd_hui_hotel
-from ma_receptionniste.models import Hotel
+from ma_receptionniste.models import Hotel, LiaisonWubook
 from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id, hotel_id_courant
+from ma_receptionniste.wubook import (
+    ImportWubookImpossible,
+    condition_hotel_relie,
+    identifiants_wubook_hotel,
+    message_identifiants_absents,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -158,15 +163,13 @@ def _hotel_wubook_config(hotel_id: int | None = None) -> tuple[Hotel | None, str
         if hotel is None:
             return None, None
         session.expunge(hotel)
-    lcode = (hotel.wubook_lcode or "").strip()
-    token_chiffre = (hotel.wubook_token_chiffre or "").strip()
-    if not lcode or not token_chiffre:
-        return hotel, None
     try:
-        token = dechiffrer_secret(token_chiffre).strip()
-    except ErreurChiffrement as erreur:
-        raise UploadWubookImpossible("Le token WuBook enregistré est illisible.") from erreur
-    return hotel, token or None
+        identifiants = identifiants_wubook_hotel(hid)
+    except ImportWubookImpossible as erreur:
+        if LiaisonWubook(hotel.wubook_liaison) == LiaisonWubook.compte_adherent:
+            raise UploadWubookImpossible(str(erreur)) from erreur
+        raise UploadWubookImpossible("Le token Channel Manager enregistré est illisible.") from erreur
+    return hotel, identifiants[0] if identifiants is not None else None
 
 
 def _identifiants_wubook(hotel_id: int | None = None) -> tuple[str, str] | None:
@@ -296,7 +299,7 @@ def _resumer_erreur_wubook(erreur: BaseException, *, secret: str = "") -> str:
 def _ouvrir_client(hotel_id: int | None = None) -> tuple[UpdatingAvailability, str]:
     identifiants = _identifiants_wubook(hotel_id)
     if identifiants is None:
-        raise UploadWubookImpossible("Configurez les identifiants WuBook de l'hôtel avant l'envoi.")
+        raise UploadWubookImpossible(message_identifiants_absents(hotel_id))
     token, lcode = identifiants
     client = UpdatingAvailability()
     client.token = token
@@ -360,7 +363,7 @@ def preparer_upload_disponibilites_wubook(
     plancher = _plancher_wubook(reference)
     if date_fin <= plancher:
         raise UploadWubookImpossible(
-            "La période demandée est trop ancienne pour WuBook "
+            "La période demandée est trop ancienne pour le Channel Manager "
             f"(seules les nuits à partir du {plancher:%d/%m/%Y} sont acceptées)"
         )
     debut_effectif = max(date_debut, plancher)
@@ -369,7 +372,7 @@ def preparer_upload_disponibilites_wubook(
     fin_incluse = date_fin - timedelta(days=1)
     horizon = _horizon_wubook(reference)
     if fin_incluse > horizon:
-        raise UploadWubookImpossible(f"WuBook n'accepte pas de dates au-delà du {horizon:%d/%m/%Y}")
+        raise UploadWubookImpossible(f"Le Channel Manager n'accepte pas de dates au-delà du {horizon:%d/%m/%Y}")
 
     # Vérifie les identifiants avant de lire la base ou d'appeler le serveur.
     client, token = _ouvrir_client(hotel_id)
@@ -383,14 +386,16 @@ def preparer_upload_disponibilites_wubook(
                 types_sans_wubook_id.append(type_["libelle"])
                 continue
             if isinstance(wubook_id, bool) or not isinstance(wubook_id, int) or wubook_id <= 0:
-                raise UploadWubookImpossible(f"Identifiant WuBook invalide pour le type « {type_['libelle']} »")
+                raise UploadWubookImpossible(
+                    f"Identifiant Channel Manager invalide pour le type « {type_['libelle']} »"
+                )
             types_lies.append((wubook_id, type_["libelle"], ligne))
 
         occurrences = Counter(wubook_id for wubook_id, _, _ in types_lies)
         if any(compte > 1 for compte in occurrences.values()):
             raise UploadWubookImpossible(
-                "Plusieurs types de chambres partagent le même identifiant WuBook. "
-                "Importez le catalogue WuBook avant l'envoi."
+                "Plusieurs types de chambres partagent le même identifiant Channel Manager. "
+                "Importez le catalogue Channel Manager avant l'envoi."
             )
 
         en_attente, dates_ota, dates_ota_bloquantes, cache_absent = _analyser_reservations_internet(
@@ -419,7 +424,7 @@ def preparer_upload_disponibilites_wubook(
             _LOGGER.exception("Échec de lecture des disponibilités WuBook")
             detail = _resumer_erreur_wubook(erreur, secret=token)
             raise UploadWubookImpossible(
-                f"Impossible de lire les disponibilités actuelles sur WuBook ({detail})."
+                f"Impossible de lire les disponibilités actuelles sur le Channel Manager ({detail})."
             ) from erreur
     finally:
         _fermer_client(client)
@@ -526,7 +531,7 @@ def envoyer_disponibilites_wubook(
     """Envoie uniquement le delta calculé dans ``apercu`` vers WuBook."""
     if not upload_disponibilites_autorise():
         raise UploadWubookImpossible(
-            f"L'envoi des disponibilités sur WuBook est désactivé hors production "
+            f"L'envoi des disponibilités sur le Channel Manager est désactivé hors production "
             f"(APP_ENV={environnement_instance()} ; définissez APP_ENV=prod pour l'activer)."
         )
     hotel_id = exiger_hotel_id()
@@ -574,7 +579,9 @@ def envoyer_disponibilites_wubook(
         except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
             _LOGGER.exception("Échec d'envoi des disponibilités WuBook")
             detail = _resumer_erreur_wubook(erreur, secret=token)
-            raise UploadWubookImpossible(f"Impossible d'envoyer les disponibilités sur WuBook ({detail}).") from erreur
+            raise UploadWubookImpossible(
+                f"Impossible d'envoyer les disponibilités sur le Channel Manager ({detail})."
+            ) from erreur
         finally:
             _fermer_client(client)
 
@@ -689,18 +696,21 @@ def signaler_modification_disponibilites(
         _ecrire_etat_brut(hotel_id, etat)
 
 
+def periode_envoi_complet(*, aujourd_hui: date | None = None) -> tuple[date, date]:
+    """Toutes les nuits tenues à jour sur WuBook : [veille, aujourd'hui + horizon réglé)."""
+    _, _, horizon = _parametres_sync(exiger_hotel_id())
+    reference = aujourd_hui or aujourd_hui_hotel()
+    return _plancher_wubook(reference), reference + timedelta(days=horizon)
+
+
 def signaler_modification_catalogue_disponibilites(*, aujourd_hui: date | None = None) -> None:
     """Planifie une resynchronisation complète sur l'horizon configuré (avec 1 nuit passée)."""
     hotel_id = hotel_id_courant()
     if hotel_id is None or not sync_auto_active(hotel_id):
         return
-    _, _, horizon = _parametres_sync(hotel_id)
     reference = aujourd_hui or aujourd_hui_hotel()
-    signaler_modification_disponibilites(
-        _plancher_wubook(reference),
-        reference + timedelta(days=horizon),
-        aujourd_hui=reference,
-    )
+    debut, fin = periode_envoi_complet(aujourd_hui=reference)
+    signaler_modification_disponibilites(debut, fin, aujourd_hui=reference)
 
 
 def _fusionner_dates_en_plages(
@@ -822,8 +832,7 @@ def _hotels_sync_auto_actifs() -> list[int]:
                 select(Hotel.id).where(
                     Hotel.actif.is_(True),
                     Hotel.wubook_sync_auto.is_(True),
-                    Hotel.wubook_lcode.is_not(None),
-                    Hotel.wubook_token_chiffre.is_not(None),
+                    condition_hotel_relie(),
                 )
             ).all()
         )

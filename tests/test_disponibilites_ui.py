@@ -11,6 +11,7 @@ from ma_receptionniste.disponibilites_wubook import (
     etat_sync_disponibilites,
     signaler_modification_disponibilites,
 )
+from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.models import Chambre, Client, Reservation, Sejour, TypeChambre
 from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
@@ -154,7 +155,7 @@ async def test_upload_wubook_apercu_annulation_puis_confirmation(
 
     # Clic Envoyer -> inclut la nuit précédente (veille) et ouvre le dialogue d'aperçu.
     user.find(marker="envoyer-wubook").click()
-    await user.should_see("Envoyer les disponibilités sur WuBook ?", retries=30)
+    await user.should_see("Envoyer les disponibilités sur le Channel Manager ?", retries=30)
     await user.should_see("1 nuit à mettre à jour", retries=30)
     assert appels_fetch[-1] == (debut - timedelta(days=1), fin - timedelta(days=1))
 
@@ -166,10 +167,10 @@ async def test_upload_wubook_apercu_annulation_puis_confirmation(
     user.find(marker="envoyer-wubook").click()
     await user.should_see("Confirmer l'envoi", retries=30)
     user.find(marker="confirmer-upload-wubook").click()
-    await user.should_see("1 nuit envoyée sur WuBook (1 type)", retries=30)
+    await user.should_see("1 nuit envoyée sur le Channel Manager (1 type)", retries=30)
     assert len(appels_sparse) == 1
     assert etat_sync_disponibilites().dernier_envoi_le is not None
-    await user.should_see("Dernier envoi WuBook :", retries=30)
+    await user.should_see("Dernier envoi Channel Manager :", retries=30)
 
 
 async def test_upload_wubook_deja_a_jour_et_sync_auto_maintenant(
@@ -196,14 +197,14 @@ async def test_upload_wubook_deja_a_jour_et_sync_auto_maintenant(
     await _ouvrir(user, base)
     await user.should_see("Synchro auto : 1 jour en attente", retries=30)
     user.find(marker="wubook-sync-maintenant").click()
-    await user.should_see("WuBook était déjà à jour", retries=30)
+    await user.should_see("le Channel Manager était déjà à jour", retries=30)
     assert etat_sync_disponibilites().nb_jours_en_attente == 0
 
     # Période déjà à jour : pas de dialogue.
     user.find(marker="disponibilites-debut").clear().type(demain.isoformat())
     user.find(marker="disponibilites-fin").clear().type((demain + timedelta(days=2)).isoformat())
     user.find(marker="envoyer-wubook").click()
-    await user.should_see("Les disponibilités WuBook sont déjà à jour sur cette période", retries=30)
+    await user.should_see("Les disponibilités Channel Manager sont déjà à jour sur cette période", retries=30)
 
 
 async def test_upload_wubook_desactive_sur_instance_test(
@@ -218,6 +219,68 @@ async def test_upload_wubook_desactive_sur_instance_test(
     )
 
     await _ouvrir(user, base)
-    await user.should_see("envoi WuBook désactivé", retries=30)
+    await user.should_see("envoi Channel Manager désactivé", retries=30)
     bouton_wubook = next(iter(user.find(marker="envoyer-wubook").elements))
+    bouton_complet = next(iter(user.find(marker="envoi-complet-wubook").elements))
     assert bouton_wubook.enabled is False
+    assert bouton_complet.enabled is False
+
+
+async def test_envoi_complet_ignore_les_dates_ecran_affiche_aide_et_confirme(
+    user: User, base, catalogue_disponibilites, monkeypatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
+    enregistrer_config_wubook_hotel(lcode="999999", token="token-ui", sync_auto=False, sync_horizon_jours=40)
+    appels_fetch: list[tuple[date, date]] = []
+    appels_sparse: list[SparseUpdate] = []
+
+    def fake_fetch(self, dfrom, dto, rooms=None):
+        appels_fetch.append((dfrom, dto))
+        return _valeurs_distantes(dfrom, dto, {101: 2, 202: 0})
+
+    monkeypatch.setattr(UpdatingAvailability, "fetch_rooms_values", fake_fetch)
+    monkeypatch.setattr(UpdatingAvailability, "update_sparse_avail", lambda self, upd: appels_sparse.append(upd))
+
+    await _ouvrir(user, base)
+    bouton_complet = next(iter(user.find(marker="envoi-complet-wubook").elements))
+    bulles = [el.text for el in bouton_complet.descendants() if isinstance(el, ui.tooltip)]
+    assert any("À utiliser quand la liaison a été coupée puis rétablie" in texte for texte in bulles)
+
+    debut = date.today() + timedelta(days=5)
+    user.find(marker="disponibilites-debut").clear().type(debut.isoformat())
+    user.find(marker="disponibilites-fin").clear().type((debut + timedelta(days=2)).isoformat())
+
+    user.find(marker="envoi-complet-wubook").click()
+    await user.should_see("1 nuit à mettre à jour", retries=30)
+    dialogue = next(iter(user.find(marker="dialogue-upload-wubook").elements))
+    assert dialogue.value is True
+    ref = aujourd_hui_hotel()
+    assert appels_fetch[-1] == (ref - timedelta(days=1), ref + timedelta(days=39))
+    assert appels_sparse == []
+
+    user.find(marker="confirmer-upload-wubook").click()
+    await user.should_see("1 nuit envoyée sur le Channel Manager (1 type)", retries=30)
+    assert len(appels_sparse) == 1
+
+
+async def test_envoi_complet_deja_a_jour(
+    user: User, base, catalogue_disponibilites, monkeypatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
+    enregistrer_config_wubook_hotel(lcode="999999", token="token-ui", sync_auto=False, sync_horizon_jours=40)
+    appels_ecriture: list[object] = []
+
+    def fake_fetch(self, dfrom, dto, rooms=None):
+        valeurs = _valeurs_distantes(dfrom, dto, {101: 2, 202: 0})
+        if dfrom <= date.today() <= dto:
+            valeurs[101][date.today()] = RoomDay(avail=1, no_ota=0, booked=0)
+        return valeurs
+
+    monkeypatch.setattr(UpdatingAvailability, "fetch_rooms_values", fake_fetch)
+    monkeypatch.setattr(UpdatingAvailability, "update_sparse_avail", lambda self, upd: appels_ecriture.append(upd))
+    monkeypatch.setattr(UpdatingAvailability, "update_avail", lambda self, grid: appels_ecriture.append(grid))
+
+    await _ouvrir(user, base)
+    user.find(marker="envoi-complet-wubook").click()
+    await user.should_see("Toutes les disponibilités sont déjà à jour sur le Channel Manager.", retries=30)
+    assert appels_ecriture == []

@@ -320,7 +320,7 @@ async def test_dashboard_prestations_alertes_evenements_wubook_et_caisse(user: U
     await user.should_see("Prestations & Services", retries=20)
     await user.should_see("Petit-Déjeuner")
     await user.should_see("Groupe car")
-    await user.should_see("WuBook & Réservations Internet")
+    await user.should_see("Channel Manager & Réservations Internet")
     await user.should_see("Caisse & Encaissements du jour")
     await user.should_see("35,00\u00a0€")
 

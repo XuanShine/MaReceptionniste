@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import date, timedelta
 
 from nicegui import background_tasks, ui
@@ -10,18 +11,21 @@ from ma_receptionniste.disponibilites_wubook import (
     envoyer_disponibilites_wubook,
     etat_sync_disponibilites,
     executer_sync_auto_en_attente,
+    periode_envoi_complet,
     preparer_upload_disponibilites_wubook,
 )
+from ma_receptionniste.models import LiaisonWubook
 from ma_receptionniste.pages.layout import CHEMIN_RESERVATIONS_INTERNET, page
 from ma_receptionniste.pages.theme import date_heure
 from ma_receptionniste.tenant import run_io
+from ma_receptionniste.wubook import liaison_wubook_hotel
 
 _COLONNES_APERCU = [
     {"name": "libelle", "label": "Type de chambre", "field": "libelle", "align": "left"},
     {"name": "modifiees", "label": "Nuits", "field": "modifiees", "align": "right"},
     {"name": "hausses", "label": "Hausses (+)", "field": "hausses", "align": "right"},
     {"name": "baisses", "label": "Baisses (-)", "field": "baisses", "align": "right"},
-    {"name": "exemples", "label": "Aperçu (WuBook → Local)", "field": "exemples", "align": "left"},
+    {"name": "exemples", "label": "Aperçu (Channel Manager → Local)", "field": "exemples", "align": "left"},
 ]
 
 _ENTETE_APERCU = """
@@ -72,7 +76,7 @@ def _charger_disponibilites(debut: date, fin: date) -> dict:
 
 def _texte_dernier_envoi(etat: EtatSyncDisponibilites) -> str:
     if etat.dernier_envoi_le is None or etat.dernier_resultat is None:
-        return "Aucun envoi WuBook effectué"
+        return "Aucun envoi Channel Manager effectué"
     res = etat.dernier_resultat
     if res.nb_nuits_modifiees == 0:
         detail = "déjà à jour"
@@ -80,7 +84,7 @@ def _texte_dernier_envoi(etat: EtatSyncDisponibilites) -> str:
         nuits = f"{res.nb_nuits_modifiees} nuit{'s' if res.nb_nuits_modifiees > 1 else ''}"
         types = f"{res.nb_types_modifies} type{'s' if res.nb_types_modifies > 1 else ''}"
         detail = f"{nuits} sur {types}"
-    return f"Dernier envoi WuBook : {date_heure(etat.dernier_envoi_le)} ({detail})"
+    return f"Dernier envoi Channel Manager : {date_heure(etat.dernier_envoi_le)} ({detail})"
 
 
 def _texte_file_auto(etat: EtatSyncDisponibilites) -> str:
@@ -101,6 +105,7 @@ def _formater_exemples(exemples) -> str:
 @ui.page("/disponibilites")
 def disponibilites() -> None:
     aujourd_hui = date.today()
+    wubook_actif = liaison_wubook_hotel() != LiaisonWubook.aucune
     apercu_courant: dict[str, ApercuUploadDisponibilites | None] = {"valeur": None}
 
     def lire_periode() -> tuple[date, date] | None:
@@ -119,8 +124,9 @@ def disponibilites() -> None:
         etat = etat_sync_disponibilites()
         if not etat.upload_autorise:
             bouton_wubook.disable()
+            bouton_envoi_complet.disable()
             libelle_mode_instance.set_text(
-                f"Instance « {etat.environnement} » — envoi WuBook désactivé (APP_ENV=prod requis dans .env)"
+                f"Instance « {etat.environnement} » — envoi Channel Manager désactivé (APP_ENV=prod requis dans .env)"
             )
             libelle_mode_instance.set_visibility(True)
             libelle_dernier_envoi.set_visibility(False)
@@ -130,6 +136,7 @@ def disponibilites() -> None:
             return
 
         bouton_wubook.enable()
+        bouton_envoi_complet.enable()
         libelle_mode_instance.set_visibility(False)
         libelle_dernier_envoi.set_text(_texte_dernier_envoi(etat))
         libelle_dernier_envoi.set_visibility(True)
@@ -264,12 +271,43 @@ def disponibilites() -> None:
 
             if apercu.types_sans_wubook_id:
                 ui.label(
-                    f"Types locaux sans identifiant WuBook (ignorés) : {', '.join(apercu.types_sans_wubook_id)}."
+                    f"Types locaux sans identifiant Channel Manager (ignorés) : "
+                    f"{', '.join(apercu.types_sans_wubook_id)}."
                 ).classes("text-xs text-ardoise")
             if apercu.types_absents_wubook:
-                ui.label(f"Types absents de WuBook (ignorés) : {', '.join(apercu.types_absents_wubook)}.").classes(
-                    "text-xs text-ardoise"
-                )
+                ui.label(
+                    f"Types absents du Channel Manager (ignorés) : {', '.join(apercu.types_absents_wubook)}."
+                ).classes("text-xs text-ardoise")
+
+    async def presenter_apercu(
+        calculer: Callable[[], ApercuUploadDisponibilites],
+        message_a_jour: str,
+    ) -> None:
+        bouton_wubook.disable()
+        bouton_envoi_complet.disable()
+        chargement.set_visibility(True)
+        try:
+            apercu = await run_io(calculer)
+        except UploadWubookImpossible as erreur:
+            ui.notify(str(erreur), type="negative")
+            return
+        finally:
+            chargement.set_visibility(False)
+            bouton_wubook.enable()
+            bouton_envoi_complet.enable()
+
+        if apercu is None:
+            return
+        if apercu.nb_types_compares == 0:
+            ui.notify("Aucun type de chambre lié au Channel Manager sur cette période", type="warning")
+            return
+        if apercu.nb_ecarts == 0:
+            ui.notify(message_a_jour, type="positive")
+            return
+
+        apercu_courant["valeur"] = apercu
+        remplir_dialogue_apercu(apercu)
+        dialogue_upload.open()
 
     async def preparer_envoi_wubook() -> None:
         if not bouton_wubook.enabled:
@@ -280,30 +318,18 @@ def disponibilites() -> None:
         debut, fin = periode
         # Inclut automatiquement la nuit précédente lorsque la période démarre aujourd'hui.
         debut_envoi = debut - timedelta(days=1) if debut == date.today() else debut
+        await presenter_apercu(
+            lambda: preparer_upload_disponibilites_wubook(debut_envoi, fin),
+            "Les disponibilités Channel Manager sont déjà à jour sur cette période",
+        )
 
-        bouton_wubook.disable()
-        chargement.set_visibility(True)
-        try:
-            apercu = await run_io(preparer_upload_disponibilites_wubook, debut_envoi, fin)
-        except UploadWubookImpossible as erreur:
-            ui.notify(str(erreur), type="negative")
+    async def preparer_envoi_complet() -> None:
+        if not bouton_envoi_complet.enabled:
             return
-        finally:
-            chargement.set_visibility(False)
-            bouton_wubook.enable()
-
-        if apercu is None:
-            return
-        if apercu.nb_types_compares == 0:
-            ui.notify("Aucun type de chambre lié à WuBook sur cette période", type="warning")
-            return
-        if apercu.nb_ecarts == 0:
-            ui.notify("Les disponibilités WuBook sont déjà à jour sur cette période", type="positive")
-            return
-
-        apercu_courant["valeur"] = apercu
-        remplir_dialogue_apercu(apercu)
-        dialogue_upload.open()
+        await presenter_apercu(
+            lambda: preparer_upload_disponibilites_wubook(*periode_envoi_complet()),
+            "Toutes les disponibilités sont déjà à jour sur le Channel Manager.",
+        )
 
     async def confirmer_envoi_wubook() -> None:
         apercu = apercu_courant["valeur"]
@@ -326,7 +352,7 @@ def disponibilites() -> None:
         if resultat is not None:
             ui.notify(
                 f"{resultat.nb_nuits_modifiees} nuit{'s' if resultat.nb_nuits_modifiees > 1 else ''} "
-                f"envoyée{'s' if resultat.nb_nuits_modifiees > 1 else ''} sur WuBook "
+                f"envoyée{'s' if resultat.nb_nuits_modifiees > 1 else ''} sur le Channel Manager "
                 f"({resultat.nb_types_modifies} type{'s' if resultat.nb_types_modifies > 1 else ''})",
                 type="positive",
             )
@@ -346,7 +372,10 @@ def disponibilites() -> None:
             return
         total_nuits = sum(item.nb_nuits_modifiees for item in resultats)
         if total_nuits == 0:
-            ui.notify("Synchronisation automatique terminée : WuBook était déjà à jour", type="positive")
+            ui.notify(
+                "Synchronisation automatique terminée : le Channel Manager était déjà à jour",
+                type="positive",
+            )
         else:
             pluriel = "s" if total_nuits > 1 else ""
             ui.notify(
@@ -355,17 +384,18 @@ def disponibilites() -> None:
             )
 
     with page("/disponibilites", "Disponibilités", responsive=True):
-        with ui.dialog().props("persistent").mark("dialogue-upload-wubook") as dialogue_upload:
-            with ui.card().classes("w-full max-w-3xl gap-3 p-4 sm:p-5"):
-                ui.label("Envoyer les disponibilités sur WuBook ?").classes("text-lg font-semibold")
-                contenu_dialogue = ui.column().classes("w-full gap-2 min-w-0")
-                with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
-                    ui.button("Annuler", on_click=dialogue_upload.close).props("flat")
-                    bouton_confirmer_upload = ui.button(
-                        "Confirmer l'envoi",
-                        icon="cloud_upload",
-                        on_click=confirmer_envoi_wubook,
-                    ).mark("confirmer-upload-wubook")
+        if wubook_actif:
+            with ui.dialog().props("persistent").mark("dialogue-upload-wubook") as dialogue_upload:
+                with ui.card().classes("w-full max-w-3xl gap-3 p-4 sm:p-5"):
+                    ui.label("Envoyer les disponibilités sur le Channel Manager ?").classes("text-lg font-semibold")
+                    contenu_dialogue = ui.column().classes("w-full gap-2 min-w-0")
+                    with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+                        ui.button("Annuler", on_click=dialogue_upload.close).props("flat")
+                        bouton_confirmer_upload = ui.button(
+                            "Confirmer l'envoi",
+                            icon="cloud_upload",
+                            on_click=confirmer_envoi_wubook,
+                        ).mark("confirmer-upload-wubook")
 
         with ui.column().classes("w-full gap-4 min-w-0 disponibilites-conteneur"):
             with ui.card().props("flat bordered").classes(
@@ -389,49 +419,67 @@ def disponibilites() -> None:
                         bouton = ui.button("Afficher", icon="search", on_click=afficher)
                         chargement = ui.spinner(size="sm")
                         chargement.set_visibility(False)
-                        bouton_wubook = (
-                            ui.button(
-                                "Envoyer sur WuBook",
-                                icon="cloud_upload",
-                                on_click=preparer_envoi_wubook,
+                        if wubook_actif:
+                            bouton_wubook = (
+                                ui.button(
+                                    "Envoyer sur le Channel Manager",
+                                    icon="cloud_upload",
+                                    on_click=preparer_envoi_wubook,
+                                )
+                                .classes("disponibilites-bouton-wubook")
+                                .mark("envoyer-wubook")
                             )
-                            .classes("disponibilites-bouton-wubook")
-                            .mark("envoyer-wubook")
-                        )
+                            with (
+                                ui.button(
+                                    "Envoi complet",
+                                    icon="sync",
+                                    on_click=preparer_envoi_complet,
+                                )
+                                .props("outline")
+                                .mark("envoi-complet-wubook")
+                            ) as bouton_envoi_complet:
+                                ui.tooltip(
+                                    "Compare toutes les disponibilités avec le Channel Manager, "
+                                    "sans tenir compte des dates choisies ici, et envoie toutes les différences. "
+                                    "À utiliser quand la liaison a été coupée puis rétablie : les changements faits "
+                                    "pendant la coupure ne partent pas tout seuls. "
+                                    "Un récapitulatif s'affiche avant l'envoi."
+                                ).classes("max-w-xs text-sm")
                 ui.label("Nombre de chambres disponibles par type et par nuit.").classes("text-sm text-ardoise")
-                with ui.row().classes("w-full items-center gap-3 flex-wrap"):
-                    libelle_mode_instance = (
-                        ui.label()
-                        .classes("text-xs text-amber-800 font-medium [overflow-wrap:anywhere]")
-                        .mark("wubook-mode-instance")
-                    )
-                    libelle_dernier_envoi = (
-                        ui.label()
-                        .classes("text-xs text-ardoise [overflow-wrap:anywhere]")
-                        .mark("wubook-dernier-envoi")
-                    )
-                    with ui.row().classes("items-center gap-2 flex-wrap") as ligne_file_auto:
-                        libelle_file_auto = (
+                if wubook_actif:
+                    with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                        libelle_mode_instance = (
                             ui.label()
-                            .classes("text-xs text-primary font-medium [overflow-wrap:anywhere]")
-                            .mark("wubook-file-auto")
+                            .classes("text-xs text-amber-800 font-medium [overflow-wrap:anywhere]")
+                            .mark("wubook-mode-instance")
                         )
-                        bouton_sync_maintenant = (
-                            ui.button("Synchroniser maintenant", on_click=synchroniser_auto_maintenant)
-                            .props("flat dense size=sm color=primary")
-                            .mark("wubook-sync-maintenant")
+                        libelle_dernier_envoi = (
+                            ui.label()
+                            .classes("text-xs text-ardoise [overflow-wrap:anywhere]")
+                            .mark("wubook-dernier-envoi")
                         )
-                    libelle_ota_reportees = (
-                        ui.label()
-                        .classes("text-xs text-amber-800 font-medium [overflow-wrap:anywhere]")
-                        .mark("wubook-ota-reportees")
-                    )
-                    libelle_erreur_sync = (
-                        ui.label()
-                        .classes("text-xs text-negative [overflow-wrap:anywhere]")
-                        .mark("wubook-derniere-erreur")
-                    )
-                rafraichir_etat_wubook()
+                        with ui.row().classes("items-center gap-2 flex-wrap") as ligne_file_auto:
+                            libelle_file_auto = (
+                                ui.label()
+                                .classes("text-xs text-primary font-medium [overflow-wrap:anywhere]")
+                                .mark("wubook-file-auto")
+                            )
+                            bouton_sync_maintenant = (
+                                ui.button("Synchroniser maintenant", on_click=synchroniser_auto_maintenant)
+                                .props("flat dense size=sm color=primary")
+                                .mark("wubook-sync-maintenant")
+                            )
+                        libelle_ota_reportees = (
+                            ui.label()
+                            .classes("text-xs text-amber-800 font-medium [overflow-wrap:anywhere]")
+                            .mark("wubook-ota-reportees")
+                        )
+                        libelle_erreur_sync = (
+                            ui.label()
+                            .classes("text-xs text-negative [overflow-wrap:anywhere]")
+                            .mark("wubook-derniere-erreur")
+                        )
+                    rafraichir_etat_wubook()
 
             resume = ui.label().classes("text-sm text-ardoise").mark("disponibilites-periode")
             vide = ui.label("Aucun type de chambre configuré.").classes("text-sm text-ardoise")

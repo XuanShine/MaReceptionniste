@@ -296,7 +296,7 @@ def test_saisir_un_prix_dans_un_plan_virtuel_propose_celui_du_plan_d_origine(tar
     virtuel, jour = plan_local(NON_REMBOURSABLE), aujourd_hui_hotel()
     double = chambre_locale(DOUBLE_CLASSIQUE)
     proposition = proposer_prix_source(virtuel, double, jour, "90")
-    assert (proposition.plan_id, proposition.plan_nom) == (plan_local(PARITE), "Parité WuBook")
+    assert (proposition.plan_id, proposition.plan_nom) == (plan_local(PARITE), "Parité Channel Manager")
     assert (proposition.prix_actuel, proposition.prix_propose) == (8500, 10000)
     # « +10 » part du prix affiché dans le plan virtuel : 76,50 €.
     assert proposer_prix_source(virtuel, double, jour, "+4,50").prix_voulu == 8100
@@ -307,15 +307,15 @@ def test_saisir_un_prix_dans_un_plan_virtuel_propose_celui_du_plan_d_origine(tar
 def test_ordre_et_statut_des_plans(tarifs) -> None:
     parite, agences = plan_local(PARITE), plan_local(AGENCES)
     assert [(plan.nom, plan.parent_nom, plan.statut) for plan in lister_plans()] == [
-        ("Parité WuBook", None, StatutPlan.synchronise),
-        ("Non remboursable", "Parité WuBook", StatutPlan.synchronise),
+        ("Parité Channel Manager", None, StatutPlan.synchronise),
+        ("Non remboursable", "Parité Channel Manager", StatutPlan.synchronise),
         ("Agences", None, StatutPlan.synchronise),
     ]
     creer_plan_virtuel("Agences flexible", parent_id=agences, variation=Variation(500))
     creer_plan_journalier("Été", copier_de=parite)
     modifier_plan(agences, nom="Agences de voyage")
     assert [(plan.nom, plan.statut) for plan in lister_plans()] == [
-        ("Parité WuBook", StatutPlan.synchronise),
+        ("Parité Channel Manager", StatutPlan.synchronise),
         ("Non remboursable", StatutPlan.synchronise),
         ("Agences de voyage", StatutPlan.modifie),
         ("Agences flexible", StatutPlan.a_creer),

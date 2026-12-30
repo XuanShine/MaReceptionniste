@@ -157,7 +157,7 @@ async def test_sans_wubook_clic_nouvelle_reservation_garde_fiche_locale_vide(use
         assert len(session.exec(select(Reservation)).all()) == 1
 
     await user.open("/nouvelle-reservation")
-    await user.should_see("WuBook n'est pas configuré pour cet établissement.", retries=20)
+    await user.should_see("Le Channel Manager n'est pas configuré pour cet établissement.", retries=20)
     await user.should_see(marker="creer-reservation-locale")
     with Session(base) as session:
         assert len(session.exec(select(Reservation)).all()) == 1
@@ -194,7 +194,7 @@ async def test_avec_wubook_ouverture_masque_formulaire_et_actualiser_affiche_tab
 
     await _connecter(user, base)
     await user.open("/nouvelle-reservation")
-    await user.should_see("Nouvelle réservation (WuBook)", retries=30)
+    await user.should_see("Nouvelle réservation (Channel Manager)", retries=30)
     await user.should_see(marker="bandeau-wubook-hors-prod")
     await user.should_see(marker="resa-wb-rechercher")
 
@@ -383,7 +383,7 @@ async def test_avec_wubook_prod_surbooking_multi_pension_et_email_confirmation(
     # Double Standard BB (115 €) + refus de cumuler NB sur la même chambre 100
     user.find(marker="resa-wb-plus-100-bb").click()
     user.find(marker="resa-wb-plus-100-nb").click()
-    await user.should_see("WuBook n'accepte qu'une seule pension par chambre", retries=10)
+    await user.should_see("Le Channel Manager n'accepte qu'une seule pension par chambre", retries=10)
     assert next(iter(user.find(marker="resa-wb-qte-100-nb").elements)).text == "0"
 
     # Double Single Use NB (80 €) + Double Balcon NB (120 €, dispo 0 -> surbooking) + Parking (15 €) = 330 €
@@ -475,7 +475,7 @@ async def test_parametres_charge_et_enregistre_plan_tarifaire_wubook(user: User,
     select_plan.set_value(231177)
 
     user.find(marker="enregistrer-wubook").click()
-    await user.should_see("Configuration WuBook enregistrée.", retries=20)
+    await user.should_see("Configuration Channel Manager enregistrée.", retries=20)
     assert lire_config_wubook_hotel().plan_tarifaire_id == 231177
 
 

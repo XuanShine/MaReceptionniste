@@ -505,7 +505,7 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
     tableau.trigger("actionReservation", args=ligne)
 
     if dossier_existant:
-        await user.should_see("Modification WuBook · 9501 → 9502", retries=20)
+        await user.should_see("Modification Channel Manager · 9501 → 9502", retries=20)
         await user.should_see("Client entreprise")
         assert not next(iter(user.find(marker="loupe-occupant").elements)).enabled
         user.find("Règlements (1)").click()
@@ -515,7 +515,7 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
         user.find(marker=f"reprendre-consommation-{extra_id}").click()
         await user.should_see("Consommations (2)")
     else:
-        await user.should_see("Nouvelle réservation WuBook", retries=20)
+        await user.should_see("Nouvelle réservation Channel Manager", retries=20)
     with Session(base_import) as session:
         assert session.exec(select(Reservation).where(Reservation.rcode == 9502)).first() is None
 
@@ -542,7 +542,7 @@ async def test_modifier_depuis_la_liste_wubook(user: User, base_import, monkeypa
             ancien_depart = debut + timedelta(days=2)
             nouveau_depart = debut + timedelta(days=3)
             assert any("9501 → 9502" in ligne for ligne in notes)
-            assert "Nom du client WuBook (occupant) : Ancien occupant → Nouvel Occupant" in notes
+            assert "Nom du client Channel Manager (occupant) : Ancien occupant → Nouvel Occupant" in notes
             assert "Téléphone de l’occupant : — → 0123456789" in notes
             assert f"Date d’arrivée : {debut:%d/%m/%Y} → {arrivee:%d/%m/%Y}" in notes
             assert f"Date de départ : {ancien_depart:%d/%m/%Y} → {nouveau_depart:%d/%m/%Y}" in notes
@@ -614,7 +614,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
     await user.should_see("1 réservation en attente", retries=20)
 
     await user.open("/reservations-internet/ajouter/9101")
-    await user.should_see("Nouvelle réservation WuBook", retries=20)
+    await user.should_see("Nouvelle réservation Channel Manager", retries=20)
     await user.should_see("Aucun client")
     await user.should_see("9101")
     await user.should_see("YouBook")
@@ -635,7 +635,7 @@ async def test_ajouter_ouvre_brouillon_et_enregistre_sur_confirmer(
 
     # Revenir et Confirmer -> enregistre en base et ouvre la fiche créée
     await user.open("/reservations-internet/ajouter/9101")
-    await user.should_see("Nouvelle réservation WuBook", retries=20)
+    await user.should_see("Nouvelle réservation Channel Manager", retries=20)
     user.find("Ajouter une nouvelle ligne").click()
     await user.should_see(marker="chambre-ajout")
     next(iter(user.find(marker="chambre-ajout").elements)).set_value(autre_chambre_id)
@@ -838,7 +838,7 @@ async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(
     user.find(marker="telecharger-reservations").click()
     await user.should_see("1 réservation en attente", retries=20)
     await user.open("/reservations-internet/ajouter/9202")
-    await user.should_see("Nouvelle réservation WuBook")
+    await user.should_see("Nouvelle réservation Channel Manager")
     user.find("Confirmer").click()
     avertissement = "Plusieurs modes de paiement sont cochés OTA. Le règlement a été enregistré avec « AA Booking »."
     await user.should_see("Réservation n° 1", retries=20)
@@ -848,7 +848,7 @@ async def test_import_booking_choisit_le_premier_mode_ota_actif_et_avertit(
     [reglement] = fiche["reglements"]
     assert (reglement["mode"], reglement["montant_centimes"]) == ("a", 9625)
     notes = fiche["reservation"]["notes_informatiques"]
-    assert "Dates WuBook" in notes
+    assert "Dates Channel Manager" in notes
     assert f"Payé à Booking.com : {format_euros(9625)}" in notes
     assert f"À encaisser sur place : {format_euros(400)}" in notes
 
@@ -917,7 +917,7 @@ async def test_modifier_wubook_avec_heure_check_in_met_a_jour_sur_la_fiche(
     tableau = user.find(ui.table)
     tableau.trigger("actionReservation", args=next(iter(tableau.elements)).rows[0])
 
-    await user.should_see("Modification WuBook · 9601 → 9602", retries=20)
+    await user.should_see("Modification Channel Manager · 9601 → 9602", retries=20)
     assert next(iter(user.find(marker="heure-check-in").elements)).value == "18:30"
     assert next(iter(user.find(marker="heure-check-out").elements)).value == "11:00"
 
@@ -1148,7 +1148,7 @@ async def test_bandeau_alerte_annulation_wubook_sur_fiche_confirmer_ou_ignorer(u
     await user.open(f"/reservations/{r2_uuid}")
     await user.should_see(marker="bandeau-annulation-wubook", retries=20)
     user.find(marker="ignorer-annulation-wubook").click()
-    await user.should_see("Alerte d'annulation WuBook ignorée", retries=20)
+    await user.should_see("Alerte d'annulation Channel Manager ignorée", retries=20)
     await user.should_not_see(marker="bandeau-annulation-wubook")
     assert fiche_sejour(r2_id)["reservation"]["statut"] == StatutReservation.confirmee
 
@@ -1183,7 +1183,7 @@ async def test_dialogue_ligne_brouillon_marque_chambre_occupee_par_autre_sejour(
     await user.should_see("Aujourd'hui", retries=30)
 
     await user.open("/reservations-internet/ajouter/9601")
-    await user.should_see("Nouvelle réservation WuBook", retries=20)
+    await user.should_see("Nouvelle réservation Channel Manager", retries=20)
     user.find("Ajouter une nouvelle ligne").click()
     await user.should_see(marker="chambre-ajout")
     next(iter(user.find(marker="chambre-ajout").elements)).set_value(chambre_2_id)

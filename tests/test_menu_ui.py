@@ -117,7 +117,7 @@ async def test_bandeau_staging_visible_en_preproduction(user: User, base, monkey
         register_user(session, EMAIL, "Réception", MOT_DE_PASSE)
     await user.open("/login")
     await user.should_see(marker="bandeau-staging")
-    await user.should_see("ENVIRONNEMENT DE TEST — WuBook désactivé")
+    await user.should_see("ENVIRONNEMENT DE TEST — Channel Manager désactivé")
 
     user.find("Email").type(EMAIL)
     user.find("Mot de passe").type(MOT_DE_PASSE)

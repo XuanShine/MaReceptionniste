@@ -2323,7 +2323,7 @@ def _exiger_id_supplement_wubook(valeur: int | str | None) -> int | None:
     if valeur is None:
         return None
     if isinstance(valeur, bool) or not isinstance(valeur, int) or not 1 <= valeur <= 2**63 - 1:
-        raise ProduitInvalide("L’identifiant du supplément WuBook doit être un entier positif")
+        raise ProduitInvalide("L’identifiant du supplément Channel Manager doit être un entier positif")
     return valeur
 
 
@@ -2419,7 +2419,9 @@ def _commit_produit(session: Session) -> None:
         if est_violation_unicite(erreur):
             contrainte = nom_contrainte(erreur)
             if "wubook_addon_id" in contrainte or "wubook_addon_id" in str(erreur.orig):
-                raise ProduitInvalide("Cet identifiant de supplément WuBook est déjà lié à un produit") from erreur
+                raise ProduitInvalide(
+                    "Cet identifiant de supplément Channel Manager est déjà lié à un produit"
+                ) from erreur
             raise ProduitInvalide("Ce produit existe déjà") from erreur
         if est_violation_cle_etrangere(erreur):
             raise ProduitInvalide("La catégorie comptable vient de changer. Rechargez la page.") from erreur

@@ -113,10 +113,10 @@ async def test_creer_modifier_marquer_supprimer_annuler_et_ajouter_virtuelle(
 
     await user.should_see(marker=f"ligne-type-{balcon['id']}", retries=30)
     user.find(marker=f"ligne-type-{balcon['id']}").click()
-    await user.should_see(f"Identifiant WuBook : {DOUBLE_BALCON}", retries=30)
+    await user.should_see(f"Identifiant Channel Manager : {DOUBLE_BALCON}", retries=30)
     user.find(marker="fiche-supprimer").click()
     await user.should_see(
-        "Marqué à supprimer : la suppression sera faite sur WuBook à la prochaine synchronisation",
+        "Marqué à supprimer : la suppression sera faite sur le Channel Manager à la prochaine synchronisation",
         retries=30,
     )
     await user.should_not_see(marker="fiche-type", retries=30)
@@ -124,7 +124,7 @@ async def test_creer_modifier_marquer_supprimer_annuler_et_ajouter_virtuelle(
 
     await user.should_see(marker=f"ligne-type-{balcon['id']}", retries=30)
     user.find(marker=f"ligne-type-{balcon['id']}").click()
-    await user.should_see("Sera supprimé ici et sur WuBook à la prochaine synchronisation", retries=30)
+    await user.should_see("Sera supprimé ici et sur le Channel Manager à la prochaine synchronisation", retries=30)
     assert not _el(user, "fiche-nom").enabled
     user.find(marker="fiche-annuler-suppression").click()
     await user.should_see("Suppression annulée", retries=30)
@@ -176,16 +176,16 @@ async def test_telecharger_comparer_echanger_et_confirmer_suppression(
 
     # Lecture depuis WuBook.
     user.find(marker="lire-types-wubook").click()
-    await user.should_see("4 différences avec WuBook", retries=50)
+    await user.should_see("4 différences avec le Channel Manager", retries=50)
     await user.should_see("Synchroniser (4)", retries=30)
 
     # Télécharge tout le catalogue initial depuis le dialogue.
     user.find(marker="synchroniser-types").click()
     await user.should_see(marker="dialogue-synchro-types", retries=30)
     user.find(marker="types-telecharger-wubook").click()
-    await user.should_see("Valeurs de WuBook reprises", retries=50)
+    await user.should_see("Valeurs du Channel Manager reprises", retries=50)
     await user.should_not_see(marker="dialogue-synchro-types", retries=30)
-    await user.should_see("Identique à WuBook", retries=30)
+    await user.should_see("Identique au Channel Manager", retries=30)
 
     # Crée une différence côté WuBook (prix Double Balcon) et une côté ici (nom Double Classique).
     faux_wubook.chambres[DOUBLE_BALCON]["price"] = 115.0
@@ -203,14 +203,14 @@ async def test_telecharger_comparer_echanger_et_confirmer_suppression(
 
     user.find(marker="synchroniser-types").click()
     await user.should_see("Modifié ici (1)", retries=30)
-    await user.should_see("Modifié sur WuBook (1)", retries=30)
+    await user.should_see("Modifié sur le Channel Manager (1)", retries=30)
     # Télécharge la modification WuBook, puis envoie la modification locale.
     user.notify.messages.clear()
     user.find(marker="types-telecharger-wubook").click()
-    await user.should_see("Valeurs de WuBook reprises", retries=50)
-    await user.should_not_see("Modifié sur WuBook (1)", retries=30)
+    await user.should_see("Valeurs du Channel Manager reprises", retries=50)
+    await user.should_not_see("Modifié sur le Channel Manager (1)", retries=30)
     user.find(marker="types-envoyer-ici").click()
-    await user.should_see("Changements envoyés à WuBook et vérifiés", retries=50)
+    await user.should_see("Changements envoyés au Channel Manager et vérifiés", retries=50)
     await user.should_not_see(marker="dialogue-synchro-types", retries=30)
 
     assert faux_wubook.chambres[DOUBLE_CLASSIQUE]["name"] == "Double Classique Rénovée"
@@ -231,13 +231,13 @@ async def test_telecharger_comparer_echanger_et_confirmer_suppression(
     user.find(marker="synchroniser-types").click()
     await user.should_see(marker="dialogue-synchro-types", retries=30)
     user.find(marker="types-envoyer-ici").click()
-    await user.should_see("Supprimer sur WuBook ?", retries=30)
-    await user.should_see("Cette suppression est définitive, ici et sur WuBook.")
+    await user.should_see("Supprimer sur le Channel Manager ?", retries=30)
+    await user.should_see("Cette suppression est définitive, ici et sur le Channel Manager.")
     assert "del_room" not in faux_wubook.methodes_appelees()
 
     # Annuler la confirmation : rien n'est parti.
     user.find("Annuler").click()
-    await user.should_not_see("Supprimer sur WuBook ?", retries=30)
+    await user.should_not_see("Supprimer sur le Channel Manager ?", retries=30)
     assert SINGLE_CLASSIQUE in faux_wubook.chambres
 
     # Confirmer : supprimé sur WuBook et ici.
@@ -245,7 +245,7 @@ async def test_telecharger_comparer_echanger_et_confirmer_suppression(
     user.find(marker="types-envoyer-ici").click()
     await user.should_see(marker="types-confirmer-suppression", retries=30)
     user.find(marker="types-confirmer-suppression").click()
-    await user.should_see("Changements envoyés à WuBook et vérifiés", retries=50)
+    await user.should_see("Changements envoyés au Channel Manager et vérifiés", retries=50)
     await user.should_not_see(marker="dialogue-synchro-types", retries=30)
     assert SINGLE_CLASSIQUE not in faux_wubook.chambres
     assert comparer_types().ecarts == ()
@@ -269,7 +269,7 @@ async def test_hors_production_envoi_interdit_et_telechargement_possible(user: U
     assert _el(user, "types-telecharger-ici").enabled
 
     user.find(marker="types-telecharger-ici").click()
-    await user.should_see("Valeurs de WuBook reprises", retries=50)
+    await user.should_see("Valeurs du Channel Manager reprises", retries=50)
     await user.should_not_see(marker="dialogue-synchro-types", retries=30)
     double_relu = next(t for t in ecran_parametres()["types"] if t["wubook_id"] == DOUBLE_CLASSIQUE)
     assert double_relu["libelle"] == "Double Classique"
@@ -301,7 +301,7 @@ async def test_telecharger_disparition_demande_confirmation(user: User, faux_wub
     user.find(marker="types-telecharger-wubook").click()
     await user.should_see(marker="types-confirmer-suppression", retries=30)
     user.find(marker="types-confirmer-suppression").click()
-    await user.should_see("Valeurs de WuBook reprises", retries=50)
+    await user.should_see("Valeurs du Channel Manager reprises", retries=50)
     await user.should_not_see(marker="dialogue-synchro-types", retries=30)
     assert not any(t["wubook_id"] == DOUBLE_BALCON for t in ecran_parametres()["types"])
 
@@ -314,10 +314,10 @@ async def test_relier_un_type_a_wubook(user: User, faux_wubook: FauxWubook) -> N
 
     await user.should_see(marker=f"ligne-type-{type_id}", retries=30)
     user.find(marker=f"ligne-type-{type_id}").click()
-    await user.should_see("Pour un type déjà créé sur WuBook.", retries=30)
+    await user.should_see("Pour un type déjà créé sur le Channel Manager.", retries=30)
     _el(user, "fiche-relier-cible").set_value(DOUBLE_CLASSIQUE)
     user.find(marker="fiche-relier").click()
-    await user.should_see("Relié à WuBook", retries=30)
+    await user.should_see("Relié au Channel Manager", retries=30)
     await user.should_not_see(marker="fiche-type", retries=30)
 
     with get_session() as session:
@@ -334,7 +334,7 @@ async def test_verification_automatique_apres_30_minutes(user: User, faux_wubook
         session.commit()
 
     await _ouvrir(user)
-    await user.should_see("1 différence avec WuBook", retries=60)
+    await user.should_see("1 différence avec le Channel Manager", retries=60)
     await user.should_see("Synchroniser (1)", retries=30)
 
 

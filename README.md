@@ -169,13 +169,43 @@ Toutes les pages sauf `/login`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-p
 
 Les montants sont stockés en centimes entiers et affichés par `format_euros` (`13764` donne `137,64 €`).
 
+## Liaison WuBook des hôtels
+
+Le super-administrateur choisit pour chaque établissement sa liaison avec WuBook dans la console
+`/admin/hotels` (bouton **Channel Manager**) :
+
+- **Aucune liaison** (défaut pour tout nouvel hôtel, même cloné d'un modèle relié) : la configuration et les fonctions
+  WuBook sont masquées (informations de l'hôtel, gestion des chambres, disponibilités, tarifs, produits, nouvelle
+  réservation, dashboard), aucune tâche automatique ne tourne, et **Réservations Internet** affiche une page
+  « Prendre abonnement ».
+- **Clé API** : l'administrateur de l'hôtel saisit son code établissement (`LCODE`) et sa clé API dans
+  **Paramètres → Informations de l'hôtel**.
+- **Compte adhérent** : le super-administrateur crée un compte WuBook sous le compte administrateur de la plateforme
+  ou relie un compte qui existe déjà sous ce compte administrateur. L'hôtel utilise ensuite WuBook avec la clé
+  administrateur et son code établissement sans voir ni l'une ni l'autre ; seuls ses réglages de synchronisation et
+  son plan tarifaire restent modifiables dans **Paramètres → Informations de l'hôtel**. Le mot de passe renvoyé à la
+  création est chiffré en base et consultable uniquement par le super-administrateur après saisie de son mot de passe.
+  Un hôtel déjà relié par une clé API ne peut pas passer en compte adhérent (même en repassant par **Aucune liaison**),
+  et un hôtel qui a un compte adhérent ne peut pas passer en clé API.
+
+> **Attention :** créer un compte adhérent appelle réellement WuBook et crée un vrai compte, qui compte dans les 10 du
+> forfait, même depuis un serveur de test ou de pré-production si la clé administrateur y est renseignée.
+
+Revenir à **Aucune liaison** conserve le code établissement, la clé API ou le compte adhérent, ainsi que toutes les
+données déjà enregistrées (réservations, types, tarifs). Un hôtel qui possède un compte adhérent peut y revenir par la
+suite.
+
+Dans la même console `/admin/hotels`, la carte **Compte administrateur Channel Manager** permet au super-administrateur
+d'enregistrer (chiffrée en base, jamais réaffichée), remplacer et tester la clé API du compte administrateur
+WuBook commun à la plateforme, sans qu'elle soit visible par les hôtels.
+
 ## Types de chambres synchronisés avec WuBook
 
 **Paramètres → Gestion des chambres** gère les types de chambres et leurs chambres virtuelles, avec une fiche par type
 (capacité, nature, prix, photos…). Elle appelle directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html),
 sans le paquet Python `wubook`.
 
-1. **Télécharger depuis WuBook** lit les types sans écraser une valeur d'ici. Seules les valeurs jamais renseignées ici
+1. **Télécharger depuis le Channel Manager** lit les types sans écraser une valeur d'ici. Seules les valeurs jamais renseignées ici
    sont complétées.
 2. Les types se créent et se modifient dans leur fiche. Rien ne part vers WuBook à ce moment-là. Supprimer un type connu
    de WuBook le marque seulement « à supprimer ».
@@ -194,13 +224,16 @@ sans le paquet Python `wubook`.
 L'envoi vers WuBook est **désactivé par défaut** sur les instances de test/développement : définissez
 `APP_ENV=prod` dans le fichier `.env` de l'instance de production pour l'activer (manuel et automatique).
 
-Depuis **Données → Disponibilités**, le bouton **Envoyer sur WuBook** compare les disponibilités locales
+Depuis **Données → Disponibilités**, le bouton **Envoyer sur le Channel Manager** compare les disponibilités locales
 avec WuBook (`UpdatingAvailability.fetch_rooms_values`), affiche un aperçu des écarts (avec alerte si des
 réservations Internet sont encore en attente), puis n'envoie que le delta (`update_sparse_avail` pour les
 écarts isolés, `update_avail` par tranches sous 15 000 room-days sinon).
 
 - **Une nuit passée incluse** : les envois couvrent jusqu'à `aujourd'hui - 1 jour` (arrivées tardives / audit de nuit)
   et au maximum l'horizon de 2 ans de WuBook.
+- **Envoi complet** : compare toutes les nuits sur l'horizon configuré (y compris la veille), sans tenir compte des
+  dates affichées à l'écran, puis montre l'aperçu avant d'envoyer les écarts. Utile après une interruption de la
+  liaison, car les changements faits pendant la coupure ne partent pas tout seuls.
 - **Types réels uniquement** : seules les disponibilités des `TypeChambre` liés par `wubook_id` sont envoyées
   (les chambres virtuelles héritent de leur parent dans WuBook) et le champ `no_ota` n'est jamais modifié.
 - **Synchronisation automatique différée** : chaque modification de séjour, statut annulé/repris, délogement
@@ -214,7 +247,7 @@ réservations Internet sont encore en attente), puis n'envoie que le delta (`upd
 La page **Données → Tarifs** gère les prix par jour et par chambre, avec un onglet par plan tarifaire. Elle appelle
 directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html), sans le paquet Python `wubook`.
 
-1. **Télécharger depuis WuBook** lit les chambres réelles et virtuelles, les plans tarifaires et les prix, d'aujourd'hui
+1. **Télécharger depuis le Channel Manager** lit les chambres réelles et virtuelles, les plans tarifaires et les prix, d'aujourd'hui
    à l'horizon de synchronisation de l'hôtel. Une lecture n'écrase jamais une valeur modifiée ici.
 2. Les prix, les plans et les variations se modifient dans la page. Rien ne part vers WuBook à ce moment-là.
 3. **Synchroniser**, grisé tant que tout est identique, liste les différences selon l'endroit où elles sont nées (ici,

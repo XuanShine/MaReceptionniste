@@ -10,7 +10,7 @@ from nicegui import background_tasks, events, ui
 
 from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import aujourd_hui_hotel
-from ma_receptionniste.models import TypePlanTarifaire
+from ma_receptionniste.models import LiaisonWubook, TypePlanTarifaire
 from ma_receptionniste.pages.composants.dialogues_tarifs import (
     ouvrir_modification_plan,
     ouvrir_nouveau_plan,
@@ -48,21 +48,22 @@ from ma_receptionniste.tarifs_wubook import (
     verification_necessaire,
 )
 from ma_receptionniste.tenant import run_io
-from ma_receptionniste.wubook import lire_config_wubook_hotel
+from ma_receptionniste.wubook import liaison_wubook_hotel, lire_config_wubook_hotel
 
 _LOGGER = logging.getLogger(__name__)
 
 _DUREES = {31: "1 mois", 92: "3 mois", 183: "6 mois", 366: "1 an", 731: "2 ans"}
 _BADGES_STATUT = {
-    StatutPlan.a_creer: ("À créer sur WuBook", "accent"),
+    StatutPlan.a_creer: ("À créer sur le Channel Manager", "accent"),
     StatutPlan.modifie: ("Modifié", "accent"),
-    StatutPlan.a_supprimer: ("À supprimer de WuBook", "negative"),
-    StatutPlan.absent: ("Supprimé sur WuBook", "negative"),
+    StatutPlan.a_supprimer: ("À supprimer du Channel Manager", "negative"),
+    StatutPlan.absent: ("Supprimé sur le Channel Manager", "negative"),
 }
 
 
 @dataclass(frozen=True, slots=True)
 class _Ecran:
+    liaison: LiaisonWubook
     relie: bool
     plans: list[PlanAffiche]
     plan: PlanAffiche | None
@@ -79,7 +80,8 @@ def _charger_ecran(plan_id: int | None, debut: date, nb_jours: int) -> _Ecran:
         comparaison = comparer(session)
     plan = next((plan for plan in plans if plan.id == plan_id), plans[0] if plans else None)
     return _Ecran(
-        relie=bool(config.lcode and config.token_configure),
+        liaison=config.liaison,
+        relie=config.relie,
         plans=plans,
         plan=plan,
         grille=charger_grille(plan.id, debut, debut + timedelta(days=nb_jours - 1)) if plan is not None else None,
@@ -94,7 +96,7 @@ def _resumer_lecture(lecture: ResultatLecture) -> str:
         return f"{nb} {nom}{s}" + (f" {suite}{s}" if suite else "")
 
     return (
-        f"Lu sur WuBook : {compter(lecture.nb_chambres_reelles, 'chambre', 'réelle')}, "
+        f"Lu sur le Channel Manager : {compter(lecture.nb_chambres_reelles, 'chambre', 'réelle')}, "
         f"{compter(lecture.nb_chambres_virtuelles, 'chambre', 'virtuelle')} et "
         f"{compter(lecture.nb_plans, 'plan', 'tarifaire')}"
     )
@@ -110,6 +112,7 @@ class _PageTarifs:
 
     def __init__(self) -> None:
         self.client = ui.context.client
+        self.liaison_initiale = liaison_wubook_hotel()
         self.plan_id: int | None = None
         self.debut = aujourd_hui_hotel()
         self.nb_jours = 92
@@ -139,7 +142,11 @@ class _PageTarifs:
 
     async def demarrer(self) -> None:
         await self.recharger()
-        if await run_io(verification_necessaire):
+        if (
+            self.ecran is not None
+            and self.ecran.liaison != LiaisonWubook.aucune
+            and await run_io(verification_necessaire)
+        ):
             await self.lire(automatique=True)
 
     async def recharger(self, plan_id: int | None = None) -> None:
@@ -187,7 +194,7 @@ class _PageTarifs:
             except Exception:
                 _LOGGER.exception("Erreur inattendue pendant la lecture des tarifs WuBook")
                 self.erreur_wubook = (
-                    "La lecture de WuBook s'est arrêtée sur une erreur inattendue. Vos tarifs sont intacts."
+                    "La lecture du Channel Manager s'est arrêtée sur une erreur inattendue. Vos tarifs sont intacts."
                 )
             else:
                 if lecture is not None and not automatique and not self.client.is_deleted:
@@ -205,10 +212,16 @@ class _PageTarifs:
                     self._dialogue_synchro = await ouvrir_synchronisation(self.recharger)
 
     def _carte_wubook(self) -> None:
-        with ui.card().props("flat bordered").classes("w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-2"):
+        with ui.card().props("flat bordered").classes(
+            "w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-2"
+        ) as self.carte_wubook:
             with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                 self.bouton_lire = (
-                    ui.button("Télécharger depuis WuBook", icon="cloud_download", on_click=lambda: self.lire())
+                    ui.button(
+                        "Télécharger depuis le Channel Manager",
+                        icon="cloud_download",
+                        on_click=lambda: self.lire(),
+                    )
                     .props("outline")
                     .tooltip(
                         "Chambres réelles et virtuelles, plans tarifaires et prix. Vos modifications sont conservées."
@@ -222,6 +235,11 @@ class _PageTarifs:
             )
 
     def _actualiser_carte(self) -> None:
+        liaison = self.ecran.liaison if self.ecran is not None else self.liaison_initiale
+        visible = liaison != LiaisonWubook.aucune
+        self.carte_wubook.set_visibility(visible)
+        if not visible:
+            return
         nb = len(self.ecran.comparaison) if self.ecran is not None else 0
         self.bouton_lire.set_enabled(self.ecran is not None and self.ecran.relie and not self.lecture_en_cours)
         # Grisé tant que tout est identique à WuBook.
@@ -237,7 +255,9 @@ class _PageTarifs:
     def _etat_wubook(self) -> None:
         if self.lecture_en_cours or self.ecran is None:
             ui.spinner(size="sm")
-            ui.label("Lecture de WuBook…" if self.lecture_en_cours else "Chargement…").classes("text-sm text-ardoise")
+            ui.label("Lecture du Channel Manager…" if self.lecture_en_cours else "Chargement…").classes(
+                "text-sm text-ardoise"
+            )
             return
         comparaison = self.ecran.comparaison
         if comparaison.lue_le is None:
@@ -246,7 +266,7 @@ class _PageTarifs:
         ui.icon("check_circle" if identique else "sync_problem", size="1.2rem").classes(
             "text-positive" if identique else "text-warning"
         )
-        etat = "Identique à WuBook" if identique else resumer_comparaison(comparaison)
+        etat = "Identique au Channel Manager" if identique else resumer_comparaison(comparaison)
         ui.label(f"{etat} · lu le {date_heure(comparaison.lue_le)}").classes("text-sm text-slate-700").mark(
             "etat-wubook"
         )
@@ -257,12 +277,19 @@ class _PageTarifs:
         if self.ecran is None or self.ecran.plan is not None:
             return
         with ui.card().props("flat bordered").classes("w-full rounded-lg p-0"):
-            if self.ecran.relie:
-                etat_vide("sell", "Téléchargez les chambres et les plans tarifaires de WuBook pour gérer vos prix ici.")
+            if self.ecran.liaison == LiaisonWubook.aucune:
+                etat_vide("cloud_off", "L'hôtel n'est pas relié au Channel Manager.")
+            elif self.ecran.relie:
+                etat_vide(
+                    "sell",
+                    "Téléchargez les chambres et les plans tarifaires du Channel Manager pour gérer vos prix ici.",
+                )
+            elif self.ecran.liaison == LiaisonWubook.compte_adherent:
+                etat_vide("cloud_off", "La liaison Channel Manager de cet hôtel est momentanément indisponible.")
             else:
                 etat_vide(
                     "cloud_off",
-                    "L'hôtel n'est pas encore relié à WuBook.",
+                    "L'hôtel n'est pas encore relié au Channel Manager.",
                     "Renseigner le code établissement et la clé API",
                     CHEMIN_INFORMATIONS_HOTEL,
                 )
@@ -394,7 +421,8 @@ class _PageTarifs:
     def _description_plan(self, plan: PlanAffiche, plans: list[PlanAffiche]) -> None:
         if plan.type_plan == TypePlanTarifaire.intensif:
             ui.label(
-                "Ancien plan « intensif » : WuBook ne permet plus de lire ni de modifier ses prix jour par jour."
+                "Ancien plan « intensif » : le Channel Manager ne permet plus de lire ni de modifier "
+                "ses prix jour par jour."
             ).classes("text-sm text-ardoise")
             return
         if plan.type_plan == TypePlanTarifaire.virtuel:

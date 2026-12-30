@@ -17,6 +17,7 @@ from ma_receptionniste.disponibilites_wubook import (
     est_instance_production,
     etat_sync_disponibilites,
     executer_sync_auto_en_attente,
+    periode_envoi_complet,
     preparer_upload_disponibilites_wubook,
     reinitialiser_etat_sync_disponibilites,
     signaler_modification_disponibilites,
@@ -274,7 +275,7 @@ def test_doublon_wubook_id_refuse(base, catalogue_wubook, env_wubook, monkeypatc
         "fetch_rooms_values",
         lambda self, *args, **kwargs: pytest.fail("Aucun appel distant si doublon local"),
     )
-    with pytest.raises(UploadWubookImpossible, match="même identifiant WuBook"):
+    with pytest.raises(UploadWubookImpossible, match="même identifiant Channel Manager"):
         preparer_upload_disponibilites_wubook(VEILLE, AUJOURD_HUI + timedelta(days=2), aujourd_hui=AUJOURD_HUI)
 
 
@@ -289,7 +290,7 @@ def test_configuration_manquante_sans_appel(base, catalogue_wubook, env_wubook, 
         "fetch_rooms_values",
         lambda self, *args, **kwargs: pytest.fail("Aucun appel distant sans configuration"),
     )
-    with pytest.raises(UploadWubookImpossible, match="Configurez"):
+    with pytest.raises(UploadWubookImpossible, match="Renseignez le code établissement"):
         preparer_upload_disponibilites_wubook(VEILLE, AUJOURD_HUI + timedelta(days=2), aujourd_hui=AUJOURD_HUI)
 
 
@@ -536,6 +537,11 @@ def test_instance_prod_autorise_envoi_et_sync_auto(env_wubook, monkeypatch, vale
     assert est_instance_production() is True
     assert upload_disponibilites_autorise() is True
     assert sync_auto_active() is True
+
+
+def test_periode_envoi_complet(env_wubook):
+    enregistrer_config_wubook_hotel(lcode="123456", token="token-secret-xyz", sync_horizon_jours=40)
+    assert periode_envoi_complet(aujourd_hui=AUJOURD_HUI) == (VEILLE, AUJOURD_HUI + timedelta(days=40))
 
 
 def test_sync_auto_no_show_reprise_et_delogement_inactif(base, catalogue_wubook, env_wubook, monkeypatch):

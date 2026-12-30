@@ -23,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 
 TITRES_ORIGINE = {
     Origine.ici: "Modifié ici",
-    Origine.wubook: "Modifié sur WuBook",
+    Origine.wubook: "Modifié sur le Channel Manager",
     Origine.deux: "Modifié des deux côtés",
 }
 _PERIODES_VISIBLES = 3
@@ -38,7 +38,7 @@ def resumer_comparaison(comparaison: Comparaison) -> str:
     if nb_plans:
         morceaux.append(f"{nb_plans} plan{'s' if nb_plans > 1 else ''} tarifaire{'s' if nb_plans > 1 else ''}")
     verbe = "diffère" if nb_prix + nb_plans == 1 else "diffèrent"
-    return f"{' et '.join(morceaux)} {verbe} de WuBook"
+    return f"{' et '.join(morceaux)} {verbe} du Channel Manager"
 
 
 def _periodes(periodes: tuple[PeriodeEcart, ...]) -> None:
@@ -46,7 +46,7 @@ def _periodes(periodes: tuple[PeriodeEcart, ...]) -> None:
         with ui.row().classes("items-baseline gap-x-2 gap-y-0 text-xs tabular-nums"):
             if periode.libelle:
                 ui.label(periode.libelle).classes("text-ardoise w-44")
-            ui.label(f"WuBook : {periode.wubook}").classes("text-ardoise")
+            ui.label(f"Channel Manager : {periode.wubook}").classes("text-ardoise")
             ui.label("→").classes("text-ardoise")
             ui.label(f"Ici : {periode.ici}").classes("font-medium text-slate-800")
 
@@ -88,7 +88,7 @@ class _Synchronisation:
             ui.dialog().props("persistent").mark("dialogue-synchro") as self.dialogue,
             ui.card().classes("w-[46rem] max-w-[95vw] max-h-[90vh] flex-nowrap p-4 sm:p-5 gap-3"),
         ):
-            ui.label("Synchroniser avec WuBook").classes("text-lg font-semibold")
+            ui.label("Synchroniser avec le Channel Manager").classes("text-lg font-semibold")
             self.contenu = ui.column().classes("w-full gap-4 overflow-y-auto flex-nowrap min-h-0")
             with ui.row().classes("w-full justify-end"):
                 ui.button("Fermer", on_click=self.dialogue.delete).props("flat color=ardoise").mark("synchro-fermer")
@@ -108,8 +108,8 @@ class _Synchronisation:
             with ui.column().classes("w-full gap-1"):
                 ui.label(f"{resumer_comparaison(self.comparaison)}.").classes("text-sm text-slate-700")
                 ui.label(
-                    "Envoyer : WuBook prend les valeurs d'ici. "
-                    "Télécharger : les valeurs de WuBook remplacent celles d'ici, qui sont perdues."
+                    "Envoyer : le Channel Manager prend les valeurs d'ici. "
+                    "Télécharger : les valeurs du Channel Manager remplacent celles d'ici, qui sont perdues."
                 ).classes("text-xs text-ardoise")
                 if self.interdit is not None:
                     ui.label(self.interdit).classes("text-xs text-warning font-medium").mark("synchro-envoi-interdit")
@@ -159,14 +159,14 @@ class _Synchronisation:
                 )
                 with ui.row().classes("gap-2 flex-wrap"):
                     bouton_telecharger = bouton(
-                        "Télécharger de WuBook",
+                        "Télécharger du Channel Manager",
                         "cloud_download",
                         telecharger,
                         "synchro-telecharger",
                         conseille=origine == Origine.wubook,
                     )
                     bouton_envoyer = bouton(
-                        "Envoyer vers WuBook",
+                        "Envoyer vers le Channel Manager",
                         "cloud_upload",
                         envoyer,
                         "synchro-envoyer",
@@ -233,10 +233,13 @@ async def ouvrir_synchronisation(terminer: Callable[[], Awaitable[None]]) -> ui.
 def _annoncer(resultat: ResultatEnvoi | None) -> str:
     """Affiche le résultat et renvoie l'alerte à garder dans le dialogue s'il reste ouvert."""
     if resultat is None:
-        ui.notify("Valeurs de WuBook reprises", type="positive")
+        ui.notify("Valeurs du Channel Manager reprises", type="positive")
         return ""
     if resultat.nb_non_retenus:
         nb = resultat.nb_non_retenus
-        return f"WuBook n'a pas gardé {nb} prix envoyé{'s' if nb > 1 else ''}. Sa valeur est affichée ci-dessous."
-    ui.notify("Changements envoyés à WuBook et vérifiés", type="positive")
+        return (
+            f"Le Channel Manager n'a pas gardé {nb} prix envoyé{'s' if nb > 1 else ''}. "
+            "Sa valeur est affichée ci-dessous."
+        )
+    ui.notify("Changements envoyés au Channel Manager et vérifiés", type="positive")
     return ""

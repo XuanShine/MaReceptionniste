@@ -278,7 +278,7 @@ def lire_photo_type_chambre_api(
 def lire_types_wubook_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
 ) -> ResultatLectureTypesWubookOut:
-    """Relit les types et les chambres virtuelles sur WuBook sans écraser les valeurs locales.
+    """Relit les types et les chambres virtuelles sur le Channel Manager sans écraser les valeurs locales.
 
     Scope requis : `chambres:write`.
     """
@@ -326,8 +326,8 @@ def supprimer_type_chambre_api(
 ) -> Response:
     """Supprime un type de chambre s'il n'est plus utilisé (retourne `204 No Content`).
 
-    Un type connu de WuBook est seulement marqué « à supprimer » (`a_supprimer`), puis supprimé ici et sur WuBook à
-    la prochaine synchronisation faite depuis l'écran.
+    Un type connu du Channel Manager est seulement marqué « à supprimer » (`a_supprimer`), puis supprimé ici et sur
+    le Channel Manager à la prochaine synchronisation faite depuis l'écran.
 
     Scope requis : `chambres:write`.
     """
@@ -403,8 +403,8 @@ def supprimer_chambre_virtuelle_api(
 ) -> Response:
     """Supprime une chambre virtuelle (retourne `204 No Content`).
 
-    Une chambre virtuelle connue de WuBook est seulement marquée « à supprimer » (`a_supprimer`), puis supprimée ici
-    et sur WuBook à la prochaine synchronisation faite depuis l'écran.
+    Une chambre virtuelle connue du Channel Manager est seulement marquée « à supprimer » (`a_supprimer`), puis
+    supprimée ici et sur le Channel Manager à la prochaine synchronisation faite depuis l'écran.
 
     Scope requis : `chambres:write`.
     """

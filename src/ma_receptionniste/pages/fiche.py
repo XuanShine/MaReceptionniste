@@ -47,6 +47,7 @@ from ma_receptionniste.models import (
     LIBELLES_STATUT_TAXE,
     STATUTS_INACTIFS,
     Client,
+    LiaisonWubook,
     ModeCalculTaxeSejour,
     ModeReglement,
     Reservation,
@@ -80,6 +81,7 @@ from ma_receptionniste.pages.layout import (
     ouvrir_reservation,
     page,
 )
+from ma_receptionniste.pages.reservations_internet import page_prendre_abonnement
 from ma_receptionniste.pages.theme import JOURS, couleur_texte_lisible, date_courte, date_heure, heure_locale
 from ma_receptionniste.reservations_internet import (
     ErreurImportInternet,
@@ -133,6 +135,7 @@ from ma_receptionniste.taxes_sejour import (
     supprimer_taxe_sejour_du_sejour,
 )
 from ma_receptionniste.tenant import run_io
+from ma_receptionniste.wubook import liaison_wubook_hotel
 
 enregistrer_routes_pdf()
 
@@ -378,8 +381,14 @@ async def fiche_modifier_internet(rcode: int) -> None:
 
 async def _ouvrir_import_internet(rcode: int, *, modification: bool) -> None:
     fermer_reservation()
+    liaison = await run_io(liaison_wubook_hotel)
+    if liaison is None:
+        return
+    if liaison == LiaisonWubook.aucune:
+        page_prendre_abonnement()
+        return
     traitement = "à la modification" if modification else "à l'ajout"
-    message = f"La réservation WuBook n° {rcode} n'est pas disponible {traitement}."
+    message = f"La réservation Channel Manager n° {rcode} n'est pas disponible {traitement}."
     try:
         donnees = await run_io(preparer_brouillon_internet, rcode, modification=modification)
     except ErreurImportInternet as erreur:
@@ -1067,7 +1076,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         await run_io(ignorer_alerte_annulation_wubook, reservation_id)
         await recharger_donnees()
         await bandeaux_statut.refresh()
-        ui.notify("Alerte d'annulation WuBook ignorée", type="info")
+        ui.notify("Alerte d'annulation Channel Manager ignorée", type="info")
 
     async def modifier_ligne(ligne: dict) -> None:
         await purger_tout()
@@ -1798,7 +1807,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                 with ui.row().classes("items-center gap-2 min-w-0"):
                     ui.icon("warning", size="1.15rem").classes("text-warning shrink-0")
                     ui.label(
-                        "Annulation WuBook reçue — cette réservation est encore active sur le planning."
+                        "Annulation Channel Manager reçue — cette réservation est encore active sur le planning."
                     ).classes("text-sm font-medium text-slate-800")
                 with ui.row().classes("items-center gap-2 shrink-0"):
                     ui.button(
@@ -2820,7 +2829,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
         confirmation_abandon = (
             _confirmation(
                 "Abandonner l'import ?",
-                "Les modifications WuBook seront abandonnées."
+                "Les modifications Channel Manager seront abandonnées."
                 if modifie_dossier
                 else "La réservation n'a pas encore été enregistrée en base.",
                 "Abandonner",
@@ -2950,7 +2959,9 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
             if modifie_dossier:
                 ancien_rcode = modification_internet.dossier[1]
                 with ui.column().classes("w-full gap-1 px-6 py-3 bg-amber-50"):
-                    ui.label(f"Modification WuBook · {ancien_rcode} → {rcode_brouillon}").classes("font-medium")
+                    ui.label(f"Modification Channel Manager · {ancien_rcode} → {rcode_brouillon}").classes(
+                        "font-medium"
+                    )
                     if any(ligne["origine_inconnue"] for ligne in consommations_conservees):
                         ui.label("Vérifiez les lignes à reprendre dans l’onglet Consommations.").classes("text-sm")
             with ui.element("div").classes("w-full fiche-grille-haute"):
@@ -3349,7 +3360,7 @@ async def _monter_fiche(donnees: dict, *, rcode_brouillon: int | None = None) ->
                                 ui.label("Consommations du dossier existant").classes("font-medium")
                                 if any(ligne["origine_inconnue"] for ligne in consommations_conservees):
                                     ui.label(
-                                        "Cochez les lignes qui provenaient de l’ancienne réservation WuBook. "
+                                        "Cochez les lignes qui provenaient de l’ancienne réservation Channel Manager. "
                                         "La confirmation les remplacera par les suppléments affichés ci-dessus."
                                     ).classes("text-sm")
                                 for ligne in consommations_conservees:
@@ -3589,7 +3600,7 @@ def _styliser_select_statut(select_statut: ui.select, statut: StatutReservation 
 
 
 def _texte_details_entete(fiche: dict, *, partenaire_saisi: str | None = None) -> str:
-    details = ["Nouvelle réservation WuBook" if fiche["id"] is None else f"Réservation n° {fiche['id']}"]
+    details = ["Nouvelle réservation Channel Manager" if fiche["id"] is None else f"Réservation n° {fiche['id']}"]
     if fiche["debut"]:
         nombre = nuits(fiche["debut"], fiche["fin"])
         details.append(f"du {date_courte(fiche['debut'])} au {date_courte(fiche['fin'])}")

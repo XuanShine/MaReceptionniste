@@ -105,7 +105,7 @@ def _exiger_id_wubook(valeur: int | str | None) -> int | None:
     if valeur is None:
         return None
     if isinstance(valeur, bool) or not isinstance(valeur, int) or not 1 <= valeur <= 2**63 - 1:
-        raise TaxeSejourInvalide("L'identifiant du supplément WuBook doit être un entier positif")
+        raise TaxeSejourInvalide("L'identifiant du supplément Channel Manager doit être un entier positif")
     return valeur
 
 
@@ -138,7 +138,9 @@ def _commit_taxe(session: Session) -> None:
         session.rollback()
         if est_violation_unicite(erreur):
             if nom_contrainte(erreur) == "uq_taxe_sejour_hotel_wubook_addon_id":
-                raise TaxeSejourInvalide("Cet identifiant de supplément WuBook est déjà lié à une taxe") from erreur
+                raise TaxeSejourInvalide(
+                    "Cet identifiant de supplément Channel Manager est déjà lié à une taxe"
+                ) from erreur
             raise TaxeSejourInvalide("Cette taxe de séjour existe déjà") from erreur
         raise
 

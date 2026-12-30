@@ -23,6 +23,15 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
   avant toute suppression).
 - API : nouvelles options des types de chambres et chambres virtuelles (`capacite`, `enfants`, `baisse_disponibilite`,
   `prix_maxi`, `nature`, `nom`, `channel_manager_uniquement`), lecture des photos et relecture des types depuis WuBook.
+- Administration : le super-administrateur choisit pour chaque hôtel sa liaison avec WuBook (aucune par défaut, clé
+  API ou compte adhérent). Sans liaison, les fonctions WuBook sont masquées.
+- Administration : le super-administrateur peut enregistrer (chiffrée), remplacer et tester la clé API du compte
+  administrateur WuBook de la plateforme depuis `/admin/hotels`, puis créer un compte adhérent WuBook (avec
+  préremplissage, détection de doublon par e-mail et conservation chiffrée du mot de passe) ou relier un compte
+  existant sous ce compte administrateur. Les hôtels en compte adhérent utilisent la clé administrateur sans la voir
+  et ne voient pas leur code établissement dans leurs paramètres.
+- Disponibilités : le bouton « Envoi complet » compare toutes les nuits de l'horizon réglé avec WuBook et envoie les
+  différences, utile après une interruption de la liaison.
 
 ### Modifié
 
@@ -30,6 +39,11 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
   configuré.
 - Gestion des chambres : le téléchargement des types depuis WuBook ne remplace plus le catalogue local ; les différences
   sont affichées pour choisir quoi télécharger ou envoyer.
+- Liaison WuBook : à la mise à jour, les hôtels qui ont déjà un code ou une clé WuBook passent en « Clé API » ; les
+  autres n'ont pas de liaison.
+- Liaison WuBook : un hôtel en compte adhérent dont la liaison est indisponible n'est plus invité à configurer lui-même
+  les identifiants ; dans les produits, le champ « ID du supplément WuBook » devient « ID du supplément Channel Manager ».
+- Les écrans, messages et notes parlent maintenant du « Channel Manager » au lieu de WuBook.
 
 ### Corrigé
 

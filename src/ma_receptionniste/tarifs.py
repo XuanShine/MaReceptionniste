@@ -374,9 +374,9 @@ def modifier_prix_plage(
         connues = {chambre.id: chambre for chambre in chambres_tarifs(session)}
         for chambre_id in chambres:
             if chambre_id not in connues:
-                raise TarifInvalide("Cette chambre n'existe plus sur WuBook")
+                raise TarifInvalide("Cette chambre n'existe plus sur le Channel Manager")
             if connues[chambre_id].ancrage_wubook_id is not None:
-                raise TarifInvalide(f"WuBook calcule lui-même le prix de {connues[chambre_id].nom}")
+                raise TarifInvalide(f"Le Channel Manager calcule lui-même le prix de {connues[chambre_id].nom}")
         matrice = MatricePrix(session, plan_id, debut, fin)
         if voulu is None and any(chambre_id not in matrice.variations for chambre_id in chambres):
             raise TarifInvalide("Saisissez un prix")
@@ -478,9 +478,9 @@ def modifier_prix_cellules(
             if not premier <= jour <= dernier:
                 raise TarifInvalide(f"Les prix se modifient du {premier:%d/%m/%Y} au {dernier:%d/%m/%Y}")
             if chambre_id not in connues:
-                raise TarifInvalide("Cette chambre n'existe plus sur WuBook")
+                raise TarifInvalide("Cette chambre n'existe plus sur le Channel Manager")
             if connues[chambre_id].ancrage_wubook_id is not None:
-                raise TarifInvalide(f"WuBook calcule lui-même le prix de {connues[chambre_id].nom}")
+                raise TarifInvalide(f"Le Channel Manager calcule lui-même le prix de {connues[chambre_id].nom}")
 
         min_jour = min(jour for _, jour in voulus)
         max_jour = max(jour for _, jour in voulus)
@@ -603,10 +603,10 @@ def definir_variations(plan_id: int, suivis: Mapping[int, SuiviChambre], *, tous
         chambres = {chambre.id: chambre for chambre in chambres_tarifs(session)}
         for chambre_id, suivi in suivis.items():
             if chambre_id not in chambres or suivi.reference_id not in chambres:
-                raise TarifInvalide("Cette chambre n'existe plus sur WuBook")
+                raise TarifInvalide("Cette chambre n'existe plus sur le Channel Manager")
             for concernee in (chambres[chambre_id], chambres[suivi.reference_id]):
                 if concernee.ancrage_wubook_id is not None:
-                    raise TarifInvalide(f"WuBook calcule lui-même le prix de {concernee.nom}")
+                    raise TarifInvalide(f"Le Channel Manager calcule lui-même le prix de {concernee.nom}")
         ordre_de_calcul({chambre_id: suivi.reference_id for chambre_id, suivi in suivis.items()})
 
         requete = select(PlanTarifaire).where(PlanTarifaire.type_plan == TypePlanTarifaire.journalier)
@@ -725,7 +725,7 @@ def modifier_plan(plan_id: int, *, nom: str | None = None, variation: Variation 
         plan = exiger_plan(session, plan_id)
         if nom is not None and nom != plan.nom:
             if plan.wubook_id == 0:
-                raise TarifInvalide("La parité WuBook ne se renomme pas")
+                raise TarifInvalide("La parité Channel Manager ne se renomme pas")
             plan.nom = _exiger_nom_plan(session, nom, sauf=plan.id)
         if variation is not None:
             if plan.type_plan != TypePlanTarifaire.virtuel:
@@ -739,7 +739,7 @@ def supprimer_plan(plan_id: int) -> bool:
     with get_session() as session:
         plan = exiger_plan(session, plan_id)
         if plan.wubook_id == 0:
-            raise TarifInvalide("La parité WuBook ne se supprime pas")
+            raise TarifInvalide("La parité Channel Manager ne se supprime pas")
         derives = session.exec(
             select(PlanTarifaire.nom).where(PlanTarifaire.parent_id == plan.id, PlanTarifaire.a_supprimer == sa.false())
         ).all()

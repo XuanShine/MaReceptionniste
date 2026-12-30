@@ -27,7 +27,11 @@ from ma_receptionniste.facturation import aujourd_hui_hotel, format_euros, nuits
 from ma_receptionniste.models import Hotel
 from ma_receptionniste.saisie import FicheInvalide, normaliser_heure
 from ma_receptionniste.tenant import exiger_hotel_id
-from ma_receptionniste.wubook import identifiants_wubook_hotel, lire_config_wubook_hotel
+from ma_receptionniste.wubook import (
+    identifiants_wubook_hotel,
+    lire_config_wubook_hotel,
+    message_identifiants_absents,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -275,7 +279,7 @@ def verifier_disponibilites_selection(
             continue
         chambre = par_id.get(ligne.room_id)
         if chambre is None:
-            erreurs.append(f"Chambre WuBook introuvable (#{ligne.room_id}).")
+            erreurs.append(f"Chambre Channel Manager introuvable (#{ligne.room_id}).")
             continue
         if ligne.quantite > chambre.disponibilite_min:
             erreurs.append(
@@ -445,7 +449,7 @@ def _extraire_lcode_int(lcode_str: str) -> int:
     except ValueError:
         lcode = 0
     if not 1 <= lcode <= 2**31 - 1:
-        raise ReservationWubookImpossible("Le code établissement WuBook (lcode) de l'hôtel est invalide.")
+        raise ReservationWubookImpossible("Le code établissement Channel Manager (lcode) de l'hôtel est invalide.")
     return lcode
 
 
@@ -466,13 +470,13 @@ def _charger_supplements_wubook(
     except (OSError, XmlRpcError) as erreur:
         detail = _resumer_erreur(erreur, secret=token)
         _LOGGER.warning("Impossible de charger les suppléments WuBook (%s)", detail)
-        return [], f"Les suppléments WuBook n'ont pas pu être chargés ({detail})."
+        return [], f"Les suppléments Channel Manager n'ont pas pu être chargés ({detail})."
 
     if not isinstance(reponse, (list, tuple)) or len(reponse) != 2 or reponse[0] != 0:
-        return [], "Les suppléments WuBook n'ont pas pu être chargés."
+        return [], "Les suppléments Channel Manager n'ont pas pu être chargés."
     donnees = reponse[1]
     if not isinstance(donnees, list):
-        return [], "La liste des suppléments reçue de WuBook est invalide."
+        return [], "La liste des suppléments reçue du Channel Manager est invalide."
 
     supplements: list[SupplementWubook] = []
     for ligne in donnees:
@@ -561,12 +565,12 @@ def charger_offre_wubook(
     horizon_max = _horizon_max_wubook(reference)
     if fin_incluse > horizon_max:
         raise ReservationWubookImpossible(
-            f"Les dates dépassent l'horizon WuBook de 2 ans (maximum {horizon_max:%d/%m/%Y})."
+            f"Les dates dépassent l'horizon Channel Manager de 2 ans (maximum {horizon_max:%d/%m/%Y})."
         )
 
     identifiants = identifiants_wubook_hotel(hotel_id)
     if identifiants is None:
-        raise ReservationWubookImpossible("Configurez les identifiants WuBook (LCODE et token) de l'hôtel.")
+        raise ReservationWubookImpossible(message_identifiants_absents(hotel_id))
     token, lcode_str = identifiants
     lcode_int = _extraire_lcode_int(lcode_str)
     config = lire_config_wubook_hotel(hotel_id)
@@ -580,7 +584,9 @@ def charger_offre_wubook(
         rooms = client_rooms.fetch_rooms()
     except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
         detail = _resumer_erreur(erreur, secret=token)
-        raise ReservationWubookImpossible(f"Impossible de récupérer les chambres WuBook ({detail}).") from erreur
+        raise ReservationWubookImpossible(
+            f"Impossible de récupérer les chambres Channel Manager ({detail})."
+        ) from erreur
     finally:
         _fermer_client(client_rooms)
 
@@ -590,10 +596,10 @@ def charger_offre_wubook(
             date_fin=date_fin,
             nb_nuits=len(jours),
             plan_tarifaire_id=plan_id,
-            plan_tarifaire_nom="Parité WuBook" if plan_id == 0 else f"Plan #{plan_id}",
+            plan_tarifaire_nom="Parité Channel Manager" if plan_id == 0 else f"Plan #{plan_id}",
             chambres=(),
             supplements=(),
-            avertissements=("Aucune chambre n'est retournée par WuBook.",),
+            avertissements=("Aucune chambre n'est retournée par le Channel Manager.",),
         )
 
     ids_toutes = [room.id for room in rooms]
@@ -609,7 +615,7 @@ def charger_offre_wubook(
             detail = _resumer_erreur(erreur, secret=token)
             _LOGGER.warning("Impossible de lire les disponibilités WuBook (%s)", detail)
             raise ReservationWubookImpossible(
-                f"Impossible de lire les disponibilités WuBook ({detail})."
+                f"Impossible de lire les disponibilités Channel Manager ({detail})."
             ) from erreur
         finally:
             _fermer_client(client_dispo)
@@ -618,7 +624,7 @@ def charger_offre_wubook(
     client_prix.token = token
     client_prix.lcode = lcode_str
     avertissements: list[str] = []
-    plan_nom = "Parité WuBook" if plan_id == 0 else f"Plan #{plan_id}"
+    plan_nom = "Parité Channel Manager" if plan_id == 0 else f"Plan #{plan_id}"
     try:
         prix_plan = client_prix.fetch_plan_prices(plan_id, date_debut, fin_incluse, rooms=ids_toutes)
         if plan_id != 0:
@@ -633,7 +639,7 @@ def charger_offre_wubook(
     except (OSError, XmlRpcError, ConnectionError, ValidationError, ValueError) as erreur:
         detail = _resumer_erreur(erreur, secret=token)
         raise ReservationWubookImpossible(
-            f"Impossible de lire les tarifs WuBook pour le plan {plan_id} ({detail})."
+            f"Impossible de lire les tarifs Channel Manager pour le plan {plan_id} ({detail})."
         ) from erreur
     finally:
         _fermer_client(client_prix)
@@ -751,22 +757,24 @@ def _appeler_new_reservation_wubook(
 
 def _extraire_rcode_reponse(reponse: object, *, secret: str) -> int:
     if not isinstance(reponse, (list, tuple)) or len(reponse) != 2:
-        raise ReservationWubookImpossible("Réponse inattendue de WuBook lors de la création de la réservation.")
+        raise ReservationWubookImpossible(
+            "Réponse inattendue du Channel Manager lors de la création de la réservation."
+        )
     code, data = reponse
     if code != 0:
         detail = str(data).replace(secret, "***") if secret else str(data)
-        raise ReservationWubookImpossible(f"WuBook a refusé la réservation ({code}) : {detail[:200]}")
+        raise ReservationWubookImpossible(f"Le Channel Manager a refusé la réservation ({code}) : {detail[:200]}")
 
     brut_rcode = data.get("rcode") if isinstance(data, dict) else data
     if isinstance(brut_rcode, bool):
-        raise ReservationWubookImpossible("Code de réservation (rcode) invalide reçu de WuBook.")
+        raise ReservationWubookImpossible("Code de réservation (rcode) invalide reçu du Channel Manager.")
     if isinstance(brut_rcode, int) and brut_rcode > 0:
         return brut_rcode
     if isinstance(brut_rcode, str) and brut_rcode.strip().isascii() and brut_rcode.strip().isdigit():
         entier = int(brut_rcode.strip())
         if entier > 0:
             return entier
-    raise ReservationWubookImpossible("Code de réservation (rcode) invalide reçu de WuBook.")
+    raise ReservationWubookImpossible("Code de réservation (rcode) invalide reçu du Channel Manager.")
 
 
 def creer_reservation_wubook(
@@ -778,13 +786,13 @@ def creer_reservation_wubook(
     """Crée une réservation confirmée directement sur WuBook sans écrire en base locale."""
     if not ecriture_reservation_wubook_autorisee():
         raise ReservationWubookImpossible(
-            f"La création de réservation sur WuBook est désactivée hors production "
+            f"La création de réservation sur le Channel Manager est désactivée hors production "
             f"(APP_ENV={environnement_instance()} ; définissez APP_ENV=prod pour l'activer)."
         )
 
     identifiants = identifiants_wubook_hotel(hotel_id)
     if identifiants is None:
-        raise ReservationWubookImpossible("Configurez les identifiants WuBook (LCODE et token) de l'hôtel.")
+        raise ReservationWubookImpossible(message_identifiants_absents(hotel_id))
     token, lcode_str = identifiants
     lcode_int = _extraire_lcode_int(lcode_str)
 
@@ -808,12 +816,14 @@ def creer_reservation_wubook(
     for index, ligne in enumerate(chambres_selectionnees, start=1):
         if ligne.room_id in vus:
             raise ReservationWubookImpossible(
-                "WuBook n'accepte qu'une seule pension par chambre dans une même réservation."
+                "Le Channel Manager n'accepte qu'une seule pension par chambre dans une même réservation."
             )
         vus.add(ligne.room_id)
         chambre = chambres_offre.get(ligne.room_id)
         if chambre is None:
-            raise ReservationWubookImpossible(f"La chambre WuBook #{ligne.room_id} n'appartient pas à l'offre chargée.")
+            raise ReservationWubookImpossible(
+                f"La chambre Channel Manager #{ligne.room_id} n'appartient pas à l'offre chargée."
+            )
         if ligne.adultes < 1:
             raise ReservationWubookImpossible(f"Indiquez au moins 1 adulte pour « {chambre.nom} ».")
         if ligne.enfants < 0:
@@ -845,7 +855,7 @@ def creer_reservation_wubook(
     for ligne in supplements_selectionnes:
         supp = supplements_offre.get(ligne.oid)
         if supp is None:
-            raise ReservationWubookImpossible(f"Le supplément WuBook #{ligne.oid} n'est plus disponible.")
+            raise ReservationWubookImpossible(f"Le supplément Channel Manager #{ligne.oid} n'est plus disponible.")
         if ligne.quantite > supp.max_quantite:
             raise ReservationWubookImpossible(
                 f"Quantité invalide pour « {supp.nom} » (maximum {supp.max_quantite})."
@@ -939,7 +949,7 @@ def creer_reservation_wubook(
     except (OSError, XmlRpcError, ConnectionError, ValueError) as erreur:
         detail = _resumer_erreur(erreur, secret=token)
         raise ReservationWubookImpossible(
-            f"Impossible de créer la réservation sur WuBook ({detail})."
+            f"Impossible de créer la réservation sur le Channel Manager ({detail})."
         ) from erreur
 
     rcode = _extraire_rcode_reponse(reponse, secret=token)

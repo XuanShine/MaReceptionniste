@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import sqlalchemy as sa
-from sqlalchemy import DateTime, ForeignKeyConstraint, Index, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKeyConstraint, Index, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import AutoString, Field, Relationship, SQLModel
 
@@ -41,6 +41,7 @@ def champ_hotel_id(*, primary_key: bool = False) -> Any:
 TABLES_GLOBALES = frozenset(
     {
         "hotel",
+        "configuration_wubook_plateforme",
         "utilisateur",
         "utilisateur_hotel",
         "reinitialisation_mot_de_passe",
@@ -376,6 +377,12 @@ RANG_IMPORTANCE: dict[ImportanceEvenement, int] = {
 }
 
 
+class LiaisonWubook(StrEnum):
+    aucune = "aucune"
+    cle_api = "cle_api"
+    compte_adherent = "compte_adherent"
+
+
 class Hotel(SQLModel, table=True):
     __tablename__ = "hotel"
 
@@ -390,8 +397,15 @@ class Hotel(SQLModel, table=True):
     timezone: str = Field(default="Europe/Paris", sa_column_kwargs={"server_default": sa.text("'Europe/Paris'")})
     devise: str = Field(default="EUR", max_length=3, sa_column_kwargs={"server_default": sa.text("'EUR'")})
     taxe_sejour_centimes: int = Field(default=200, sa_column_kwargs={"server_default": sa.text("200")})
+    wubook_liaison: LiaisonWubook = Field(
+        default=LiaisonWubook.aucune,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'aucune'")},
+    )
     wubook_lcode: str | None = None
     wubook_token_chiffre: str | None = None
+    wubook_acode: str | None = None
+    wubook_mot_de_passe_chiffre: str | None = None
     wubook_plan_tarifaire_id: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     wubook_sync_auto: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     wubook_sync_delai_secondes: int = Field(default=600, sa_column_kwargs={"server_default": sa.text("600")})
@@ -408,6 +422,21 @@ class Hotel(SQLModel, table=True):
     )
 
     adhesions: list["UtilisateurHotel"] = Relationship(back_populates="hotel", sa_relationship_kwargs=_LA_BASE_DECIDE)
+
+
+class ConfigurationWubookPlateforme(SQLModel, table=True):
+    """Table globale d'une seule ligne : clé du compte administrateur WuBook, commun à tous les hôtels (sans RLS)."""
+
+    __tablename__ = "configuration_wubook_plateforme"
+    __table_args__ = (CheckConstraint("id = 1", name="ligne_unique"),)
+
+    id: int = Field(default=1, primary_key=True, sa_column_kwargs={"autoincrement": False})
+    cle_chiffree: str
+    modifie_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
 
 
 class User(SQLModel, table=True):
@@ -492,7 +521,7 @@ class Client(SQLModel, table=True):
 
 
 class NatureHebergement(StrEnum):
-    """Nature d'un type de chambre, dans l'ordre des identifiants `rtype` de WuBook (1 à 9)."""
+    """Nature d'un type de chambre, dans l'ordre des identifiants `rtype` du Channel Manager (1 à 9)."""
 
     chambre = "chambre"
     appartement = "appartement"

@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 
 JETON = "jeton-de-test"
+JETON_ADMINISTRATEUR = "jeton-administrateur"
 LCODE = 123456
 
 DOUBLE_CLASSIQUE, DOUBLE_BALCON, SINGLE_CLASSIQUE, SINGLE_BALCON = 1001, 1002, 1003, 1004
@@ -30,6 +31,23 @@ _NATURES = {
     8: "Chalet",
     9: "RV park",
 }
+
+
+_CLES_LODG_REQUISES = frozenset(
+    {
+        "name",
+        "address",
+        "url",
+        "zip",
+        "city",
+        "phone",
+        "contact_email",
+        "booking_email",
+        "country",
+    }
+)
+_CLES_LODG_AUTORISEES = _CLES_LODG_REQUISES | {"timezone"}
+_CLES_ACCOUNT_REQUISES = frozenset({"first_name", "last_name", "phone", "lang", "email", "currency"})
 
 
 class Refus(Exception):
@@ -88,6 +106,9 @@ class FauxWubook:
         }
         self.prix: dict[tuple[int, int, date], float] = {}
         self.supplements: list[dict] = []
+        self.comptes: dict[str, dict] = {}
+        self._prochain_compte = 1
+        self._prochain_lcode = 700_001
         self.appels: list[tuple] = []
         # Écart fixe appliqué par le serveur à chaque chambre ancrée.
         self.ancrages: dict[int, float] = {}
@@ -110,11 +131,38 @@ class FauxWubook:
 
     # Point d'entrée XML-RPC
 
+    def _lcodes_administrateur(self) -> set[int]:
+        codes: set[int] = set()
+        for infos in self.comptes.values():
+            if not isinstance(infos, dict):
+                continue
+            etabs = infos.get("properties")
+            if not isinstance(etabs, list):
+                listes = [valeur for valeur in infos.values() if isinstance(valeur, list)]
+                etabs = listes[0] if len(listes) == 1 else []
+            for elem in etabs:
+                brut = elem.get("lcode", elem.get("id")) if isinstance(elem, dict) else elem
+                if isinstance(brut, int) and not isinstance(brut, bool) and brut > 0:
+                    codes.add(brut)
+                elif isinstance(brut, str) and brut.strip().isascii() and brut.strip().isdigit():
+                    valeur = int(brut.strip())
+                    if valeur > 0:
+                        codes.add(valeur)
+        return codes
+
     def _dispatch(self, methode: str, arguments: tuple):
-        jeton, lcode, *reste = arguments
-        self.appels.append((methode, *reste))
-        if jeton != JETON or lcode != LCODE:
-            return [-1, "Authentication Failed"]
+        if methode.startswith("corporate_"):
+            jeton, *reste = arguments
+            self.appels.append((methode, *reste))
+            if jeton != JETON_ADMINISTRATEUR:
+                return [-1, "Authentication Failed"]
+        else:
+            jeton, lcode, *reste = arguments
+            self.appels.append((methode, *reste))
+            valide_hotel = jeton == JETON and lcode == LCODE
+            valide_admin = jeton == JETON_ADMINISTRATEUR and lcode in self._lcodes_administrateur()
+            if not (valide_hotel or valide_admin):
+                return [-1, "Authentication Failed"]
         try:
             self.avant_appel(methode)
             return [0, getattr(self, f"_api_{methode}")(*reste)]
@@ -176,8 +224,16 @@ class FauxWubook:
         resultat = []
         for chambre in self.chambres.values():
             copie = copy.deepcopy(chambre)
-            for cle in ("names", "descriptions"):
-                if ancillary != 1 or not copie.get(cle):
+            if copie.get("boards") == {}:
+                copie["boards"] = ""
+            for cle, prefixe in (("names", "name_"), ("descriptions", "descr_")):
+                valeur = copie.get(cle)
+                if isinstance(valeur, dict):
+                    copie.pop(cle, None)
+                    if ancillary == 1:
+                        for langue, texte in valeur.items():
+                            copie[f"{prefixe}{langue}"] = texte
+                elif ancillary != 1:
                     copie.pop(cle, None)
             resultat.append(copie)
         return resultat
@@ -420,6 +476,58 @@ class FauxWubook:
 
     def _api_fetch_opportunities(self, *_args) -> list[dict]:
         return copy.deepcopy(self.supplements)
+
+    def _api_corporate_fetch_accounts(self, acode: str | None = None) -> dict:
+        if not self.comptes:
+            raise Refus(-100, "Invalid Input")
+        if acode is not None:
+            if acode not in self.comptes:
+                raise Refus(-100, "Invalid Input")
+            return {acode: copy.deepcopy(self.comptes[acode])}
+        return copy.deepcopy(self.comptes)
+
+    def _api_corporate_new_account_and_property(self, lodg: dict, woodoo_only: int, account: dict) -> dict:
+        if type(woodoo_only) is not int or woodoo_only != 0:
+            raise Refus(-13, "woodoo_only must be 0")
+        if not isinstance(lodg, dict) or not isinstance(account, dict):
+            raise Refus(-13, "Wrong call: pass right arguments please")
+        inconnus_lodg = set(lodg) - _CLES_LODG_AUTORISEES
+        if inconnus_lodg:
+            raise Refus(-13, f"Unknown lodg fields: {', '.join(sorted(inconnus_lodg))}")
+        manquants_lodg = _CLES_LODG_REQUISES - set(lodg)
+        if manquants_lodg:
+            raise Refus(-13, f"Missing lodg fields: {', '.join(sorted(manquants_lodg))}")
+        for cle, valeur in lodg.items():
+            if not isinstance(valeur, str) or not valeur.strip():
+                raise Refus(-13, f"Invalid lodg field: {cle}")
+        inconnus_account = set(account) - _CLES_ACCOUNT_REQUISES
+        if inconnus_account:
+            raise Refus(-13, f"Unknown account fields: {', '.join(sorted(inconnus_account))}")
+        manquants_account = _CLES_ACCOUNT_REQUISES - set(account)
+        if manquants_account:
+            raise Refus(-13, f"Missing account fields: {', '.join(sorted(manquants_account))}")
+        for cle, valeur in account.items():
+            if not isinstance(valeur, str) or not valeur.strip():
+                raise Refus(-13, f"Invalid account field: {cle}")
+
+        codes_existants = self._lcodes_administrateur() | {LCODE}
+        while self._prochain_lcode in codes_existants:
+            self._prochain_lcode += 1
+        lcode = self._prochain_lcode
+        self._prochain_lcode += 1
+
+        acode = f"AC{self._prochain_compte:04d}"
+        while acode in self.comptes:
+            self._prochain_compte += 1
+            acode = f"AC{self._prochain_compte:04d}"
+        self._prochain_compte += 1
+
+        password = f"SecretWuBook!{acode}-{lcode}"
+        self.comptes[acode] = {
+            "email": account["email"],
+            "properties": [{"lcode": lcode, "name": lodg["name"]}],
+        }
+        return {"lcode": lcode, "acode": acode, "password": password}
 
     def _api_get_pricing_plans(self) -> list[dict]:
         return list(self.plans.values())

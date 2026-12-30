@@ -6,6 +6,7 @@ from nicegui import app, ui
 from ma_receptionniste.disponibilites_wubook import environnement_instance
 from ma_receptionniste.email_hotel import ErreurEmailHotel, etat_messagerie_hotel
 from ma_receptionniste.facturation import aujourd_hui_hotel, centimes, format_euros, nuits
+from ma_receptionniste.models import LiaisonWubook
 from ma_receptionniste.pages.layout import (
     CHEMIN_EMAIL,
     CHEMIN_INFORMATIONS_HOTEL,
@@ -41,7 +42,7 @@ from ma_receptionniste.reservation_wubook import (
 )
 from ma_receptionniste.reservations_internet import HORIZON_JOURS_DEFAUT, telecharger_reservations_wubook
 from ma_receptionniste.tenant import run_io
-from ma_receptionniste.wubook import ImportWubookImpossible
+from ma_receptionniste.wubook import ImportWubookImpossible, liaison_wubook_hotel
 
 _CleSelection = tuple[int, str]
 
@@ -80,7 +81,7 @@ def _construire_flash_creation(
     erreur_email: str | None,
     erreur_telechargement: str | None,
 ) -> tuple[str, str]:
-    morceaux = [f"Réservation WuBook n° {rcode} créée"]
+    morceaux = [f"Réservation Channel Manager n° {rcode} créée"]
     type_notif = "positive"
     if email_demande:
         if erreur_email:
@@ -98,25 +99,41 @@ def _construire_flash_creation(
 
 @ui.page(CHEMIN_NOUVELLE_RESERVATION)
 async def nouvelle_reservation_page() -> None:
+    liaison = await run_io(liaison_wubook_hotel)
+    if liaison is None:
+        return
     try:
         branche = await run_io(wubook_est_branche)
     except ImportWubookImpossible as erreur:
+        avec_lien = liaison == LiaisonWubook.cle_api
         with page("/reservations", "Nouvelle réservation", responsive=True):
-            etat_vide("error", str(erreur), "Configurer WuBook", CHEMIN_INFORMATIONS_HOTEL)
+            etat_vide(
+                "error",
+                str(erreur),
+                "Configurer le Channel Manager" if avec_lien else None,
+                CHEMIN_INFORMATIONS_HOTEL if avec_lien else None,
+            )
         return
 
     if branche is None:
         return
 
     if not branche:
+        avec_lien = liaison == LiaisonWubook.cle_api
+        message_indispo = (
+            "La liaison Channel Manager de cet établissement est momentanément indisponible. "
+            "Les réservations sont enregistrées localement."
+            if liaison == LiaisonWubook.compte_adherent
+            else "Le Channel Manager n'est pas configuré pour cet établissement. "
+            "Les réservations sont enregistrées localement."
+        )
         with page("/reservations", "Nouvelle réservation", responsive=True):
             with ui.card().props("flat bordered").classes("w-full max-w-2xl mx-auto rounded-lg p-5 gap-3"):
                 etat_vide(
                     "cloud_off",
-                    "WuBook n'est pas configuré pour cet établissement. "
-                    "Les réservations sont enregistrées localement.",
-                    "Configurer WuBook",
-                    CHEMIN_INFORMATIONS_HOTEL,
+                    message_indispo,
+                    "Configurer le Channel Manager" if avec_lien else None,
+                    CHEMIN_INFORMATIONS_HOTEL if avec_lien else None,
                 )
                 with ui.row().classes("w-full justify-center"):
                     ui.button(
@@ -234,7 +251,7 @@ async def nouvelle_reservation_page() -> None:
         )
         if erreurs_dispo:
             label_alerte_dispo.set_text(
-                f"{' '.join(erreurs_dispo)} (surbooking autorisé, WuBook sera forcé)"
+                f"{' '.join(erreurs_dispo)} (surbooking autorisé, le Channel Manager sera forcé)"
             )
             bandeau_alerte_dispo.set_visibility(True)
         else:
@@ -257,7 +274,7 @@ async def nouvelle_reservation_page() -> None:
             ecart = montant_saisi - total_calcule
             signe = "+" if ecart > 0 else ""
             apercu_note_prix.set_text(
-                f"Note ajoutée sur WuBook : « Prix modifié manuellement : {format_euros(montant_saisi)} "
+                f"Note ajoutée sur le Channel Manager : « Prix modifié manuellement : {format_euros(montant_saisi)} "
                 f"au lieu de {format_euros(total_calcule)} (écart : {signe}{format_euros(ecart)}) »."
             )
             apercu_note_prix.set_visibility(True)
@@ -347,7 +364,7 @@ async def nouvelle_reservation_page() -> None:
         if envoi_en_cours or not ecriture_autorisee:
             return
         if offre_courante is None:
-            ui.notify("Chargez d'abord les disponibilités et tarifs WuBook.", type="warning")
+            ui.notify("Chargez d'abord les disponibilités et tarifs Channel Manager.", type="warning")
             return
         periode = lire_dates()
         if periode is None:
@@ -486,7 +503,7 @@ async def nouvelle_reservation_page() -> None:
             return
         groupes = grouper_lignes_tableau_chambres(offre_courante)
         if not groupes:
-            etat_vide("bed", "Aucune chambre retournée par WuBook sur cette période.")
+            etat_vide("bed", "Aucune chambre retournée par le Channel Manager sur cette période.")
             return
 
         with ui.element("div").classes("w-full overflow-x-auto"):
@@ -599,7 +616,7 @@ async def nouvelle_reservation_page() -> None:
                 )
                 if autre_pension_active:
                     ui.notify(
-                        "WuBook n'accepte qu'une seule pension par chambre dans une même réservation : "
+                        "Le Channel Manager n'accepte qu'une seule pension par chambre dans une même réservation : "
                         "remettez l'autre pension à 0 d'abord.",
                         type="warning",
                     )
@@ -660,7 +677,7 @@ async def nouvelle_reservation_page() -> None:
 
                     select_supp.on_value_change(lambda _, fn=maj_supp: fn())
 
-    with page("/reservations", "Nouvelle réservation (WuBook)", responsive=True):
+    with page("/reservations", "Nouvelle réservation (Channel Manager)", responsive=True):
         with ui.column().classes("w-full gap-4 min-w-0 nouvelle-resa-conteneur"):
             if not ecriture_autorisee:
                 with (
@@ -673,14 +690,14 @@ async def nouvelle_reservation_page() -> None:
                 ):
                     ui.icon("science", size="1.2rem").classes("shrink-0")
                     ui.label(
-                        f"Instance « {environnement_instance()} » — envoi WuBook désactivé "
+                        f"Instance « {environnement_instance()} » — envoi Channel Manager désactivé "
                         "(APP_ENV=prod requis dans .env). Consultation des disponibilités et tarifs uniquement."
                     ).classes("text-sm font-medium")
 
             # Carte 1 — Période & tarif (seule carte visible à l'ouverture)
             with ui.card().props("flat bordered").classes("w-full rounded-lg px-3 sm:px-4 py-3 gap-3"):
                 with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                    ui.label("Période et tarifs WuBook").classes("text-sm font-semibold")
+                    ui.label("Période et tarifs Channel Manager").classes("text-sm font-semibold")
                     ui.link("Changer le plan tarifaire", CHEMIN_INFORMATIONS_HOTEL).classes(
                         "text-xs text-primary no-underline hover:underline"
                     )
@@ -755,7 +772,7 @@ async def nouvelle_reservation_page() -> None:
                     .props("flat bordered")
                     .classes("w-full rounded-lg px-3 sm:px-4 py-3 gap-3") as carte_supplements
                 ):
-                    ui.label("Suppléments WuBook").classes("text-sm font-semibold")
+                    ui.label("Suppléments Channel Manager").classes("text-sm font-semibold")
                     section_supplements()
                 carte_supplements.set_visibility(False)
 
@@ -811,7 +828,7 @@ async def nouvelle_reservation_page() -> None:
                             ui.label("Suppléments").classes("text-xs text-ardoise")
                             label_sous_total_supplements = ui.label("0,00 €").classes("font-medium tabular-nums")
                         with ui.column().classes("gap-0"):
-                            ui.label("Total calculé WuBook").classes("text-xs text-ardoise")
+                            ui.label("Total calculé Channel Manager").classes("text-xs text-ardoise")
                             label_total_calcule = (
                                 ui.label("0,00 €")
                                 .classes("text-base font-semibold text-primary tabular-nums")
@@ -827,7 +844,11 @@ async def nouvelle_reservation_page() -> None:
                         )
                         montant_final.on_value_change(lambda _: sur_changement_montant_final())
                         bouton_retablir_prix = (
-                            ui.button("Rétablir le tarif WuBook", icon="restart_alt", on_click=retablir_tarif_wubook)
+                            ui.button(
+                                "Rétablir le tarif Channel Manager",
+                                icon="restart_alt",
+                                on_click=retablir_tarif_wubook,
+                            )
                             .props("outline color=ardoise")
                             .mark("resa-wb-retablir-prix")
                         )
@@ -865,7 +886,7 @@ async def nouvelle_reservation_page() -> None:
                             "flat color=ardoise"
                         )
                         bouton_envoyer = (
-                            ui.button("Enregistrer sur WuBook", icon="cloud_upload", on_click=envoyer)
+                            ui.button("Enregistrer sur le Channel Manager", icon="cloud_upload", on_click=envoyer)
                             .mark("resa-wb-envoyer")
                         )
                         bouton_envoyer.disable()

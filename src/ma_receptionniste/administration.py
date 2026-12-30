@@ -40,6 +40,7 @@ from ma_receptionniste.models import (
     Hotel,
     IdentiteFacturation,
     ImportanceEvenement,
+    LiaisonWubook,
     ModeleEmailFacturation,
     ModePaiement,
     ModeReglement,
@@ -95,6 +96,9 @@ class ResumeHotelAdmin:
     devise: str
     taxe_sejour_centimes: int
     api_active: bool = False
+    liaison_wubook: LiaisonWubook = LiaisonWubook.aucune
+    code_wubook: str | None = None
+    compte_wubook: str | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +190,9 @@ def lister_hotels_admin(*, verifier_droits: bool = True) -> list[ResumeHotelAdmi
                 devise=hotel.devise,
                 taxe_sejour_centimes=hotel.taxe_sejour_centimes,
                 api_active=bool(hotel.api_active),
+                liaison_wubook=LiaisonWubook(hotel.wubook_liaison),
+                code_wubook=(hotel.wubook_lcode or "").strip() or None,
+                compte_wubook=(hotel.wubook_acode or "").strip() or None,
             )
             for hotel in hotels
         ]
@@ -269,6 +276,35 @@ def definir_hotel_template(
         hotel.est_template = est_template
         if est_template and hotel.date_reference_template is None:
             hotel.date_reference_template = date.today()
+        session.add(hotel)
+        session.commit()
+
+
+def definir_liaison_wubook(
+    hotel_id: int,
+    liaison: LiaisonWubook | str,
+    *,
+    mot_de_passe_super_admin: str | None = None,
+    verifier_droits: bool = True,
+) -> None:
+    if verifier_droits:
+        _exiger_super_admin(mot_de_passe=mot_de_passe_super_admin)
+    try:
+        cible = liaison if isinstance(liaison, LiaisonWubook) else LiaisonWubook(liaison)
+    except ValueError as erreur:
+        raise ErreurAdministration("Liaison Channel Manager invalide.") from erreur
+    with get_session_globale() as session:
+        hotel = session.get(Hotel, hotel_id)
+        if hotel is None:
+            raise ErreurAdministration("Cet hôtel est introuvable.")
+        a_compte_adherent = bool((hotel.wubook_acode or "").strip())
+        if cible == LiaisonWubook.compte_adherent and not a_compte_adherent:
+            raise ErreurAdministration("Cet hôtel n'a pas de compte adhérent Channel Manager.")
+        if cible == LiaisonWubook.cle_api and a_compte_adherent:
+            raise ErreurAdministration(
+                "Cet hôtel a un compte adhérent Channel Manager : il ne peut pas passer en clé API."
+            )
+        hotel.wubook_liaison = cible
         session.add(hotel)
         session.commit()
 

@@ -10,6 +10,7 @@ from typing import Any
 from xmlrpc.client import Error as XmlRpcError
 from zoneinfo import ZoneInfo
 
+import sqlalchemy as sa
 from fetching_reservations import (
     BookedDay,
     BookedRoom,
@@ -63,6 +64,7 @@ from ma_receptionniste.models import (
     Client,
     Consommation,
     Historique,
+    LiaisonWubook,
     Produit,
     Reglement,
     Reservation,
@@ -97,7 +99,12 @@ from ma_receptionniste.taxes_sejour import (
     synchroniser_taxes_sejour_en_session,
 )
 from ma_receptionniste.tenant import exiger_hotel_id
-from ma_receptionniste.wubook import ImportWubookImpossible, identifiants_wubook_hotel
+from ma_receptionniste.wubook import (
+    ImportWubookImpossible,
+    identifiants_wubook_hotel,
+    liaison_wubook_hotel,
+    message_identifiants_absents,
+)
 
 _FENETRE_JOURS = 60
 # WuBook tronque à 120 réservations ; viser en dessous évite de redemander la tranche.
@@ -164,7 +171,7 @@ class QuotaWubookAtteint(ImportWubookImpossible):
         self.reprise_le = reprise_le.replace(tzinfo=UTC) if reprise_le.tzinfo is None else reprise_le.astimezone(UTC)
         reprise_locale = self.reprise_le.astimezone(fuseau_hotel())
         super().__init__(
-            f"La limite de téléchargements de WuBook est atteinte. "
+            f"La limite de téléchargements du Channel Manager est atteinte. "
             f"Nouvel essai possible le {reprise_locale:%d/%m} à {reprise_locale:%H:%M}. "
             f"La dernière liste téléchargée est conservée."
         )
@@ -636,7 +643,7 @@ def telecharger_reservations_wubook(
     hid = exiger_hotel_id()
     identifiants = identifiants_wubook_hotel(hid)
     if identifiants is None:
-        raise ImportWubookImpossible("Configurez les identifiants WuBook (LCODE et token) avant le téléchargement")
+        raise ImportWubookImpossible(message_identifiants_absents(hid))
     token, lcode = identifiants
 
     verrou_acquis = False
@@ -655,7 +662,7 @@ def telecharger_reservations_wubook(
     except TimeoutError as erreur:
         if not verrou_acquis:
             raise ImportWubookImpossible(
-                "Un téléchargement WuBook est déjà en cours. Réessayez dans un instant."
+                "Un téléchargement Channel Manager est déjà en cours. Réessayez dans un instant."
             ) from erreur
         raise
 
@@ -693,7 +700,7 @@ def _telecharger_sous_verrou(
             raise QuotaWubookAtteint(reprise) from erreur
         _LOGGER.exception("Échec du téléchargement des réservations WuBook")
         raise ImportWubookImpossible(
-            f"Impossible de télécharger les réservations WuBook ({detail}). Le cache précédent est conservé."
+            f"Impossible de télécharger les réservations Channel Manager ({detail}). Le cache précédent est conservé."
         ) from erreur
     finally:
         try:
@@ -760,7 +767,7 @@ def _obtenir_evenement_disponible(
         or reservation.arrival < aujourd_hui_hotel(session) - timedelta(days=1)
         or classer_reservation_wubook(reservation) != statut
     ):
-        raise ErreurImportInternet("Cette réservation WuBook n'est plus disponible dans la liste")
+        raise ErreurImportInternet("Cette réservation Channel Manager n'est plus disponible dans la liste")
     return reservation
 
 
@@ -777,7 +784,7 @@ def definir_reservation_internet_ignoree(rcode: int, statut: StatutReservationIn
             statut == StatutReservationInternet.annulation
             and session.get(AnnulationInternetTraitee, (hid, rcode)) is not None
         ):
-            raise ErreurImportInternet("Cet événement WuBook a déjà été traité dans le planning")
+            raise ErreurImportInternet("Cet événement Channel Manager a déjà été traité dans le planning")
         marque = session.get(ReservationInternetIgnoree, (hid, rcode, statut.value))
         if ignoree and marque is None:
             session.add(ReservationInternetIgnoree(hotel_id=hid, rcode=rcode, statut=statut.value))
@@ -943,6 +950,8 @@ def lister_reservations_internet(
 
 def compter_reservations_internet_a_ajouter(*, aujourd_hui: date | None = None) -> int:
     """Compte les réservations et modifications WuBook absentes du PMS et non ignorées."""
+    if liaison_wubook_hotel() == LiaisonWubook.aucune:
+        return 0
     payload = lire_json(_cle_cache_resas())
     if not isinstance(payload, dict) or not payload.get("reservations"):
         return 0
@@ -984,7 +993,7 @@ def _codes_remplaces(source: WubookReservation, codes_locaux: set[int]) -> tuple
     try:
         while precedent is not None:
             if precedent in vus:
-                raise ErreurImportInternet("La chaîne des modifications WuBook est incohérente.")
+                raise ErreurImportInternet("La chaîne des modifications Channel Manager est incohérente.")
             vus.add(precedent)
             codes.append(precedent)
             if precedent in codes_locaux:
@@ -994,16 +1003,16 @@ def _codes_remplaces(source: WubookReservation, codes_locaux: set[int]) -> tuple
                 if client is None:
                     identifiants = identifiants_wubook_hotel()
                     if identifiants is None:
-                        raise ErreurImportInternet(
-                            "Configurez les identifiants WuBook pour vérifier la réservation d’origine."
-                        )
+                        raise ErreurImportInternet(message_identifiants_absents())
                     token, lcode = identifiants
                     client = _ClientWubook()
                     client.token = token
                     client.lcode = lcode
                 ancienne = client.fetch_booking(precedent)
             if ancienne.code != precedent:
-                raise ErreurImportInternet("WuBook a renvoyé un code différent de la réservation recherchée.")
+                raise ErreurImportInternet(
+                    "Le Channel Manager a renvoyé un code différent de la réservation recherchée."
+                )
             precedent = ancienne.modification.replaces
             # WuBook fait pointer la version d'origine remplacée vers son propre code.
             if ancienne.modification.superseded and precedent == ancienne.code:
@@ -1012,7 +1021,7 @@ def _codes_remplaces(source: WubookReservation, codes_locaux: set[int]) -> tuple
         raise
     except (OSError, XmlRpcError, ValueError) as erreur:
         raise ErreurImportInternet(
-            "La réservation d’origine n’a pas pu être vérifiée auprès de WuBook. Réessayez."
+            "La réservation d’origine n’a pas pu être vérifiée auprès du Channel Manager. Réessayez."
         ) from erreur
     finally:
         if client is not None:
@@ -1205,7 +1214,7 @@ def preparer_brouillon_internet(rcode: int, *, modification: bool = False) -> di
         if notes_existantes and notes != notes_existantes:
             donnees["reservation"]["notes"] = _joindre_notes(
                 notes_existantes,
-                f"Notes WuBook · {rcode}\n{notes}" if notes else None,
+                f"Notes Channel Manager · {rcode}\n{notes}" if notes else None,
             )
     return donnees
 
@@ -1347,9 +1356,11 @@ def _note_modification_wubook(
     nouveaux_supplements: list[dict],
 ) -> str:
     maintenant = heure_hotel(session)
-    lignes = [f"Modification WuBook du {maintenant:%d/%m/%Y à %H:%M} · {reservation.rcode} → {champs['rcode']}"]
+    lignes = [
+        f"Modification Channel Manager du {maintenant:%d/%m/%Y à %H:%M} · {reservation.rcode} → {champs['rcode']}"
+    ]
     libelles_occupant = {
-        "nom_occupant": "Nom du client WuBook (occupant)",
+        "nom_occupant": "Nom du client Channel Manager (occupant)",
         "telephone_occupant": "Téléphone de l’occupant",
         "email_occupant": "E-mail de l’occupant",
     }
@@ -1458,20 +1469,24 @@ def enregistrer_reservation_internet(
     source = obtenir_reservation_internet(rcode)
     paiement: _PaiementBookingWubook | None = None
     montant_ota: int | None = None
-    origine_ota = "WuBook"
+    origine_ota = "Channel Manager"
     avertissement: str | None = None
     if source is not None and source.id_channel == 0 and statut not in STATUTS_INACTIFS:
         montant_ota = _montant_paye_wubook(source)
         if montant_ota is not None and source.currency != "EUR":
             montant_ota = None
-            avertissement = "Le paiement en ligne WuBook n’est pas renseigné en euros. Vérifiez le règlement."
+            avertissement = (
+                "Le paiement en ligne Channel Manager n’est pas renseigné en euros. Vérifiez le règlement."
+            )
     elif source is not None and source.id_channel == _CANAL_BOOKING and statut not in STATUTS_INACTIFS:
         origine_ota = "Booking.com"
         paiement = _paiement_booking_wubook(source, valeurs)
         if paiement is not None:
             montant_ota = paiement.paye_centimes
             if montant_ota is None:
-                avertissement = "WuBook n’a pas fourni de montant payé à Booking.com en euros. Vérifiez le règlement."
+                avertissement = (
+                    "Le Channel Manager n’a pas fourni de montant payé à Booking.com en euros. Vérifiez le règlement."
+                )
 
     statut_internet = StatutReservationInternet.modification if modification else StatutReservationInternet.nouvelle
     anciennes_periodes: set[tuple[date, date]] = set()
@@ -1486,14 +1501,16 @@ def enregistrer_reservation_internet(
         if existante is not None:
             if modification and (modification.dossier is None or existante.id == modification.dossier[0]):
                 return ResultatImportInternet(existante.id, reservation_uuid=existante.uuid)
-            raise ErreurImportInternet("Cette réservation WuBook est déjà dans le planning")
+            raise ErreurImportInternet("Cette réservation Channel Manager est déjà dans le planning")
         if session.get(ReservationInternetIgnoree, (hid, rcode, statut_internet.value)) is not None:
-            raise ErreurImportInternet("Cette réservation WuBook est ignorée. Réactivez-la avant de la traiter.")
+            raise ErreurImportInternet(
+                "Cette réservation Channel Manager est ignorée. Réactivez-la avant de la traiter."
+            )
 
         dossier = None
         if modification is not None:
             if obtenir_reservation_internet(rcode) != modification.source:
-                raise ErreurImportInternet("La version WuBook a changé. Rouvrez la modification.")
+                raise ErreurImportInternet("La version Channel Manager a changé. Rouvrez la modification.")
             dossier = _dossier_remplace(session, modification.codes_remplaces)
             if dossier != modification.dossier:
                 raise ErreurImportInternet("Le dossier d’origine a changé. Rouvrez la modification.")
@@ -1520,8 +1537,9 @@ def enregistrer_reservation_internet(
             )
             montant_deja_regle = _montant_deja_regle_ota(session, reservation) if montant_ota is not None else None
             if montant_ota is not None and montant_ota != montant_deja_regle:
+                sujet_ota = "Le Channel Manager" if origine_ota == "Channel Manager" else origine_ota
                 avertissement = (
-                    f"{origine_ota} indique {format_euros(montant_ota)} payés. "
+                    f"{sujet_ota} indique {format_euros(montant_ota)} payés. "
                     f"Montant OTA enregistré : {format_euros(montant_deja_regle or 0)}. Vérifiez le règlement."
                 )
             notes_wubook = _notes_informatiques_avec_paiement(valeurs.get("notes_wubook"), paiement)
@@ -1619,9 +1637,11 @@ def enregistrer_reservation_internet(
             else ""
         )
         if dossier is not None:
-            _journaliser(session, reservation.id, user_id, f"Modification WuBook (rcode {dossier[1]} → {rcode})")
+            _journaliser(
+                session, reservation.id, user_id, f"Modification Channel Manager (rcode {dossier[1]} → {rcode})"
+            )
         else:
-            _journaliser(session, reservation.id, user_id, f"Import WuBook (rcode {rcode}{suffixe})")
+            _journaliser(session, reservation.id, user_id, f"Import Channel Manager (rcode {rcode}{suffixe})")
         if dossier is None and montant_ota is not None and montant_ota > 0:
             avertissement = _enregistrer_reglement_ota(session, reservation.id, user_id, montant_ota, origine_ota)
         session.commit()
@@ -1875,7 +1895,7 @@ def _periodes_chambre(reservation: WubookReservation, booked_room: BookedRoom) -
 
     jours = [(jour.day, round(jour.price * 100)) for jour in sorted(booked_room.days, key=lambda item: item.day)]
     if any(prix < 0 for _, prix in jours):
-        raise ErreurImportInternet("WuBook indique un tarif négatif pour une nuit.")
+        raise ErreurImportInternet("Le Channel Manager indique un tarif négatif pour une nuit.")
     periodes: list[_PeriodeChambre] = []
     debut, montant = jours[0]
     fin = debut + timedelta(days=1)
@@ -2287,11 +2307,15 @@ def _construire_notes_informatiques(
     lignes: list[str] = []
     if reservation.received_at is not None:
         lignes.append(f"Reçue le : {reservation.received_at:%d/%m/%Y %H:%M:%S}")
-    lignes.append(f"Dates WuBook : {reservation.arrival:%d/%m/%Y} → {reservation.departure:%d/%m/%Y}")
+    lignes.append(f"Dates Channel Manager : {reservation.arrival:%d/%m/%Y} → {reservation.departure:%d/%m/%Y}")
     if (fount := _fount_reservation(reservation)) is not None:
         libelle_fount = FOUNTS_WUBOOK.get(fount.lower())
-        lignes.append(f"Fount WuBook : {libelle_fount} ({fount})" if libelle_fount else f"Fount WuBook : {fount}")
-    montant = f"Montant WuBook (hors taxe de séjour) : {format_euros(round(reservation.amount * 100))}"
+        lignes.append(
+            f"Fount Channel Manager : {libelle_fount} ({fount})"
+            if libelle_fount
+            else f"Fount Channel Manager : {fount}"
+        )
+    montant = f"Montant Channel Manager (hors taxe de séjour) : {format_euros(round(reservation.amount * 100))}"
     if reservation.orig_amount is not None and round(reservation.orig_amount * 100) != round(reservation.amount * 100):
         montant += f" (origine : {format_euros(round(reservation.orig_amount * 100))})"
     lignes.append(montant)
@@ -2301,7 +2325,8 @@ def _construire_notes_informatiques(
     discount = reservation.rest.get("discount")
     if isinstance(discount, dict) and discount:
         lignes.append(
-            f"Remise WuBook : {discount.get('name') or discount.get('code') or 'Remise'} ({discount.get('value')})"
+            f"Remise Channel Manager : {discount.get('name') or discount.get('code') or 'Remise'} "
+            f"({discount.get('value')})"
         )
     special_offer = reservation.rest.get("special_offer")
     if isinstance(special_offer, dict) and special_offer:
@@ -2538,10 +2563,16 @@ def _charger_contexte_lecture_file(
                 rcodes_par_res_id[resa_locale.id] = res.code
     dates_modif_historique: dict[int, datetime] = {}
     if rcodes_par_res_id:
+        # Les lignes enregistrées avant le renommage gardent l'ancien préfixe.
         entrees = session.exec(
             select(Historique.reservation_id, Historique.date, Historique.description)
             .where(Historique.reservation_id.in_(rcodes_par_res_id.keys()))
-            .where(Historique.description.like("Modification WuBook%"))
+            .where(
+                sa.or_(
+                    Historique.description.like("Modification Channel Manager%"),
+                    Historique.description.like("Modification WuBook%"),
+                )
+            )
             .order_by(Historique.date.desc(), Historique.id.desc())
         ).all()
         for res_id, date_histo, description in entrees:

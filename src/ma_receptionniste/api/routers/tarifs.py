@@ -86,7 +86,7 @@ def lister_chambres_tarifs_api(
 ) -> list[ChambreTarifOut]:
     """Liste les chambres réelles et virtuelles utilisées dans la grille des tarifs.
 
-    Lecture strictement locale (aucun appel réseau WuBook). Scope requis : `tarifs:read`.
+    Lecture strictement locale (aucun appel réseau vers le Channel Manager). Scope requis : `tarifs:read`.
     """
     with get_session() as session:
         chambres = chambres_tarifs(session)
@@ -111,9 +111,9 @@ def lister_chambres_tarifs_api(
 def lister_plans_tarifaires_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.tarifs_read, anonyme_ok=True))],
 ) -> PlansTarifairesOut:
-    """Liste les plans tarifaires, la période gérée et la date de dernière lecture WuBook.
+    """Liste les plans tarifaires, la période gérée et la date de dernière lecture Channel Manager.
 
-    Lecture strictement locale (aucun appel réseau WuBook). Scope requis : `tarifs:read`.
+    Lecture strictement locale (aucun appel réseau vers le Channel Manager). Scope requis : `tarifs:read`.
     """
     with get_session() as session:
         plans = lister_plans(session)
@@ -224,10 +224,11 @@ def maj_prix_cellules_api(
     corps: MajPrixCellulesIn,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.tarifs_write))],
 ) -> ResultatMajPrixOut:
-    """Met à jour des prix cellule par cellule et planifie l'envoi asynchrone vers WuBook.
+    """Met à jour des prix cellule par cellule et planifie l'envoi asynchrone vers le Channel Manager.
 
     Les chambres dérivées par variation locale sont recalculées et planifiées automatiquement. Hors production
-    (`APP_ENV != prod`), les prix sont enregistrés en base locale sans envoi WuBook. Scope requis : `tarifs:write`.
+    (`APP_ENV != prod`), les prix sont enregistrés en base locale sans envoi vers le Channel Manager.
+    Scope requis : `tarifs:write`.
     """
     resultat = modifier_prix_cellules(
         plan_id,
@@ -254,8 +255,8 @@ def maj_prix_plage_api(
 ) -> ResultatMajPrixOut:
     """Applique un prix ou une variation sur une plage de dates et des chambres tarifaires.
 
-    Les changements sont enregistrés en base locale puis planifiés dans la file asynchrone WuBook (en production).
-    Scope requis : `tarifs:write`.
+    Les changements sont enregistrés en base locale puis planifiés dans la file asynchrone Channel Manager
+    (en production). Scope requis : `tarifs:write`.
     """
     resultat = modifier_prix_plage(
         plan_id,
@@ -275,9 +276,9 @@ def maj_prix_plage_api(
 def lire_etat_sync_tarifs_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.tarifs_read, anonyme_ok=True))],
 ) -> EtatSyncTarifsOut:
-    """Retourne l'état de la file asynchrone et les compteurs d'écarts tarifs avec WuBook.
+    """Retourne l'état de la file asynchrone et les compteurs d'écarts tarifs avec le Channel Manager.
 
-    Lecture strictement locale (aucun appel réseau WuBook). Scope requis : `tarifs:read`.
+    Lecture strictement locale (aucun appel réseau vers le Channel Manager). Scope requis : `tarifs:read`.
     """
     etat = etat_sync_tarifs()
     comparaison = comparer()
@@ -311,7 +312,7 @@ def lire_etat_sync_tarifs_api(
 def lire_tarifs_wubook_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.tarifs_write))],
 ) -> ResultatLectureTarifsWubookOut:
-    """Relit les chambres, plans tarifaires et prix depuis WuBook sans écraser les modifications locales.
+    """Relit les chambres, plans tarifaires et prix depuis le Channel Manager sans écraser les modifications locales.
 
     Met à jour la référence distante et les écarts détectés. Scope requis : `tarifs:write`.
     """

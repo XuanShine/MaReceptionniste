@@ -25,7 +25,7 @@ _Operation = Callable[[ComparaisonTypes], ResultatEnvoiTypes | None]
 
 
 def _resumer_ecarts(nb: int) -> str:
-    return f"{nb} différence{'s' if nb > 1 else ''} avec WuBook"
+    return f"{nb} différence{'s' if nb > 1 else ''} avec le Channel Manager"
 
 
 def _noms_uniques(ecarts: list[EcartType]) -> list[str]:
@@ -48,7 +48,7 @@ class _SynchronisationTypes:
             ui.dialog().props("persistent").mark("dialogue-synchro-types") as self.dialogue,
             ui.card().classes("w-[46rem] max-w-[95vw] max-h-[90vh] flex-nowrap p-4 sm:p-5 gap-3"),
         ):
-            ui.label("Synchroniser les types avec WuBook").classes("text-lg font-semibold")
+            ui.label("Synchroniser les types avec le Channel Manager").classes("text-lg font-semibold")
             self.contenu = ui.column().classes("w-full gap-4 overflow-y-auto flex-nowrap min-h-0")
             with ui.row().classes("w-full justify-end"):
                 ui.button("Fermer", on_click=self.dialogue.delete).props("flat color=ardoise").mark(
@@ -70,8 +70,8 @@ class _SynchronisationTypes:
             with ui.column().classes("w-full gap-1"):
                 ui.label(f"{_resumer_ecarts(len(ecarts))}.").classes("text-sm text-slate-700")
                 ui.label(
-                    "Envoyer : WuBook prend les valeurs d'ici. "
-                    "Télécharger : les valeurs de WuBook remplacent celles d'ici, qui sont perdues."
+                    "Envoyer : le Channel Manager prend les valeurs d'ici. "
+                    "Télécharger : les valeurs du Channel Manager remplacent celles d'ici, qui sont perdues."
                 ).classes("text-xs text-ardoise")
                 if self.interdit is not None:
                     ui.label(self.interdit).classes("text-xs text-warning font-medium").mark(
@@ -97,9 +97,9 @@ class _SynchronisationTypes:
             nb_env = len(coches_envoyables())
             toutes.set_text(f"{TITRES_ORIGINE[origine]} ({total if nb == total else f'{nb} sur {total}'})")
             toutes.set_value(nb == total)
-            bouton_telecharger.set_text(f"Télécharger de WuBook ({nb_tel})")
+            bouton_telecharger.set_text(f"Télécharger du Channel Manager ({nb_tel})")
             bouton_telecharger.set_enabled(nb_tel > 0 and not self.en_cours)
-            bouton_envoyer.set_text(f"Envoyer vers WuBook ({nb_env})")
+            bouton_envoyer.set_text(f"Envoyer vers le Channel Manager ({nb_env})")
             bouton_envoyer.set_enabled(nb_env > 0 and not self.en_cours and self.interdit is None)
 
         def cocher(cle: str, valeur: bool) -> None:
@@ -123,7 +123,7 @@ class _SynchronisationTypes:
                 )
                 with ui.row().classes("gap-2 flex-wrap"):
                     bouton_telecharger = ui.button(
-                        "Télécharger de WuBook (0)",
+                        "Télécharger du Channel Manager (0)",
                         icon="cloud_download",
                         on_click=lambda: self._demander_echange(
                             telecharger_types, coches_telechargeables(), bouton_telecharger, envoi=False
@@ -135,7 +135,7 @@ class _SynchronisationTypes:
                     self.boutons.append(bouton_telecharger)
 
                     bouton_envoyer = ui.button(
-                        "Envoyer vers WuBook (0)",
+                        "Envoyer vers le Channel Manager (0)",
                         icon="cloud_upload",
                         on_click=lambda: self._demander_echange(
                             envoyer_types, coches_envoyables(), bouton_envoyer, envoi=True
@@ -161,7 +161,7 @@ class _SynchronisationTypes:
                         )
                         with ui.column().classes("w-full gap-0.5 pl-7"):
                             with ui.row().classes("items-baseline gap-x-2 gap-y-0 text-xs tabular-nums flex-wrap"):
-                                ui.label(f"WuBook : {ecart.wubook}").classes("text-ardoise")
+                                ui.label(f"Channel Manager : {ecart.wubook}").classes("text-ardoise")
                                 ui.label("→").classes("text-ardoise")
                                 ui.label(f"Ici : {ecart.ici}").classes("font-medium text-slate-800")
                                 if ecart.envoyable and not ecart.telechargeable:
@@ -169,12 +169,13 @@ class _SynchronisationTypes:
                                 elif ecart.telechargeable and not ecart.envoyable:
                                     ui.label("À télécharger seulement").classes("text-ardoise italic")
                             if ecart.champ == "prix_defaut_centimes":
-                                ui.label("S'applique sur WuBook à tous les jours sans prix dans les tarifs.").classes(
-                                    "text-xs text-ardoise"
-                                )
+                                ui.label(
+                                    "S'applique sur le Channel Manager à tous les jours sans prix dans les tarifs."
+                                ).classes("text-xs text-ardoise")
                             if ecart.nature == NatureEcartType.creation:
                                 ui.label(
-                                    "Créé avec 0 chambre disponible sur WuBook, jusqu'à l'envoi des disponibilités."
+                                    "Créé avec 0 chambre disponible sur le Channel Manager, "
+                                    "jusqu'à l'envoi des disponibilités."
                                 ).classes("text-xs text-ardoise")
         actualiser()
 
@@ -193,8 +194,8 @@ class _SynchronisationTypes:
             suppressions = [ecart for ecart in choisis if ecart.nature == NatureEcartType.suppression]
             if suppressions:
                 self._confirmer_suppression(
-                    titre="Supprimer sur WuBook ?",
-                    message="Cette suppression est définitive, ici et sur WuBook.",
+                    titre="Supprimer sur le Channel Manager ?",
+                    message="Cette suppression est définitive, ici et sur le Channel Manager.",
                     noms=_noms_uniques(suppressions),
                     action=lambda: self._echanger(operation, cles, bouton),
                 )
@@ -285,9 +286,9 @@ async def ouvrir_synchronisation_types(terminer: Callable[[], Awaitable[None]]) 
 
 def _annoncer(resultat: ResultatEnvoiTypes | None) -> str:
     if resultat is None:
-        ui.notify("Valeurs de WuBook reprises", type="positive")
+        ui.notify("Valeurs du Channel Manager reprises", type="positive")
         return ""
     if resultat.non_retenus:
-        return f"WuBook n'a pas gardé : {', '.join(resultat.non_retenus)}"
-    ui.notify("Changements envoyés à WuBook et vérifiés", type="positive")
+        return f"Le Channel Manager n'a pas gardé : {', '.join(resultat.non_retenus)}"
+    ui.notify("Changements envoyés au Channel Manager et vérifiés", type="positive")
     return ""

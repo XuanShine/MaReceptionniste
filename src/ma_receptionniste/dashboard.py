@@ -25,6 +25,7 @@ from ma_receptionniste.models import (
     EtatChambre,
     Facture,
     Historique,
+    LiaisonWubook,
     ModeCalculTaxeSejour,
     Reglement,
     Reservation,
@@ -49,6 +50,7 @@ from ma_receptionniste.vendabilite import (
     sejour_vendable,
     sejours_vendables,
 )
+from ma_receptionniste.wubook import liaison_wubook_hotel
 
 PERIODE_PERSONNALISEE = "personnalisee"
 PERIODES_PILOTAGE: dict[str, str] = {
@@ -966,23 +968,43 @@ def charger_dashboard_exploitation(jour: date | None = None, *, aujourd_hui: dat
         "nb_alertes_total": nb_critiques + nb_attention,
     }
 
-    en_attente, telecharge_le = lister_reservations_internet(aujourd_hui=aujourd_hui, afficher_ignorees=False)
-    sync_dispos = etat_sync_disponibilites()
-    wubook = {
-        "nb_total": len(en_attente),
-        "nb_nouvelles": sum(item["statut"] == StatutReservationInternet.nouvelle for item in en_attente),
-        "nb_modifications": sum(item["statut"] == StatutReservationInternet.modification for item in en_attente),
-        "nb_annulations": sum(item["statut"] == StatutReservationInternet.annulation for item in en_attente),
-        "telecharge_le": telecharge_le,
-        "environnement": sync_dispos.environnement,
-        "upload_autorise": sync_dispos.upload_autorise,
-        "auto_active": sync_dispos.auto_active,
-        "dernier_envoi_le": sync_dispos.dernier_envoi_le,
-        "derniere_erreur": sync_dispos.derniere_erreur,
-        "nb_jours_en_attente": sync_dispos.nb_jours_en_attente,
-        "prochain_envoi_le": sync_dispos.prochain_envoi_le,
-        "dates_reportees_ota": sync_dispos.dates_reportees_ota,
-    }
+    wubook_actif = liaison_wubook_hotel() != LiaisonWubook.aucune
+    if wubook_actif:
+        en_attente, telecharge_le = lister_reservations_internet(aujourd_hui=aujourd_hui, afficher_ignorees=False)
+        sync_dispos = etat_sync_disponibilites()
+        wubook = {
+            "actif": True,
+            "nb_total": len(en_attente),
+            "nb_nouvelles": sum(item["statut"] == StatutReservationInternet.nouvelle for item in en_attente),
+            "nb_modifications": sum(item["statut"] == StatutReservationInternet.modification for item in en_attente),
+            "nb_annulations": sum(item["statut"] == StatutReservationInternet.annulation for item in en_attente),
+            "telecharge_le": telecharge_le,
+            "environnement": sync_dispos.environnement,
+            "upload_autorise": sync_dispos.upload_autorise,
+            "auto_active": sync_dispos.auto_active,
+            "dernier_envoi_le": sync_dispos.dernier_envoi_le,
+            "derniere_erreur": sync_dispos.derniere_erreur,
+            "nb_jours_en_attente": sync_dispos.nb_jours_en_attente,
+            "prochain_envoi_le": sync_dispos.prochain_envoi_le,
+            "dates_reportees_ota": sync_dispos.dates_reportees_ota,
+        }
+    else:
+        wubook = {
+            "actif": False,
+            "nb_total": 0,
+            "nb_nouvelles": 0,
+            "nb_modifications": 0,
+            "nb_annulations": 0,
+            "telecharge_le": None,
+            "environnement": None,
+            "upload_autorise": False,
+            "auto_active": False,
+            "dernier_envoi_le": None,
+            "derniere_erreur": None,
+            "nb_jours_en_attente": 0,
+            "prochain_envoi_le": None,
+            "dates_reportees_ota": (),
+        }
 
     return {
         "jour": jour,

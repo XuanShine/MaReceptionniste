@@ -87,7 +87,10 @@ DOMAINES_SCOPES: tuple[tuple[str, str, ScopeApi | None, ScopeApi | None, str], .
         "Tarifs",
         ScopeApi.tarifs_read,
         ScopeApi.tarifs_write,
-        "Chambres tarifaires, plans tarifaires, grille des prix, modifications de prix et synchronisation WuBook.",
+        (
+            "Chambres tarifaires, plans tarifaires, grille des prix, "
+            "modifications de prix et synchronisation Channel Manager."
+        ),
     ),
     (
         "clients",
@@ -102,7 +105,7 @@ DOMAINES_SCOPES: tuple[tuple[str, str, ScopeApi | None, ScopeApi | None, str], .
         ScopeApi.reservations_read,
         ScopeApi.reservations_write,
         (
-            "Réservations, séjours, file d’attente WuBook (Réservations Internet), "
+            "Réservations, séjours, file d’attente Channel Manager (Réservations Internet), "
             "check-in, délogement, notes, consommations, étiquettes et taxes du séjour."
         ),
     ),

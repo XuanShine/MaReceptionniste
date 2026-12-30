@@ -58,20 +58,20 @@ async def test_les_parametres_affichent_le_wubook_id(user: User, base) -> None:
 
     await user.open("/parametres")
     user.find(marker=f"ligne-type-{type_id}").click()
-    await user.should_see("Identifiant WuBook : 12345", retries=20)
+    await user.should_see("Identifiant Channel Manager : 12345", retries=20)
     user.find(marker="fiche-annuler").click()
     await user.should_not_see(marker="fiche-type", retries=20)
 
     virtuelle_id = types["Double"]["virtuelles"][0]["id"]
     user.find(marker=f"ligne-virtuelle-{virtuelle_id}").click()
-    await user.should_see("Identifiant WuBook : 67890", retries=20)
+    await user.should_see("Identifiant Channel Manager : 67890", retries=20)
     user.find(marker="fiche-annuler").click()
     await user.should_not_see(marker="fiche-type", retries=20)
 
     suite_id = types["Suite"]["id"]
     user.find(marker=f"ligne-type-{suite_id}").click()
     await user.should_see(marker="fiche-type", retries=20)
-    await user.should_not_see("Identifiant WuBook")
+    await user.should_not_see("Identifiant Channel Manager")
 
 
 async def _ouvrir_parametres(user: User, base, chemin: str = CHEMIN_GESTION_CHAMBRES) -> None:

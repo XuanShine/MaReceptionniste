@@ -287,7 +287,7 @@ def bandeau_staging() -> None:
         .mark("bandeau-staging")
     ):
         ui.icon("science", size="1rem")
-        ui.label("ENVIRONNEMENT DE TEST — WuBook désactivé").classes(
+        ui.label("ENVIRONNEMENT DE TEST — Channel Manager désactivé").classes(
             "text-xs font-semibold tracking-wide text-center [overflow-wrap:anywhere]"
         )
 
@@ -369,7 +369,7 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                 libelle_bandeau_menu = ui.label("ENVIRONNEMENT DE TEST").classes(
                     "text-xs font-bold tracking-wide truncate"
                 )
-                _infobulle(bandeau_menu, "Environnement de test — envoi WuBook désactivé")
+                _infobulle(bandeau_menu, "Environnement de test — envoi Channel Manager désactivé")
         with ui.row().classes("w-full items-center no-wrap gap-2 justify-between px-3 pt-4 pb-3") as en_tete:
             with ui.row().classes("items-center no-wrap gap-2.5 min-w-0"):
                 logo_marque(34).mark("logo-menu")

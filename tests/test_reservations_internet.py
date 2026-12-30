@@ -542,7 +542,7 @@ def test_telecharger_subdivise_la_plage_en_cas_d_overflow(monkeypatch) -> None:
 
 def test_erreurs_wubook_conservent_le_cache_precedent(base, monkeypatch) -> None:
     enregistrer_config_wubook_hotel(lcode=None, effacer_token=True)
-    with pytest.raises(ImportWubookImpossible, match="identifiants WuBook"):
+    with pytest.raises(ImportWubookImpossible, match="Renseignez le code établissement"):
         telecharger_reservations_wubook()
 
     enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
@@ -713,12 +713,12 @@ def test_preparer_brouillon_ne_cree_rien_et_regroupe_les_nuits_avec_discount(bas
     assert "jean@example.com" not in brouillon_direct["reservation"]["notes"]
     assert "Chambre calme svp" in brouillon_direct["reservation"]["notes"]
     assert "Petit-déjeuner inclus" in brouillon_direct["reservation"]["notes"]
-    assert "Montant WuBook (hors taxe de séjour)" in brouillon_direct["reservation"]["notes_informatiques"]
+    assert "Montant Channel Manager (hors taxe de séjour)" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "Discount" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "board=bb,nb" in brouillon_direct["reservation"]["notes_informatiques"]
     assert "Chambre #1 : Double Éco (room_id=329039)" in brouillon_direct["reservation"]["notes_informatiques"]
     assert (
-        "Fount WuBook : YouBook (1946abbfb5d94fb6961da5eb657408e3)"
+        "Fount Channel Manager : YouBook (1946abbfb5d94fb6961da5eb657408e3)"
         in brouillon_direct["reservation"]["notes_informatiques"]
     )
 
@@ -1038,7 +1038,7 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
     assert fiche["reservation"]["rcode"] == 8201
     assert [(ligne["chambre_id"], ligne["prix_nuit_centimes"]) for ligne in fiche["lignes"]] == [(chambre_id, 6000)]
     assert [(c["libelle"], c["montant"]) for c in fiche["consommations"]] == [("Discount", -2000)]
-    assert "Import WuBook (rcode 8201" in fiche["historique"][0]["description"]
+    assert "Import Channel Manager (rcode 8201" in fiche["historique"][0]["description"]
 
     # Vérifier la création automatique du produit Discount et la facturation avec montant négatif
     with Session(base) as session:
@@ -1087,10 +1087,10 @@ def test_enregistrer_reservation_internet_et_facturation_discount(base, monkeypa
     [
         ("merchant", True, "223.21 EUR", False, 22321, None),
         ("merchant", False, "223.21 EUR", False, 22321, "Aucun mode de paiement OTA actif"),
-        ("merchant", True, "223.21 USD", False, None, "WuBook n’a pas fourni de montant payé"),
-        ("merchant", True, "invalide EUR", False, None, "WuBook n’a pas fourni de montant payé"),
-        ("merchant", True, "0.00 EUR", False, None, "WuBook n’a pas fourni de montant payé"),
-        ("merchant", True, None, False, None, "WuBook n’a pas fourni de montant payé"),
+        ("merchant", True, "223.21 USD", False, None, "Le Channel Manager n’a pas fourni de montant payé"),
+        ("merchant", True, "invalide EUR", False, None, "Le Channel Manager n’a pas fourni de montant payé"),
+        ("merchant", True, "0.00 EUR", False, None, "Le Channel Manager n’a pas fourni de montant payé"),
+        ("merchant", True, None, False, None, "Le Channel Manager n’a pas fourni de montant payé"),
         ("merchant", True, "223.21 EUR", True, None, None),
         ("agency", True, "223.21 EUR", False, None, None),
     ],
@@ -2059,7 +2059,10 @@ def test_import_identifie_partenaire_depuis_fount(
     brouillon = preparer_brouillon_internet(8901)
     assert brouillon is not None
     assert brouillon["reservation"]["partenaire"] == partenaire_attendu
-    assert f"Fount WuBook : {partenaire_attendu} ({fount_brut})" in brouillon["reservation"]["notes_informatiques"]
+    assert (
+        f"Fount Channel Manager : {partenaire_attendu} ({fount_brut})"
+        in brouillon["reservation"]["notes_informatiques"]
+    )
 
     resultat = enregistrer_reservation_internet(
         8901,
@@ -2071,7 +2074,10 @@ def test_import_identifie_partenaire_depuis_fount(
     )
     fiche = fiche_sejour(resultat.reservation_id)
     assert fiche["reservation"]["partenaire"] == partenaire_attendu
-    assert f"Fount WuBook : {partenaire_attendu} ({fount_brut})" in fiche["reservation"]["notes_informatiques"]
+    assert (
+        f"Fount Channel Manager : {partenaire_attendu} ({fount_brut})"
+        in fiche["reservation"]["notes_informatiques"]
+    )
     with Session(base) as session:
         creee = session.get(Reservation, resultat.reservation_id)
         assert creee is not None
@@ -2118,9 +2124,9 @@ def test_import_hors_ota_sans_fount_reconnu_ne_met_pas_direct(
     assert brouillon["reservation"]["partenaire"] is None
     assert brouillon["reservation"]["notes"] == "EXT-123"
     if fount_attendu is not None:
-        assert f"Fount WuBook : {fount_attendu}" in brouillon["reservation"]["notes_informatiques"]
+        assert f"Fount Channel Manager : {fount_attendu}" in brouillon["reservation"]["notes_informatiques"]
     else:
-        assert "Fount WuBook" not in brouillon["reservation"]["notes_informatiques"]
+        assert "Fount Channel Manager" not in brouillon["reservation"]["notes_informatiques"]
 
     resultat = enregistrer_reservation_internet(
         8902,

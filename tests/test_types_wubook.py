@@ -501,3 +501,28 @@ def test_aucune_disponibilite_planifiee_avec_sync_auto_active(
     envoyer_types(comparer_types())
     assert etat_sync_disponibilites().nb_jours_en_attente == 0
     assert etat_sync_disponibilites().prochain_envoi_le is None
+
+
+def test_type_traduit_modifie_prix_defaut_conserve_traductions_wubook(catalogue_synchronise: FauxWubook) -> None:
+    catalogue_synchronise.chambres[DOUBLE_CLASSIQUE] |= {
+        "names": {"en": "Double Trial EN", "fr": "Double Essai FR"},
+        "descriptions": {"en": "Quiet room", "fr": "Chambre calme"},
+    }
+    brut = {c["id"]: c for c in catalogue_synchronise._api_fetch_rooms(1)}[DOUBLE_CLASSIQUE]
+    assert brut["name_en"] == "Double Trial EN"
+    assert brut["descr_fr"] == "Chambre calme"
+    assert "names" not in brut and "descriptions" not in brut
+
+    lire_types_wubook()
+    with get_session() as session:
+        double = session.exec(select(TypeChambre).where(TypeChambre.wubook_id == DOUBLE_CLASSIQUE)).one()
+        double.prix_defaut = 112.0
+        session.add(double)
+        session.commit()
+
+    resultat = envoyer_types(comparer_types())
+    assert (resultat.nb_modifies, resultat.non_retenus) == (1, ())
+    chambre_wb = catalogue_synchronise.chambres[DOUBLE_CLASSIQUE]
+    assert chambre_wb["price"] == 112.0
+    assert chambre_wb["names"] == {"en": "Double Trial EN", "fr": "Double Essai FR"}
+    assert chambre_wb["descriptions"] == {"en": "Quiet room", "fr": "Chambre calme"}

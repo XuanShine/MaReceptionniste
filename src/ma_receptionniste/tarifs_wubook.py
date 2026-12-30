@@ -24,6 +24,7 @@ from ma_receptionniste.disponibilites_wubook import environnement_instance, uplo
 from ma_receptionniste.models import (
     ChambreTarif,
     Hotel,
+    LiaisonWubook,
     PlanTarifaire,
     PrixJournalier,
     TypePlanTarifaire,
@@ -51,9 +52,9 @@ from ma_receptionniste.types_wubook import (
     message_envoi_interdit,
 )
 from ma_receptionniste.wired import PLAN_PARITE, ChambreWired, ClientWired, PlanWired
-from ma_receptionniste.wubook import ImportWubookImpossible, identifiants_wubook_hotel
+from ma_receptionniste.wubook import ImportWubookImpossible, condition_hotel_relie, identifiants_wubook_hotel
 
-NOM_PARITE = "Parité WuBook"
+NOM_PARITE = "Parité Channel Manager"
 # WuBook accepte 16 000 prix par appel, et 4 380 jours par chambre en trois minutes.
 MAX_PRIX_PAR_APPEL = 15_000
 MAX_JOURS_PAR_CHAMBRE = 4_380
@@ -224,7 +225,7 @@ class ResultatEnvoi:
 _LIBELLES_NATURE = {
     NatureEcartPlan.creation: "Nouveau plan",
     NatureEcartPlan.suppression: "Plan supprimé ici",
-    NatureEcartPlan.disparition: "Plan supprimé sur WuBook",
+    NatureEcartPlan.disparition: "Plan supprimé sur le Channel Manager",
     NatureEcartPlan.nom: "Nom du plan",
     NatureEcartPlan.variation: "Variation du plan",
 }
@@ -294,6 +295,12 @@ def comparer(session: Session | None = None) -> Comparaison:
             return comparer(nouvelle)
     plans = session.exec(select(PlanTarifaire).order_by(PlanTarifaire.id)).all()
     noms_plans = {plan.id: plan.nom for plan in plans}
+    noms_chambres = {chambre.id: chambre.nom for chambre in chambres_tarifs(session)}
+    liaison, lue_le = session.exec(
+        select(Hotel.wubook_liaison, Hotel.wubook_tarifs_lus_le).where(Hotel.id == exiger_hotel_id())
+    ).one()
+    if LiaisonWubook(liaison) == LiaisonWubook.aucune:
+        return Comparaison(plans=(), prix=(), noms_plans=noms_plans, noms_chambres=noms_chambres, lue_le=None)
     debut, fin = periode_tarifs(session)
     # Les prix d'un plan absent d'un des deux côtés suivent le sort du plan : ils ne sont pas comparés un à un.
     compares = [plan.id for plan in plans if plan.etat_wubook is not None and not plan.a_supprimer]
@@ -323,8 +330,8 @@ def comparer(session: Session | None = None) -> Comparaison:
             for plan_id, chambre_id, jour, ici, reference, wubook in lignes
         ),
         noms_plans=noms_plans,
-        noms_chambres={chambre.id: chambre.nom for chambre in chambres_tarifs(session)},
-        lue_le=session.exec(select(Hotel.wubook_tarifs_lus_le).where(Hotel.id == exiger_hotel_id())).one(),
+        noms_chambres=noms_chambres,
+        lue_le=lue_le,
     )
 
 
@@ -364,7 +371,7 @@ def _lire(client: ClientWired) -> _Lecture:
         debut, fin = periode_tarifs(session)
     chambres = client.fetch_rooms()
     if not chambres:
-        raise SynchronisationImpossible("WuBook n'a renvoyé aucune chambre. Rien n'a été modifié.")
+        raise SynchronisationImpossible("Le Channel Manager n'a renvoyé aucune chambre. Rien n'a été modifié.")
     plans = client.get_pricing_plans()
     if all(plan.id != PLAN_PARITE for plan in plans):
         plans.insert(0, PlanWired(PLAN_PARITE, NOM_PARITE, TypePlanTarifaire.journalier))
@@ -452,7 +459,11 @@ def _enregistrer(lecture: _Lecture) -> None:
 def verification_necessaire() -> bool:
     """Vrai si les tarifs ont déjà été téléchargés, mais que la dernière lecture de WuBook est ancienne."""
     with get_session() as session:
-        lue_le = session.exec(select(Hotel.wubook_tarifs_lus_le).where(Hotel.id == exiger_hotel_id())).one()
+        liaison, lue_le = session.exec(
+            select(Hotel.wubook_liaison, Hotel.wubook_tarifs_lus_le).where(Hotel.id == exiger_hotel_id())
+        ).one()
+    if LiaisonWubook(liaison) == LiaisonWubook.aucune:
+        return False
     return lue_le is not None and datetime.now(UTC) - lue_le > DELAI_VERIFICATION
 
 
@@ -556,7 +567,8 @@ def _verifier_dependances(session: Session, choix: Comparaison) -> None:
         parent = plans.get(plans[plan_id].parent_id)
         if parent is not None and parent.etat_wubook is None and parent.id not in crees:
             raise SynchronisationImpossible(
-                f"« {plans[plan_id].nom} » dépend de « {parent.nom} », absent de WuBook : envoyez d'abord ce plan."
+                f"« {plans[plan_id].nom} » dépend de « {parent.nom} », "
+                "absent du Channel Manager : envoyez d'abord ce plan."
             )
     supprimes = par_nature[NatureEcartPlan.suppression]
     for plan in plans.values():
@@ -1178,8 +1190,7 @@ def _hotels_sync_auto_tarifs_actifs() -> list[int]:
             session.exec(
                 select(Hotel.id).where(
                     Hotel.actif.is_(True),
-                    Hotel.wubook_lcode.is_not(None),
-                    Hotel.wubook_token_chiffre.is_not(None),
+                    condition_hotel_relie(),
                 )
             ).all()
         )

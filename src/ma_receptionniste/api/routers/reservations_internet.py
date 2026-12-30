@@ -25,7 +25,7 @@ from ma_receptionniste.reservations_internet import (
     lister_file_reservations_internet,
 )
 
-router = APIRouter(tags=["Réservations Internet (WuBook)"])
+router = APIRouter(tags=["Réservations Internet (Channel Manager)"])
 
 _MAX_JOURS_FENETRE = 366
 
@@ -41,10 +41,13 @@ def _valider_fenetre(date_debut: date, date_fin: date) -> None:
 def lister_reservations_internet_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reservations_read))],
     pagination: Annotated[ParametresPagination, Depends()],
-    rcode: Annotated[int | None, Query(description="Filtre exact sur le code réservation WuBook (`rcode`).")] = None,
+    rcode: Annotated[
+        int | None,
+        Query(description="Filtre exact sur le code réservation Channel Manager (`rcode`)."),
+    ] = None,
     categorie: Annotated[
         StatutReservationInternet | None,
-        Query(description="Catégorie WuBook : `nouvelle`, `modification` ou `annulation`."),
+        Query(description="Catégorie Channel Manager : `nouvelle`, `modification` ou `annulation`."),
     ] = None,
     statut_file: Annotated[
         FiltreStatutFileInternet,
@@ -71,9 +74,9 @@ def lister_reservations_internet_api(
         Query(description="Inclut les arrivées antérieures à la veille de l'hôtel."),
     ] = False,
 ) -> dict:
-    """Liste paginée des dossiers de la file d'attente WuBook (Réservations Internet).
+    """Liste paginée des dossiers de la file d'attente Channel Manager (Réservations Internet).
 
-    Lecture strictement locale (aucun appel réseau sortant vers WuBook) et sans donnée bancaire/VCC.
+    Lecture strictement locale (aucun appel réseau sortant vers le Channel Manager) et sans donnée bancaire/VCC.
     Scope requis : `reservations:read`.
     """
     if date_debut is not None and date_fin is not None and date_fin <= date_debut:
@@ -114,7 +117,7 @@ def consolider_reservations_internet_api(
         Query(description="Ne retourne dans `par_date` que les nuits comportant au moins un dossier actif."),
     ] = False,
 ) -> dict:
-    """Consolide la file d'attente WuBook active par date avec dédoublonnage par `rcode` contre la BDD PMS.
+    """Consolide la file d'attente Channel Manager active par date avec dédoublonnage par `rcode` contre la BDD PMS.
 
     Fenêtre maximale : 366 jours (`[date_debut, date_fin)`). Scope requis : `reservations:read`.
     """
@@ -133,11 +136,11 @@ def lire_reservation_internet_api(
     rcode: int,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.reservations_read))],
 ) -> dict:
-    """Retourne le détail complet d'un dossier WuBook de la file d'attente par son `rcode`.
+    """Retourne le détail complet d'un dossier Channel Manager de la file d'attente par son `rcode`.
 
-    Aucune donnée de carte bancaire, VCC ou token WuBook n'est exposée. Scope requis : `reservations:read`.
+    Aucune donnée de carte bancaire, VCC ou token Channel Manager n'est exposée. Scope requis : `reservations:read`.
     """
     dossier = lire_dossier_reservation_internet(rcode)
     if dossier is None:
-        raise ErreurApi(404, "introuvable", "Dossier WuBook introuvable dans la file d'attente.")
+        raise ErreurApi(404, "introuvable", "Dossier Channel Manager introuvable dans la file d'attente.")
     return dossier

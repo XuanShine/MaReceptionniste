@@ -126,7 +126,10 @@ def lister_reservations_api(
     pagination: Annotated[ParametresPagination, Depends()],
     statut: Annotated[StatutReservation | None, Query()] = None,
     client_id: Annotated[int | None, Query()] = None,
-    rcode: Annotated[int | None, Query(description="Filtre exact sur le code réservation WuBook (`rcode`).")] = None,
+    rcode: Annotated[
+        int | None,
+        Query(description="Filtre exact sur le code réservation Channel Manager (`rcode`)."),
+    ] = None,
     partenaire: Annotated[str | None, Query()] = None,
     date_debut: Annotated[date | None, Query()] = None,
     date_fin: Annotated[date | None, Query()] = None,
@@ -146,7 +149,7 @@ def lister_reservations_api(
     réservation a été enregistrée, bornes incluses) : `reservee_du`, `reservee_au`. Autres filtres :
     `statut`, `client_id`, `rcode`, `partenaire`.
 
-    Chaque élément expose `rcode` (entier ou `null`) pour le rapprochement avec WuBook, la date de
+    Chaque élément expose `rcode` (entier ou `null`) pour le rapprochement avec le Channel Manager, la date de
     réservation (`date_creation` horodatée, `date_reservation` au jour de l'hôtel), la date
     d'annulation (`annulee_le`), le montant déjà encaissé (`encaisse_centimes`) et le détail du prix :
     `hebergement_centimes` (chambre brute), `remises_centimes` (≤ 0), `hebergement_net_centimes`

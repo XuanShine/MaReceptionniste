@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from http.client import HTTPException
-from typing import Any
+from typing import Any, Self
 from xmlrpc.client import Error as XmlRpcError
 from xmlrpc.client import SafeTransport, ServerProxy, Transport
 
@@ -44,8 +44,6 @@ _CLES_CHAMBRE_WIRED = frozenset(
         "max_price",
         "rtype",
         "rtype_name",
-        "names",
-        "descriptions",
     }
 )
 _NATURES_PAR_RTYPE: dict[int, NatureHebergement] = dict(enumerate(NatureHebergement, start=1))
@@ -53,14 +51,15 @@ _RTYPE_PAR_NATURE: dict[NatureHebergement, int] = {nature: code for code, nature
 
 _EXPLICATIONS = {
     -1: "le token ou le code établissement (lcode) est refusé",
-    -9: "cette chambre n'existe pas sur WuBook",
+    -9: "cette chambre n'existe pas sur le Channel Manager",
     -10: "le code établissement (lcode) ne correspond pas au token",
     -11: "ce nom raccourci est déjà utilisé par une autre chambre",
     -12: "cette chambre est utilisée par une offre spéciale, un canal de vente, un prix ancré ou un forfait",
     -15: "ce plan tarifaire est utilisé par un canal de vente",
     -18: "trop de prix envoyés en une seule fois",
     -19: "une date est déjà passée",
-    -24: "WuBook accepte 80 types de chambres au maximum",
+    -22: "ce compte Channel Manager n'a pas le droit de faire cette opération",
+    -24: "le Channel Manager accepte 80 types de chambres au maximum",
     -29: "ce plan tarifaire n'existe pas",
 }
 
@@ -71,6 +70,10 @@ class ErreurWired(Exception):
     def __init__(self, message: str, code: int | None = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+class ReponseIncertaine(ErreurWired):
+    """L'appel est parti vers WuBook, mais son résultat est inconnu."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,8 +108,52 @@ class PlanWired:
     variation_pourcent: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class EtablissementWired:
+    lcode: int
+    nom: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CompteWired:
+    code: str
+    email: str
+    etablissements: tuple[EtablissementWired, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class EtablissementACreer:
+    nom: str
+    adresse: str
+    code_postal: str
+    ville: str
+    pays: str
+    telephone: str
+    site: str
+    email_contact: str
+    email_reservation: str
+    fuseau: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProprietaireACreer:
+    prenom: str
+    nom: str
+    telephone: str
+    email: str
+    langue: str
+    devise: str
+
+
+@dataclass(frozen=True, slots=True)
+class CompteCree:
+    lcode: int
+    acode: str
+    mot_de_passe: str = field(repr=False)
+
+
 def _reponse_inattendue(methode: str) -> ErreurWired:
-    return ErreurWired(f"Réponse de WuBook illisible ({methode}).")
+    return ErreurWired(f"Réponse du Channel Manager illisible ({methode}).")
 
 
 def _entier(valeur: Any, methode: str) -> int:
@@ -136,6 +183,45 @@ def _booleen(valeur: Any, methode: str) -> bool:
     return bool(_entier(valeur or 0, methode))
 
 
+def _lcode_etablissement(valeur: Any, methode: str) -> int:
+    if isinstance(valeur, bool):
+        raise _reponse_inattendue(methode)
+    if isinstance(valeur, int):
+        if valeur <= 0:
+            raise _reponse_inattendue(methode)
+        return valeur
+    if isinstance(valeur, str):
+        propre = valeur.strip()
+        if propre.isascii() and propre.isdigit() and int(propre) > 0:
+            return int(propre)
+    raise _reponse_inattendue(methode)
+
+
+def _liste_etablissements(infos: dict[str, Any], methode: str) -> list[Any]:
+    if "properties" in infos:
+        valeur = infos["properties"]
+        if not isinstance(valeur, list):
+            raise _reponse_inattendue(methode)
+        return valeur
+    listes = [valeur for valeur in infos.values() if isinstance(valeur, list)]
+    if len(listes) != 1:
+        raise _reponse_inattendue(methode)
+    return listes[0]
+
+
+def _etablissement_wired(element: Any, methode: str) -> EtablissementWired:
+    if isinstance(element, dict):
+        brut_lcode = element.get("lcode")
+        if brut_lcode is None:
+            brut_lcode = element.get("id")
+        lcode = _lcode_etablissement(brut_lcode, methode)
+        nom_brut = element.get("name")
+        if nom_brut is not None and not isinstance(nom_brut, str):
+            raise _reponse_inattendue(methode)
+        return EtablissementWired(lcode=lcode, nom=(nom_brut or "").strip())
+    return EtablissementWired(lcode=_lcode_etablissement(element, methode), nom="")
+
+
 def _dictionnaire_chambre(ligne: dict[str, Any], cle: str, inconnus: set[str]) -> dict[str, Any]:
     valeur = ligne.get(cle)
     if not valeur:
@@ -146,6 +232,25 @@ def _dictionnaire_chambre(ligne: dict[str, Any], cle: str, inconnus: set[str]) -
     return {}
 
 
+def _extraire_traductions(ligne: dict[str, Any]) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    # Format observé sur le vrai WuBook (contrairement à sa documentation) : clés name_<langue> et descr_<langue>.
+    noms: dict[str, str] = {}
+    descriptions: dict[str, str] = {}
+    inconnus: set[str] = set()
+    for cle, valeur in ligne.items():
+        if cle in _CLES_CHAMBRE_WIRED:
+            continue
+        if isinstance(cle, str) and isinstance(valeur, str):
+            if cle.startswith("name_") and len(cle) > 5:
+                noms[cle[5:]] = valeur
+                continue
+            if cle.startswith("descr_") and len(cle) > 6:
+                descriptions[cle[6:]] = valeur
+                continue
+        inconnus.add(str(cle))
+    return noms, descriptions, inconnus
+
+
 def _rtype(nature: NatureHebergement | None) -> int:
     return _RTYPE_PAR_NATURE[nature] if nature is not None else 1
 
@@ -154,7 +259,7 @@ def _refuser_si_champs_inconnus(chambre: ChambreWired) -> None:
     if chambre.champs_inconnus:
         champs = ", ".join(chambre.champs_inconnus)
         raise ErreurWired(
-            f"« {chambre.nom} » contient une information que l'application ne sait pas renvoyer à WuBook "
+            f"« {chambre.nom} » contient une information que l'application ne sait pas renvoyer au Channel Manager "
             f"({champs}). Rien n'a été envoyé pour ne pas l'effacer."
         )
 
@@ -169,7 +274,7 @@ def _date(jour: date) -> str:
     return jour.strftime("%d/%m/%Y")
 
 
-def _transport(url: str, delai: float) -> Transport:
+def _transport(url: str, delai: float, *, relancer: bool = True) -> Transport:
     base = SafeTransport if url.startswith("https:") else Transport
 
     class TransportAvecDelai(base):  # type: ignore[misc, valid-type]
@@ -178,39 +283,73 @@ def _transport(url: str, delai: float) -> Transport:
             connexion.timeout = delai
             return connexion
 
+        if not relancer:
+
+            def request(self, host, handler, request_body, verbose=False):
+                # Sans second essai : évite de renvoyer une création si le serveur coupe après l'avoir exécutée.
+                return self.single_request(host, handler, request_body, verbose)
+
     return TransportAvecDelai()
 
 
-class ClientWired:
-    """Une connexion à WuBook pour un établissement. Les appels se suivent : WuBook refuse les appels simultanés."""
+class _ConnexionWired:
+    """Connexion XML-RPC à WuBook, commune aux appels d'établissement et d'administrateur."""
 
-    def __init__(self, token: str, lcode: str | int, *, url: str | None = None, delai: float = DELAI_SECONDES) -> None:
+    def __init__(
+        self,
+        token: str,
+        *,
+        url: str | None = None,
+        delai: float = DELAI_SECONDES,
+        relancer: bool = True,
+    ) -> None:
         adresse = url or URL_WIRED
+        self._url = adresse
+        self._delai = delai
         self._token = token
-        self._lcode = int(lcode)
-        self._serveur = ServerProxy(adresse, transport=_transport(adresse, delai), allow_none=False)
-        self._jours_envoyes: Counter[int] = Counter()
+        self._serveur = ServerProxy(adresse, transport=_transport(adresse, delai, relancer=relancer), allow_none=False)
 
-    def __enter__(self) -> "ClientWired":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_exc: object) -> None:
         self._serveur("close")()
 
-    def _appeler(self, methode: str, *arguments: Any) -> Any:
+    def _explication_refus(self, code: int) -> str | None:
+        return _EXPLICATIONS.get(code)
+
+    def _executer(self, methode: str, *arguments: Any) -> Any:
         try:
-            reponse = getattr(self._serveur, methode)(self._token, self._lcode, *arguments)
+            reponse = getattr(self._serveur, methode)(self._token, *arguments)
         except (OSError, HTTPException, XmlRpcError) as erreur:
             # Le détail peut contenir la requête, donc le token : il reste hors du message.
-            raise ErreurWired("WuBook n'a pas répondu. Réessayez dans quelques instants.") from erreur
+            raise ErreurWired("Le Channel Manager n'a pas répondu. Réessayez dans quelques instants.") from erreur
         if not isinstance(reponse, (list, tuple)) or len(reponse) != 2:
             raise _reponse_inattendue(methode)
         code = _entier(reponse[0], methode)
         if code != 0:
-            brut = " ".join(str(reponse[1]).replace(self._token, "***").split())[:200]
-            explication = _EXPLICATIONS.get(code)
-            raise ErreurWired(f"WuBook a refusé : {explication or brut or 'erreur sans détail'} (code {code}).", code)
+            texte_brut = str(reponse[1])
+            if self._token:
+                texte_brut = texte_brut.replace(self._token, "***")
+            brut = " ".join(texte_brut.split())[:200]
+            explication = self._explication_refus(code)
+            raise ErreurWired(
+                f"Le Channel Manager a refusé : {explication or brut or 'erreur sans détail'} (code {code}).",
+                code,
+            )
         return reponse[1]
+
+
+class ClientWired(_ConnexionWired):
+    """Une connexion à WuBook pour un établissement. Les appels se suivent : WuBook refuse les appels simultanés."""
+
+    def __init__(self, token: str, lcode: str | int, *, url: str | None = None, delai: float = DELAI_SECONDES) -> None:
+        super().__init__(token, url=url, delai=delai)
+        self._lcode = int(lcode)
+        self._jours_envoyes: Counter[int] = Counter()
+
+    def _appeler(self, methode: str, *arguments: Any) -> Any:
+        return self._executer(methode, self._lcode, *arguments)
 
     # Chambres
 
@@ -224,14 +363,12 @@ class ClientWired:
             if not isinstance(ligne, dict):
                 raise _reponse_inattendue(methode)
             identifiant = _entier(ligne.get("id"), methode)
-            inconnus = {str(cle) for cle in ligne if cle not in _CLES_CHAMBRE_WIRED}
+            noms, descriptions, inconnus = _extraire_traductions(ligne)
             code_rtype = _entier(ligne.get("rtype") or 0, methode)
             nature = _NATURES_PAR_RTYPE.get(code_rtype) if code_rtype else None
             if code_rtype and nature is None:
                 inconnus.add("rtype")
             pensions = _dictionnaire_chambre(ligne, "boards", inconnus)
-            noms = _dictionnaire_chambre(ligne, "names", inconnus)
-            descriptions = _dictionnaire_chambre(ligne, "descriptions", inconnus)
             chambres.append(
                 ChambreWired(
                     id=identifiant,
@@ -445,3 +582,98 @@ class ClientWired:
             time.sleep(1)
             self._jours_envoyes.clear()
         self._jours_envoyes.update(jours_par_chambre)
+
+
+class ClientWiredAdministrateur(_ConnexionWired):
+    """Connexion avec la clé du compte administrateur (« corporate »), qui gère les comptes des hôtels."""
+
+    def _explication_refus(self, code: int) -> str | None:
+        if code == -1:
+            return "la clé du compte administrateur est refusée"
+        return super()._explication_refus(code)
+
+    def comptes(self) -> list[CompteWired]:
+        methode = "corporate_fetch_accounts"
+        try:
+            brut = self._executer(methode)
+        except ErreurWired as erreur:
+            # WuBook renvoie -100 (« Invalid Input ») sur un compte administrateur encore vide.
+            if erreur.code == -100:
+                return []
+            raise
+        if brut == {} or brut == []:
+            return []
+        if not isinstance(brut, dict):
+            raise _reponse_inattendue(methode)
+        resultat: list[CompteWired] = []
+        for code, infos in brut.items():
+            if not isinstance(code, str) or not code.strip() or not isinstance(infos, dict):
+                raise _reponse_inattendue(methode)
+            email_brut = infos.get("email")
+            if email_brut is not None and not isinstance(email_brut, str):
+                raise _reponse_inattendue(methode)
+            brut_etablissements = _liste_etablissements(infos, methode)
+            etablissements = tuple(_etablissement_wired(elem, methode) for elem in brut_etablissements)
+            resultat.append(
+                CompteWired(
+                    code=code.strip(),
+                    email=(email_brut or "").strip(),
+                    etablissements=etablissements,
+                )
+            )
+        resultat.sort(key=lambda compte: (compte.email.casefold(), compte.code))
+        return resultat
+
+    def creer_compte(
+        self,
+        etablissement: EtablissementACreer,
+        proprietaire: ProprietaireACreer,
+    ) -> CompteCree:
+        methode = "corporate_new_account_and_property"
+        lodg: dict[str, str] = {
+            "name": etablissement.nom,
+            "address": etablissement.adresse,
+            "url": etablissement.site,
+            "zip": etablissement.code_postal,
+            "city": etablissement.ville,
+            "phone": etablissement.telephone,
+            "contact_email": etablissement.email_contact,
+            "booking_email": etablissement.email_reservation,
+            "country": etablissement.pays,
+        }
+        fuseau = (etablissement.fuseau or "").strip()
+        if fuseau:
+            lodg["timezone"] = fuseau
+        account = {
+            "first_name": proprietaire.prenom,
+            "last_name": proprietaire.nom,
+            "phone": proprietaire.telephone,
+            "lang": proprietaire.langue,
+            "email": proprietaire.email,
+            "currency": proprietaire.devise,
+        }
+        try:
+            with ClientWiredAdministrateur(
+                self._token, url=self._url, delai=self._delai, relancer=False
+            ) as connexion_creation:
+                brut = connexion_creation._executer(methode, lodg, 0, account)
+        except ErreurWired as erreur:
+            if erreur.code is not None:
+                raise
+            raise ReponseIncertaine(str(erreur)) from erreur
+        if not isinstance(brut, dict):
+            raise ReponseIncertaine(f"Réponse du Channel Manager illisible ({methode}).")
+        try:
+            lcode = _lcode_etablissement(brut.get("lcode"), methode)
+        except ErreurWired as erreur:
+            raise ReponseIncertaine(f"Réponse du Channel Manager illisible ({methode}).") from erreur
+        acode = brut.get("acode")
+        mot_de_passe = brut.get("password")
+        if (
+            not isinstance(acode, str)
+            or not acode.strip()
+            or not isinstance(mot_de_passe, str)
+            or not mot_de_passe.strip()
+        ):
+            raise ReponseIncertaine(f"Réponse du Channel Manager illisible ({methode}).")
+        return CompteCree(lcode=lcode, acode=acode.strip(), mot_de_passe=mot_de_passe)

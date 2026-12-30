@@ -286,7 +286,7 @@ async def carte_taxes_sejour() -> None:
                             ).classes("text-slate-700 font-medium")
                             ui.label(_libelle_periode(item["date_debut_validite"], item["date_fin_validite"]))
                             if item["wubook_addon_id"] is not None:
-                                ui.label(f"WuBook #{item['wubook_addon_id']}")
+                                ui.label(f"Channel Manager #{item['wubook_addon_id']}")
                             ui.label(_libelle_nb_lignes(item["nb_lignes"]))
                     with ui.row().classes("items-center gap-1 flex-wrap ml-auto"):
                         ui.button("Modifier", on_click=lambda item=item: ouvrir_edition(item)).props(
@@ -329,7 +329,7 @@ async def carte_taxes_sejour() -> None:
                     .mark("fin-edition-taxe-sejour")
                 )
             wubook_edition = (
-                ui.input("ID du supplément WuBook")
+                ui.input("ID du supplément Channel Manager")
                 .props("inputmode=numeric")
                 .classes("w-full")
                 .mark("wubook-edition-taxe-sejour")
@@ -397,7 +397,7 @@ async def carte_taxes_sejour() -> None:
                     .mark("fin-nouvelle-taxe-sejour")
                 )
                 wubook_nouvelle = (
-                    ui.input("ID WuBook")
+                    ui.input("ID Channel Manager")
                     .props("inputmode=numeric")
                     .classes("w-full min-w-0")
                     .mark("wubook-nouvelle-taxe-sejour")

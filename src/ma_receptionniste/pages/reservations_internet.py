@@ -4,6 +4,7 @@ from nicegui import app, ui
 
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import format_euros
+from ma_receptionniste.models import LiaisonWubook
 from ma_receptionniste.pages.composants.reservations_internet import suivre_reservations_internet
 from ma_receptionniste.pages.layout import CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte, date_heure
@@ -17,7 +18,7 @@ from ma_receptionniste.reservations_internet import (
     traiter_annulation_internet,
 )
 from ma_receptionniste.tenant import exiger_hotel_id, run_io
-from ma_receptionniste.wubook import ImportWubookImpossible
+from ma_receptionniste.wubook import ImportWubookImpossible, liaison_wubook_hotel
 
 COLONNES = [
     {
@@ -283,9 +284,20 @@ def _texte_en_attente(lignes: list[dict]) -> str:
     return f"{total} réservation{'s' if total > 1 else ''} en attente"
 
 
+def page_prendre_abonnement() -> None:
+    with page(CHEMIN_RESERVATIONS_INTERNET, "Prendre abonnement", responsive=True):
+        pass
+
+
 @ui.page(CHEMIN_RESERVATIONS_INTERNET)
 async def reservations_internet() -> None:
     hotel_id = exiger_hotel_id()
+    liaison = await run_io(liaison_wubook_hotel, hotel_id)
+    if liaison is None:
+        return
+    if liaison == LiaisonWubook.aucune:
+        page_prendre_abonnement()
+        return
     lignes, telecharge_le = await run_io(lister_reservations_internet, afficher_ignorees=True)
     telechargement_en_cours = False
     verrou_actualisation = asyncio.Lock()
@@ -323,7 +335,8 @@ async def reservations_internet() -> None:
             telechargement_en_cours = False
             bouton_telecharger.enable()
         ui.notify(
-            f"{total} réservation{'s' if total > 1 else ''} téléchargée{'s' if total > 1 else ''} depuis WuBook",
+            f"{total} réservation{'s' if total > 1 else ''} téléchargée{'s' if total > 1 else ''} "
+            "depuis le Channel Manager",
             type="positive",
         )
 
@@ -409,7 +422,8 @@ async def reservations_internet() -> None:
                     if telecharge_le is None:
                         etat_vide(
                             "cloud_download",
-                            "Cliquez sur « Télécharger les réservations » pour récupérer les réservations WuBook.",
+                            "Cliquez sur « Télécharger les réservations » pour récupérer les réservations "
+                            "Channel Manager.",
                         )
                     else:
                         etat_vide("cloud_done", "Aucune réservation Internet en attente.")

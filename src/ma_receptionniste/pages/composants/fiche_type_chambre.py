@@ -131,7 +131,7 @@ class _FicheType:
     def _construire_contenu(self) -> None:
         objet = self.objet
         if self.a_supprimer:
-            ui.label("Sera supprimé ici et sur WuBook à la prochaine synchronisation").classes(
+            ui.label("Sera supprimé ici et sur le Channel Manager à la prochaine synchronisation").classes(
                 "w-full text-sm rounded bg-negative-soft text-negative px-3 py-2"
             )
 
@@ -140,10 +140,10 @@ class _FicheType:
         if self.virtuelle and self.type_parent is not None:
             infos_ro.append(f"Type : {self.type_parent['libelle']}")
         if objet is not None and objet.get("wubook_id") is not None:
-            infos_ro.append(f"Identifiant WuBook : {objet['wubook_id']}")
+            infos_ro.append(f"Identifiant Channel Manager : {objet['wubook_id']}")
         if not self.virtuelle and objet is not None and (objet.get("enfants") or 0) > 0:
             nb_enfants = int(objet["enfants"])
-            infos_ro.append(f"dont {nb_enfants} enfant{'s' if nb_enfants > 1 else ''}, réglé sur WuBook")
+            infos_ro.append(f"dont {nb_enfants} enfant{'s' if nb_enfants > 1 else ''}, réglé sur le Channel Manager")
         if infos_ro:
             with ui.column().classes("w-full gap-0.5"):
                 for texte in infos_ro:
@@ -230,7 +230,9 @@ class _FicheType:
             champs_desactivables.extend([self.champ_prix, self.champ_prix_mini, self.champ_prix_maxi])
 
         if objet is not None and objet.get("ancrage"):
-            ui.label(f"Prix calculé par WuBook à partir de « {objet['ancrage']} ».").classes("text-xs text-ardoise")
+            ui.label(f"Prix calculé par le Channel Manager à partir de « {objet['ancrage']} ».").classes(
+                "text-xs text-ardoise"
+            )
             self.champ_prix.disable()
 
         if self.virtuelle:
@@ -239,7 +241,7 @@ class _FicheType:
                 ui.number("Baisse de disponibilité", value=baisse_initiale, min=0, precision=0, step=1)
                 .props(
                     'hint="Chambres retirées de la disponibilité du type. '
-                    'Exemple : 5 chambres et une baisse de 3, WuBook en vend 2."'
+                    'Exemple : 5 chambres et une baisse de 3, le Channel Manager en vend 2."'
                 )
                 .classes("w-full min-w-0")
                 .mark("fiche-baisse")
@@ -257,13 +259,15 @@ class _FicheType:
                 .props("dense")
                 .mark("fiche-channel")
             )
-            ui.label("Le type n'est pas vendu par le moteur de réservation de WuBook.").classes("text-xs text-ardoise")
+            ui.label("Le type n'est pas vendu par le moteur de réservation du Channel Manager.").classes(
+                "text-xs text-ardoise"
+            )
             champs_desactivables.append(self.champ_channel)
 
         description_initiale = "" if objet is None else (objet.get("description") or "")
         self.champ_description = (
             ui.textarea("Description", value=description_initiale)
-            .props('rows=2 hint="Reste dans Ma Réceptionniste, n\'est pas envoyée à WuBook."')
+            .props('rows=2 hint="Reste dans Ma Réceptionniste, n\'est pas envoyée au Channel Manager."')
             .classes("w-full min-w-0")
             .mark("fiche-description")
         )
@@ -277,8 +281,8 @@ class _FicheType:
         if objet is not None and objet.get("wubook_id") is None and not self.a_supprimer and self.nouveaux_wubook:
             ui.separator()
             with ui.column().classes("w-full gap-2"):
-                ui.label("Relier à WuBook").classes("text-sm font-semibold")
-                ui.label("Pour un type déjà créé sur WuBook.").classes("text-xs text-ardoise")
+                ui.label("Relier au Channel Manager").classes("text-sm font-semibold")
+                ui.label("Pour un type déjà créé sur le Channel Manager.").classes("text-xs text-ardoise")
                 with ui.row().classes("w-full items-center gap-2 flex-wrap"):
                     options_wb = {
                         ecart.wubook_id: f"{ecart.nom} (ID {ecart.wubook_id})"
@@ -286,12 +290,12 @@ class _FicheType:
                         if ecart.wubook_id is not None
                     }
                     self.champ_relier = (
-                        ui.select(options_wb, value=next(iter(options_wb)), label="Chambre WuBook")
+                        ui.select(options_wb, value=next(iter(options_wb)), label="Chambre Channel Manager")
                         .classes("flex-1 min-w-[14rem]")
                         .mark("fiche-relier-cible")
                     )
                     self.bouton_relier = (
-                        ui.button("Relier à WuBook", icon="link", on_click=self._relier)
+                        ui.button("Relier au Channel Manager", icon="link", on_click=self._relier)
                         .props("outline")
                         .mark("fiche-relier")
                     )
@@ -629,7 +633,9 @@ class _FicheType:
         if immediat:
             message = "Chambre virtuelle supprimée" if self.virtuelle else "Type supprimé"
         else:
-            message = "Marqué à supprimer : la suppression sera faite sur WuBook à la prochaine synchronisation"
+            message = (
+                "Marqué à supprimer : la suppression sera faite sur le Channel Manager à la prochaine synchronisation"
+            )
         with self.page:
             ui.notify(message, type="positive")
             await self.terminer()
@@ -680,7 +686,7 @@ class _FicheType:
         if self.page.is_deleted:
             return
         with self.page:
-            ui.notify("Relié à WuBook", type="positive")
+            ui.notify("Relié au Channel Manager", type="positive")
             await self.terminer()
 
 

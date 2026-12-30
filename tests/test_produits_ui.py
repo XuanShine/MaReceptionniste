@@ -1,8 +1,6 @@
 import asyncio
-from contextlib import nullcontext
-from importlib import import_module
-from types import SimpleNamespace
 
+from faux_wubook import FauxWubook
 from nicegui import ui
 from nicegui.testing import User
 
@@ -11,7 +9,6 @@ from ma_receptionniste.categories_comptables import lister_categories_comptables
 from ma_receptionniste.consultations import lister_produits
 from ma_receptionniste.db import get_session
 from ma_receptionniste.saisie import creer_produit
-from ma_receptionniste.wubook import enregistrer_config_wubook_hotel
 
 EMAIL = "produits-ui@hotel-panorama.fr"
 MOT_DE_PASSE = "panorama-produits"
@@ -42,23 +39,12 @@ async def test_le_menu_ouvre_la_page_produits(user: User) -> None:
     await user.should_see("Rechercher un produit…")
 
 
-async def test_lister_les_supplements_wubook_et_leurs_ids(user: User, monkeypatch) -> None:
-    enregistrer_config_wubook_hotel(lcode="123456", token="token-test")
-
-    def fetch_opportunities(token, lcode):
-        assert (token, lcode) == ("token-test", 123456)
-        return [
-            0,
-            [
-                {"oid": 42, "name": "Petit-déjeuner", "extra": 1, "active": 0},
-                {"oid": 12, "name": "Remise", "extra": 0, "active": 1},
-                {"oid": 24, "name": "Parking", "extra": 1, "active": 1},
-            ],
-        ]
-
-    serveur = SimpleNamespace(fetch_opportunities=fetch_opportunities)
-    module_wubook = import_module("ma_receptionniste.wubook")
-    monkeypatch.setattr(module_wubook, "Wubook", lambda: SimpleNamespace(server=nullcontext(serveur)))
+async def test_lister_les_supplements_wubook_et_leurs_ids(user: User, faux_wubook: FauxWubook) -> None:
+    faux_wubook.supplements = [
+        {"oid": 42, "name": "Petit-déjeuner", "extra": 1, "active": 0},
+        {"oid": 12, "name": "Remise", "extra": 0, "active": 1},
+        {"oid": 24, "name": "Parking", "extra": 1, "active": 1},
+    ]
 
     await _ouvrir(user)
     await user.open("/produits")

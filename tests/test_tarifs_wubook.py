@@ -141,7 +141,7 @@ def test_les_valeurs_redevenues_egales_ne_different_plus(tarifs, jour) -> None:
 
 
 def test_ce_qui_est_nouveau_sur_wubook_est_adopte_sans_difference(tarifs, jour) -> None:
-    tarifs.chambres[1005] = _chambre(1005, "Familiale", 140.0)
+    tarifs.chambres[1005] = _chambre(1005, "Familiale", "FAM", 140.0)
     tarifs.plans[20] = {"id": 20, "name": "Séminaires", "daily": 1}
     tarifs.plans[21] = {"id": 21, "name": "Séminaires -5", "daily": 0, "vpid": 20, "variation": 5, "variation_type": -2}
     enregistrer_config_wubook_hotel(lcode=str(LCODE), sync_horizon_jours=12)

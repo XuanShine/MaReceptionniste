@@ -13,8 +13,9 @@ import pytest
 from alembic.config import Config
 from faux_wubook import JETON, LCODE, FauxWubook, servir
 from handling_rooms import HandlingRooms
-from nicegui import Client
+from nicegui import Client, ui
 from nicegui.testing import User
+from nicegui.testing.user_notify import UserNotify
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import IllegalStateChangeError
 from sqlalchemy.orm import close_all_sessions
@@ -210,3 +211,19 @@ def user(user: User, position_planning: dict[str, object]) -> User:
 
     user.open = ouvrir_en_remplacant_onglet  # type: ignore[method-assign]
     return user
+
+
+@pytest.fixture
+def notify_realiste(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force ui.notify à évaluer ui.context.client comme dans un vrai navigateur.
+
+    Le simulateur NiceGUI remplace ui.notify par UserNotify sans accéder au contexte
+    de la page, ce qui masquait les erreurs après suppression d'un dialogue.
+    """
+    original = UserNotify.__call__
+
+    def appel_avec_contexte(self: UserNotify, *args, **kwargs) -> None:
+        _ = ui.context.client
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(UserNotify, "__call__", appel_avec_contexte)

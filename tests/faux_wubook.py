@@ -4,6 +4,7 @@ Il applique les règles de la documentation officielle (dates jj/mm/aaaa, clés 
 chambre ancrée calculé par le serveur…) pour que les tests passent par le même format que la production.
 """
 
+import copy
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -15,6 +16,20 @@ LCODE = 123456
 
 DOUBLE_CLASSIQUE, DOUBLE_BALCON, SINGLE_CLASSIQUE, SINGLE_BALCON = 1001, 1002, 1003, 1004
 PARITE, NON_REMBOURSABLE, AGENCES = 0, 11, 12
+MAX_CHAMBRES = 80
+
+_PENSIONS = frozenset({"nb", "bb", "hb", "fb", "ai"})
+_NATURES = {
+    1: "Room",
+    2: "Apartment",
+    3: "Bed",
+    4: "Unit",
+    5: "Bungalow",
+    6: "Tent",
+    7: "Villa",
+    8: "Chalet",
+    9: "RV park",
+}
 
 
 class Refus(Exception):
@@ -23,11 +38,13 @@ class Refus(Exception):
         self.code = code
 
 
-def _chambre(identifiant: int, nom: str, prix: float, *, subroom: int = 0, anchorate: int = 0) -> dict:
+def _chambre(
+    identifiant: int, nom: str, nom_raccourci: str, prix: float, *, subroom: int = 0, anchorate: int = 0
+) -> dict:
     return {
         "id": identifiant,
         "name": nom,
-        "shortname": nom[:4],
+        "shortname": nom_raccourci,
         "occupancy": 2,
         "men": 2,
         "children": 0,
@@ -38,7 +55,7 @@ def _chambre(identifiant: int, nom: str, prix: float, *, subroom: int = 0, ancho
         "board": "nb",
         "boards": {},
         "woodoo": 0,
-        "dec_avail": 1,
+        "dec_avail": 0,
         "min_price": 0,
         "max_price": 0,
         "rtype": 1,
@@ -52,10 +69,10 @@ class FauxWubook:
     def __init__(self, aujourd_hui: date) -> None:
         self.aujourd_hui = aujourd_hui
         self.chambres = {
-            DOUBLE_CLASSIQUE: _chambre(DOUBLE_CLASSIQUE, "Double Classique", 85.0),
-            DOUBLE_BALCON: _chambre(DOUBLE_BALCON, "Double Balcon", 100.0),
-            SINGLE_CLASSIQUE: _chambre(SINGLE_CLASSIQUE, "Single Classique", 77.0, subroom=DOUBLE_CLASSIQUE),
-            SINGLE_BALCON: _chambre(SINGLE_BALCON, "Single Balcon", 92.0, subroom=DOUBLE_BALCON),
+            DOUBLE_CLASSIQUE: _chambre(DOUBLE_CLASSIQUE, "Double Classique", "DC", 85.0),
+            DOUBLE_BALCON: _chambre(DOUBLE_BALCON, "Double Balcon", "DB", 100.0),
+            SINGLE_CLASSIQUE: _chambre(SINGLE_CLASSIQUE, "Single Classique", "SC", 77.0, subroom=DOUBLE_CLASSIQUE),
+            SINGLE_BALCON: _chambre(SINGLE_BALCON, "Single Balcon", "SB", 92.0, subroom=DOUBLE_BALCON),
         }
         self.plans: dict[int, dict] = {
             PARITE: {"id": PARITE, "name": "WuBook Parity", "daily": 1},
@@ -70,6 +87,7 @@ class FauxWubook:
             AGENCES: {"id": AGENCES, "name": "Agences", "daily": 1},
         }
         self.prix: dict[tuple[int, int, date], float] = {}
+        self.supplements: list[dict] = []
         self.appels: list[tuple] = []
         # Écart fixe appliqué par le serveur à chaque chambre ancrée.
         self.ancrages: dict[int, float] = {}
@@ -123,8 +141,285 @@ class FauxWubook:
         self.plans[identifiant] = {"id": identifiant, **plan}
         return identifiant
 
+    def _verifier_chambre(
+        self,
+        *,
+        shortname: str,
+        beds: int,
+        children: int,
+        defprice: float,
+        defboard: str,
+        boards: dict | None,
+        rtype: int,
+        min_price: float,
+        max_price: float,
+        ignorer: int | None = None,
+    ) -> None:
+        if not isinstance(shortname, str) or not shortname.strip() or len(shortname) > 4:
+            raise Refus(-13, "Shortname: max 4 chars please")
+        if any(cid != ignorer and c["shortname"] == shortname for cid, c in self.chambres.items()):
+            raise Refus(-11, "Shortname has to be unique. This shortname is already used")
+        if beds <= 0 or children < 0 or children >= beds:
+            raise Refus(-13, "Wrong call: pass right arguments please")
+        if defprice <= 0:
+            raise Refus(-13, "Please specify a greater then zero default price.")
+        if (min_price != 0 and min_price < 5) or (max_price != 0 and max_price < 5):
+            raise Refus(-13, "Min/max price must be 0 or >= 5")
+        if rtype not in _NATURES:
+            raise Refus(-13, "Wrong rtype field")
+        if defboard not in _PENSIONS:
+            raise Refus(-13, "Invalid default board")
+        if boards and (not isinstance(boards, dict) or any(cle not in _PENSIONS for cle in boards)):
+            raise Refus(-13, "Invalid board identifier")
+
     def _api_fetch_rooms(self, ancillary: int = 0) -> list[dict]:
-        return list(self.chambres.values())
+        resultat = []
+        for chambre in self.chambres.values():
+            copie = copy.deepcopy(chambre)
+            for cle in ("names", "descriptions"):
+                if ancillary != 1 or not copie.get(cle):
+                    copie.pop(cle, None)
+            resultat.append(copie)
+        return resultat
+
+    def _api_new_room(
+        self,
+        woodoo: int,
+        name: str,
+        beds: int,
+        defprice: float,
+        avail: int,
+        shortname: str,
+        defboard: str,
+        names: dict | None = None,
+        descriptions: dict | None = None,
+        boards: dict | None = None,
+        rtype: int = 1,
+        min_price: float = 0,
+        max_price: float = 0,
+    ) -> int:
+        if len(self.chambres) >= MAX_CHAMBRES:
+            raise Refus(-24, "limit is reached each property can contain max 80 rooms types.")
+        self._verifier_chambre(
+            shortname=shortname,
+            beds=beds,
+            children=0,
+            defprice=defprice,
+            defboard=defboard,
+            boards=boards,
+            rtype=rtype,
+            min_price=min_price,
+            max_price=max_price,
+        )
+        identifiant = max(self.chambres, default=1000) + 1
+        self.chambres[identifiant] = {
+            "id": identifiant,
+            "name": name,
+            "shortname": shortname,
+            "occupancy": int(beds),
+            "men": int(beds),
+            "children": 0,
+            "subroom": 0,
+            "anchorate": 0,
+            "price": float(defprice),
+            "availability": int(avail),
+            "board": defboard,
+            "boards": copy.deepcopy(boards or {}),
+            "woodoo": int(bool(woodoo)),
+            "dec_avail": 0,
+            "min_price": float(min_price),
+            "max_price": float(max_price),
+            "rtype": rtype,
+            "rtype_name": _NATURES[rtype],
+            "names": copy.deepcopy(names or {}),
+            "descriptions": copy.deepcopy(descriptions or {}),
+        }
+        return identifiant
+
+    def _api_new_virtual_room(
+        self,
+        rid: int,
+        woodoo: int,
+        name: str,
+        beds: int,
+        children: int,
+        defprice: float,
+        shortname: str,
+        defboard: str,
+        names: dict | None = None,
+        descriptions: dict | None = None,
+        boards: dict | None = None,
+        dec_avail: int = 0,
+        min_price: float = 0,
+        max_price: float = 0,
+    ) -> int:
+        if len(self.chambres) >= MAX_CHAMBRES:
+            raise Refus(-24, "limit is reached each property can contain max 80 rooms types.")
+        if rid not in self.chambres:
+            raise Refus(-9, "Invalid room ID(s)")
+        parent = self.chambres[rid]
+        if parent["subroom"]:
+            raise Refus(-9, "Virtual room's father cannot be a virtual room!")
+        self._verifier_chambre(
+            shortname=shortname,
+            beds=beds,
+            children=children,
+            defprice=defprice,
+            defboard=defboard,
+            boards=boards,
+            rtype=parent["rtype"],
+            min_price=min_price,
+            max_price=max_price,
+        )
+        identifiant = max(self.chambres, default=1000) + 1
+        self.chambres[identifiant] = {
+            "id": identifiant,
+            "name": name,
+            "shortname": shortname,
+            "occupancy": int(beds),
+            "men": int(beds) - int(children),
+            "children": int(children),
+            "subroom": rid,
+            "anchorate": 0,
+            "price": float(defprice),
+            "availability": parent["availability"],
+            "board": defboard,
+            "boards": copy.deepcopy(boards or {}),
+            "woodoo": int(bool(woodoo)),
+            "dec_avail": int(dec_avail),
+            "min_price": float(min_price),
+            "max_price": float(max_price),
+            "rtype": parent["rtype"],
+            "rtype_name": parent["rtype_name"],
+            "names": copy.deepcopy(names or {}),
+            "descriptions": copy.deepcopy(descriptions or {}),
+        }
+        return identifiant
+
+    def _api_mod_room(
+        self,
+        rid: int,
+        name: str,
+        beds: int,
+        defprice: float,
+        avail: int,
+        shortname: str,
+        defboard: str,
+        names: dict | None = None,
+        descriptions: dict | None = None,
+        boards: dict | None = None,
+        min_price: float = 0,
+        max_price: float = 0,
+        rtype: int = 1,
+        woodoo_only: int = 0,
+    ) -> int:
+        if rid not in self.chambres or self.chambres[rid]["subroom"]:
+            raise Refus(-9, "Invalid room ID(s)")
+        existante = self.chambres[rid]
+        self._verifier_chambre(
+            shortname=shortname,
+            beds=beds,
+            children=0,
+            defprice=defprice,
+            defboard=defboard,
+            boards=boards,
+            rtype=rtype,
+            min_price=min_price,
+            max_price=max_price,
+            ignorer=rid,
+        )
+        self.chambres[rid] = {
+            "id": rid,
+            "name": name,
+            "shortname": shortname,
+            "occupancy": int(beds),
+            "men": int(beds),
+            "children": 0,
+            "subroom": existante["subroom"],
+            "anchorate": existante["anchorate"],
+            "price": float(defprice),
+            "availability": int(avail),
+            "board": defboard,
+            "boards": copy.deepcopy(boards or {}),
+            "woodoo": int(bool(woodoo_only)),
+            "dec_avail": 0,
+            "min_price": float(min_price),
+            "max_price": float(max_price),
+            "rtype": rtype,
+            "rtype_name": _NATURES[rtype],
+            "names": copy.deepcopy(names or {}),
+            "descriptions": copy.deepcopy(descriptions or {}),
+        }
+        return rid
+
+    def _api_mod_virtual_room(
+        self,
+        rid: int,
+        name: str,
+        beds: int,
+        children: int,
+        defprice: float,
+        short: str,
+        defboard: str,
+        names: dict | None = None,
+        descriptions: dict | None = None,
+        boards: dict | None = None,
+        dec_avail: int = 0,
+        min_price: float = 0,
+        max_price: float = 0,
+        woodoo_only: int = 0,
+    ) -> int:
+        if rid not in self.chambres or not self.chambres[rid]["subroom"]:
+            raise Refus(-9, "Invalid room ID(s)")
+        existante = self.chambres[rid]
+        self._verifier_chambre(
+            shortname=short,
+            beds=beds,
+            children=children,
+            defprice=defprice,
+            defboard=defboard,
+            boards=boards,
+            rtype=existante["rtype"],
+            min_price=min_price,
+            max_price=max_price,
+            ignorer=rid,
+        )
+        self.chambres[rid] = {
+            "id": rid,
+            "name": name,
+            "shortname": short,
+            "occupancy": int(beds),
+            "men": int(beds) - int(children),
+            "children": int(children),
+            "subroom": existante["subroom"],
+            "anchorate": existante["anchorate"],
+            "price": float(defprice),
+            "availability": existante["availability"],
+            "board": defboard,
+            "boards": copy.deepcopy(boards or {}),
+            "woodoo": int(bool(woodoo_only)),
+            "dec_avail": int(dec_avail),
+            "min_price": float(min_price),
+            "max_price": float(max_price),
+            "rtype": existante["rtype"],
+            "rtype_name": existante["rtype_name"],
+            "names": copy.deepcopy(names or {}),
+            "descriptions": copy.deepcopy(descriptions or {}),
+        }
+        return rid
+
+    def _api_del_room(self, rid: int) -> int:
+        if rid not in self.chambres:
+            raise Refus(-9, "Invalid room ID(s)")
+        if any(c["subroom"] == rid or c["anchorate"] == rid for c in self.chambres.values()):
+            raise Refus(-12, "Room Not Deleted: Special Offer Mapped Channels Anchorate or Packages are Involved")
+        del self.chambres[rid]
+        self.ancrages.pop(rid, None)
+        self.prix = {cle: valeur for cle, valeur in self.prix.items() if cle[1] != rid}
+        return 0
+
+    def _api_fetch_opportunities(self, *_args) -> list[dict]:
+        return copy.deepcopy(self.supplements)
 
     def _api_get_pricing_plans(self) -> list[dict]:
         return list(self.plans.values())

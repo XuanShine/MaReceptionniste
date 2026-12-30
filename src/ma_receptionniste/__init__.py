@@ -23,6 +23,7 @@ from ma_receptionniste.envoi_email import ErreurConfigurationEmail, valider_conf
 from ma_receptionniste.facturation_odt import sante_gotenberg
 from ma_receptionniste.page_erreur import enregistrer_page_introuvable
 from ma_receptionniste.paiements import enregistrer_routes_paiements_publiques
+from ma_receptionniste.photos_types import enregistrer_routes_photos
 from ma_receptionniste.stockage import obtenir_stockage
 from ma_receptionniste.tarifs_wubook import (
     arreter_sync_auto_tarifs,
@@ -134,6 +135,7 @@ enregistrer_routes_sante()
 enregistrer_routes_api()
 enregistrer_routes_paiements_publiques()
 enregistrer_routes_whatsapp()
+enregistrer_routes_photos()
 
 
 def main(reload: bool = False) -> None:
@@ -167,6 +169,7 @@ def main(reload: bool = False) -> None:
     enregistrer_routes_api()
     enregistrer_routes_paiements_publiques()
     enregistrer_routes_whatsapp()
+    enregistrer_routes_photos()
 
     with suppress(Exception):
         app.on_startup(demarrer_ecoute_redis)

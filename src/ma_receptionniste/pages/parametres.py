@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Literal
 
 from fastapi.responses import RedirectResponse, Response
-from nicegui import app, events, ui
+from nicegui import app, background_tasks, events, ui
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -30,7 +30,9 @@ from ma_receptionniste.facturation_pdf import (
 from ma_receptionniste.models import JOURS_CHARGEMENT_PLANNING_MAX, HauteurPlanning, ReglagesPlanning, TypeDocument
 from ma_receptionniste.pages.composants.etiquettes import carte_etiquettes
 from ma_receptionniste.pages.composants.facture import carte_identite_hotel
+from ma_receptionniste.pages.composants.fiche_type_chambre import ouvrir_fiche_type, ouvrir_fiche_virtuelle
 from ma_receptionniste.pages.composants.modes_paiement import carte_modes_paiement
+from ma_receptionniste.pages.composants.synchro_types import ouvrir_synchronisation_types
 from ma_receptionniste.pages.composants.taxes_sejour import carte_taxes_sejour
 from ma_receptionniste.pages.layout import (
     CHEMIN_ETIQUETTES,
@@ -45,6 +47,7 @@ from ma_receptionniste.pages.layout import (
     etat_vide,
     page,
 )
+from ma_receptionniste.pages.theme import date_heure
 from ma_receptionniste.reglages_planning import (
     DELAIS_INFOBULLE,
     ZOOMS,
@@ -58,25 +61,28 @@ from ma_receptionniste.saisie import (
     attribuer_type_chambre,
     basculer_etat,
     creer_chambre,
-    creer_chambre_virtuelle,
     creer_occupation_chambre,
     definir_chambre_non_vendable,
-    enregistrer_chambre_virtuelle,
-    enregistrer_type_chambre,
     modifier_etage_chambre,
     modifier_occupation_chambre,
     reordonner_chambres,
-    supprimer_chambre_virtuelle,
     supprimer_occupation_chambre,
-    supprimer_type_chambre,
 )
+from ma_receptionniste.tarifs import format_montant
 from ma_receptionniste.tenant import contexte_hotel, run_io
+from ma_receptionniste.types_wubook import (
+    ComparaisonTypes,
+    NatureEcartType,
+    SynchronisationImpossible,
+    comparer_types,
+    lire_types_wubook,
+    verification_types_necessaire,
+)
 from ma_receptionniste.wubook import (
     ImportWubookImpossible,
     enregistrer_config_wubook_hotel,
     lire_config_wubook_hotel,
     lister_plans_tarifaires_wubook,
-    mettre_a_jour_types_wubook,
 )
 
 _AVERTISSEMENTS = frozenset(
@@ -554,17 +560,53 @@ async def parametres_etiquettes() -> None:
         await carte_etiquettes()
 
 
+def _prix_affiche(prix: float | None) -> str:
+    if prix is None:
+        return "—"
+    return f"{format_montant(round(float(prix) * 100))} €"
+
+
+def _badge_wubook(comparaison: ComparaisonTypes, *, virtuelle: bool, objet: dict) -> None:
+    if comparaison.lue_le is None:
+        ui.label("—").classes("text-ardoise")
+        return
+    ecarts = [ecart for ecart in comparaison.ecarts if ecart.virtuelle == virtuelle and ecart.objet_id == objet["id"]]
+    if objet["a_supprimer"] or any(ecart.nature == NatureEcartType.suppression for ecart in ecarts):
+        badge("À supprimer", "negative")
+    elif any(ecart.nature == NatureEcartType.creation for ecart in ecarts):
+        badge("À créer sur WuBook", "accent")
+    elif any(ecart.nature == NatureEcartType.disparition for ecart in ecarts):
+        badge("Supprimé sur WuBook", "negative")
+    elif ecarts:
+        nb = len(ecarts)
+        badge(f"{nb} différence{'s' if nb > 1 else ''}", "warning")
+    else:
+        badge("Identique", "positive")
+
+
 @ui.page(CHEMIN_GESTION_CHAMBRES)
 async def parametres() -> None:
+    page_courante = ui.context.client
     ui.add_css(_CSS_ORDRE_CHAMBRES, shared=False)
     disponibilites: dict[int, ui.label] = {}
     verrou_disponibilites = Lock()
+    cfg_wubook = await run_io(lire_config_wubook_hotel)
+    relie = bool(cfg_wubook and cfg_wubook.lcode and cfg_wubook.token_configure)
+    comparaison_types = ComparaisonTypes(ecarts=(), lue_le=None)
+    lecture_types_en_cours = False
+    erreur_types_wubook = ""
+    dialogue_synchro: ui.dialog | None = None
+    dialogue_fiche: ui.dialog | None = None
+    ouverture_fiche_en_cours = False
+    bouton_lire_types: ui.button | None = None
+    bouton_synchro_types: ui.button | None = None
+    zone_etat_types: ui.row | None = None
 
     async def actualiser_disponibilites() -> None:
         async with verrou_disponibilites:
             jour = await run_io(aujourd_hui_hotel)
             matrice = await run_io(matrice_disponibilites, jour, jour + timedelta(days=1))
-            if matrice is None:
+            if matrice is None or page_courante.is_deleted:
                 return
             totaux = disponibilites_par_type(matrice)
             par_type = {
@@ -573,9 +615,100 @@ async def parametres() -> None:
             for type_id, label in disponibilites.items():
                 label.set_text(str(par_type[type_id]) if type_id in par_type else "—")
 
+    def _actualiser_entete_types() -> None:
+        if relie and bouton_lire_types is not None and bouton_synchro_types is not None and zone_etat_types is not None:
+            nb = len(comparaison_types)
+            bouton_lire_types.set_enabled(not lecture_types_en_cours)
+            bouton_synchro_types.set_text(f"Synchroniser ({nb})" if nb else "Synchroniser")
+            bouton_synchro_types.props(f"color={'primary' if nb else 'grey-5'}")
+            bouton_synchro_types.set_enabled(nb > 0 and not lecture_types_en_cours)
+            zone_etat_types.clear()
+            with zone_etat_types:
+                if lecture_types_en_cours:
+                    ui.spinner(size="sm")
+                    ui.label("Lecture de WuBook…").classes("text-sm text-ardoise")
+                elif comparaison_types.lue_le is not None:
+                    identique = nb == 0
+                    ui.icon("check_circle" if identique else "sync_problem", size="1.2rem").classes(
+                        "text-positive" if identique else "text-warning"
+                    )
+                    etat = (
+                        "Identique à WuBook"
+                        if identique
+                        else f"{nb} différence{'s' if nb > 1 else ''} avec WuBook"
+                    )
+                    ui.label(f"{etat} · lu le {date_heure(comparaison_types.lue_le)}").classes(
+                        "text-sm text-slate-700"
+                    ).mark("etat-types-wubook")
+        texte_erreur_types.set_text(erreur_types_wubook)
+        texte_erreur_types.set_visibility(bool(erreur_types_wubook))
+
+    async def recharger() -> None:
+        if page_courante.is_deleted:
+            return
+        with page_courante:
+            await corps.refresh()
+
+    async def lire_types(*, automatique: bool = False) -> None:
+        nonlocal lecture_types_en_cours, erreur_types_wubook
+        if lecture_types_en_cours:
+            return
+        lecture_types_en_cours = True
+        erreur_types_wubook = ""
+        if not page_courante.is_deleted:
+            with page_courante:
+                _actualiser_entete_types()
+        try:
+            await run_io(lire_types_wubook)
+        except SynchronisationImpossible as erreur:
+            erreur_types_wubook = str(erreur)
+        except Exception:
+            _LOGGER.exception("Erreur inattendue pendant la lecture des types WuBook")
+            erreur_types_wubook = (
+                "La lecture de WuBook s'est arrêtée sur une erreur inattendue. Vos types de chambres sont intacts."
+            )
+        else:
+            if not automatique and not page_courante.is_deleted:
+                with page_courante:
+                    ui.notify("Types téléchargés depuis WuBook", type="positive")
+        finally:
+            lecture_types_en_cours = False
+        await recharger()
+
+    async def synchroniser_types() -> None:
+        nonlocal dialogue_synchro
+        if page_courante.is_deleted:
+            return
+        with page_courante:
+            if dialogue_synchro is None or dialogue_synchro.is_deleted:
+                dialogue_synchro = await ouvrir_synchronisation_types(recharger)
+
+    async def ouvrir_fiche(ouvrir, *arguments) -> None:
+        nonlocal dialogue_fiche, ouverture_fiche_en_cours
+        if page_courante.is_deleted or ouverture_fiche_en_cours:
+            return
+        if dialogue_fiche is not None and not dialogue_fiche.is_deleted:
+            return
+        ouverture_fiche_en_cours = True
+        try:
+            with page_courante:
+                dialogue_fiche = await ouvrir(*arguments)
+        finally:
+            ouverture_fiche_en_cours = False
+
+    async def verifier_types_auto() -> None:
+        if await run_io(verification_types_necessaire):
+            await lire_types(automatique=True)
+
     @ui.refreshable
     async def corps() -> None:
+        nonlocal comparaison_types
         ecran = await run_io(ecran_parametres)
+        lue_comparaison = await run_io(comparer_types)
+        if page_courante.is_deleted or ecran is None:
+            return
+        comparaison_types = lue_comparaison if lue_comparaison is not None else ComparaisonTypes(ecarts=(), lue_le=None)
+        _actualiser_entete_types()
         options_types = _options_types(ecran["types"])
         options_occupations = _options_occupations(ecran["occupations"])
         options_virtuelles = _options_virtuelles(ecran["virtuelles"])
@@ -590,7 +723,7 @@ async def parametres() -> None:
             slot.clear()
         disponibilites.clear()
         with slot_types:
-            _types(ecran["types"])
+            _types(ecran["types"], comparaison_types)
         with slot_occupations:
             _occupations(ecran["occupations"])
         with slot_chambres:
@@ -601,222 +734,121 @@ async def parametres() -> None:
         try:
             resultat = await action()
         except CatalogueInvalide as erreur:
-            ui.notify(str(erreur), type=_ton(str(erreur)))
-            await corps.refresh()
+            if not page_courante.is_deleted:
+                with page_courante:
+                    ui.notify(str(erreur), type=_ton(str(erreur)))
+                    await corps.refresh()
             return
         if message is None:
             if resultat is False:
                 return
-            await corps.refresh()
+            await recharger()
             return
         if resultat is not True:
             return
-        ui.notify(message, type="positive")
-        await corps.refresh()
+        if not page_courante.is_deleted:
+            with page_courante:
+                ui.notify(message, type="positive")
+                await corps.refresh()
 
-    def _types(types: list[dict]) -> None:
+    def _types(types: list[dict], comparaison: ComparaisonTypes) -> None:
         with ui.card().props("flat bordered").classes(
             "w-full max-w-full min-w-0 rounded-lg p-0 gap-0 overflow-hidden"
         ):
             if not types:
-                etat_vide("category", "Aucun type. Importez les types de chambres de WuBook avec le bouton ci-dessus.")
+                etat_vide("category", "Aucun type")
                 return
             with ui.element("div").classes("w-full border-b border-slate-200 text-sm chambres-types-entete"):
-                for titre, classes in (
-                    ("Libellé", ""),
-                    ("Description", ""),
-                    ("wubook_id", ""),
-                    ("Raccourci", ""),
-                    ("Disponibles aujourd’hui", ""),
-                    ("Prix", ""),
-                    ("Prix mini", ""),
-                    ("Channel Manager", " text-center"),
-                    ("", ""),
+                for titre in (
+                    "Nom",
+                    "Raccourci",
+                    "Personnes",
+                    "Prix",
+                    "Disponibles aujourd’hui",
+                    "WuBook",
                 ):
-                    ui.label(titre).classes(f"{_ENTETE}{classes}")
+                    ui.label(titre).classes(_ENTETE)
             for ligne in types:
-                _ligne_type(ligne)
+                _ligne_type(ligne, comparaison)
+                for virtuelle in ligne["virtuelles"]:
+                    _ligne_virtuelle(ligne, virtuelle, comparaison)
 
-    def _ligne_type(ligne: dict) -> None:
-        with ui.element("div").classes("w-full border-b border-slate-100 text-sm chambres-type-ligne"):
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Libellé"'):
-                libelle = ui.input(value=ligne["libelle"]).props(_CHAMP, remove="outlined").classes(_CHAMP_CLASSES)
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Description"'):
-                description = (
-                    ui.input(value=ligne["description"], placeholder="Description")
-                    .props(_CHAMP, remove="outlined")
-                    .classes(_CHAMP_CLASSES)
-                    .mark(f"description-type-{ligne['id']}")
-                )
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="wubook_id"'):
-                ui.label(str(ligne["wubook_id"]) if ligne["wubook_id"] is not None else "—").classes(
-                    "tabular-nums text-ardoise"
-                )
+    def _ligne_type(ligne: dict, comparaison: ComparaisonTypes) -> None:
+        async def ouvrir() -> None:
+            await ouvrir_fiche(ouvrir_fiche_type, ligne, recharger)
+
+        async def ajouter_virtuelle() -> None:
+            await ouvrir_fiche(ouvrir_fiche_virtuelle, ligne, None, recharger)
+
+        with (
+            ui.element("div")
+            .classes("w-full border-b border-slate-100 text-sm chambres-type-ligne cursor-pointer hover:bg-slate-50")
+            .props('tabindex=0 role="button"')
+            .on("click", ouvrir)
+            .on("keydown.enter", ouvrir)
+            .mark(f"ligne-type-{ligne['id']}")
+        ):
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Nom"'):
+                with ui.row().classes("w-full items-center justify-between gap-2 no-wrap min-w-0"):
+                    ui.label(ligne["libelle"]).classes("font-medium [overflow-wrap:anywhere] min-w-0")
+                    with (
+                        ui.element("div")
+                        .classes("shrink-0")
+                        .on("click.stop", js_handler="() => {}")
+                        .on("keydown.enter.stop", js_handler="() => {}")
+                    ):
+                        bouton_ajout = (
+                            ui.button(icon="add", on_click=ajouter_virtuelle)
+                            .props('flat round dense size=xs color=ardoise aria-label="Ajouter une chambre virtuelle"')
+                            .tooltip("Ajouter une chambre virtuelle")
+                            .mark(f"ajouter-virtuelle-{ligne['id']}")
+                        )
+                        if ligne["a_supprimer"]:
+                            bouton_ajout.disable()
             with ui.element("div").classes("chambres-champ-cell").props('data-label="Raccourci"'):
-                raccourci = (
-                    ui.input(value=ligne["nom_raccourci"] or "")
-                    .props(f"{_CHAMP} maxlength=4", remove="outlined")
-                    .classes(_CHAMP_CLASSES)
-                )
+                ui.label(ligne["nom_raccourci"] or "—").classes("tabular-nums text-ardoise")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Personnes"'):
+                ui.label(str(ligne["capacite"]) if ligne["capacite"] is not None else "—").classes("tabular-nums")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix"'):
+                ui.label(_prix_affiche(ligne["prix_defaut"])).classes("tabular-nums")
             with ui.element("div").classes("chambres-champ-cell").props('data-label="Disponibles aujourd’hui"'):
                 disponibilites[ligne["id"]] = (
                     ui.label("—").classes("tabular-nums").mark(f"disponibilite-type-{ligne['id']}")
                 )
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix"'):
-                prix = _prix(ligne["prix_defaut"])
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix mini"'):
-                mini = _prix(ligne["prix_mini"])
-            with ui.element("div").classes("chambres-champ-cell chambres-type-channel").props(
-                'data-label="Channel Manager"'
-            ):
-                channel = ui.checkbox(value=ligne["channel_manager_uniquement"]).props("dense")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="WuBook"'):
+                with ui.element("div"):
+                    _badge_wubook(comparaison, virtuelle=False, objet=ligne)
 
-            async def enregistrer() -> None:
-                if _type_inchange(
-                    ligne, libelle.value, raccourci.value, prix.value, mini.value, channel.value, description.value
-                ):
-                    return
-                await _sauver(
-                    lambda: run_io(
-                        enregistrer_type_chambre,
-                        ligne["id"],
-                        libelle.value or "",
-                        raccourci.value or "",
-                        float(prix.value or 0),
-                        float(mini.value or 0),
-                        bool(channel.value),
-                        description=description.value or "",
-                    ),
-                    "Type enregistré",
-                )
+    def _ligne_virtuelle(type_: dict, virtuelle: dict, comparaison: ComparaisonTypes) -> None:
+        async def ouvrir() -> None:
+            await ouvrir_fiche(ouvrir_fiche_virtuelle, type_, virtuelle, recharger)
 
-            for champ in (libelle, description, raccourci, prix, mini):
-                champ.on("blur", enregistrer).on("keydown.enter", enregistrer)
-            channel.on_value_change(enregistrer)
-
-            async def supprimer() -> None:
-                await _sauver(lambda: run_io(supprimer_type_chambre, ligne["id"]), None)
-
-            with ui.element("div").classes("chambres-type-actions"):
-                _menu_virtuelles(ligne)
-                ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
-
-    def _menu_virtuelles(ligne: dict) -> None:
-        fleche = ui.button(icon="chevron_right").props("flat round dense").classes("text-ardoise")
-        with fleche:
-            menu = ui.menu().classes("max-w-[94vw]").mark(f"virtuelles-{ligne['id']}")
-            menu.props["auto-close"] = False
-            with menu:
-                with ui.column().classes("p-3 gap-2 chambres-virtuelles-conteneur"):
-                    with ui.element("div").classes(
-                        "w-full border-b border-slate-200 pb-1.5 text-xs font-semibold text-ardoise virtuelles-entete"
-                    ):
-                        ui.label("wubook_id")
-                        ui.label("Raccourci")
-                        ui.label("Description")
-                        ui.label("Prix")
-                        ui.label("Prix mini")
-                        ui.element("div")
-                    for virtuelle in ligne["virtuelles"]:
-                        _ligne_virtuelle(virtuelle)
-                    _ajout_virtuelle(ligne["id"])
-
-        def ouvrir() -> None:
-            fleche.props("icon=expand_more")
-
-        def fermer() -> None:
-            fleche.props("icon=chevron_right")
-
-        menu.on("show", ouvrir)
-        menu.on("hide", fermer)
-
-    def _ligne_virtuelle(virtuelle: dict) -> None:
-        with ui.element("div").classes("w-full virtuelles-ligne"):
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="wubook_id"'):
-                ui.label(str(virtuelle["wubook_id"]) if virtuelle["wubook_id"] is not None else "—").classes(
-                    "tabular-nums text-ardoise"
-                )
+        nom_virtuelle = virtuelle["nom"] or virtuelle["nom_raccourci"]
+        with (
+            ui.element("div")
+            .classes("w-full border-b border-slate-100 text-sm chambres-type-ligne cursor-pointer hover:bg-slate-50")
+            .props('tabindex=0 role="button"')
+            .on("click", ouvrir)
+            .on("keydown.enter", ouvrir)
+            .mark(f"ligne-virtuelle-{virtuelle['id']}")
+        ):
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Nom"'):
+                with ui.row().classes("items-center gap-1.5 pl-4 no-wrap min-w-0"):
+                    ui.label("↳").classes("text-ardoise shrink-0")
+                    ui.label(nom_virtuelle).classes("text-slate-700 [overflow-wrap:anywhere] min-w-0")
             with ui.element("div").classes("chambres-champ-cell").props('data-label="Raccourci"'):
-                raccourci = _champ_raccourci(virtuelle["nom_raccourci"])
-            with ui.element("div").classes("chambres-champ-cell virtuelles-description").props(
-                'data-label="Description"'
-            ):
-                description = (
-                    ui.input(value=virtuelle["description"], placeholder="Description")
-                    .props("dense")
-                    .classes("w-full min-w-0")
-                    .mark(f"description-virtuelle-{virtuelle['id']}")
+                ui.label(virtuelle["nom_raccourci"] or "—").classes("tabular-nums text-ardoise")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Personnes"'):
+                ui.label(str(virtuelle["capacite"]) if virtuelle["capacite"] is not None else "—").classes(
+                    "tabular-nums"
                 )
             with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix"'):
-                prix = _champ_prix(virtuelle["prix_defaut"])
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix mini"'):
-                mini = _champ_prix(virtuelle["prix_mini"])
-
-            async def enregistrer() -> None:
-                if _virtuelle_inchangee(virtuelle, raccourci.value, prix.value, mini.value, description.value):
-                    return
-                await _sauver(
-                    lambda: run_io(
-                        enregistrer_chambre_virtuelle,
-                        virtuelle["id"],
-                        raccourci.value or "",
-                        _prix_saisi(prix.value),
-                        _prix_saisi(mini.value),
-                        description=description.value or "",
-                    ),
-                    "Chambre virtuelle enregistrée",
-                )
-
-            for champ in (raccourci, description, prix, mini):
-                champ.on("blur", enregistrer).on("keydown.enter", enregistrer)
-
-            async def supprimer() -> None:
-                await _sauver(lambda: run_io(supprimer_chambre_virtuelle, virtuelle["id"]), None)
-
-            with ui.element("div").classes("virtuelles-actions"):
-                ui.button("Supprimer", on_click=supprimer).props("flat dense color=negative")
-
-    def _ajout_virtuelle(type_chambre_id: int) -> None:
-        with ui.element("div").classes("w-full virtuelles-ligne").mark(f"ajout-virtuelle-{type_chambre_id}"):
-            ui.element("div").classes("virtuelles-spacer")
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Raccourci"'):
-                raccourci = _champ_raccourci("").mark("raccourci")
-            with ui.element("div").classes("chambres-champ-cell virtuelles-description").props(
-                'data-label="Description"'
-            ):
-                description = (
-                    ui.input(placeholder="Description")
-                    .props("dense")
-                    .classes("w-full min-w-0")
-                    .mark(f"description-nouvelle-virtuelle-{type_chambre_id}")
-                )
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix"'):
-                prix = _champ_prix(None).mark("prix")
-            with ui.element("div").classes("chambres-champ-cell").props('data-label="Prix mini"'):
-                mini = _champ_prix(None).mark("prix-mini")
-
-            async def ajouter() -> None:
-                try:
-                    virtuelle_id = await run_io(
-                        creer_chambre_virtuelle,
-                        type_chambre_id,
-                        raccourci.value or "",
-                        _prix_saisi(prix.value),
-                        _prix_saisi(mini.value),
-                        description=description.value or "",
-                    )
-                except CatalogueInvalide as erreur:
-                    ui.notify(str(erreur), type=_ton(str(erreur)))
-                    return
-                if virtuelle_id is None:
-                    return
-                ui.notify("Chambre virtuelle ajoutée", type="positive")
-                await corps.refresh()
-
-            for champ in (raccourci, description, prix, mini):
-                champ.on("keydown.enter", ajouter)
-            with ui.element("div").classes("virtuelles-actions"):
-                ui.button("Ajouter une chambre virtuelle", icon="add", on_click=ajouter).props("flat dense")
+                ui.label(_prix_affiche(virtuelle["prix_defaut"])).classes("tabular-nums")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="Disponibles aujourd’hui"'):
+                ui.label("—").classes("text-ardoise")
+            with ui.element("div").classes("chambres-champ-cell").props('data-label="WuBook"'):
+                with ui.element("div"):
+                    _badge_wubook(comparaison, virtuelle=True, objet=virtuelle)
 
     def _occupations(occupations: list[dict]) -> None:
         with ui.card().props("flat bordered").classes(
@@ -1044,33 +1076,6 @@ async def parametres() -> None:
                 "flat dense color=primary"
             )
 
-    async def importer_types() -> None:
-        if not bouton_import.enabled:
-            return
-        bouton_import.disable()
-        bouton_confirmer.disable()
-        bouton_confirmer.props("loading")
-        try:
-            resultat = await run_io(mettre_a_jour_types_wubook)
-            if resultat is None:
-                return
-            nombre_types, nombre_virtuelles = resultat
-            confirmation_import.close()
-            type_nouvelle.set_value(None)
-            await corps.refresh()
-            ui.notify(
-                f"{nombre_types} type{'s' if nombre_types != 1 else ''} de chambres et "
-                f"{nombre_virtuelles} chambre{'s' if nombre_virtuelles != 1 else ''} virtuelle"
-                f"{'s' if nombre_virtuelles != 1 else ''} importés",
-                type="positive",
-            )
-        except ImportWubookImpossible as erreur:
-            ui.notify(str(erreur), type="negative")
-        finally:
-            bouton_confirmer.props(remove="loading")
-            bouton_confirmer.enable()
-            bouton_import.enable()
-
     async def ajouter_occupation() -> None:
         try:
             occupation_id = await run_io(
@@ -1123,35 +1128,38 @@ async def parametres() -> None:
         with ui.column().classes("w-full gap-4 min-w-0 chambres-conteneur"):
             with ui.column().classes("w-full gap-3 min-w-0"):
                 with ui.card().props("flat bordered").classes(
-                    "w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-3"
+                    "w-full max-w-full min-w-0 rounded-lg px-3 sm:px-4 py-3 gap-2"
                 ):
                     ui.label("Types de chambre").classes("text-sm font-semibold")
-                    ui.label(
-                        "La mise à jour remplace tous les types et toutes les chambres virtuelles "
-                        "par les données WuBook."
-                    ).classes("text-sm text-ardoise")
-                    with ui.dialog().props("persistent") as confirmation_import, ui.card().classes(
-                        "w-full max-w-xl gap-3 p-4 sm:p-5"
-                    ):
-                        ui.label("Remplacer le catalogue local ?").classes("text-lg font-semibold")
-                        ui.label(
-                            "Les types de chambres et les chambres virtuelles existants seront supprimés puis "
-                            "remplacés par ceux de WuBook. Les modifications locales seront écrasées."
-                        )
-                        ui.label(
-                            "Les chambres physiques sont conservées. Leurs affectations sont rétablies par wubook_id ; "
-                            "un type absent de WuBook ou sans wubook_id sera désaffecté."
-                        )
-                        ui.label(
-                            "Les affectations des chambres virtuelles sont rétablies par wubook_id ; "
-                            "celles absentes de WuBook ou sans wubook_id seront désaffectées."
-                        )
-                        with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
-                            ui.button("Annuler", on_click=confirmation_import.close).props("flat")
-                            bouton_confirmer = ui.button("Remplacer et importer", on_click=importer_types)
-                    bouton_import = ui.button(
-                        "Mettre à jour les types de chambres de WuBook", icon="sync", on_click=confirmation_import.open
-                    ).classes("w-full sm:w-auto self-start")
+                    with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                        ui.button(
+                            "Ajouter un type",
+                            icon="add",
+                            on_click=lambda: ouvrir_fiche(ouvrir_fiche_type, None, recharger),
+                        ).mark("ajouter-type")
+                        if relie:
+                            bouton_lire_types = (
+                                ui.button(
+                                    "Télécharger depuis WuBook",
+                                    icon="cloud_download",
+                                    on_click=lambda: lire_types(),
+                                )
+                                .props("outline")
+                                .tooltip("Vos modifications sont conservées.")
+                                .mark("lire-types-wubook")
+                            )
+                            bouton_synchro_types = ui.button(
+                                "Synchroniser",
+                                icon="sync",
+                                on_click=synchroniser_types,
+                            ).mark("synchroniser-types")
+                            zone_etat_types = ui.row().classes("items-center gap-2 no-wrap min-w-0")
+                    texte_erreur_types = (
+                        ui.label()
+                        .classes("text-sm text-negative [overflow-wrap:anywhere]")
+                        .mark("erreur-types-wubook")
+                    )
+                    texte_erreur_types.set_visibility(False)
                 slot_types = ui.column().classes("w-full min-w-0")
             with ui.column().classes("w-full gap-3 min-w-0"):
                 with ui.card().props("flat bordered").classes(
@@ -1210,66 +1218,9 @@ async def parametres() -> None:
                         )
                 slot_chambres = ui.column().classes("w-full min-w-0")
         await corps()
+        if relie:
+            background_tasks.create(verifier_types_auto(), context=page_courante)
         ui.timer(30, actualiser_disponibilites, immediate=False).mark("actualisation-disponibilites")
-
-
-def _champ_raccourci(valeur: str) -> ui.input:
-    return ui.input(value=valeur).props("dense maxlength=4").classes("w-full min-w-0")
-
-
-def _champ_prix(valeur: float | None) -> ui.number:
-    return (
-        ui.number(value=valeur, min=0, precision=2, step=0.01, format="%.2f", suffix="€")
-        .props("dense")
-        .classes("w-full min-w-0")
-    )
-
-
-def _prix_saisi(valeur: float | None) -> float | None:
-    if valeur is None or valeur == "":
-        return None
-    return float(valeur)
-
-
-def _virtuelle_inchangee(
-    ligne: dict, raccourci: str | None, prix: float | None, mini: float | None, description: str | None
-) -> bool:
-    saisi, saisi_mini = _prix_saisi(prix), _prix_saisi(mini)
-    return (
-        (raccourci or "").strip() == ligne["nom_raccourci"]
-        and (description or "").strip() == ligne["description"]
-        and saisi is not None
-        and saisi_mini is not None
-        and round(saisi, 2) == round(float(ligne["prix_defaut"]), 2)
-        and round(saisi_mini, 2) == round(float(ligne["prix_mini"]), 2)
-    )
-
-
-def _prix(valeur: float) -> ui.number:
-    return (
-        ui.number(value=valeur, min=0, precision=2, step=0.01, format="%.2f", suffix="€")
-        .props(_CHAMP, remove="outlined")
-        .classes(_CHAMP_CLASSES)
-    )
-
-
-def _type_inchange(
-    ligne: dict,
-    libelle: str | None,
-    raccourci: str | None,
-    prix: float | None,
-    mini: float | None,
-    channel: bool | None,
-    description: str | None,
-) -> bool:
-    return (
-        (libelle or "").strip() == ligne["libelle"]
-        and (description or "").strip() == ligne["description"]
-        and ((raccourci or "").strip() or None) == ligne["nom_raccourci"]
-        and round(float(prix or 0), 2) == round(float(ligne["prix_defaut"]), 2)
-        and round(float(mini or 0), 2) == round(float(ligne["prix_mini"]), 2)
-        and bool(channel) == ligne["channel_manager_uniquement"]
-    )
 
 
 async def _faits_etablissement() -> None:

@@ -10,7 +10,6 @@ import os
 import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterator, Sequence
-from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
@@ -28,7 +27,6 @@ from ma_receptionniste.models import (
     PlanTarifaire,
     PrixJournalier,
     TypePlanTarifaire,
-    VariationChambre,
 )
 from ma_receptionniste.tarifs import (
     LignePrix,
@@ -44,12 +42,18 @@ from ma_receptionniste.tarifs import (
     periode_tarifs,
 )
 from ma_receptionniste.tenant import contexte_hotel, exiger_hotel_id, hotel_id_courant
-from ma_receptionniste.wired import PLAN_PARITE, ChambreWired, ClientWired, ErreurWired, PlanWired
+from ma_receptionniste.types_wubook import (
+    DELAI_VERIFICATION,
+    DifferencesPerimees,
+    SynchronisationImpossible,
+    client_wubook,
+    enregistrer_chambres,
+    message_envoi_interdit,
+)
+from ma_receptionniste.wired import PLAN_PARITE, ChambreWired, ClientWired, PlanWired
 from ma_receptionniste.wubook import ImportWubookImpossible, identifiants_wubook_hotel
 
 NOM_PARITE = "Parité WuBook"
-# WuBook limite les lectures par jour : au-delà de ce délai, la page vérifie d'elle-même les différences.
-DELAI_VERIFICATION = timedelta(minutes=30)
 # WuBook accepte 16 000 prix par appel, et 4 380 jours par chambre en trois minutes.
 MAX_PRIX_PAR_APPEL = 15_000
 MAX_JOURS_PAR_CHAMBRE = 4_380
@@ -104,14 +108,6 @@ class EtatSyncTarifs:
     dernier_envoi_le: datetime | None
     dernier_resultat: ResultatEnvoiAutoTarifs | None
     derniere_erreur: str | None
-
-
-class SynchronisationImpossible(ValueError):
-    """L'échange avec WuBook a échoué ou n'est pas permis."""
-
-
-class DifferencesPerimees(SynchronisationImpossible):
-    """Les différences ne sont plus celles que l'utilisateur a vues : il doit les relire avant de décider."""
 
 
 class NatureEcartPlan(StrEnum):
@@ -344,25 +340,6 @@ class _Lecture:
     prix: dict[int, dict[int, list[int]]]
 
 
-@contextmanager
-def _client_wubook() -> Iterator[ClientWired]:
-    """Connexion exclusive : deux échanges simultanés pour un même hôtel se marcheraient dessus."""
-    try:
-        identifiants = identifiants_wubook_hotel()
-    except ImportWubookImpossible as erreur:
-        raise SynchronisationImpossible(str(erreur)) from erreur
-    if identifiants is None:
-        raise SynchronisationImpossible("Renseignez le code établissement et la clé API WuBook dans les paramètres.")
-    try:
-        with verrou_distribue(f"wubook:tarifs:{exiger_hotel_id()}", ttl_secondes=300, attente_max=2.0):
-            with ClientWired(*identifiants) as client:
-                yield client
-    except TimeoutError as erreur:
-        raise SynchronisationImpossible("Une synchronisation des tarifs est déjà en cours.") from erreur
-    except ErreurWired as erreur:
-        raise SynchronisationImpossible(str(erreur)) from erreur
-
-
 def _lire_prix(
     client: ClientWired,
     plan_wubook_id: int,
@@ -397,41 +374,6 @@ def _lire(client: ClientWired) -> _Lecture:
         if plan.type_plan == TypePlanTarifaire.journalier
     }
     return _Lecture(debut, fin, chambres, plans, prix)
-
-
-def _enregistrer_chambres(session: Session, lues: list[ChambreWired]) -> dict[int, ChambreTarif]:
-    locales = {chambre.wubook_id: chambre for chambre in chambres_tarifs(session)}
-    identifiants = [lue.id for lue in lues]
-    # Une chambre virtuelle se range après la chambre réelle dont elle partage la disponibilité.
-    rangees = sorted(
-        lues,
-        key=lambda lue: (
-            identifiants.index(lue.parent_id if lue.parent_id in identifiants else lue.id),
-            lue.parent_id is not None,
-            identifiants.index(lue.id),
-        ),
-    )
-    chambres = {}
-    for position, lue in enumerate(rangees):
-        chambre = locales.pop(lue.id, None) or ChambreTarif(wubook_id=lue.id, nom=lue.nom)
-        chambre.nom = lue.nom
-        chambre.parent_wubook_id = lue.parent_id
-        chambre.ancrage_wubook_id = lue.ancrage_id
-        chambre.prix_mini_centimes = lue.prix_mini_centimes
-        chambre.prix_maxi_centimes = lue.prix_maxi_centimes
-        chambre.position = position
-        session.add(chambre)
-        chambres[lue.id] = chambre
-    for disparue in locales.values():
-        session.delete(disparue)
-    session.flush()
-    ancrees = [chambre.id for chambre in chambres.values() if chambre.ancrage_wubook_id is not None]
-    session.execute(
-        sa.delete(VariationChambre).where(
-            sa.or_(VariationChambre.chambre_id.in_(ancrees), VariationChambre.reference_id.in_(ancrees))
-        )
-    )
-    return chambres
 
 
 def _enregistrer_plans(session: Session, lus: list[PlanWired]) -> dict[int, PlanTarifaire]:
@@ -496,7 +438,7 @@ def _enregistrer_prix(
 
 def _enregistrer(lecture: _Lecture) -> None:
     with get_session() as session:
-        chambres = _enregistrer_chambres(session, lecture.chambres)
+        chambres = enregistrer_chambres(session, lecture.chambres)
         plans = _enregistrer_plans(session, lecture.plans)
         for plan_wubook_id, prix in lecture.prix.items():
             plan_id = plans[plan_wubook_id].id
@@ -516,7 +458,7 @@ def verification_necessaire() -> bool:
 
 def lire_wubook() -> ResultatLecture:
     """Lit les chambres réelles et virtuelles, les plans tarifaires et les prix. Garde les modifications d'ici."""
-    with _client_wubook() as client:
+    with client_wubook() as client:
         lecture = _lire(client)
         _enregistrer(lecture)
     virtuelles = sum(chambre.parent_id is not None for chambre in lecture.chambres)
@@ -579,16 +521,6 @@ def telecharger(choix: Comparaison) -> None:
         session.commit()
 
 
-def message_envoi_interdit() -> str | None:
-    """Seule l'instance de production peut écrire sur WuBook, comme pour les disponibilités."""
-    if upload_disponibilites_autorise():
-        return None
-    return (
-        f"Instance « {environnement_instance()} » : l'envoi vers WuBook est désactivé "
-        "(APP_ENV=prod requis dans .env). Le téléchargement reste possible."
-    )
-
-
 def envoyer(choix: Comparaison) -> ResultatEnvoi:
     """Écrit sur WuBook les différences choisies, puis relit les prix pour vérifier.
 
@@ -597,7 +529,7 @@ def envoyer(choix: Comparaison) -> ResultatEnvoi:
     """
     if (interdit := message_envoi_interdit()) is not None:
         raise SynchronisationImpossible(interdit)
-    with _client_wubook() as client:
+    with client_wubook() as client:
         _enregistrer(_lire(client))
         with get_session() as session:
             _exiger_a_jour(session, choix)
@@ -1216,7 +1148,7 @@ def executer_sync_auto_tarifs_en_attente(*, forcer: bool = False) -> ResultatEnv
     envoyes: dict[int, set[tuple[int, date]]] = {}
     nb_prix = 0
     try:
-        with _client_wubook() as client:
+        with client_wubook() as client:
             for plan_id, cellules in sorted(lot.items()):
                 nb_prix += _envoyer_prix(client, plan_id, cellules, combler_trous=False)
                 envoyes[plan_id] = cellules

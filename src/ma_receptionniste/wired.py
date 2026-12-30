@@ -8,27 +8,59 @@ import math
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from http.client import HTTPException
 from typing import Any
 from xmlrpc.client import Error as XmlRpcError
 from xmlrpc.client import SafeTransport, ServerProxy, Transport
 
-from ma_receptionniste.models import TypePlanTarifaire
+from ma_receptionniste.models import NatureHebergement, TypePlanTarifaire
 
 URL_WIRED = "https://wired.wubook.net/xrws/"
 DELAI_SECONDES = 60.0
 PLAN_PARITE = 0
+PENSION_ENVOYEE = "nb"
 # Au-delà, WuBook bloque les envois : nombre de jours modifiés par chambre en une seconde.
 MAX_JOURS_PAR_SECONDE = 1_460
 
+_CLES_CHAMBRE_WIRED = frozenset(
+    {
+        "id",
+        "name",
+        "shortname",
+        "occupancy",
+        "men",
+        "children",
+        "subroom",
+        "anchorate",
+        "price",
+        "availability",
+        "board",
+        "boards",
+        "woodoo",
+        "dec_avail",
+        "min_price",
+        "max_price",
+        "rtype",
+        "rtype_name",
+        "names",
+        "descriptions",
+    }
+)
+_NATURES_PAR_RTYPE: dict[int, NatureHebergement] = dict(enumerate(NatureHebergement, start=1))
+_RTYPE_PAR_NATURE: dict[NatureHebergement, int] = {nature: code for code, nature in _NATURES_PAR_RTYPE.items()}
+
 _EXPLICATIONS = {
     -1: "le token ou le code établissement (lcode) est refusé",
+    -9: "cette chambre n'existe pas sur WuBook",
     -10: "le code établissement (lcode) ne correspond pas au token",
+    -11: "ce nom raccourci est déjà utilisé par une autre chambre",
+    -12: "cette chambre est utilisée par une offre spéciale, un canal de vente, un prix ancré ou un forfait",
     -15: "ce plan tarifaire est utilisé par un canal de vente",
     -18: "trop de prix envoyés en une seule fois",
     -19: "une date est déjà passée",
+    -24: "WuBook accepte 80 types de chambres au maximum",
     -29: "ce plan tarifaire n'existe pas",
 }
 
@@ -49,6 +81,18 @@ class ChambreWired:
     ancrage_id: int | None = None
     prix_mini_centimes: int = 0
     prix_maxi_centimes: int = 0
+    nom_raccourci: str = ""
+    capacite: int = 0
+    enfants: int = 0
+    prix_defaut_centimes: int = 0
+    disponibilite: int = 0
+    baisse_disponibilite: int = 0
+    channel_manager_uniquement: bool = False
+    nature: NatureHebergement | None = None
+    pensions: dict[str, Any] = field(default_factory=dict)
+    noms: dict[str, Any] = field(default_factory=dict)
+    descriptions: dict[str, Any] = field(default_factory=dict)
+    champs_inconnus: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +128,35 @@ def _centiemes(valeur: Any, methode: str) -> int:
     if not math.isfinite(nombre):
         raise _reponse_inattendue(methode)
     return round(nombre * 100)
+
+
+def _booleen(valeur: Any, methode: str) -> bool:
+    if isinstance(valeur, bool):
+        return valeur
+    return bool(_entier(valeur or 0, methode))
+
+
+def _dictionnaire_chambre(ligne: dict[str, Any], cle: str, inconnus: set[str]) -> dict[str, Any]:
+    valeur = ligne.get(cle)
+    if not valeur:
+        return {}
+    if isinstance(valeur, dict):
+        return dict(valeur)
+    inconnus.add(cle)
+    return {}
+
+
+def _rtype(nature: NatureHebergement | None) -> int:
+    return _RTYPE_PAR_NATURE[nature] if nature is not None else 1
+
+
+def _refuser_si_champs_inconnus(chambre: ChambreWired) -> None:
+    if chambre.champs_inconnus:
+        champs = ", ".join(chambre.champs_inconnus)
+        raise ErreurWired(
+            f"« {chambre.nom} » contient une information que l'application ne sait pas renvoyer à WuBook "
+            f"({champs}). Rien n'a été envoyé pour ne pas l'effacer."
+        )
 
 
 def _variation_wired(variation: int, pourcent: bool) -> tuple[int, float]:
@@ -143,7 +216,7 @@ class ClientWired:
 
     def fetch_rooms(self) -> list[ChambreWired]:
         methode = "fetch_rooms"
-        lignes = self._appeler(methode)
+        lignes = self._appeler(methode, 1)
         if not isinstance(lignes, list):
             raise _reponse_inattendue(methode)
         chambres = []
@@ -151,6 +224,14 @@ class ClientWired:
             if not isinstance(ligne, dict):
                 raise _reponse_inattendue(methode)
             identifiant = _entier(ligne.get("id"), methode)
+            inconnus = {str(cle) for cle in ligne if cle not in _CLES_CHAMBRE_WIRED}
+            code_rtype = _entier(ligne.get("rtype") or 0, methode)
+            nature = _NATURES_PAR_RTYPE.get(code_rtype) if code_rtype else None
+            if code_rtype and nature is None:
+                inconnus.add("rtype")
+            pensions = _dictionnaire_chambre(ligne, "boards", inconnus)
+            noms = _dictionnaire_chambre(ligne, "names", inconnus)
+            descriptions = _dictionnaire_chambre(ligne, "descriptions", inconnus)
             chambres.append(
                 ChambreWired(
                     id=identifiant,
@@ -159,9 +240,129 @@ class ClientWired:
                     ancrage_id=_entier(ligne.get("anchorate") or 0, methode) or None,
                     prix_mini_centimes=_centiemes(ligne.get("min_price") or 0, methode),
                     prix_maxi_centimes=_centiemes(ligne.get("max_price") or 0, methode),
+                    nom_raccourci=str(ligne.get("shortname") or "").strip(),
+                    capacite=_entier(ligne.get("occupancy") or 0, methode),
+                    enfants=_entier(ligne.get("children") or 0, methode),
+                    prix_defaut_centimes=_centiemes(ligne.get("price") or 0, methode),
+                    disponibilite=_entier(ligne.get("availability") or 0, methode),
+                    baisse_disponibilite=_entier(ligne.get("dec_avail") or 0, methode),
+                    channel_manager_uniquement=_booleen(ligne.get("woodoo"), methode),
+                    nature=nature,
+                    pensions=pensions,
+                    noms=noms,
+                    descriptions=descriptions,
+                    champs_inconnus=tuple(sorted(inconnus)),
                 )
             )
         return chambres
+
+    def new_room(self, chambre: ChambreWired) -> int:
+        return _entier(
+            self._appeler(
+                "new_room",
+                int(chambre.channel_manager_uniquement),
+                chambre.nom,
+                chambre.capacite,
+                chambre.prix_defaut_centimes / 100,
+                chambre.disponibilite,
+                chambre.nom_raccourci,
+                PENSION_ENVOYEE,
+                dict(chambre.noms),
+                dict(chambre.descriptions),
+                dict(chambre.pensions),
+                _rtype(chambre.nature),
+                chambre.prix_mini_centimes / 100,
+                chambre.prix_maxi_centimes / 100,
+            ),
+            "new_room",
+        )
+
+    def new_virtual_room(self, chambre: ChambreWired) -> int:
+        return _entier(
+            self._appeler(
+                "new_virtual_room",
+                chambre.parent_id or 0,
+                int(chambre.channel_manager_uniquement),
+                chambre.nom,
+                chambre.capacite,
+                chambre.enfants,
+                chambre.prix_defaut_centimes / 100,
+                chambre.nom_raccourci,
+                PENSION_ENVOYEE,
+                dict(chambre.noms),
+                dict(chambre.descriptions),
+                dict(chambre.pensions),
+                chambre.baisse_disponibilite,
+                chambre.prix_mini_centimes / 100,
+                chambre.prix_maxi_centimes / 100,
+            ),
+            "new_virtual_room",
+        )
+
+    def mod_room(self, chambre: ChambreWired) -> None:
+        _refuser_si_champs_inconnus(chambre)
+        self._appeler(
+            "mod_room",
+            chambre.id,
+            chambre.nom,
+            chambre.capacite,
+            chambre.prix_defaut_centimes / 100,
+            chambre.disponibilite,
+            chambre.nom_raccourci,
+            PENSION_ENVOYEE,
+            dict(chambre.noms),
+            dict(chambre.descriptions),
+            dict(chambre.pensions),
+            chambre.prix_mini_centimes / 100,
+            chambre.prix_maxi_centimes / 100,
+            _rtype(chambre.nature),
+            int(chambre.channel_manager_uniquement),
+        )
+
+    def mod_virtual_room(self, chambre: ChambreWired) -> None:
+        _refuser_si_champs_inconnus(chambre)
+        self._appeler(
+            "mod_virtual_room",
+            chambre.id,
+            chambre.nom,
+            chambre.capacite,
+            chambre.enfants,
+            chambre.prix_defaut_centimes / 100,
+            chambre.nom_raccourci,
+            PENSION_ENVOYEE,
+            dict(chambre.noms),
+            dict(chambre.descriptions),
+            dict(chambre.pensions),
+            chambre.baisse_disponibilite,
+            chambre.prix_mini_centimes / 100,
+            chambre.prix_maxi_centimes / 100,
+            int(chambre.channel_manager_uniquement),
+        )
+
+    def del_room(self, chambre_id: int) -> None:
+        self._appeler("del_room", chambre_id)
+
+    # Suppléments
+
+    def fetch_opportunities(self) -> list[tuple[int, str]]:
+        methode = "fetch_opportunities"
+        lignes = self._appeler(methode)
+        if not isinstance(lignes, list):
+            raise _reponse_inattendue(methode)
+        supplements: list[tuple[int, str]] = []
+        for ligne in lignes:
+            if not isinstance(ligne, dict):
+                raise _reponse_inattendue(methode)
+            extra = ligne.get("extra")
+            if extra not in (0, 1):
+                raise _reponse_inattendue(methode)
+            if extra == 0:
+                continue
+            identifiant, nom = ligne.get("oid"), ligne.get("name")
+            if type(identifiant) is not int or identifiant <= 0 or not isinstance(nom, str) or not nom.strip():
+                raise _reponse_inattendue(methode)
+            supplements.append((identifiant, nom.strip()))
+        return supplements
 
     # Plans tarifaires
 

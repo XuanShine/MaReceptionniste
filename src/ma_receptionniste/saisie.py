@@ -1,3 +1,4 @@
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from ma_receptionniste.models import (
     CategorieComptable,
     CategorieProduit,
     Chambre,
+    ChambreTarif,
     ChambreVirtuelle,
     Client,
     Consommation,
@@ -55,6 +57,7 @@ from ma_receptionniste.models import (
     LienPaiement,
     ModeCalculTaxeSejour,
     ModePaiement,
+    NatureHebergement,
     OccupationChambre,
     Produit,
     Reglement,
@@ -67,6 +70,7 @@ from ma_receptionniste.models import (
     StatutReservation,
     TypeChambre,
 )
+from ma_receptionniste.photos_types import cles_photos, effacer_fichiers
 from ma_receptionniste.sejours import (
     INCHANGE,
     SejourInvalide,
@@ -135,10 +139,19 @@ def creer_type_chambre(
     prix_defaut: float = 0,
     prix_mini: float = 0,
     channel_manager_uniquement: bool = False,
+    description: str = "",
+    capacite: int | None = None,
+    prix_maxi: float | None = None,
+    nature: NatureHebergement | str | None = None,
 ) -> int:
     propre = _exiger_libelle(libelle)
     raccourci = _exiger_raccourci(nom_raccourci)
     defaut, mini = _exiger_prix(prix_defaut), _exiger_prix(prix_mini)
+    maxi = _exiger_prix_optionnel(prix_maxi)
+    _verifier_borne_prix(mini, maxi)
+    capacite_propre = _exiger_capacite(capacite)
+    nature_propre = _exiger_nature(nature)
+    description_propre = (description or "").strip()
     with get_session() as session:
         if _type_existe(session, propre):
             raise CatalogueInvalide("Ce type existe déjà")
@@ -146,9 +159,13 @@ def creer_type_chambre(
             raise CatalogueInvalide("Ce nom raccourci existe déjà")
         type_chambre = TypeChambre(
             libelle=propre,
+            description=description_propre,
             nom_raccourci=raccourci,
+            capacite=capacite_propre,
             prix_defaut=defaut,
             prix_mini=mini,
+            prix_maxi=maxi,
+            nature=nature_propre,
             channel_manager_uniquement=channel_manager_uniquement,
         )
         session.add(type_chambre)
@@ -165,33 +182,56 @@ def enregistrer_type_chambre(
     channel_manager_uniquement: bool,
     *,
     description: str | None = None,
+    capacite: Any = INCHANGE,
+    prix_maxi: Any = INCHANGE,
+    nature: Any = INCHANGE,
 ) -> bool:
     propre = _exiger_libelle(libelle)
     raccourci = _exiger_raccourci(nom_raccourci)
     defaut, mini = _exiger_prix(prix_defaut), _exiger_prix(prix_mini)
+    capacite_saisie = INCHANGE if capacite is INCHANGE else _exiger_capacite(capacite)
+    maxi_saisi = INCHANGE if prix_maxi is INCHANGE else _exiger_prix_optionnel(prix_maxi)
+    nature_saisie = INCHANGE if nature is INCHANGE else _exiger_nature(nature)
     with get_session() as session:
         type_chambre = session.get(TypeChambre, type_chambre_id)
         if type_chambre is None:
             raise CatalogueInvalide("Ce type est introuvable")
         description_propre = type_chambre.description if description is None else description.strip()
+        capacite_finale = type_chambre.capacite if capacite_saisie is INCHANGE else capacite_saisie
+        maxi_final = type_chambre.prix_maxi if maxi_saisi is INCHANGE else maxi_saisi
+        nature_actuelle = (
+            NatureHebergement(str(type_chambre.nature)) if type_chambre.nature is not None else None
+        )
+        nature_finale = nature_actuelle if nature_saisie is INCHANGE else nature_saisie
+        _verifier_borne_prix(mini, maxi_final)
         if (
             type_chambre.libelle == propre
             and type_chambre.description == description_propre
             and type_chambre.nom_raccourci == raccourci
+            and type_chambre.capacite == capacite_finale
             and type_chambre.prix_defaut == defaut
             and type_chambre.prix_mini == mini
+            and type_chambre.prix_maxi == maxi_final
+            and nature_actuelle == nature_finale
             and bool(type_chambre.channel_manager_uniquement) == bool(channel_manager_uniquement)
         ):
             return False
         if type_chambre.libelle != propre and _type_existe(session, propre):
             raise CatalogueInvalide("Ce type existe déjà")
-        if raccourci is not None and raccourci != type_chambre.nom_raccourci and _raccourci_existe(session, raccourci):
+        if (
+            raccourci is not None
+            and raccourci != type_chambre.nom_raccourci
+            and _raccourci_existe(session, raccourci, sauf_type_id=type_chambre.id)
+        ):
             raise CatalogueInvalide("Ce nom raccourci existe déjà")
         type_chambre.libelle = propre
         type_chambre.description = description_propre
         type_chambre.nom_raccourci = raccourci
+        type_chambre.capacite = capacite_finale
         type_chambre.prix_defaut = defaut
         type_chambre.prix_mini = mini
+        type_chambre.prix_maxi = maxi_final
+        type_chambre.nature = nature_finale
         type_chambre.channel_manager_uniquement = channel_manager_uniquement
         session.add(type_chambre)
         _commit_type(session)
@@ -213,20 +253,42 @@ def renommer_type_chambre(type_chambre_id: int, libelle: str) -> bool:
         return True
 
 
-def supprimer_type_chambre(type_chambre_id: int) -> None:
+def supprimer_type_chambre(type_chambre_id: int) -> bool:
+    cles: list[str] = []
     with get_session() as session:
         type_chambre = session.get(TypeChambre, type_chambre_id)
         if type_chambre is None:
             raise CatalogueInvalide("Ce type est introuvable")
+        connu = _connu_wubook(session, type_chambre.wubook_id)
         if _chambre_cite(session, Chambre.type_chambre_id, type_chambre_id):
             raise CatalogueInvalide("Ce type est utilisé par une chambre")
-        if _virtuelle_cite(session, type_chambre_id):
+        if _virtuelle_cite(session, type_chambre_id, ignorer_a_supprimer=connu):
             raise CatalogueInvalide("Ce type est utilisé par une chambre virtuelle")
         sejour = select(Sejour.id).where(Sejour.type_chambre_id == type_chambre_id).limit(1)
         if session.exec(sejour).first() is not None:
             raise CatalogueInvalide("Ce type est utilisé par un séjour")
+        if connu:
+            type_chambre.a_supprimer = True
+            session.add(type_chambre)
+            session.commit()
+            return False
+        cles = cles_photos(session, type_chambre_id)
         session.delete(type_chambre)
         _commit_utilise(session, "Ce type est utilisé par une chambre ou un séjour")
+    if cles:
+        effacer_fichiers(cles)
+    return True
+
+
+def annuler_suppression_type_chambre(type_chambre_id: int) -> None:
+    with get_session() as session:
+        type_chambre = session.get(TypeChambre, type_chambre_id)
+        if type_chambre is None:
+            raise CatalogueInvalide("Ce type est introuvable")
+        if type_chambre.a_supprimer:
+            type_chambre.a_supprimer = False
+            session.add(type_chambre)
+            session.commit()
 
 
 def creer_chambre_virtuelle(
@@ -236,20 +298,43 @@ def creer_chambre_virtuelle(
     prix_mini: float | str | None,
     *,
     description: str = "",
+    nom: str | None = None,
+    capacite: int | None = None,
+    enfants: int | None = None,
+    baisse_disponibilite: int | None = None,
+    prix_maxi: float | None = None,
+    channel_manager_uniquement: bool | None = None,
 ) -> int:
     raccourci = _exiger_raccourci_obligatoire(nom_raccourci)
     defaut, mini = _exiger_prix_present(prix_defaut), _exiger_prix_present(prix_mini)
+    maxi = _exiger_prix_optionnel(prix_maxi)
+    _verifier_borne_prix(mini, maxi)
+    nom_propre = _vide(nom)
+    capacite_propre = _exiger_capacite(capacite)
+    enfants_propres = _exiger_enfants(enfants)
+    _verifier_enfants_capacite(enfants_propres, capacite_propre)
+    baisse_propre = _exiger_baisse_disponibilite(baisse_disponibilite)
+    channel_propre = None if channel_manager_uniquement is None else bool(channel_manager_uniquement)
     with get_session() as session:
-        if session.get(TypeChambre, type_chambre_id) is None:
+        type_chambre = session.get(TypeChambre, type_chambre_id)
+        if type_chambre is None:
             raise CatalogueInvalide("Ce type est introuvable")
-        if _raccourci_virtuel_existe(session, raccourci):
+        if type_chambre.a_supprimer:
+            raise CatalogueInvalide("Ce type est marqué à supprimer")
+        if _raccourci_existe(session, raccourci):
             raise CatalogueInvalide("Ce nom raccourci existe déjà")
         virtuelle = ChambreVirtuelle(
             type_chambre_id=type_chambre_id,
-            description=description.strip(),
+            description=(description or "").strip(),
+            nom=nom_propre,
             nom_raccourci=raccourci,
+            capacite=capacite_propre,
+            enfants=enfants_propres,
+            baisse_disponibilite=baisse_propre,
             prix_defaut=defaut,
             prix_mini=mini,
+            prix_maxi=maxi,
+            channel_manager_uniquement=channel_propre,
         )
         session.add(virtuelle)
         _commit_type(session)
@@ -263,39 +348,98 @@ def enregistrer_chambre_virtuelle(
     prix_mini: float | str | None,
     *,
     description: str | None = None,
+    nom: Any = INCHANGE,
+    capacite: Any = INCHANGE,
+    enfants: Any = INCHANGE,
+    baisse_disponibilite: Any = INCHANGE,
+    prix_maxi: Any = INCHANGE,
+    channel_manager_uniquement: Any = INCHANGE,
 ) -> bool:
     raccourci = _exiger_raccourci_obligatoire(nom_raccourci)
     defaut, mini = _exiger_prix_present(prix_defaut), _exiger_prix_present(prix_mini)
+    nom_saisi = INCHANGE if nom is INCHANGE else _vide(nom)
+    capacite_saisie = INCHANGE if capacite is INCHANGE else _exiger_capacite(capacite)
+    enfants_saisis = INCHANGE if enfants is INCHANGE else _exiger_enfants(enfants)
+    baisse_saisie = INCHANGE if baisse_disponibilite is INCHANGE else _exiger_baisse_disponibilite(baisse_disponibilite)
+    maxi_saisi = INCHANGE if prix_maxi is INCHANGE else _exiger_prix_optionnel(prix_maxi)
+    channel_saisi = (
+        INCHANGE
+        if channel_manager_uniquement is INCHANGE
+        else (None if channel_manager_uniquement is None else bool(channel_manager_uniquement))
+    )
     with get_session() as session:
         virtuelle = session.get(ChambreVirtuelle, chambre_virtuelle_id)
         if virtuelle is None:
             raise CatalogueInvalide("Cette chambre virtuelle est introuvable")
         description_propre = virtuelle.description if description is None else description.strip()
+        nom_final = virtuelle.nom if nom_saisi is INCHANGE else nom_saisi
+        capacite_finale = virtuelle.capacite if capacite_saisie is INCHANGE else capacite_saisie
+        enfants_finals = virtuelle.enfants if enfants_saisis is INCHANGE else enfants_saisis
+        baisse_finale = virtuelle.baisse_disponibilite if baisse_saisie is INCHANGE else baisse_saisie
+        maxi_final = virtuelle.prix_maxi if maxi_saisi is INCHANGE else maxi_saisi
+        channel_final = virtuelle.channel_manager_uniquement if channel_saisi is INCHANGE else channel_saisi
+        _verifier_borne_prix(mini, maxi_final)
+        _verifier_enfants_capacite(enfants_finals, capacite_finale)
         if (
             virtuelle.nom_raccourci == raccourci
             and virtuelle.description == description_propre
+            and virtuelle.nom == nom_final
+            and virtuelle.capacite == capacite_finale
+            and virtuelle.enfants == enfants_finals
+            and virtuelle.baisse_disponibilite == baisse_finale
             and virtuelle.prix_defaut == defaut
             and virtuelle.prix_mini == mini
+            and virtuelle.prix_maxi == maxi_final
+            and virtuelle.channel_manager_uniquement == channel_final
         ):
             return False
-        if raccourci != virtuelle.nom_raccourci and _raccourci_virtuel_existe(session, raccourci, virtuelle.id):
+        if (
+            raccourci != virtuelle.nom_raccourci
+            and _raccourci_existe(session, raccourci, sauf_virtuelle_id=virtuelle.id)
+        ):
             raise CatalogueInvalide("Ce nom raccourci existe déjà")
         virtuelle.nom_raccourci = raccourci
         virtuelle.description = description_propre
+        virtuelle.nom = nom_final
+        virtuelle.capacite = capacite_finale
+        virtuelle.enfants = enfants_finals
+        virtuelle.baisse_disponibilite = baisse_finale
         virtuelle.prix_defaut = defaut
         virtuelle.prix_mini = mini
+        virtuelle.prix_maxi = maxi_final
+        virtuelle.channel_manager_uniquement = channel_final
         session.add(virtuelle)
         _commit_type(session)
         return True
 
 
-def supprimer_chambre_virtuelle(chambre_virtuelle_id: int) -> None:
+def supprimer_chambre_virtuelle(chambre_virtuelle_id: int) -> bool:
     with get_session() as session:
         virtuelle = session.get(ChambreVirtuelle, chambre_virtuelle_id)
         if virtuelle is None:
             raise CatalogueInvalide("Cette chambre virtuelle est introuvable")
+        if _connu_wubook(session, virtuelle.wubook_id):
+            virtuelle.a_supprimer = True
+            session.add(virtuelle)
+            session.commit()
+            return False
         session.delete(virtuelle)
         session.commit()
+        return True
+
+
+def annuler_suppression_chambre_virtuelle(chambre_virtuelle_id: int) -> None:
+    with get_session() as session:
+        virtuelle = session.get(ChambreVirtuelle, chambre_virtuelle_id)
+        if virtuelle is None:
+            raise CatalogueInvalide("Cette chambre virtuelle est introuvable")
+        parent = session.get(TypeChambre, virtuelle.type_chambre_id)
+        if parent is not None and parent.a_supprimer:
+            raise CatalogueInvalide("Annulez d'abord la suppression du type")
+        if virtuelle.a_supprimer:
+            virtuelle.a_supprimer = False
+            session.add(virtuelle)
+            session.commit()
 
 
 def creer_occupation_chambre(nombre_personnes: int, type_lits: str) -> int:
@@ -2304,13 +2448,67 @@ def _exiger_raccourci_obligatoire(nom_raccourci: str | None) -> str:
 
 
 def _exiger_prix(prix: float) -> float:
+    if isinstance(prix, bool):
+        raise CatalogueInvalide("Le prix ne peut pas être négatif")
     try:
         valeur = round(float(prix), 2)
     except (TypeError, ValueError) as erreur:
         raise CatalogueInvalide("Le prix ne peut pas être négatif") from erreur
-    if valeur < 0:
+    if not math.isfinite(valeur) or valeur < 0:
         raise CatalogueInvalide("Le prix ne peut pas être négatif")
     return valeur
+
+
+def _exiger_prix_optionnel(prix: float | str | None) -> float | None:
+    if prix is None or (isinstance(prix, str) and not prix.strip()):
+        return None
+    return _exiger_prix(prix)
+
+
+def _verifier_borne_prix(mini: float, maxi: float | None) -> None:
+    if maxi is not None and maxi > 0 and mini > maxi:
+        raise CatalogueInvalide("Le prix minimum dépasse le prix maximum")
+
+
+def _exiger_entier_optionnel(valeur: Any, minimum: int, message: str) -> int | None:
+    if valeur is None or (isinstance(valeur, str) and not valeur.strip()):
+        return None
+    if isinstance(valeur, bool) or not isinstance(valeur, (int, float)):
+        raise CatalogueInvalide(message)
+    flottant = float(valeur)
+    if not math.isfinite(flottant) or not flottant.is_integer() or int(flottant) < minimum:
+        raise CatalogueInvalide(message)
+    return int(flottant)
+
+
+def _exiger_capacite(valeur: Any) -> int | None:
+    return _exiger_entier_optionnel(valeur, 1, "La capacité doit être un entier d'au moins 1")
+
+
+def _exiger_enfants(valeur: Any) -> int | None:
+    return _exiger_entier_optionnel(valeur, 0, "Le nombre d'enfants doit être un entier positif ou nul")
+
+
+def _verifier_enfants_capacite(enfants: int | None, capacite: int | None) -> None:
+    if enfants is not None and capacite is not None and enfants >= capacite:
+        raise CatalogueInvalide("Le nombre d'enfants doit être inférieur à la capacité")
+
+
+def _exiger_baisse_disponibilite(valeur: Any) -> int | None:
+    return _exiger_entier_optionnel(valeur, 0, "La baisse de disponibilité doit être un entier positif ou nul")
+
+
+def _exiger_nature(valeur: Any) -> NatureHebergement | None:
+    if valeur is None or (isinstance(valeur, str) and not valeur.strip()):
+        return None
+    if isinstance(valeur, NatureHebergement):
+        return valeur
+    if isinstance(valeur, str):
+        try:
+            return NatureHebergement(valeur.strip())
+        except ValueError as erreur:
+            raise CatalogueInvalide("Cette nature d'hébergement n'est pas reconnue") from erreur
+    raise CatalogueInvalide("Cette nature d'hébergement n'est pas reconnue")
 
 
 def _exiger_prix_present(prix: float | str | None) -> float:
@@ -2357,22 +2555,37 @@ def _type_existe(session: Session, libelle: str) -> bool:
     return session.exec(select(TypeChambre.id).where(TypeChambre.libelle == libelle)).first() is not None
 
 
-def _raccourci_existe(session: Session, nom_raccourci: str) -> bool:
-    return session.exec(select(TypeChambre.id).where(TypeChambre.nom_raccourci == nom_raccourci)).first() is not None
+def _raccourci_existe(
+    session: Session,
+    nom_raccourci: str,
+    *,
+    sauf_type_id: int | None = None,
+    sauf_virtuelle_id: int | None = None,
+) -> bool:
+    requete_type = select(TypeChambre.id).where(TypeChambre.nom_raccourci == nom_raccourci)
+    if sauf_type_id is not None:
+        requete_type = requete_type.where(TypeChambre.id != sauf_type_id)
+    if session.exec(requete_type.limit(1)).first() is not None:
+        return True
+    requete_virtuelle = select(ChambreVirtuelle.id).where(ChambreVirtuelle.nom_raccourci == nom_raccourci)
+    if sauf_virtuelle_id is not None:
+        requete_virtuelle = requete_virtuelle.where(ChambreVirtuelle.id != sauf_virtuelle_id)
+    return session.exec(requete_virtuelle.limit(1)).first() is not None
 
 
-def _raccourci_virtuel_existe(session: Session, nom_raccourci: str, sauf: int | None = None) -> bool:
-    requete = select(ChambreVirtuelle.id).where(ChambreVirtuelle.nom_raccourci == nom_raccourci)
-    if sauf is not None:
-        requete = requete.where(ChambreVirtuelle.id != sauf)
-    return session.exec(requete).first() is not None
-
-
-def _virtuelle_cite(session: Session, type_chambre_id: int) -> bool:
+def _connu_wubook(session: Session, wubook_id: int | None) -> bool:
+    if wubook_id is None:
+        return False
     return (
-        session.exec(select(ChambreVirtuelle.id).where(ChambreVirtuelle.type_chambre_id == type_chambre_id)).first()
-        is not None
+        session.exec(select(ChambreTarif.id).where(ChambreTarif.wubook_id == wubook_id).limit(1)).first() is not None
     )
+
+
+def _virtuelle_cite(session: Session, type_chambre_id: int, *, ignorer_a_supprimer: bool = False) -> bool:
+    requete = select(ChambreVirtuelle.id).where(ChambreVirtuelle.type_chambre_id == type_chambre_id)
+    if ignorer_a_supprimer:
+        requete = requete.where(ChambreVirtuelle.a_supprimer.is_(False))
+    return session.exec(requete.limit(1)).first() is not None
 
 
 def _occupation_existe(session: Session, personnes: int, lits: str) -> bool:

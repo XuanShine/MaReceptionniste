@@ -148,7 +148,9 @@ src/ma_receptionniste/
   saisie.py                   écritures journalisées : fiche, occupant, lignes, facture
   tarifs.py                   prix par jour, plans tarifaires et variations entre chambres
   tarifs_wubook.py            lecture, comparaison, envoi et téléchargement des tarifs WuBook
-  wired.py                    client de l'API officielle de WuBook (XML-RPC), pour les tarifs
+  types_wubook.py             lecture, comparaison, envoi et téléchargement des types de chambres WuBook
+  photos_types.py             photos des types de chambres
+  wired.py                    client de l'API officielle de WuBook (XML-RPC), pour les types et les tarifs
   pages/                      paquet des pages NiceGUI
     theme.py                  palette, police, props par défaut, formats de date
     layout.py                 page(actif, titre) : menu latéral et barre de titre
@@ -167,21 +169,25 @@ Toutes les pages sauf `/login`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-p
 
 Les montants sont stockés en centimes entiers et affichés par `format_euros` (`13764` donne `137,64 €`).
 
-## Import des types de chambres Wubook
+## Types de chambres synchronisés avec WuBook
 
-Définissez `WUBOOK_TOKEN` et `WUBOOK_LCODE` dans l'environnement (ou dans un fichier `.env`, chargé par le
-client Wubook), puis ouvrez **Paramètres → Gestions Chambre → Mettre à jour les types de chambres de Wubook**.
+**Paramètres → Gestion des chambres** gère les types de chambres et leurs chambres virtuelles, avec une fiche par type
+(capacité, nature, prix, photos…). Elle appelle directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html),
+sans le paquet Python `wubook`.
 
-Après confirmation, le catalogue local est remplacé par `HandlingRooms.fetch_rooms()` :
-les chambres standard deviennent des types de chambres, et les chambres virtuelles sont rattachées via `subroom`
-(pas via `anchorate`, qui est le parent tarifaire). Les identifiants Wubook, noms/raccourcis, prix par défaut,
-prix minimum et indicateurs Channel Manager des types sont importés.
+1. **Télécharger depuis WuBook** lit les types sans écraser une valeur d'ici. Seules les valeurs jamais renseignées ici
+   sont complétées.
+2. Les types se créent et se modifient dans leur fiche. Rien ne part vers WuBook à ce moment-là. Supprimer un type connu
+   de WuBook le marque seulement « à supprimer ».
+3. **Synchroniser**, grisé tant que tout est identique, liste les différences selon l'endroit où elles sont nées et
+   demande s'il faut envoyer ou télécharger. L'envoi relit WuBook avant et après. Une suppression demande confirmation.
 
-Les chambres physiques et leurs séjours ne sont pas supprimés. Les affectations aux types sont conservées
-par `wubook_id` ; celles des types disparus ou sans identifiant Wubook sont retirées.
-Un catalogue Wubook vide vide aussi le catalogue local. Un échec de récupération, de validation ou d'insertion
-ne modifie aucune donnée locale. Aucun changement n'est envoyé à Wubook.
-La création manuelle de types n'est plus proposée dans l'interface.
+- **Lecture automatique** : à l'ouverture de la page, si la dernière lecture a plus de 30 minutes. Aucun envoi n'est
+  automatique.
+- **Envoi réservé à la production** : comme pour les disponibilités, il faut `APP_ENV=prod`.
+- **Jamais modifiés sur WuBook** : les pensions, les traductions et la disponibilité par défaut des types existants.
+  Un type créé d'ici part sans pension et avec 0 chambre disponible, jusqu'à l'envoi des disponibilités.
+- **Restent ici** : la description et les photos.
 
 ## Upload des disponibilités vers WuBook
 
@@ -223,8 +229,8 @@ directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html), s
   possible partout.
 - **Limites de l'API** : le plan d'origine d'un plan virtuel ne se change pas, WuBook calcule lui-même le prix des
   chambres ancrées à une autre (`anchorate`), et les anciens plans « intensifs » sont en lecture seule.
-- **Chambres distinctes du planning** : cette page garde sa propre copie des chambres WuBook. La mettre à jour ne change
-  ni les types de chambres ni les séjours.
+- **Chambres distinctes du planning** : cette page garde sa propre copie des chambres WuBook, partagée avec la page des
+  types de chambres. La mettre à jour complète les valeurs vides des types, sans en écraser aucune ni toucher aux séjours.
 
 ## Évolution du schéma
 

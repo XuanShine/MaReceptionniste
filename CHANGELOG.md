@@ -18,11 +18,18 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 - Page « Tarifs » : prix par jour et par chambre, avec un onglet par plan tarifaire. Les plans virtuels montrent leurs
   prix calculés et leur écart, et une chambre peut suivre le prix d'une autre à une variation près. Un bouton télécharge
   les chambres, les plans et les prix de WuBook ; un autre explique les différences et demande dans quel sens les régler.
+- Gestion des chambres : fiche détaillée pour les types de chambres et les chambres virtuelles, galerie de photos
+  réordonnable par type, suppression en deux temps et synchronisation dans les deux sens avec WuBook (avec confirmation
+  avant toute suppression).
+- API : nouvelles options des types de chambres et chambres virtuelles (`capacite`, `enfants`, `baisse_disponibilite`,
+  `prix_maxi`, `nature`, `nom`, `channel_manager_uniquement`), lecture des photos et relecture des types depuis WuBook.
 
 ### Modifié
 
 - « Nouvelle réservation » crée de nouveau un brouillon de réservation vide et ouvre sa fiche, même quand WuBook est
   configuré.
+- Gestion des chambres : le téléchargement des types depuis WuBook ne remplace plus le catalogue local ; les différences
+  sont affichées pour choisir quoi télécharger ou envoyer.
 
 ### Corrigé
 

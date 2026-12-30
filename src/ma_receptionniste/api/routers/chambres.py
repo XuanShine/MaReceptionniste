@@ -16,11 +16,14 @@ from ma_receptionniste.api.schemas import (
     EtatChambreIn,
     OccupationChambreIn,
     OrdreChambresIn,
+    ResultatLectureTypesWubookOut,
     TypeChambreIn,
 )
 from ma_receptionniste.api_cles import ContexteAuthApi, ScopeApi
 from ma_receptionniste.consultations import ecran_parametres, lister_chambres
+from ma_receptionniste.db import get_session
 from ma_receptionniste.models import EtatChambre
+from ma_receptionniste.photos_types import lire_photo
 from ma_receptionniste.saisie import (
     attribuer_chambres_virtuelles,
     attribuer_occupation_chambre,
@@ -40,6 +43,8 @@ from ma_receptionniste.saisie import (
     supprimer_occupation_chambre,
     supprimer_type_chambre,
 )
+from ma_receptionniste.tarifs import chambres_tarifs
+from ma_receptionniste.types_wubook import comparer_types, lire_types_wubook
 
 router = APIRouter(tags=["Chambres & Structure"])
 
@@ -187,12 +192,22 @@ def definir_etat_chambre_api(
 
 # --- Types de chambre ---
 
+_CHAMPS_OPTIONS_TYPE = ("capacite", "prix_maxi", "nature")
+_CHAMPS_OPTIONS_VIRTUELLE = (
+    "nom",
+    "capacite",
+    "enfants",
+    "baisse_disponibilite",
+    "prix_maxi",
+    "channel_manager_uniquement",
+)
+
 
 @router.get("/types-chambre")
 def lister_types_chambre_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
 ) -> list[dict]:
-    """Liste les types de chambres et leurs chambres virtuelles rattachées.
+    """Liste les types de chambres avec leurs options, leur état `a_supprimer`, leurs `photos` et leurs virtuelles.
 
     Scope requis : `chambres:read`.
     """
@@ -204,7 +219,7 @@ def creer_type_chambre_api(
     corps: TypeChambreIn,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
 ) -> dict:
-    """Crée un type de chambre (`prix_defaut` et `prix_mini` exprimés en euros).
+    """Crée un type de chambre (`prix_defaut`, `prix_mini` et `prix_maxi` exprimés en euros).
 
     Scope requis : `chambres:write`.
     """
@@ -214,18 +229,70 @@ def creer_type_chambre_api(
         prix_defaut=corps.prix_defaut,
         prix_mini=corps.prix_mini,
         channel_manager_uniquement=corps.channel_manager_uniquement,
+        description=corps.description,
+        capacite=corps.capacite,
+        prix_maxi=corps.prix_maxi,
+        nature=corps.nature,
     )
-    if corps.description.strip():
-        enregistrer_type_chambre(
-            type_id,
-            corps.libelle,
-            corps.nom_raccourci,
-            corps.prix_defaut,
-            corps.prix_mini,
-            corps.channel_manager_uniquement,
-            description=corps.description,
-        )
     return next(t for t in ecran_parametres()["types"] if t["id"] == type_id)
+
+
+@router.get(
+    "/types-chambre/photos/{photo_uuid}",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Contenu binaire de la photo du type de chambre.",
+            "content": {
+                "image/jpeg": {},
+                "image/png": {},
+                "image/webp": {},
+            },
+        }
+    },
+)
+def lire_photo_type_chambre_api(
+    photo_uuid: str,
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
+) -> Response:
+    """Retourne le contenu binaire d'une photo d'un type de chambre (`image/jpeg`, `image/png` ou `image/webp`).
+
+    Scope requis : `chambres:read`.
+    """
+    resultat = lire_photo(photo_uuid)
+    if resultat is None:
+        raise ErreurApi(404, "introuvable", "Cette photo est introuvable.")
+    contenu, type_mime = resultat
+    return Response(
+        content=contenu,
+        media_type=type_mime,
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+        },
+    )
+
+
+@router.post("/types-chambre/wubook/lire", response_model=ResultatLectureTypesWubookOut)
+def lire_types_wubook_api(
+    _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
+) -> ResultatLectureTypesWubookOut:
+    """Relit les types et les chambres virtuelles sur WuBook sans écraser les valeurs locales.
+
+    Scope requis : `chambres:write`.
+    """
+    lire_types_wubook()
+    with get_session() as session:
+        chambres = chambres_tarifs(session)
+        comparaison = comparer_types(session)
+    nb_virtuelles = sum(chambre.parent_wubook_id is not None for chambre in chambres)
+    return ResultatLectureTypesWubookOut(
+        nb_types=len(chambres) - nb_virtuelles,
+        nb_chambres_virtuelles=nb_virtuelles,
+        lue_le=comparaison.lue_le,
+        nb_ecarts=len(comparaison),
+    )
 
 
 @router.put("/types-chambre/{type_id}")
@@ -234,10 +301,11 @@ def modifier_type_chambre_api(
     corps: TypeChambreIn,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
 ) -> dict:
-    """Met à jour un type de chambre (`prix_defaut` et `prix_mini` en euros).
+    """Met à jour un type de chambre (`prix_defaut`, `prix_mini` et `prix_maxi` en euros).
 
     Scope requis : `chambres:write`.
     """
+    options = {champ: getattr(corps, champ) for champ in _CHAMPS_OPTIONS_TYPE if champ in corps.model_fields_set}
     enregistrer_type_chambre(
         type_id,
         corps.libelle,
@@ -246,6 +314,7 @@ def modifier_type_chambre_api(
         corps.prix_mini,
         corps.channel_manager_uniquement,
         description=corps.description,
+        **options,
     )
     return next(t for t in ecran_parametres()["types"] if t["id"] == type_id)
 
@@ -256,6 +325,9 @@ def supprimer_type_chambre_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
 ) -> Response:
     """Supprime un type de chambre s'il n'est plus utilisé (retourne `204 No Content`).
+
+    Un type connu de WuBook est seulement marqué « à supprimer » (`a_supprimer`), puis supprimé ici et sur WuBook à
+    la prochaine synchronisation faite depuis l'écran.
 
     Scope requis : `chambres:write`.
     """
@@ -270,7 +342,7 @@ def supprimer_type_chambre_api(
 def lister_chambres_virtuelles_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_read, anonyme_ok=True))],
 ) -> list[dict]:
-    """Liste toutes les chambres virtuelles (sous-produits tarifaires de types de chambres).
+    """Liste toutes les chambres virtuelles avec leurs options et leur état `a_supprimer`.
 
     Scope requis : `chambres:read`.
     """
@@ -282,7 +354,7 @@ def creer_chambre_virtuelle_api(
     corps: ChambreVirtuelleIn,
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
 ) -> dict:
-    """Crée une chambre virtuelle rattachée à un type de chambre (`prix_defaut` et `prix_mini` en euros).
+    """Crée une chambre virtuelle rattachée à un type (`prix_defaut`, `prix_mini` et `prix_maxi` en euros).
 
     Scope requis : `chambres:write`.
     """
@@ -292,6 +364,12 @@ def creer_chambre_virtuelle_api(
         corps.prix_defaut,
         corps.prix_mini,
         description=corps.description,
+        nom=corps.nom,
+        capacite=corps.capacite,
+        enfants=corps.enfants,
+        baisse_disponibilite=corps.baisse_disponibilite,
+        prix_maxi=corps.prix_maxi,
+        channel_manager_uniquement=corps.channel_manager_uniquement,
     )
     return next(v for v in _liste_virtuelles() if v["id"] == virtuelle_id)
 
@@ -306,12 +384,14 @@ def modifier_chambre_virtuelle_api(
 
     Scope requis : `chambres:write`.
     """
+    options = {champ: getattr(corps, champ) for champ in _CHAMPS_OPTIONS_VIRTUELLE if champ in corps.model_fields_set}
     enregistrer_chambre_virtuelle(
         virtuelle_id,
         corps.nom_raccourci,
         corps.prix_defaut,
         corps.prix_mini,
         description=corps.description,
+        **options,
     )
     return next(v for v in _liste_virtuelles() if v["id"] == virtuelle_id)
 
@@ -322,6 +402,9 @@ def supprimer_chambre_virtuelle_api(
     _: Annotated[ContexteAuthApi, Depends(exiger_scope(ScopeApi.chambres_write))],
 ) -> Response:
     """Supprime une chambre virtuelle (retourne `204 No Content`).
+
+    Une chambre virtuelle connue de WuBook est seulement marquée « à supprimer » (`a_supprimer`), puis supprimée ici
+    et sur WuBook à la prochaine synchronisation faite depuis l'écran.
 
     Scope requis : `chambres:write`.
     """

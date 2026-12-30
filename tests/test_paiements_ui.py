@@ -11,9 +11,7 @@ from email import message_from_bytes, policy
 
 import httpx
 import pytest
-from nicegui import ui
 from nicegui.testing import User
-from nicegui.testing.user_notify import UserNotify
 from sqlmodel import Session, select
 
 from ma_receptionniste import db, email_hotel
@@ -97,22 +95,6 @@ def _signer_stripe(payload_brut: bytes, secret: str = _WH_SECRET) -> str:
 
 def _par_marque(user: User, marque: str):
     return next(iter(user.find(marker=marque).elements))
-
-
-@pytest.fixture
-def notify_realiste(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Force ui.notify à évaluer ui.context.client comme dans un vrai navigateur.
-
-    Le simulateur NiceGUI remplace ui.notify par UserNotify sans accéder au contexte
-    de la page, ce qui masquait les erreurs après suppression d'un dialogue.
-    """
-    original = UserNotify.__call__
-
-    def appel_avec_contexte(self: UserNotify, *args, **kwargs) -> None:
-        _ = ui.context.client
-        original(self, *args, **kwargs)
-
-    monkeypatch.setattr(UserNotify, "__call__", appel_avec_contexte)
 
 
 async def _attendre_fin_actualisation(user: User, reservation_id: int) -> None:

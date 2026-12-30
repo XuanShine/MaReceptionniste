@@ -30,18 +30,23 @@ from ma_receptionniste.facturation import (
 )
 from ma_receptionniste.models import (
     Chambre,
+    ChambreTarif,
+    ChambreVirtuelle,
     EtatChambre,
     FormeJuridique,
     ImportanceEvenement,
     ModeCalculTaxeSejour,
     ModeReglement,
+    NatureHebergement,
     RegimeTVA,
     Reservation,
     Sejour,
     StatutCollecteTaxe,
     StatutReservation,
+    TypeChambre,
     User,
 )
+from ma_receptionniste.photos_types import ajouter_photo
 from ma_receptionniste.saisie import (
     CatalogueInvalide,
     FicheInvalide,
@@ -52,6 +57,8 @@ from ma_receptionniste.saisie import (
     ajouter_reglement,
     ajouter_sejour,
     annuler_reservation,
+    annuler_suppression_chambre_virtuelle,
+    annuler_suppression_type_chambre,
     attribuer_chambres_virtuelles,
     attribuer_type_chambre,
     conflits_reprise,
@@ -86,6 +93,7 @@ from ma_receptionniste.saisie import (
     supprimer_type_chambre,
 )
 from ma_receptionniste.sejours import SejourInvalide, enregistrer_sejour
+from ma_receptionniste.stockage import obtenir_stockage
 from ma_receptionniste.taxes_sejour import (
     ajouter_taxe_sejour_au_sejour,
     creer_taxe_sejour,
@@ -741,9 +749,16 @@ def _type(libelle: str, type_id: int, **champs) -> dict:
         "libelle": libelle,
         "description": "",
         "nom_raccourci": None,
+        "capacite": None,
         "prix_defaut": 0.0,
         "prix_mini": 0.0,
+        "prix_maxi": None,
+        "nature": None,
         "channel_manager_uniquement": False,
+        "a_supprimer": False,
+        "enfants": 0,
+        "ancrage": None,
+        "photos": [],
         "virtuelles": [],
         **champs,
     }
@@ -775,15 +790,24 @@ def test_le_type_enregistre_raccourci_prix_et_channel(base) -> None:
 
 
 def _virtuelle(
-    raccourci: str, virtuelle_id: int, prix_defaut: float = 0.0, prix_mini: float = 0.0, description: str = ""
+    raccourci: str, virtuelle_id: int, prix_defaut: float = 0.0, prix_mini: float = 0.0, description: str = "", **champs
 ) -> dict:
     return {
         "id": virtuelle_id,
         "wubook_id": None,
+        "nom": None,
         "description": description,
         "nom_raccourci": raccourci,
+        "capacite": None,
+        "enfants": None,
+        "baisse_disponibilite": None,
         "prix_defaut": prix_defaut,
         "prix_mini": prix_mini,
+        "prix_maxi": None,
+        "channel_manager_uniquement": None,
+        "a_supprimer": False,
+        "ancrage": None,
+        **champs,
     }
 
 
@@ -806,7 +830,9 @@ def test_chambre_virtuelle_du_catalogue(base) -> None:
 
     premiere = creer_chambre_virtuelle(type_id, " b ", 0, 40)
     seconde = creer_chambre_virtuelle(type_id, "a", 85.5, 50)
-    assert creer_chambre_virtuelle(autre_id, "2B", 12, 0) > 0
+    with pytest.raises(CatalogueInvalide, match="Ce nom raccourci existe déjà"):
+        creer_chambre_virtuelle(autre_id, "2B", 12, 0)
+    assert creer_chambre_virtuelle(autre_id, "2C", 12, 0) > 0
     with pytest.raises(CatalogueInvalide, match="Ce nom raccourci existe déjà"):
         creer_chambre_virtuelle(autre_id, "a", 1, 1)
     with pytest.raises(CatalogueInvalide, match="Ce type est utilisé par une chambre virtuelle"):
@@ -824,14 +850,14 @@ def test_chambre_virtuelle_du_catalogue(base) -> None:
         _virtuelle("a", seconde, 85.5, 50.0),
         _virtuelle("c", premiere, 12.5, 0.0),
     ]
-    assert types["Suite"]["virtuelles"][0]["nom_raccourci"] == "2B"
+    assert types["Suite"]["virtuelles"][0]["nom_raccourci"] == "2C"
 
-    supprimer_chambre_virtuelle(premiere)
-    supprimer_chambre_virtuelle(seconde)
+    assert supprimer_chambre_virtuelle(premiere) is True
+    assert supprimer_chambre_virtuelle(seconde) is True
     with pytest.raises(CatalogueInvalide, match="Cette chambre virtuelle est introuvable"):
         supprimer_chambre_virtuelle(premiere)
     assert ecran_parametres()["types"][0]["virtuelles"] == []
-    supprimer_type_chambre(type_id)
+    assert supprimer_type_chambre(type_id) is True
 
 
 def test_les_descriptions_se_modifient_et_peuvent_etre_effacees(base) -> None:
@@ -1852,3 +1878,158 @@ def test_chambres_occupees_et_types_virtuels(reception: int) -> None:
     )
     assert chambres_occupees(date(2026, 12, 2), date(2026, 12, 4)) == set(chambres_par_id)
     assert chambres_occupees(date(2026, 12, 3), date(2026, 12, 4)) == set()
+
+
+def test_nouveaux_champs_controles_et_inchange_sur_types_et_virtuelles(base) -> None:
+    type_id = creer_type_chambre(
+        "Familiale",
+        nom_raccourci="FAM",
+        prix_defaut=140,
+        prix_mini=80,
+        prix_maxi=250,
+        capacite=4,
+        nature=NatureHebergement.appartement,
+        description="  Grand séjour  ",
+    )
+    type_lu = ecran_parametres()["types"][0]
+    assert (
+        type_lu["capacite"],
+        type_lu["prix_maxi"],
+        type_lu["nature"],
+        type_lu["description"],
+    ) == (4, 250.0, NatureHebergement.appartement, "Grand séjour")
+
+    # INCHANGE préserve les valeurs optionnelles, None les efface.
+    assert enregistrer_type_chambre(type_id, "Familiale", "FAM", 140, 80, False) is False
+    assert enregistrer_type_chambre(type_id, "Familiale", "FAM", 150, 80, False) is True
+    type_lu = ecran_parametres()["types"][0]
+    assert (type_lu["capacite"], type_lu["prix_maxi"], type_lu["nature"]) == (
+        4,
+        250.0,
+        NatureHebergement.appartement,
+    )
+    assert enregistrer_type_chambre(
+        type_id, "Familiale", "FAM", 150, 80, False, capacite=None, prix_maxi=None, nature=None
+    ) is True
+    type_lu = ecran_parametres()["types"][0]
+    assert (type_lu["capacite"], type_lu["prix_maxi"], type_lu["nature"]) == (None, None, None)
+
+    # Contrôles type réel.
+    with pytest.raises(CatalogueInvalide, match="capacité"):
+        creer_type_chambre("T1", capacite=0)
+    with pytest.raises(CatalogueInvalide, match="capacité"):
+        creer_type_chambre("T1", capacite=2.5)
+    with pytest.raises(CatalogueInvalide, match="prix ne peut pas être négatif"):
+        creer_type_chambre("T1", prix_maxi=-10)
+    with pytest.raises(CatalogueInvalide, match="Le prix minimum dépasse le prix maximum"):
+        creer_type_chambre("T1", prix_mini=100, prix_maxi=80)
+    # prix_maxi = 0 signifie aucun maximum.
+    assert creer_type_chambre("T0", prix_mini=100, prix_maxi=0) > 0
+    with pytest.raises(CatalogueInvalide, match="nature"):
+        creer_type_chambre("T1", nature="igloo")
+
+    # Chambre virtuelle : nouveaux champs, INCHANGE et contrôles.
+    virtuelle_id = creer_chambre_virtuelle(
+        type_id,
+        "F2",
+        110,
+        70,
+        nom=" Familiale 2 pers ",
+        capacite=3,
+        enfants=1,
+        baisse_disponibilite=2,
+        prix_maxi=200,
+        channel_manager_uniquement=True,
+    )
+    virtuelle_lue = next(t for t in ecran_parametres()["types"] if t["id"] == type_id)["virtuelles"][0]
+    assert (
+        virtuelle_lue["nom"],
+        virtuelle_lue["capacite"],
+        virtuelle_lue["enfants"],
+        virtuelle_lue["baisse_disponibilite"],
+        virtuelle_lue["prix_maxi"],
+        virtuelle_lue["channel_manager_uniquement"],
+    ) == ("Familiale 2 pers", 3, 1, 2, 200.0, True)
+
+    assert enregistrer_chambre_virtuelle(virtuelle_id, "F2", 110, 70) is False
+    assert enregistrer_chambre_virtuelle(virtuelle_id, "F2", 115, 70) is True
+    virtuelle_lue = next(t for t in ecran_parametres()["types"] if t["id"] == type_id)["virtuelles"][0]
+    assert (virtuelle_lue["nom"], virtuelle_lue["capacite"], virtuelle_lue["enfants"]) == ("Familiale 2 pers", 3, 1)
+
+    with pytest.raises(CatalogueInvalide, match="enfants"):
+        creer_chambre_virtuelle(type_id, "F3", 100, 60, enfants=-1)
+    with pytest.raises(CatalogueInvalide, match="inférieur à la capacité"):
+        creer_chambre_virtuelle(type_id, "F3", 100, 60, capacite=2, enfants=2)
+    with pytest.raises(CatalogueInvalide, match="baisse"):
+        creer_chambre_virtuelle(type_id, "F3", 100, 60, baisse_disponibilite=-1)
+    with pytest.raises(CatalogueInvalide, match="Le prix minimum dépasse le prix maximum"):
+        creer_chambre_virtuelle(type_id, "F3", 100, 90, prix_maxi=80)
+
+    # Unicité du nom raccourci dans les deux sens entre types et virtuelles.
+    with pytest.raises(CatalogueInvalide, match="Ce nom raccourci existe déjà"):
+        creer_type_chambre("Autre", nom_raccourci="F2")
+    autre_type = creer_type_chambre("Autre", nom_raccourci="AUT")
+    with pytest.raises(CatalogueInvalide, match="Ce nom raccourci existe déjà"):
+        enregistrer_type_chambre(autre_type, "Autre", "F2", 0, 0, False)
+    with pytest.raises(CatalogueInvalide, match="Ce nom raccourci existe déjà"):
+        enregistrer_chambre_virtuelle(virtuelle_id, "AUT", 115, 70)
+
+
+def test_suppression_deux_temps_annulation_et_nettoyage_photos(base) -> None:
+    # Type non connu de WuBook : suppression immédiate et effacement de ses photos.
+    local_id = creer_type_chambre("Local")
+    photo_id = ajouter_photo(local_id, "vue.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    assert photo_id > 0
+    cle_photo = ecran_parametres()["types"][0]["photos"][0]["uuid"]
+    with get_session() as session:
+        from ma_receptionniste.models import PhotoTypeChambre
+
+        cle_stockage = session.get(PhotoTypeChambre, photo_id).cle_stockage
+    assert obtenir_stockage().existe(cle_stockage)
+    assert cle_photo
+
+    assert supprimer_type_chambre(local_id) is True
+    assert not obtenir_stockage().existe(cle_stockage)
+    assert ecran_parametres()["types"] == []
+
+    # Type et virtuelle connus de WuBook : marqués a_supprimer=True.
+    type_id = creer_type_chambre("Double", nom_raccourci="DC", prix_defaut=85)
+    virtuelle_id = creer_chambre_virtuelle(type_id, "SC", 75, 50)
+    with get_session() as session:
+        type_db = session.get(TypeChambre, type_id)
+        type_db.wubook_id = 1001
+        virtuelle_db = session.get(ChambreVirtuelle, virtuelle_id)
+        virtuelle_db.wubook_id = 1003
+        session.add_all(
+            [
+                type_db,
+                virtuelle_db,
+                ChambreTarif(wubook_id=1001, nom="Double"),
+                ChambreTarif(wubook_id=1003, nom="Single", parent_wubook_id=1001),
+            ]
+        )
+        session.commit()
+
+    # Tant que la virtuelle n'est pas marquée à supprimer, le type ne peut pas être marqué.
+    with pytest.raises(CatalogueInvalide, match="Ce type est utilisé par une chambre virtuelle"):
+        supprimer_type_chambre(type_id)
+
+    assert supprimer_chambre_virtuelle(virtuelle_id) is False
+    assert ecran_parametres()["types"][0]["virtuelles"][0]["a_supprimer"] is True
+
+    # Maintenant la virtuelle est marquée à supprimer : le type peut être marqué à son tour.
+    assert supprimer_type_chambre(type_id) is False
+    assert ecran_parametres()["types"][0]["a_supprimer"] is True
+
+    # Refus de créer une virtuelle sous un type à supprimer.
+    with pytest.raises(CatalogueInvalide, match="marqué à supprimer"):
+        creer_chambre_virtuelle(type_id, "S2", 70, 50)
+
+    # Refus d'annuler la suppression de la virtuelle tant que le type est à supprimer.
+    with pytest.raises(CatalogueInvalide, match="Annulez d'abord la suppression du type"):
+        annuler_suppression_chambre_virtuelle(virtuelle_id)
+
+    annuler_suppression_type_chambre(type_id)
+    assert ecran_parametres()["types"][0]["a_supprimer"] is False
+    annuler_suppression_chambre_virtuelle(virtuelle_id)
+    assert ecran_parametres()["types"][0]["virtuelles"][0]["a_supprimer"] is False

@@ -119,7 +119,7 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 
 ### Montants & taux de TVA
 - Tous les montants opérationnels sont exprimés en **centimes entiers** (`prix_nuit_centimes`, `montant_total_centimes`, `prix_unitaire_centimes`, `montant_centimes`, `capital_centimes`, `taxe_sejour_centimes`). Exemple : `12550` = `125,50 €`.
-- **Exception catalogue structure** : sur `POST/PUT /types-chambre` et `POST/PUT /chambres-virtuelles`, `prix_defaut` et `prix_mini` sont des **flottants en euros** (p. ex. `95.0`).
+- **Exception catalogue structure** : sur `POST/PUT /types-chambre` et `POST/PUT /chambres-virtuelles`, `prix_defaut`, `prix_mini` et `prix_maxi` sont des **flottants en euros** (p. ex. `95.0`).
 - Les taux de TVA sont exprimés en **pour-mille entiers** (`100` = 10 %, `55` = 5,5 %, `200` = 20 %).
 
 ### Dates & intervalles
@@ -134,6 +134,7 @@ Authorization: Bearer mr_<hotel_uuid_32hex>_<id_public_8hex>_<secret>
 
 Principales valeurs d’énumérations :
 - `EtatChambre` : `pret`, `non_pret`
+- `NatureHebergement` : `chambre`, `appartement`, `lit`, `unite`, `bungalow`, `tente`, `villa`, `chalet`, `camping_car`
 - `StatutReservation` : `option_devis`, `confirmee`, `en_cours`, `parti`, `annulee`, `no_show`
 - `StatutReservationInternet` : `nouvelle`, `modification`, `annulation`
 - `StatutFileReservationInternet` : `en_attente`, `ignoree`, `traitee`
@@ -266,7 +267,7 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 
 ---
 
-## 7. Référence complète des endpoints (120 opérations)
+## 7. Référence complète des endpoints (122 opérations)
 
 ### Système & Hôtel
 
@@ -291,18 +292,22 @@ curl -sS -X POST -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
 | `PATCH` | `/api/v1/chambres/{chambre_id}` | `chambres:write` | Modifie partiellement étage, type, occupation, virtuelles, `non_vendable` (exclut la chambre des statistiques, des disponibilités et des envois WuBook) ou état ménage |
 | `PATCH` | `/api/v1/chambres/{chambre_id}/etat` | `chambres:write` | Change l’état ménage (`pret` / `non_pret`) |
 | `PUT` | `/api/v1/chambres/ordre` | `chambres:write` | Réordonne toutes les chambres physiques (`ordre: [id, ...]`) |
-| `GET` | `/api/v1/types-chambre` | `chambres:read` | Liste les types de chambres et leurs chambres virtuelles |
-| `POST` | `/api/v1/types-chambre` | `chambres:write` | Crée un type de chambre (`prix_defaut`, `prix_mini` en euros) |
+| `GET` | `/api/v1/types-chambre` | `chambres:read` | Liste les types de chambres (options, `a_supprimer`, `photos`) et leurs chambres virtuelles |
+| `POST` | `/api/v1/types-chambre` | `chambres:write` | Crée un type de chambre (`prix_defaut`, `prix_mini`, `prix_maxi` en euros) |
+| `GET` | `/api/v1/types-chambre/photos/{photo_uuid}` | `chambres:read` | Télécharge le contenu binaire d’une photo d’un type de chambre (`image/jpeg`, `image/png` ou `image/webp`) |
+| `POST` | `/api/v1/types-chambre/wubook/lire` | `chambres:write` | Relit les types et les chambres virtuelles sur WuBook sans écraser les valeurs locales |
 | `PUT` | `/api/v1/types-chambre/{type_id}` | `chambres:write` | Met à jour un type de chambre |
-| `DELETE` | `/api/v1/types-chambre/{type_id}` | `chambres:write` | Supprime un type de chambre (`204`) |
-| `GET` | `/api/v1/chambres-virtuelles` | `chambres:read` | Liste les chambres virtuelles |
+| `DELETE` | `/api/v1/types-chambre/{type_id}` | `chambres:write` | Supprime un type de chambre (`204`) ; marqué « à supprimer » si connu de WuBook |
+| `GET` | `/api/v1/chambres-virtuelles` | `chambres:read` | Liste les chambres virtuelles (options et état `a_supprimer`) |
 | `POST` | `/api/v1/chambres-virtuelles` | `chambres:write` | Crée une chambre virtuelle rattachée à un type |
 | `PUT` | `/api/v1/chambres-virtuelles/{virtuelle_id}` | `chambres:write` | Met à jour une chambre virtuelle |
-| `DELETE` | `/api/v1/chambres-virtuelles/{virtuelle_id}` | `chambres:write` | Supprime une chambre virtuelle (`204`) |
+| `DELETE` | `/api/v1/chambres-virtuelles/{virtuelle_id}` | `chambres:write` | Supprime une chambre virtuelle (`204`) ; marquée « à supprimer » si connue de WuBook |
 | `GET` | `/api/v1/occupations` | `chambres:read` | Liste les occupations (capacité et type de lits) |
 | `POST` | `/api/v1/occupations` | `chambres:write` | Crée une occupation (`nombre_personnes >= 1`, `type_lits`) |
 | `PUT` | `/api/v1/occupations/{occupation_id}` | `chambres:write` | Met à jour une occupation |
 | `DELETE` | `/api/v1/occupations/{occupation_id}` | `chambres:write` | Supprime une occupation (`204`) |
+
+Les types de chambres acceptent les champs facultatifs `capacite` (nombre maximal de personnes, enfants compris), `prix_maxi` (`prix_mini` et `prix_maxi` à `0` signifient aucun) et `nature` (`chambre`, `appartement`, `lit`, `unite`, `bungalow`, `tente`, `villa`, `chalet`, `camping_car`). Les chambres virtuelles acceptent les champs facultatifs `nom`, `capacite`, `enfants`, `baisse_disponibilite` (chambres retirées de la disponibilité du type), `prix_maxi` et `channel_manager_uniquement`. Lors d’un `PUT`, un nouveau champ absent de la requête garde sa valeur actuelle. Aucune de ces routes n’envoie de données vers WuBook : l’envoi, le choix des différences, l’annulation d’une suppression et l’ajout de photos restent réservés à l’écran.
 
 ### Disponibilités & Planning
 

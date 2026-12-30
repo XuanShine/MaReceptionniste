@@ -18,7 +18,6 @@ from ma_receptionniste.wubook import (
     ImportWubookImpossible,
     enregistrer_config_wubook_hotel,
     lire_config_wubook_hotel,
-    lister_plans_tarifaires_wubook,
 )
 
 
@@ -111,32 +110,6 @@ def test_config_plan_tarifaire_persiste_et_valide(base):
         enregistrer_config_wubook_hotel(lcode="123456", plan_tarifaire_id=-1)
     with pytest.raises(ImportWubookImpossible, match="entier positif ou nul"):
         enregistrer_config_wubook_hotel(lcode="123456", plan_tarifaire_id=True)  # type: ignore[arg-type]
-
-
-def test_lister_plans_tarifaires_wubook(base, monkeypatch):
-    del base
-    _configurer_wubook()
-    monkeypatch.setattr(
-        HandlingPrices,
-        "get_pricing_plans",
-        lambda self: [
-            PricingPlan(id=200, name="Non Remboursable", daily=0),
-            PricingPlan(id=100, name="Barème Été", daily=1),
-        ],
-    )
-    plans = lister_plans_tarifaires_wubook()
-    assert plans == [
-        (0, "Parité WuBook (défaut)"),
-        (100, "Barème Été"),
-        (200, "Non Remboursable"),
-    ]
-
-    def echouer(self):
-        raise Fault(1, "boom")
-
-    monkeypatch.setattr(HandlingPrices, "get_pricing_plans", echouer)
-    with pytest.raises(ImportWubookImpossible, match="plans tarifaires"):
-        lister_plans_tarifaires_wubook()
 
 
 def test_charger_offre_wubook_dates_incluses_virtuelles_pensions_et_supplements(base, monkeypatch):

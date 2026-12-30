@@ -15,6 +15,7 @@ from ma_receptionniste.models import (
     HauteurPlanning,
     ImportanceEvenement,
     ModeCalculTaxeSejour,
+    NatureHebergement,
     RegimeTVA,
     StatutCollecteTaxe,
     StatutReservation,
@@ -176,6 +177,9 @@ class TypeChambreIn(SchemaBase):
     prix_mini: float = 0
     channel_manager_uniquement: bool = False
     description: str = ""
+    capacite: int | None = Field(default=None, description="Nombre maximal de personnes, enfants compris.")
+    prix_maxi: float | None = Field(default=None, description="Prix maximum en euros (0 pour aucun).")
+    nature: NatureHebergement | None = Field(default=None, description="Nature de l'hébergement.")
 
 
 class ChambreVirtuelleIn(SchemaBase):
@@ -184,6 +188,18 @@ class ChambreVirtuelleIn(SchemaBase):
     prix_defaut: float
     prix_mini: float
     description: str = ""
+    nom: str | None = Field(default=None, description="Nom complet de la chambre virtuelle.")
+    capacite: int | None = Field(default=None, description="Nombre maximal de personnes, enfants compris.")
+    enfants: int | None = Field(default=None, description="Nombre maximal d'enfants inclus dans la capacité.")
+    baisse_disponibilite: int | None = Field(
+        default=None,
+        description="Chambres retirées de la disponibilité du type parent.",
+    )
+    prix_maxi: float | None = Field(default=None, description="Prix maximum en euros (0 pour aucun).")
+    channel_manager_uniquement: bool | None = Field(
+        default=None,
+        description="Réservée au Channel Manager (invisible sur le moteur de réservation).",
+    )
 
 
 class ChambreVirtuelleMajIn(SchemaBase):
@@ -191,6 +207,25 @@ class ChambreVirtuelleMajIn(SchemaBase):
     prix_defaut: float
     prix_mini: float
     description: str = ""
+    nom: str | None = Field(default=None, description="Nom complet de la chambre virtuelle.")
+    capacite: int | None = Field(default=None, description="Nombre maximal de personnes, enfants compris.")
+    enfants: int | None = Field(default=None, description="Nombre maximal d'enfants inclus dans la capacité.")
+    baisse_disponibilite: int | None = Field(
+        default=None,
+        description="Chambres retirées de la disponibilité du type parent.",
+    )
+    prix_maxi: float | None = Field(default=None, description="Prix maximum en euros (0 pour aucun).")
+    channel_manager_uniquement: bool | None = Field(
+        default=None,
+        description="Réservée au Channel Manager (invisible sur le moteur de réservation).",
+    )
+
+
+class ResultatLectureTypesWubookOut(BaseModel):
+    nb_types: int
+    nb_chambres_virtuelles: int
+    lue_le: datetime | None
+    nb_ecarts: int
 
 
 class OccupationChambreIn(SchemaBase):

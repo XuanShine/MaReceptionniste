@@ -28,6 +28,7 @@ from ma_receptionniste.categories_comptables import creer_categorie_comptable
 from ma_receptionniste.models import (
     CategorieComptable,
     Chambre,
+    ChambreVirtuelle,
     Client,
     CompteurFacture,
     ConsommationDate,
@@ -35,6 +36,7 @@ from ma_receptionniste.models import (
     Evenement,
     Hotel,
     IdentiteFacturation,
+    NatureHebergement,
     OccupationChambre,
     Produit,
     Reservation,
@@ -171,6 +173,31 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
         type_tpl = session_tpl.exec(select(TypeChambre)).first()
         assert type_tpl is not None
         type_tpl.wubook_id = 998877
+        type_tpl.capacite = 4
+        type_tpl.prix_maxi = 320.0
+        type_tpl.nature = NatureHebergement.appartement
+        type_tpl.a_supprimer = True
+        type_tpl.etat_reference = {"nom": type_tpl.libelle}
+        type_tpl_libelle = type_tpl.libelle
+        session_tpl.add(
+            ChambreVirtuelle(
+                hotel_id=template_1.id,
+                wubook_id=887766,
+                type_chambre_id=type_tpl.id,
+                nom="Usage famille",
+                nom_raccourci="VF1",
+                description="Déclinaison famille",
+                prix_defaut=140.0,
+                prix_mini=90.0,
+                prix_maxi=260.0,
+                capacite=3,
+                enfants=1,
+                baisse_disponibilite=2,
+                channel_manager_uniquement=True,
+                a_supprimer=True,
+                etat_reference={"nom": "Usage famille"},
+            )
+        )
         prod_tpl = session_tpl.exec(select(Produit)).first()
         assert prod_tpl is not None
         prod_tpl.wubook_addon_id = 554433
@@ -265,6 +292,27 @@ def test_initialiser_hotel_template_et_clonage_isole(hotel_defaut_id: int, monke
         assert identite_clone.numero_tva is None
         assert session_c.get(CompteurFacture, clone.hotel.id).dernier_numero == 0
         assert all(tc.wubook_id is None for tc in session_c.exec(select(TypeChambre)).all())
+        type_clone = session_c.exec(select(TypeChambre).where(TypeChambre.libelle == type_tpl_libelle)).one()
+        assert (type_clone.capacite, type_clone.prix_maxi, type_clone.nature) == (
+            4,
+            320.0,
+            NatureHebergement.appartement,
+        )
+        assert type_clone.a_supprimer is False
+        assert type_clone.etat_reference is None
+
+        virt_clone = session_c.exec(select(ChambreVirtuelle).where(ChambreVirtuelle.nom_raccourci == "VF1")).one()
+        assert (
+            virt_clone.nom,
+            virt_clone.capacite,
+            virt_clone.enfants,
+            virt_clone.baisse_disponibilite,
+            virt_clone.prix_maxi,
+            virt_clone.channel_manager_uniquement,
+        ) == ("Usage famille", 3, 1, 2, 260.0, True)
+        assert virt_clone.wubook_id is None
+        assert virt_clone.a_supprimer is False
+        assert virt_clone.etat_reference is None
         assert all(p.wubook_addon_id is None for p in session_c.exec(select(Produit)).all())
         assert all(t.wubook_addon_id is None for t in session_c.exec(select(TaxeSejour)).all())
         assert all(st.facture_id is None for st in session_c.exec(select(SejourTaxeSejour)).all())

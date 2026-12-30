@@ -20,7 +20,6 @@ from ma_receptionniste.saisie import (
     enregistrer_fiche,
     reordonner_chambres,
 )
-from ma_receptionniste.wubook import ImportWubookImpossible
 from tests.conftest import url_reservation
 
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
@@ -58,13 +57,21 @@ async def test_les_parametres_affichent_le_wubook_id(user: User, base) -> None:
     await user.should_see("Aujourd'hui", retries=30)
 
     await user.open("/parametres")
-    await user.should_see("wubook_id")
-    await user.should_see("12345")
-    await user.should_see("—")
-    with user.scope(marker=f"virtuelles-{type_id}"):
-        await user.should_see("wubook_id")
-        await user.should_see("67890")
-        await user.should_see("—")
+    user.find(marker=f"ligne-type-{type_id}").click()
+    await user.should_see("Identifiant WuBook : 12345", retries=20)
+    user.find(marker="fiche-annuler").click()
+    await user.should_not_see(marker="fiche-type", retries=20)
+
+    virtuelle_id = types["Double"]["virtuelles"][0]["id"]
+    user.find(marker=f"ligne-virtuelle-{virtuelle_id}").click()
+    await user.should_see("Identifiant WuBook : 67890", retries=20)
+    user.find(marker="fiche-annuler").click()
+    await user.should_not_see(marker="fiche-type", retries=20)
+
+    suite_id = types["Suite"]["id"]
+    user.find(marker=f"ligne-type-{suite_id}").click()
+    await user.should_see(marker="fiche-type", retries=20)
+    await user.should_not_see("Identifiant WuBook")
 
 
 async def _ouvrir_parametres(user: User, base, chemin: str = CHEMIN_GESTION_CHAMBRES) -> None:
@@ -270,52 +277,6 @@ async def test_gerer_les_modes_de_paiement_depuis_les_parametres(user: User, bas
     assert next(iter(user.find(marker="mode-reglement").elements)).options[code] == "Chèques vacances ANCV"
 
 
-async def test_import_demande_confirmation_et_rafraichit_la_page(user: User, base, monkeypatch) -> None:
-    appels = []
-
-    def importer():
-        appels.append(True)
-        with Session(base) as session:
-            session.add(TypeChambre(libelle="Type importé", wubook_id=54321))
-            session.commit()
-        return 1, 0
-
-    monkeypatch.setattr("ma_receptionniste.pages.parametres.mettre_a_jour_types_wubook", importer)
-    await _ouvrir_parametres(user, base)
-    await user.should_not_see("Nom raccourci")
-    await user.should_not_see("Prix par défaut")
-    await user.should_see("Aucun type. Importez")
-    user.find("Mettre à jour les types de chambres de WuBook").click()
-    await user.should_see("Remplacer le catalogue local ?")
-    assert appels == []
-    user.find("Annuler").click()
-    assert appels == []
-    user.find("Mettre à jour les types de chambres de WuBook").click()
-    user.find("Remplacer et importer").click()
-    await user.should_see("1 type de chambres et 0 chambres virtuelles importés")
-    await user.should_see("Type importé")
-    await user.should_see("54321")
-    assert appels == [True]
-
-
-async def test_echec_import_affiche_une_erreur_et_permet_de_reessayer(user: User, base, monkeypatch) -> None:
-    appels = []
-
-    def echouer():
-        appels.append(True)
-        raise ImportWubookImpossible(f"Wubook indisponible (essai {len(appels)}), catalogue conservé")
-
-    monkeypatch.setattr("ma_receptionniste.pages.parametres.mettre_a_jour_types_wubook", echouer)
-    await _ouvrir_parametres(user, base)
-    user.find("Mettre à jour les types de chambres de WuBook").click()
-    user.find("Remplacer et importer").click()
-    await user.should_see("Wubook indisponible (essai 1), catalogue conservé")
-    user.find("Remplacer et importer").click()
-    await user.should_see("Wubook indisponible (essai 2), catalogue conservé")
-    await user.should_see("Remplacer le catalogue local ?")
-    assert len(appels) == 2
-
-
 @pytest.fixture
 def catalogue_parametres(base) -> tuple[int, int, int]:
     with Session(base) as session:
@@ -335,31 +296,40 @@ def catalogue_parametres(base) -> tuple[int, int, int]:
         return type_chambre.id, virtuelle.id, chambre.id
 
 
-@pytest.mark.parametrize("texte,evenement", [("Vue mer", "blur"), ("", "keydown.enter")])
-async def test_description_type_modifiable(user: User, base, catalogue_parametres, texte, evenement) -> None:
+@pytest.mark.parametrize("texte", ["Vue mer", ""])
+async def test_description_type_modifiable(user: User, base, catalogue_parametres, texte) -> None:
     type_id, _, _ = catalogue_parametres
     await _ouvrir_parametres(user, base)
-    await user.should_see("Vue jardin")
-    user.find(marker=f"description-type-{type_id}").clear().type(texte).trigger(evenement)
-    await user.should_see("Type enregistré")
+    user.find(marker=f"ligne-type-{type_id}").click()
+    await user.should_see(marker="fiche-description", retries=20)
+    champ = next(iter(user.find(marker="fiche-description").elements))
+    assert champ.value == "Vue jardin"
+    champ.set_value(texte)
+    user.find(marker="fiche-enregistrer").click()
+    await user.should_see("Type enregistré", retries=20)
     assert ecran_parametres()["types"][0]["description"] == texte
     await user.open("/parametres")
-    champ = user.find(marker=f"description-type-{type_id}")
-    assert next(iter(champ.elements)).value == texte
+    user.find(marker=f"ligne-type-{type_id}").click()
+    await user.should_see(marker="fiche-description", retries=20)
+    assert next(iter(user.find(marker="fiche-description").elements)).value == texte
 
 
-@pytest.mark.parametrize("texte,evenement", [("Sans déjeuner", "keydown.enter"), ("", "blur")])
-async def test_description_virtuelle_modifiable(user: User, base, catalogue_parametres, texte, evenement) -> None:
-    type_id, virtuelle_id, _ = catalogue_parametres
+@pytest.mark.parametrize("texte", ["Sans déjeuner", ""])
+async def test_description_virtuelle_modifiable(user: User, base, catalogue_parametres, texte) -> None:
+    _, virtuelle_id, _ = catalogue_parametres
     await _ouvrir_parametres(user, base)
-    with user.scope(marker=f"virtuelles-{type_id}"):
-        await user.should_see("Avec déjeuner")
-        user.find(marker=f"description-virtuelle-{virtuelle_id}").clear().type(texte).trigger(evenement)
-    await user.should_see("Chambre virtuelle enregistrée")
+    user.find(marker=f"ligne-virtuelle-{virtuelle_id}").click()
+    await user.should_see(marker="fiche-description", retries=20)
+    champ = next(iter(user.find(marker="fiche-description").elements))
+    assert champ.value == "Avec déjeuner"
+    champ.set_value(texte)
+    user.find(marker="fiche-enregistrer").click()
+    await user.should_see("Chambre virtuelle enregistrée", retries=20)
     assert ecran_parametres()["types"][0]["virtuelles"][0]["description"] == texte
     await user.open("/parametres")
-    champ = user.find(marker=f"description-virtuelle-{virtuelle_id}")
-    assert next(iter(champ.elements)).value == texte
+    user.find(marker=f"ligne-virtuelle-{virtuelle_id}").click()
+    await user.should_see(marker="fiche-description", retries=20)
+    assert next(iter(user.find(marker="fiche-description").elements)).value == texte
 
 
 @pytest.mark.parametrize("etage,evenement", [(-1, "blur"), (0, "keydown.enter")])
@@ -429,13 +399,14 @@ async def test_depot_depuis_une_liste_perimee_recharge_l_ordre(user: User, base)
 async def test_creation_virtuelle_avec_description(user: User, base, catalogue_parametres) -> None:
     type_id, _, _ = catalogue_parametres
     await _ouvrir_parametres(user, base)
-    with user.scope(marker=f"ajout-virtuelle-{type_id}"):
-        user.find(marker="raccourci").type("V2")
-        user.find(marker="prix").type("80")
-        user.find(marker="prix-mini").type("50")
-        user.find(marker=f"description-nouvelle-virtuelle-{type_id}").type("Avec dîner")
-        user.find("Ajouter une chambre virtuelle").click()
-    await user.should_see("Chambre virtuelle ajoutée")
+    user.find(marker=f"ajouter-virtuelle-{type_id}").click()
+    await user.should_see(marker="fiche-type", retries=20)
+    user.find(marker="fiche-raccourci").type("V2")
+    user.find(marker="fiche-prix").type("80")
+    next(iter(user.find(marker="fiche-prix-mini").elements)).set_value(50)
+    user.find(marker="fiche-description").type("Avec dîner")
+    user.find(marker="fiche-enregistrer").click()
+    await user.should_see("Chambre virtuelle ajoutée", retries=20)
     virtuelles = ecran_parametres()["types"][0]["virtuelles"]
     assert next(ligne for ligne in virtuelles if ligne["nom_raccourci"] == "V2")["description"] == "Avec dîner"
 
@@ -551,7 +522,9 @@ async def test_timer_actualise_les_labels_sans_effacer_la_saisie(
     type_id, _, chambre_id = catalogue_parametres
     await _ouvrir_parametres(user, base)
     label = next(iter(user.find(marker=f"disponibilite-type-{type_id}").elements))
-    champ = next(iter(user.find(marker=f"description-type-{type_id}").elements))
+    user.find(marker=f"ligne-type-{type_id}").click()
+    await user.should_see(marker="fiche-description", retries=20)
+    champ = next(iter(user.find(marker="fiche-description").elements))
     champ.set_value("Saisie en cours")
     timer = next(iter(user.find(marker="actualisation-disponibilites").elements))
     assert timer.interval == 30
@@ -576,7 +549,7 @@ async def test_timer_actualise_les_labels_sans_effacer_la_saisie(
 
     await timer.callback()
     assert label.text == "0"
-    assert next(iter(user.find(marker=f"description-type-{type_id}").elements)) is champ
+    assert next(iter(user.find(marker="fiche-description").elements)) is champ
     assert champ.value == "Saisie en cours"
 
     monkeypatch.setattr("ma_receptionniste.pages.parametres.aujourd_hui_hotel", lambda: aujourd_hui + timedelta(days=1))

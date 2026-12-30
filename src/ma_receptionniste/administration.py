@@ -498,6 +498,9 @@ def _cloner_donnees_template(
             prix_defaut=item["prix_defaut"],
             prix_mini=item["prix_mini"],
             channel_manager_uniquement=item["channel_manager_uniquement"],
+            capacite=item["capacite"],
+            prix_maxi=item["prix_maxi"],
+            nature=item["nature"],
         )
         session.add(obj)
         session.flush()
@@ -513,6 +516,12 @@ def _cloner_donnees_template(
             nom_raccourci=item["nom_raccourci"],
             prix_defaut=item["prix_defaut"],
             prix_mini=item["prix_mini"],
+            nom=item["nom"],
+            capacite=item["capacite"],
+            enfants=item["enfants"],
+            baisse_disponibilite=item["baisse_disponibilite"],
+            prix_maxi=item["prix_maxi"],
+            channel_manager_uniquement=item["channel_manager_uniquement"],
         )
         session.add(obj)
         session.flush()

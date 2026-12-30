@@ -107,6 +107,7 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "plan_tarifaire",
     "prix_journalier",
     "variation_chambre",
+    "photo_type_chambre",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -398,6 +399,8 @@ class Hotel(SQLModel, table=True):
     wubook_sync_horizon_jours: int = Field(default=365, sa_column_kwargs={"server_default": sa.text("365")})
     # Dernière lecture complète des chambres, plans tarifaires et prix sur WuBook.
     wubook_tarifs_lus_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    # Dernière lecture des chambres réelles et virtuelles sur WuBook.
+    wubook_chambres_lues_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     cree_le: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
         sa_type=DateTime(timezone=True),
@@ -488,6 +491,20 @@ class Client(SQLModel, table=True):
     reservations: list["Reservation"] = Relationship(back_populates="client", sa_relationship_kwargs=_LA_BASE_DECIDE)
 
 
+class NatureHebergement(StrEnum):
+    """Nature d'un type de chambre, dans l'ordre des identifiants `rtype` de WuBook (1 à 9)."""
+
+    chambre = "chambre"
+    appartement = "appartement"
+    lit = "lit"
+    unite = "unite"
+    bungalow = "bungalow"
+    tente = "tente"
+    villa = "villa"
+    chalet = "chalet"
+    camping_car = "camping_car"
+
+
 class TypeChambre(SQLModel, table=True):
     __tablename__ = "type_chambre"
     __table_args__ = (
@@ -505,10 +522,37 @@ class TypeChambre(SQLModel, table=True):
     prix_defaut: float = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     prix_mini: float = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     channel_manager_uniquement: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    # Les champs optionnels vides (ici et sur ChambreVirtuelle) signifient « jamais renseigné ici ».
+    capacite: int | None = None
+    prix_maxi: float | None = None
+    nature: NatureHebergement | None = Field(default=None, sa_type=AutoString)
+    a_supprimer: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    etat_reference: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
 
     chambres: list["Chambre"] = Relationship(back_populates="type_de_chambre", sa_relationship_kwargs=_LA_BASE_DECIDE)
     chambres_virtuelles: list["ChambreVirtuelle"] = Relationship(
         back_populates="type_de_chambre", sa_relationship_kwargs=_LA_BASE_DECIDE
+    )
+
+
+class PhotoTypeChambre(SQLModel, table=True):
+    """Photo d'un type de chambre ; la première par position est la photo principale."""
+
+    __tablename__ = "photo_type_chambre"
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    type_chambre_id: int = Field(foreign_key="type_chambre.id", ondelete="CASCADE", index=True)
+    position: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    cle_stockage: str
+    nom_fichier: str
+    type_mime: str
+    taille_octets: int
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
     )
 
 
@@ -534,6 +578,14 @@ class ChambreVirtuelle(SQLModel, table=True):
     nom_raccourci: str = Field(max_length=4)
     prix_defaut: float
     prix_mini: float
+    nom: str | None = None
+    capacite: int | None = None
+    enfants: int | None = None
+    baisse_disponibilite: int | None = None
+    prix_maxi: float | None = None
+    channel_manager_uniquement: bool | None = None
+    a_supprimer: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    etat_reference: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
 
     type_de_chambre: TypeChambre = Relationship(back_populates="chambres_virtuelles")
     chambres: list["Chambre"] = Relationship(
@@ -677,7 +729,7 @@ class TypePlanTarifaire(StrEnum):
 
 
 class ChambreTarif(SQLModel, table=True):
-    """Chambre réelle ou virtuelle lue sur WuBook : une colonne du tableau des prix."""
+    """Chambre réelle ou virtuelle lue sur WuBook : colonne du tableau des prix et dernière définition connue."""
 
     __tablename__ = "chambre_tarif"
     __table_args__ = (UniqueConstraint("hotel_id", "wubook_id", name="uq_chambre_tarif_hotel_wubook_id"),)
@@ -693,6 +745,7 @@ class ChambreTarif(SQLModel, table=True):
     prix_mini_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     prix_maxi_centimes: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
     position: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    definition: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
 
 
 class PlanTarifaire(SQLModel, table=True):

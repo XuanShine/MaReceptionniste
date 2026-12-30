@@ -79,7 +79,7 @@ def test_theme_contient_les_regles_responsive(user: User) -> None:
         "@container etiquettes (min-width: 640px)",
         "@container chambres (min-width: 1020px)",
         "@container chambres (min-width: 1120px)",
-        "@container virtuelles (min-width: 740px)",
+        "@container chambres (min-width: 780px)",
         ".fiche-conteneur",
         "@container fiche (min-width: 960px)",
         "@container fiche (max-width: 1059px)",

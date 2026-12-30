@@ -746,12 +746,6 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   .etiquettes-bouton-creer { width: auto; }
 }
 .chambres-conteneur { container-type: inline-size; container-name: chambres; }
-.chambres-virtuelles-conteneur {
-  container-type: inline-size;
-  container-name: virtuelles;
-  width: min(56rem, 92vw);
-  max-width: 92vw;
-}
 .chambres-champ-cell { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
 .chambres-champ-cell[data-label]::before {
   content: attr(data-label);
@@ -765,11 +759,9 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   border: 1px solid #e2e8f0;
   border-radius: 0.375rem;
 }
-.chambres-type-channel { align-items: flex-start; }
 .chambres-types-entete,
 .chambres-occupations-entete,
-.chambres-liste-entete,
-.virtuelles-entete { display: none; }
+.chambres-liste-entete { display: none; }
 .chambres-type-ligne,
 .chambres-occupation-ligne,
 .chambres-liste-ligne {
@@ -779,10 +771,8 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   padding: 0.75rem;
   align-items: center;
 }
-.chambres-type-actions,
 .chambres-occ-actions,
-.chambres-liste-actions,
-.virtuelles-actions {
+.chambres-liste-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -792,46 +782,12 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 }
 .chambres-form-occupation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: end; }
 .chambres-form-ajout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: end; }
-.virtuelles-ligne {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
-  padding: 0.625rem;
-  border: 1px solid #e2e8f0;
-  border-radius: 0.5rem;
-  align-items: center;
-}
-.virtuelles-description,
-.virtuelles-actions { grid-column: 1 / -1; }
-.virtuelles-spacer { display: none; }
-@container virtuelles (min-width: 740px) {
-  .virtuelles-spacer { display: block; }
-  .virtuelles-entete {
-    display: grid;
-    grid-template-columns: 4.5rem 5rem minmax(8.5rem, 1fr) 6rem 6rem 13.5rem;
-    gap: 0.5rem;
-    padding: 0 0.25rem;
-  }
-  .virtuelles-ligne {
-    grid-template-columns: 4.5rem 5rem minmax(8.5rem, 1fr) 6rem 6rem 13.5rem;
-    gap: 0.5rem;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-  }
-  .virtuelles-description,
-  .virtuelles-actions { grid-column: auto; }
-  .virtuelles-ligne .chambres-champ-cell::before { content: none; }
-  .virtuelles-ligne .chambres-champ-cell { flex-direction: row; align-items: center; }
-  .virtuelles-actions { padding-top: 0; border-top: 0; flex-wrap: nowrap; justify-content: flex-end; }
-}
 @container chambres (min-width: 480px) {
   .chambres-form-occupation { grid-template-columns: 8rem minmax(12rem, 1fr) auto; }
   .chambres-form-ajout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container chambres (min-width: 520px) {
   .chambres-type-ligne { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; padding: 0.75rem 1rem; }
-  .chambres-type-actions { grid-column: 1 / -1; }
   .chambres-occupations-entete {
     display: grid;
     grid-template-columns: 6.5rem minmax(0, 1fr) 7rem;
@@ -865,8 +821,28 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
   .chambres-liste-virtuelles,
   .chambres-liste-actions { grid-column: 1 / -1; }
 }
-@container chambres (min-width: 820px) {
-  .chambres-type-ligne { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container chambres (min-width: 780px) {
+  .chambres-types-entete {
+    display: grid;
+    grid-template-columns: minmax(12rem, 1.8fr) 5.5rem 6rem 6.5rem 8.5rem minmax(9rem, 1fr);
+  }
+  .chambres-types-entete > div { padding: 0.5rem 0.625rem; }
+  .chambres-types-entete > div:first-child { padding-left: 1rem; }
+  .chambres-types-entete > div:last-child { padding-right: 1rem; }
+  .chambres-type-ligne {
+    grid-template-columns: minmax(12rem, 1.8fr) 5.5rem 6rem 6.5rem 8.5rem minmax(9rem, 1fr);
+    gap: 0;
+    padding: 0;
+  }
+  .chambres-type-ligne .chambres-champ-cell::before { content: none; }
+  .chambres-type-ligne .chambres-champ-cell {
+    flex-direction: row;
+    align-items: center;
+    padding: 0.5rem 0.625rem;
+    min-height: 2.75rem;
+  }
+  .chambres-type-ligne .chambres-champ-cell:first-child { padding-left: 1rem; }
+  .chambres-type-ligne .chambres-champ-cell:last-child { padding-right: 1rem; }
 }
 @container chambres (min-width: 1020px) {
   .chambres-form-ajout {
@@ -905,41 +881,6 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
     flex-wrap: nowrap;
   }
   .chambres-liste-ligne .chambres-champ-cell .q-field--borderless {
-    background: transparent;
-    border-color: transparent;
-  }
-}
-@container chambres (min-width: 1120px) {
-  .chambres-types-entete {
-    display: grid;
-    grid-template-columns:
-      minmax(8.5rem, 1.15fr) minmax(9.5rem, 1.3fr) 5.5rem 5rem 5.5rem 6rem 6rem 5.5rem 9rem;
-  }
-  .chambres-types-entete > div { padding: 0.5rem 0.625rem; }
-  .chambres-types-entete > div:first-child { padding-left: 1rem; }
-  .chambres-types-entete > div:last-child { padding-right: 1rem; }
-  .chambres-type-ligne {
-    grid-template-columns:
-      minmax(8.5rem, 1.15fr) minmax(9.5rem, 1.3fr) 5.5rem 5rem 5.5rem 6rem 6rem 5.5rem 9rem;
-    gap: 0;
-    padding: 0;
-  }
-  .chambres-type-actions { grid-column: auto; }
-  .chambres-type-ligne .chambres-champ-cell::before { content: none; }
-  .chambres-type-ligne .chambres-champ-cell {
-    flex-direction: row;
-    align-items: center;
-    padding: 0.25rem 0.625rem;
-    min-height: 2.75rem;
-  }
-  .chambres-type-ligne .chambres-champ-cell:first-child { padding-left: 1rem; }
-  .chambres-type-ligne .chambres-type-channel { align-items: center; justify-content: center; }
-  .chambres-type-ligne .chambres-type-actions {
-    padding: 0.25rem 1rem 0.25rem 0.625rem;
-    border-top: 0;
-    flex-wrap: nowrap;
-  }
-  .chambres-type-ligne .chambres-champ-cell .q-field--borderless {
     background: transparent;
     border-color: transparent;
   }

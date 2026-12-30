@@ -460,13 +460,8 @@ async def test_avec_wubook_prod_surbooking_multi_pension_et_email_confirmation(
     vider_cache_reservations_internet()
 
 
-async def test_parametres_charge_et_enregistre_plan_tarifaire_wubook(user: User, base, monkeypatch) -> None:
-    enregistrer_config_wubook_hotel(lcode="123456", token="token-test", plan_tarifaire_id=0)
-    monkeypatch.setattr(
-        HandlingPrices,
-        "get_pricing_plans",
-        lambda self: [PricingPlan(id=231177, name="Tarif Direct Web", daily=1)],
-    )
+async def test_parametres_charge_et_enregistre_plan_tarifaire_wubook(user: User, base, faux_wubook) -> None:
+    faux_wubook.plans = {231177: {"id": 231177, "name": "Tarif Direct Web", "daily": 1}}
 
     await _connecter(user, base)
     await user.open("/parametres/informations-hotel")

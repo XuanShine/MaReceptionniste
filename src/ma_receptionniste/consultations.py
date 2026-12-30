@@ -37,6 +37,7 @@ from ma_receptionniste.models import (
     STATUTS_INACTIFS,
     Chambre,
     ChambreChambreVirtuelle,
+    ChambreTarif,
     ChambreVirtuelle,
     Client,
     Consommation,
@@ -51,7 +52,9 @@ from ma_receptionniste.models import (
     Historique,
     ImportanceEvenement,
     LienPaiement,
+    NatureHebergement,
     OccupationChambre,
+    PhotoTypeChambre,
     Produit,
     ReglagesPlanning,
     Reglement,
@@ -1178,6 +1181,23 @@ def ecran_parametres() -> dict:
         occupations = session.exec(
             select(OccupationChambre).order_by(OccupationChambre.nombre_personnes, OccupationChambre.type_lits)
         ).all()
+        chambres_tarifs = session.exec(select(ChambreTarif)).all()
+        tarifs_par_wubook = {ligne.wubook_id: ligne for ligne in chambres_tarifs}
+        noms_wubook = {ligne.wubook_id: ligne.nom for ligne in chambres_tarifs}
+        photos = session.exec(
+            select(PhotoTypeChambre).order_by(PhotoTypeChambre.position, PhotoTypeChambre.id)
+        ).all()
+        photos_par_type: dict[int, list[dict]] = {}
+        for photo in photos:
+            photos_par_type.setdefault(photo.type_chambre_id, []).append(
+                {
+                    "id": photo.id,
+                    "uuid": photo.uuid,
+                    "nom_fichier": photo.nom_fichier,
+                    "type_mime": photo.type_mime,
+                    "taille_octets": photo.taille_octets,
+                }
+            )
         chambres = _lire_chambres(session)
         liens_par_chambre: dict[int, list[int]] = {}
         requete_liens = select(ChambreChambreVirtuelle).order_by(ChambreChambreVirtuelle.chambre_virtuelle_id)
@@ -1185,16 +1205,45 @@ def ecran_parametres() -> dict:
             liens_par_chambre.setdefault(lien.chambre_id, []).append(lien.chambre_virtuelle_id)
         for chambre in chambres:
             chambre["chambres_virtuelles_ids"] = liens_par_chambre.get(chambre["id"], [])
+
+        def _ancrage(wubook_id: int | None) -> str | None:
+            if wubook_id is None:
+                return None
+            tarif = tarifs_par_wubook.get(wubook_id)
+            if tarif is None or tarif.ancrage_wubook_id is None:
+                return None
+            return noms_wubook.get(tarif.ancrage_wubook_id) or f"Chambre {tarif.ancrage_wubook_id}"
+
+        def _enfants_type(wubook_id: int | None) -> int:
+            if wubook_id is None:
+                return 0
+            tarif = tarifs_par_wubook.get(wubook_id)
+            if tarif is None or not isinstance(tarif.definition, dict):
+                return 0
+            return int(tarif.definition.get("enfants") or 0)
+
         virtuelles_par_type: dict[int, list[dict]] = {}
         for virtuelle in virtuelles:
             virtuelles_par_type.setdefault(virtuelle.type_chambre_id, []).append(
                 {
                     "id": virtuelle.id,
                     "wubook_id": virtuelle.wubook_id,
+                    "nom": (virtuelle.nom or "").strip() or None,
                     "description": virtuelle.description,
                     "nom_raccourci": virtuelle.nom_raccourci.strip(),
+                    "capacite": virtuelle.capacite,
+                    "enfants": virtuelle.enfants,
+                    "baisse_disponibilite": virtuelle.baisse_disponibilite,
                     "prix_defaut": virtuelle.prix_defaut,
                     "prix_mini": virtuelle.prix_mini,
+                    "prix_maxi": virtuelle.prix_maxi,
+                    "channel_manager_uniquement": (
+                        None
+                        if virtuelle.channel_manager_uniquement is None
+                        else bool(virtuelle.channel_manager_uniquement)
+                    ),
+                    "a_supprimer": bool(virtuelle.a_supprimer),
+                    "ancrage": _ancrage(virtuelle.wubook_id),
                 }
             )
     return {
@@ -1205,9 +1254,18 @@ def ecran_parametres() -> dict:
                 "libelle": type_chambre.libelle.strip(),
                 "description": type_chambre.description,
                 "nom_raccourci": (type_chambre.nom_raccourci or "").strip() or None,
+                "capacite": type_chambre.capacite,
                 "prix_defaut": type_chambre.prix_defaut,
                 "prix_mini": type_chambre.prix_mini,
+                "prix_maxi": type_chambre.prix_maxi,
+                "nature": (
+                    NatureHebergement(str(type_chambre.nature)) if type_chambre.nature is not None else None
+                ),
                 "channel_manager_uniquement": bool(type_chambre.channel_manager_uniquement),
+                "a_supprimer": bool(type_chambre.a_supprimer),
+                "enfants": _enfants_type(type_chambre.wubook_id),
+                "ancrage": _ancrage(type_chambre.wubook_id),
+                "photos": photos_par_type.get(type_chambre.id, []),
                 "virtuelles": virtuelles_par_type.get(type_chambre.id, []),
             }
             for type_chambre in types

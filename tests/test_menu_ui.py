@@ -73,6 +73,8 @@ async def test_afficher_cacher_et_reduire_le_menu(user: User, base) -> None:
     assert "/recettes" not in hrefs
     assert "/clients" in hrefs
     assert "/parametres/chambres" in hrefs
+    assert "/parametres/plans-tarifaires" in hrefs
+    assert "/parametres/restrictions" in hrefs
 
     await user.open("/dashboard")
     tiroir = _tiroir(user)
@@ -198,8 +200,15 @@ async def test_entree_utilisateurs_en_bas_du_menu_pour_les_administrateurs(user:
     assert _labels_visibles(user, "API")
 
     groupe_parametres = next(el for el in user.find(ui.expansion).elements if el.props.get("label") == "Paramètres")
-    hrefs_parametres = {el.props.get("href") for el in groupe_parametres.descendants() if isinstance(el, ui.link)}
+    liens_parametres = [el.props.get("href") for el in groupe_parametres.descendants() if isinstance(el, ui.link)]
+    hrefs_parametres = set(liens_parametres)
     assert "/parametres/chambres" in hrefs_parametres
+    assert "/parametres/plans-tarifaires" in hrefs_parametres
+    assert "/parametres/restrictions" in hrefs_parametres
+    assert liens_parametres.index("/parametres/plans-tarifaires") == liens_parametres.index("/parametres/chambres") + 1
+    assert (
+        liens_parametres.index("/parametres/restrictions") == liens_parametres.index("/parametres/plans-tarifaires") + 1
+    )
     assert "/recettes" not in hrefs_parametres
     assert "/parametres/utilisateurs" not in hrefs_parametres
     assert "/parametres/email" not in hrefs_parametres

@@ -17,7 +17,18 @@ LCODE = 123456
 
 DOUBLE_CLASSIQUE, DOUBLE_BALCON, SINGLE_CLASSIQUE, SINGLE_BALCON = 1001, 1002, 1003, 1004
 PARITE, NON_REMBOURSABLE, AGENCES = 0, 11, 12
+STANDARD, SEMAINE, BOOKING = 0, 21, 22
 MAX_CHAMBRES = 80
+
+_RESTRICTION_VIDE = {
+    "min_stay": 0,
+    "min_stay_arrival": 0,
+    "max_stay": 0,
+    "max_stay_arrival": 0,
+    "closed": 0,
+    "closed_arrival": 0,
+    "closed_departure": 0,
+}
 
 _PENSIONS = frozenset({"nb", "bb", "hb", "fb", "ai"})
 _NATURES = {
@@ -105,6 +116,22 @@ class FauxWubook:
             AGENCES: {"id": AGENCES, "name": "Agences", "daily": 1},
         }
         self.prix: dict[tuple[int, int, date], float] = {}
+        self.plans_restrictions: dict[int, dict] = {
+            SEMAINE: {
+                "id": SEMAINE,
+                "name": "Semaine",
+                "rules": {
+                    "min_stay": 7,
+                    "min_stay_arrival": 0,
+                    "max_stay": 0,
+                    "closed": 0,
+                    "closed_arrival": 0,
+                    "closed_departure": 0,
+                },
+            },
+            BOOKING: {"id": BOOKING, "name": "Booking"},
+        }
+        self.restrictions: dict[tuple[int, int, date], dict] = {}
         self.supplements: list[dict] = []
         self.comptes: dict[str, dict] = {}
         self._prochain_compte = 1
@@ -125,6 +152,9 @@ class FauxWubook:
         if chambre in self.ancrages:
             return self.prix_du(plan, self.chambres[chambre]["anchorate"], jour) + self.ancrages[chambre]
         return self.prix.get((plan, chambre, jour), self.chambres[chambre]["price"])
+
+    def restriction_du(self, plan: int, chambre: int, jour: date) -> dict[str, int]:
+        return {**_RESTRICTION_VIDE, **self.restrictions.get((plan, chambre, jour), {})}
 
     def methodes_appelees(self) -> list[str]:
         return [appel[0] for appel in self.appels]
@@ -472,6 +502,7 @@ class FauxWubook:
         del self.chambres[rid]
         self.ancrages.pop(rid, None)
         self.prix = {cle: valeur for cle, valeur in self.prix.items() if cle[1] != rid}
+        self.restrictions = {cle: valeur for cle, valeur in self.restrictions.items() if cle[1] != rid}
         return 0
 
     def _api_fetch_opportunities(self, *_args) -> list[dict]:
@@ -579,6 +610,120 @@ class FauxWubook:
             for ecart, valeur in enumerate(valeurs):
                 if int(chambre) not in self.ancrages:
                     self.prix[pid, int(chambre), debut + timedelta(days=ecart)] = float(valeur)
+        return "Ok"
+
+    # Restrictions
+
+    def _api_rplan_rplans(self) -> list[dict]:
+        return [copy.deepcopy(plan) for plan in self.plans_restrictions.values()]
+
+    def _api_rplan_add_rplan(self, name: str, compact: int) -> int:
+        identifiant = max(self.plans_restrictions, default=20) + 1
+        plan: dict = {"id": identifiant, "name": name}
+        if compact:
+            plan["rules"] = {cle: 0 for cle in _RESTRICTION_VIDE if cle != "max_stay_arrival"}
+        self.plans_restrictions[identifiant] = plan
+        return identifiant
+
+    def _api_rplan_rename_rplan(self, rpid: int, name: str) -> str:
+        # Le vrai serveur renvoie « Ok » même si le plan n'existe pas.
+        if rpid in self.plans_restrictions:
+            self.plans_restrictions[rpid]["name"] = name
+        return "Ok"
+
+    def _api_rplan_del_rplan(self, rpid: int) -> str:
+        if rpid not in self.plans_restrictions:
+            raise Refus(-100, "Invalid rplan id")
+        del self.plans_restrictions[rpid]
+        self.restrictions = {cle: valeur for cle, valeur in self.restrictions.items() if cle[0] != rpid}
+        return "Ok"
+
+    def _api_rplan_update_rplan_rules(self, rpid: int, rules: dict) -> str:
+        if rpid not in self.plans_restrictions or "rules" not in self.plans_restrictions[rpid]:
+            raise Refus(-100, "Invalid rplan id")
+        regles = self.plans_restrictions[rpid]["rules"]
+        # Le vrai serveur accepte `max_stay_arrival` sans erreur puis l'oublie.
+        for cle in ("min_stay", "min_stay_arrival", "max_stay", "closed", "closed_arrival", "closed_departure"):
+            if cle in rules:
+                regles[cle] = int(rules[cle])
+        regles.pop("max_stay_arrival", None)
+        return "Ok"
+
+    def _api_rplan_get_rplan_values(self, dfrom: str, dto: str, rpids: list[int] | None = None) -> dict:
+        debut, fin = self._jour(dfrom), self._jour(dto)
+        jours = [debut + timedelta(days=ecart) for ecart in range((fin - debut).days + 1)]
+        demandes = list(self.plans_restrictions) if rpids is None else rpids
+        cibles = [
+            rpid
+            for rpid in demandes
+            if rpid in self.plans_restrictions and "rules" not in self.plans_restrictions[rpid]
+        ]
+        return {
+            str(rpid): {
+                str(chambre): [
+                    {
+                        **self.restriction_du(rpid, chambre, jour),
+                        "id_rplan": rpid,
+                        "id_room": chambre,
+                        "date": jour.strftime("%d/%m/%Y"),
+                        "day": jour.strftime("%Y-%m-%d"),
+                    }
+                    for jour in jours
+                ]
+                for chambre in self.chambres
+            }
+            for rpid in cibles
+        }
+
+    def _api_fetch_rooms_values(self, dfrom: str, dto: str, rooms: list[int] | None = None) -> dict:
+        debut, fin = self._jour(dfrom), self._jour(dto)
+        jours = [debut + timedelta(days=ecart) for ecart in range((fin - debut).days + 1)]
+        cibles = list(self.chambres) if not rooms else rooms
+        resultat: dict[str, list[dict]] = {}
+        for chambre in cibles:
+            if chambre not in self.chambres:
+                raise Refus(-9, "Invalid room ID(s)")
+            est_virtuelle = bool(self.chambres[chambre]["subroom"])
+            valeurs_jours: list[dict] = []
+            for jour in jours:
+                brut = self.restriction_du(STANDARD, chambre, jour)
+                entree: dict = {
+                    **brut,
+                    # Le vrai serveur renvoie `closed_departure` en texte ("0" / "1").
+                    "closed_departure": str(brut["closed_departure"]),
+                    "price": self.prix_du(PARITE, chambre, jour),
+                    "booked": 0,
+                    "no_ota": 0,
+                }
+                if not est_virtuelle:
+                    entree["avail"] = self.chambres[chambre]["availability"]
+                valeurs_jours.append(entree)
+            resultat[str(chambre)] = valeurs_jours
+        return resultat
+
+    def _api_rplan_update_rplan_values(self, rpid: int, dfrom: str, values: dict[str, list[dict]]) -> str:
+        if rpid != STANDARD and (rpid not in self.plans_restrictions or "rules" in self.plans_restrictions[rpid]):
+            raise Refus(-100, "Invalid rplan id or not daily rplan")
+        debut = self._jour(dfrom)
+        longueurs = {len(jours) for jours in values.values()}
+        if len(longueurs) > 1:
+            raise Refus(-100, "Please, send homegenous data for all rooms")
+        for chambre in values:
+            if int(chambre) not in self.chambres:
+                raise Refus(-9, "Invalid room ID(s)")
+        for chambre, jours in values.items():
+            cid = int(chambre)
+            for ecart, champs in enumerate(jours):
+                if not champs:
+                    continue
+                jour = debut + timedelta(days=ecart)
+                if jour < self.aujourd_hui:
+                    continue
+                existant = self.restriction_du(rpid, cid, jour)
+                for cle, valeur in champs.items():
+                    if cle in _RESTRICTION_VIDE:
+                        existant[cle] = int(valeur)
+                self.restrictions[rpid, cid, jour] = existant
         return "Ok"
 
 

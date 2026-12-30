@@ -9,7 +9,7 @@ from ma_receptionniste.pages.theme import JOURS
 from ma_receptionniste.tarifs import CelluleTarif, ColonneTarif, GrilleTarifs, Origine, format_montant
 
 CLASSES_ORIGINE = {Origine.ici: "tarif-ici", Origine.wubook: "tarif-wubook", Origine.deux: "tarif-deux"}
-_PREFIXE_CHAMBRE = "chambre_"
+PREFIXE_CHAMBRE = "chambre_"
 _CLASSES_CELLULE = (
     *CLASSES_ORIGINE.values(),
     "tarif-exception",
@@ -32,7 +32,7 @@ _RENDU_CELLULE = """params => {
   return cellule;
 }"""
 
-_RENDU_ENTETE = """class {
+RENDU_ENTETE = """class {
   init(params) {
     this.element = document.createElement('div');
     this.element.className = 'tarif-entete';
@@ -51,23 +51,27 @@ _RENDU_ENTETE = """class {
 }"""
 
 
-def _regle_classe(classe: str) -> str:
+def regle_classe(classe: str) -> str:
     return f"params => (params.data[params.colDef.field + '_classes'] || []).includes('{classe}')"
 
 
-def _champ(chambre_id: int) -> str:
-    return f"{_PREFIXE_CHAMBRE}{chambre_id}"
+def champ_chambre(chambre_id: int) -> str:
+    return f"{PREFIXE_CHAMBRE}{chambre_id}"
 
 
-def _libelle_jour(jour: date) -> str:
+def libelle_jour(jour: date) -> str:
     return f"{JOURS[jour.weekday()][:3]}. {jour:%d/%m/%y}"
 
 
-def _entete(colonne: ColonneTarif, *, calcule: bool) -> list[tuple[str, str]]:
-    lignes = [
-        (colonne.nom, "tarif-entete-nom"),
-        (f"ID {colonne.wubook_id}" + (" · virtuelle" if colonne.chambre_reelle else ""), "tarif-entete-id"),
+def entete_chambre(nom: str, wubook_id: int, chambre_reelle: str | None) -> list[tuple[str, str]]:
+    return [
+        (nom, "tarif-entete-nom"),
+        (f"ID {wubook_id}" + (" · virtuelle" if chambre_reelle else ""), "tarif-entete-id"),
     ]
+
+
+def _entete(colonne: ColonneTarif, *, calcule: bool) -> list[tuple[str, str]]:
+    lignes = entete_chambre(colonne.nom, colonne.wubook_id, colonne.chambre_reelle)
     # Dans un plan virtuel, l'écart affiché est celui avec le plan d'origine, pas celui entre chambres.
     if colonne.suit is not None and not calcule:
         lignes.append((f"= {colonne.suit} {colonne.variation or ''}".rstrip(), "tarif-entete-suit"))
@@ -95,14 +99,14 @@ def _colonnes(grille: GrilleTarifs, *, calcule: bool) -> list[dict]:
         },
         *(
             {
-                "field": _champ(colonne.chambre_id),
+                "field": champ_chambre(colonne.chambre_id),
                 "headerName": colonne.nom,
                 "headerTooltip": _infobulle_colonne(colonne),
                 "headerComponentParams": {
-                    ":innerHeaderComponent": _RENDU_ENTETE,
+                    ":innerHeaderComponent": RENDU_ENTETE,
                     "innerHeaderComponentParams": {"lignes": _entete(colonne, calcule=calcule)},
                 },
-                "tooltipField": f"{_champ(colonne.chambre_id)}_info",
+                "tooltipField": f"{champ_chambre(colonne.chambre_id)}_info",
                 "editable": not colonne.ancree,
                 "cellClass": "tarif-calcule" if calcule or colonne.ancree else None,
                 "minWidth": 112,
@@ -131,12 +135,12 @@ def ligne_grille(plan_id: int, jour: date, cellules: dict[int, CelluleTarif]) ->
         "id": jour.isoformat(),
         # Renvoyé avec chaque saisie : au moment d'un changement d'onglet, le prix va bien au plan affiché à l'écran.
         "plan": plan_id,
-        "jour": _libelle_jour(jour),
+        "jour": libelle_jour(jour),
         "week_end": jour.weekday() >= 5,
         "debut_mois": jour.day == 1,
     }
     for chambre_id, cellule in cellules.items():
-        champ = _champ(chambre_id)
+        champ = champ_chambre(chambre_id)
         ligne[champ] = format_montant(cellule.prix)
         if cellule.ecart is not None:
             ligne[f"{champ}_ecart"] = f"{'' if cellule.ecart < 0 else '+'}{format_montant(cellule.ecart)}"
@@ -172,7 +176,7 @@ class TableauTarifs:
                         "wrapHeaderText": True,
                         "autoHeaderHeight": True,
                         ":cellRenderer": _RENDU_CELLULE,
-                        "cellClassRules": {f":{classe}": _regle_classe(classe) for classe in _CLASSES_CELLULE},
+                        "cellClassRules": {f":{classe}": regle_classe(classe) for classe in _CLASSES_CELLULE},
                     },
                     "rowClassRules": {
                         ":tarif-week-end": "params => params.data.week_end",
@@ -230,7 +234,7 @@ class TableauTarifs:
         champ, ligne = str(evenement.args.get("colId") or ""), str(evenement.args.get("rowId") or "")
         try:
             plan_id = int(evenement.args["data"]["plan"])
-            chambre_id, jour = int(champ.removeprefix(_PREFIXE_CHAMBRE)), date.fromisoformat(ligne)
+            chambre_id, jour = int(champ.removeprefix(PREFIXE_CHAMBRE)), date.fromisoformat(ligne)
         except (KeyError, TypeError, ValueError):
             return
         await self._sur_saisie(plan_id, chambre_id, jour, str(evenement.args.get("newValue") or ""))

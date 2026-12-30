@@ -537,6 +537,8 @@ body { font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px;
 .tarif-estime { font-style: italic; }
 .tarif-hors-limites .tarif-prix { color: #c53030; font-weight: 600; }
 .tarif-pastille { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid #cbd5e1; }
+.restriction-case { cursor: pointer; }
+.restriction-fermee { color: #c53030; font-weight: 600; box-shadow: inset 3px 0 0 #c53030; }
 .clients-conteneur { container-type: inline-size; container-name: clients; }
 .clients-form-grille {
   display: grid;

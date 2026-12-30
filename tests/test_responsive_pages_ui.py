@@ -266,7 +266,7 @@ async def test_produits_parametres_utilisateurs_auth_et_admin_responsive(user: U
     assert "produits-ligne" in ligne_prod._classes
     assert all("overflow-x-auto" not in el._classes for el in user.find(ui.card).elements)
 
-    # Toutes les 7 pages de paramètres
+    # Toutes les 9 pages de paramètres
     for chemin in (
         "/parametres/informations-hotel",
         "/parametres/taxe-sejour",
@@ -274,6 +274,8 @@ async def test_produits_parametres_utilisateurs_auth_et_admin_responsive(user: U
         "/parametres/facturation",
         "/parametres/modes-paiement",
         "/parametres/etiquettes",
+        "/parametres/plans-tarifaires",
+        "/parametres/restrictions",
         "/parametres/chambres",
     ):
         await user.open(chemin)

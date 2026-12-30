@@ -47,6 +47,7 @@ from ma_receptionniste.models import (
     ConfigurationWubookPlateforme,
     Hotel,
     LiaisonWubook,
+    PlanRestriction,
     PlanTarifaire,
     TypeChambre,
 )
@@ -57,6 +58,7 @@ from ma_receptionniste.reservations_internet import (
     ecrire_cache_reservations_internet,
     telecharger_reservations_wubook,
 )
+from ma_receptionniste.restrictions_wubook import lire_restrictions
 from ma_receptionniste.tarifs import charger_grille, modifier_prix
 from ma_receptionniste.tarifs_wubook import (
     _hotels_sync_auto_tarifs_actifs,
@@ -93,7 +95,9 @@ _MDP_HOTEL = "HotelAdminPass2026!"
 _CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
 _CHEMIN_INFORMATIONS_HOTEL = "/parametres/informations-hotel"
 _CHEMIN_NOUVELLE_RESERVATION = "/nouvelle-reservation"
+_CHEMIN_PLANS_TARIFAIRES = "/parametres/plans-tarifaires"
 _CHEMIN_RESERVATIONS_INTERNET = "/reservations-internet"
+_CHEMIN_RESTRICTIONS = "/parametres/restrictions"
 _CHEMIN_TARIFS = "/tarifs"
 
 
@@ -539,12 +543,13 @@ async def test_ecrans_hotel_sans_liaison_wubook(
     await user.should_not_see(marker="wubook-dernier-envoi")
     assert etat_appele is False
 
-    # 5. Tarifs sans plan : carte WuBook masquée, texte spécifique sans lien vers les paramètres.
-    await user.open(_CHEMIN_TARIFS)
-    await user.should_see("L'hôtel n'est pas relié au Channel Manager.", retries=30)
-    await user.should_not_see("Renseigner le code établissement et la clé API")
-    await user.should_not_see("Télécharger depuis le Channel Manager")
-    await user.should_not_see(marker="lire-wubook")
+    # 5. Tarifs, Plans tarifaires et Restrictions sans plan : carte WuBook masquée, texte sans lien vers les paramètres.
+    for chemin in (_CHEMIN_TARIFS, _CHEMIN_PLANS_TARIFAIRES, _CHEMIN_RESTRICTIONS):
+        await user.open(chemin)
+        await user.should_see("L'hôtel n'est pas relié au Channel Manager.", retries=30)
+        await user.should_not_see("Renseigner le code établissement et la clé API")
+        await user.should_not_see("Télécharger depuis le Channel Manager")
+        await user.should_not_see(marker="lire-wubook")
 
     # 6. Nouvelle réservation : texte et bouton local présents, lien « Configurer le Channel Manager » absent.
     await user.open(_CHEMIN_NOUVELLE_RESERVATION)
@@ -571,12 +576,16 @@ async def test_tarifs_ui_sans_liaison_garde_prix_existants_et_cle_api_incomplet_
     hotel_defaut_id: int,
 ) -> None:
     lire_wubook()
+    lire_restrictions()
     # Vieillit la dernière lecture pour vérifier qu'aucune lecture auto ne part en mode « aucune ».
     with get_session_globale() as session:
         session.execute(
             sa.update(Hotel)
             .where(Hotel.id == hotel_defaut_id)
-            .values(wubook_tarifs_lus_le=datetime.now(UTC) - timedelta(hours=2))
+            .values(
+                wubook_tarifs_lus_le=datetime.now(UTC) - timedelta(hours=2),
+                wubook_restrictions_lues_le=datetime.now(UTC) - timedelta(hours=2),
+            )
         )
         session.commit()
     definir_liaison_wubook(hotel_defaut_id, LiaisonWubook.aucune, verifier_droits=False)
@@ -594,6 +603,18 @@ async def test_tarifs_ui_sans_liaison_garde_prix_existants_et_cle_api_incomplet_
     await user.should_not_see("Télécharger depuis le Channel Manager")
     assert faux_wubook.appels == []
 
+    # Plans tarifaires et Restrictions gardent aussi les plans existants sans carte WuBook.
+    await user.open(_CHEMIN_PLANS_TARIFAIRES)
+    await user.should_see("Parité Channel Manager", retries=30)
+    await user.should_not_see(marker="lire-wubook")
+    assert faux_wubook.appels == []
+
+    await user.open(_CHEMIN_RESTRICTIONS)
+    await user.should_see("Restrictions standard", retries=30)
+    await user.should_see(marker="saisie-restrictions")
+    await user.should_not_see(marker="lire-wubook")
+    assert faux_wubook.appels == []
+
     # Modification d'un tarif existant toujours possible sans liaison.
     jour = aujourd_hui_hotel()
     with get_session(hotel_defaut_id) as session:
@@ -606,13 +627,15 @@ async def test_tarifs_ui_sans_liaison_garde_prix_existants_et_cle_api_incomplet_
     # En « cle_api » sans code ni clé et sans plan : l'accueil actuel avec lien reste affiché.
     with get_session(hotel_defaut_id) as session:
         session.execute(sa.delete(PlanTarifaire))
+        session.execute(sa.delete(PlanRestriction))
         session.commit()
     definir_liaison_wubook(hotel_defaut_id, LiaisonWubook.cle_api, verifier_droits=False)
     enregistrer_config_wubook_hotel(lcode=None, effacer_token=True)
 
-    await user.open(_CHEMIN_TARIFS)
-    await user.should_see("L'hôtel n'est pas encore relié au Channel Manager.", retries=30)
-    await user.should_see("Renseigner le code établissement et la clé API")
+    for chemin in (_CHEMIN_TARIFS, _CHEMIN_PLANS_TARIFAIRES, _CHEMIN_RESTRICTIONS):
+        await user.open(chemin)
+        await user.should_see("L'hôtel n'est pas encore relié au Channel Manager.", retries=30)
+        await user.should_see("Renseigner le code établissement et la clé API")
 
 
 @pytest.mark.usefixtures("notify_realiste")

@@ -1,16 +1,23 @@
-"""Dialogue de synchronisation des tarifs : explique les différences avec WuBook et demande qui a raison."""
+"""Dialogue de synchronisation avec WuBook : explique les différences et demande qui a raison."""
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass
+from typing import Any, Protocol, Self
 
 from nicegui import ui
 
+from ma_receptionniste.restrictions_wubook import (
+    ComparaisonRestrictions,
+    comparer_restrictions,
+    envoyer_restrictions,
+    telecharger_restrictions,
+)
 from ma_receptionniste.tarifs import Origine
 from ma_receptionniste.tarifs_wubook import (
     Comparaison,
     GroupeEcarts,
     PeriodeEcart,
-    ResultatEnvoi,
     SynchronisationImpossible,
     comparer,
     envoyer,
@@ -28,7 +35,36 @@ TITRES_ORIGINE = {
 }
 _PERIODES_VISIBLES = 3
 
-_Operation = Callable[[Comparaison], ResultatEnvoi | None]
+
+class ComparaisonSynchro(Protocol):
+    """Ce que le dialogue de synchronisation attend d'une comparaison."""
+
+    def __len__(self) -> int: ...
+
+    def groupes(self) -> list[GroupeEcarts]: ...
+
+    def restreindre(self, cles: Collection[str]) -> Self: ...
+
+
+class ResultatEnvoiSynchro(Protocol):
+    """Ce que le dialogue de synchronisation attend du résultat d'un envoi."""
+
+    @property
+    def nb_non_retenus(self) -> int: ...
+
+
+@dataclass(frozen=True, slots=True)
+class EchangeWubook:
+    """Opérations et textes propres à un type de données synchronisé avec WuBook."""
+
+    comparer: Callable[[], ComparaisonSynchro]
+    telecharger: Callable[[Any], None]
+    envoyer: Callable[[Any], ResultatEnvoiSynchro]
+    resumer: Callable[[Any], str]
+    avertir_non_retenus: Callable[[int], str]
+
+
+_Operation = Callable[[Any], ResultatEnvoiSynchro | None]
 
 
 def resumer_comparaison(comparaison: Comparaison) -> str:
@@ -39,6 +75,52 @@ def resumer_comparaison(comparaison: Comparaison) -> str:
         morceaux.append(f"{nb_plans} plan{'s' if nb_plans > 1 else ''} tarifaire{'s' if nb_plans > 1 else ''}")
     verbe = "diffère" if nb_prix + nb_plans == 1 else "diffèrent"
     return f"{' et '.join(morceaux)} {verbe} du Channel Manager"
+
+
+def _avertir_prix_non_retenus(nb: int) -> str:
+    return (
+        f"Le Channel Manager n'a pas gardé {nb} prix envoyé{'s' if nb > 1 else ''}. Sa valeur est affichée ci-dessous."
+    )
+
+
+def resumer_comparaison_restrictions(comparaison: ComparaisonRestrictions) -> str:
+    """« 12 jours et 1 plan de restrictions diffèrent du Channel Manager »"""
+    nb_jours, nb_plans = len(comparaison.cellules), len({ecart.plan_id for ecart in comparaison.plans})
+    morceaux = [f"{nb_jours} jour{'s' if nb_jours > 1 else ''}"] if nb_jours else []
+    if nb_plans:
+        morceaux.append(f"{nb_plans} plan{'s' if nb_plans > 1 else ''} de restrictions")
+    verbe = "diffère" if nb_jours + nb_plans == 1 else "diffèrent"
+    return f"{' et '.join(morceaux)} {verbe} du Channel Manager"
+
+
+def _avertir_restrictions_non_retenues(nb: int) -> str:
+    s = "s" if nb > 1 else ""
+    return f"Le Channel Manager n'a pas gardé {nb} changement{s} envoyé{s}. Sa valeur est affichée ci-dessous."
+
+
+ECHANGE_TARIFS = EchangeWubook(
+    comparer=lambda: comparer(),
+    telecharger=lambda choix: telecharger(choix),
+    envoyer=lambda choix: envoyer(choix),
+    resumer=resumer_comparaison,
+    avertir_non_retenus=_avertir_prix_non_retenus,
+)
+
+ECHANGE_PLANS = EchangeWubook(
+    comparer=lambda: comparer().plans_seuls(),
+    telecharger=lambda choix: telecharger(choix),
+    envoyer=lambda choix: envoyer(choix),
+    resumer=resumer_comparaison,
+    avertir_non_retenus=_avertir_prix_non_retenus,
+)
+
+ECHANGE_RESTRICTIONS = EchangeWubook(
+    comparer=lambda: comparer_restrictions(),
+    telecharger=lambda choix: telecharger_restrictions(choix),
+    envoyer=lambda choix: envoyer_restrictions(choix),
+    resumer=resumer_comparaison_restrictions,
+    avertir_non_retenus=_avertir_restrictions_non_retenues,
+)
 
 
 def _periodes(periodes: tuple[PeriodeEcart, ...]) -> None:
@@ -73,10 +155,16 @@ class _Synchronisation:
     Envoyer ce qui a été modifié ici ne peut donc pas écraser au passage ce qui a été modifié sur WuBook.
     """
 
-    def __init__(self, comparaison: Comparaison, terminer: Callable[[], Awaitable[None]]) -> None:
+    def __init__(
+        self,
+        comparaison: ComparaisonSynchro,
+        terminer: Callable[[], Awaitable[None]],
+        echange: EchangeWubook,
+    ) -> None:
         self.page = ui.context.client
         self.comparaison = comparaison
         self.terminer = terminer
+        self.echange = echange
         self.interdit = message_envoi_interdit()
         # Gardé d'un échange à l'autre : ce qui a été décoché ne part jamais par mégarde.
         self.decoches: set[str] = set()
@@ -106,7 +194,7 @@ class _Synchronisation:
                     "synchro-alerte"
                 )
             with ui.column().classes("w-full gap-1"):
-                ui.label(f"{resumer_comparaison(self.comparaison)}.").classes("text-sm text-slate-700")
+                ui.label(f"{self.echange.resumer(self.comparaison)}.").classes("text-sm text-slate-700")
                 ui.label(
                     "Envoyer : le Channel Manager prend les valeurs d'ici. "
                     "Télécharger : les valeurs du Channel Manager remplacent celles d'ici, qui sont perdues."
@@ -161,14 +249,14 @@ class _Synchronisation:
                     bouton_telecharger = bouton(
                         "Télécharger du Channel Manager",
                         "cloud_download",
-                        telecharger,
+                        self.echange.telecharger,
                         "synchro-telecharger",
                         conseille=origine == Origine.wubook,
                     )
                     bouton_envoyer = bouton(
                         "Envoyer vers le Channel Manager",
                         "cloud_upload",
-                        envoyer,
+                        self.echange.envoyer,
                         "synchro-envoyer",
                         conseille=origine == Origine.ici,
                     )
@@ -201,14 +289,16 @@ class _Synchronisation:
         except SynchronisationImpossible as erreur:
             alerte = str(erreur)
         except Exception:
-            _LOGGER.exception("Erreur inattendue pendant l'échange de tarifs avec WuBook")
+            _LOGGER.exception("Erreur inattendue pendant l'échange avec WuBook")
             alerte = "L'échange s'est arrêté sur une erreur inattendue. Vérifiez les différences qui restent."
         if self.page.is_deleted:
             return
         with self.page:
-            alerte = alerte or _annoncer(resultat)
-            relue = await run_io(comparer)
+            alerte = alerte or _annoncer(resultat, self.echange)
+            relue = await run_io(self.echange.comparer)
             await self.terminer()
+            if self.page.is_deleted:
+                return
             if self.dialogue.is_deleted:
                 # Fermé pendant l'échange, qui est allé jusqu'au bout.
                 if alerte:
@@ -222,24 +312,25 @@ class _Synchronisation:
                 self._remplir(alerte)
 
 
-async def ouvrir_synchronisation(terminer: Callable[[], Awaitable[None]]) -> ui.dialog | None:
+async def ouvrir_synchronisation(
+    terminer: Callable[[], Awaitable[None]],
+    echange: EchangeWubook = ECHANGE_TARIFS,
+) -> ui.dialog | None:
     """Ouvre le dialogue s'il y a des différences. `terminer` recharge la page après chaque échange."""
-    comparaison = await run_io(comparer)
-    if comparaison is None or len(comparaison) == 0:
+    page = ui.context.client
+    comparaison = await run_io(echange.comparer)
+    if comparaison is None or len(comparaison) == 0 or page.is_deleted:
         return None
-    return _Synchronisation(comparaison, terminer).dialogue
+    with page:
+        return _Synchronisation(comparaison, terminer, echange).dialogue
 
 
-def _annoncer(resultat: ResultatEnvoi | None) -> str:
+def _annoncer(resultat: ResultatEnvoiSynchro | None, echange: EchangeWubook) -> str:
     """Affiche le résultat et renvoie l'alerte à garder dans le dialogue s'il reste ouvert."""
     if resultat is None:
         ui.notify("Valeurs du Channel Manager reprises", type="positive")
         return ""
     if resultat.nb_non_retenus:
-        nb = resultat.nb_non_retenus
-        return (
-            f"Le Channel Manager n'a pas gardé {nb} prix envoyé{'s' if nb > 1 else ''}. "
-            "Sa valeur est affichée ci-dessous."
-        )
+        return echange.avertir_non_retenus(resultat.nb_non_retenus)
     ui.notify("Changements envoyés au Channel Manager et vérifiés", type="positive")
     return ""

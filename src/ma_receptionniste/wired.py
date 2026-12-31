@@ -15,11 +15,12 @@ from typing import Any, Self
 from xmlrpc.client import Error as XmlRpcError
 from xmlrpc.client import SafeTransport, ServerProxy, Transport
 
-from ma_receptionniste.models import NatureHebergement, TypePlanTarifaire
+from ma_receptionniste.models import NatureHebergement, Restrictions, TypePlanRestriction, TypePlanTarifaire
 
 URL_WIRED = "https://wired.wubook.net/xrws/"
 DELAI_SECONDES = 60.0
 PLAN_PARITE = 0
+PLAN_STANDARD = 0
 PENSION_ENVOYEE = "nb"
 # Au-delà, WuBook bloque les envois : nombre de jours modifiés par chambre en une seconde.
 MAX_JOURS_PAR_SECONDE = 1_460
@@ -55,13 +56,23 @@ _EXPLICATIONS = {
     -10: "le code établissement (lcode) ne correspond pas au token",
     -11: "ce nom raccourci est déjà utilisé par une autre chambre",
     -12: "cette chambre est utilisée par une offre spéciale, un canal de vente, un prix ancré ou un forfait",
-    -15: "ce plan tarifaire est utilisé par un canal de vente",
+    -15: "ce plan est utilisé par un canal de vente",
     -18: "trop de prix envoyés en une seule fois",
     -19: "une date est déjà passée",
     -22: "ce compte Channel Manager n'a pas le droit de faire cette opération",
     -24: "le Channel Manager accepte 80 types de chambres au maximum",
-    -29: "ce plan tarifaire n'existe pas",
+    -29: "ce plan n'existe pas",
 }
+
+_CHAMPS_RESTRICTIONS_WIRED: tuple[tuple[str, str, bool], ...] = (
+    ("sejour_mini", "min_stay", False),
+    ("sejour_mini_arrivee", "min_stay_arrival", False),
+    ("sejour_maxi", "max_stay", False),
+    ("sejour_maxi_arrivee", "max_stay_arrival", False),
+    ("ferme", "closed", True),
+    ("ferme_arrivee", "closed_arrival", True),
+    ("ferme_depart", "closed_departure", True),
+)
 
 
 class ErreurWired(Exception):
@@ -106,6 +117,14 @@ class PlanWired:
     parent_id: int | None = None
     variation: int | None = None
     variation_pourcent: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PlanRestrictionWired:
+    id: int
+    nom: str
+    type_plan: TypePlanRestriction
+    regles: Restrictions | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +200,21 @@ def _booleen(valeur: Any, methode: str) -> bool:
     if isinstance(valeur, bool):
         return valeur
     return bool(_entier(valeur or 0, methode))
+
+
+def _restrictions_depuis_wired(brut: Any, methode: str) -> Restrictions:
+    if not isinstance(brut, dict):
+        raise _reponse_inattendue(methode)
+    valeurs: dict[str, int | bool] = {}
+    for champ_fr, champ_wb, est_booleen in _CHAMPS_RESTRICTIONS_WIRED:
+        valeur = brut.get(champ_wb)
+        entier = 0 if valeur is None else _entier(valeur, methode)
+        valeurs[champ_fr] = bool(entier) if est_booleen else entier
+    return Restrictions(**valeurs)  # type: ignore[arg-type]
+
+
+def _restrictions_vers_wired(regles: Restrictions) -> dict[str, int]:
+    return {champ_wb: int(getattr(regles, champ_fr)) for champ_fr, champ_wb, _ in _CHAMPS_RESTRICTIONS_WIRED}
 
 
 def _lcode_etablissement(valeur: Any, methode: str) -> int:
@@ -575,6 +609,99 @@ class ClientWired(_ConnexionWired):
         self._attendre_si_besoin({chambre: len(valeurs) for chambre, valeurs in prix.items()})
         struct = {str(chambre): [centimes / 100 for centimes in valeurs] for chambre, valeurs in prix.items()}
         self._appeler("update_plan_prices", plan_id, _date(debut), struct)
+
+    # Restrictions
+
+    def fetch_rooms_values(self, debut: date, fin: date, chambres: Sequence[int]) -> dict[int, list[Restrictions]]:
+        """Lit les valeurs journalières des chambres : seules les restrictions du plan standard sont gardées."""
+        methode = "fetch_rooms_values"
+        brut = self._appeler(methode, _date(debut), _date(fin), list(chambres))
+        if not isinstance(brut, dict):
+            raise _reponse_inattendue(methode)
+        attendu = (fin - debut).days + 1
+        resultat: dict[int, list[Restrictions]] = {}
+        for chambre, jours in brut.items():
+            if not isinstance(jours, list) or len(jours) != attendu:
+                raise _reponse_inattendue(methode)
+            resultat[_entier(chambre, methode)] = [_restrictions_depuis_wired(jour, methode) for jour in jours]
+        return resultat
+
+    def rplan_rplans(self) -> list[PlanRestrictionWired]:
+        methode = "rplan_rplans"
+        lignes = self._appeler(methode)
+        if not isinstance(lignes, list):
+            raise _reponse_inattendue(methode)
+        plans: list[PlanRestrictionWired] = []
+        for ligne in lignes:
+            if not isinstance(ligne, dict):
+                raise _reponse_inattendue(methode)
+            identifiant = _entier(ligne.get("id"), methode)
+            nom = str(ligne.get("name") or "").strip() or f"Plan {identifiant}"
+            if "rules" in ligne:
+                plans.append(
+                    PlanRestrictionWired(
+                        id=identifiant,
+                        nom=nom,
+                        type_plan=TypePlanRestriction.fixe,
+                        regles=_restrictions_depuis_wired(ligne["rules"], methode),
+                    )
+                )
+            else:
+                plans.append(
+                    PlanRestrictionWired(
+                        id=identifiant,
+                        nom=nom,
+                        type_plan=TypePlanRestriction.journalier,
+                        regles=None,
+                    )
+                )
+        return plans
+
+    def rplan_add_rplan(self, nom: str, *, fixe: bool) -> int:
+        return _entier(self._appeler("rplan_add_rplan", nom, int(fixe)), "rplan_add_rplan")
+
+    def rplan_rename_rplan(self, plan_id: int, nom: str) -> None:
+        self._appeler("rplan_rename_rplan", plan_id, nom)
+
+    def rplan_del_rplan(self, plan_id: int) -> None:
+        self._appeler("rplan_del_rplan", plan_id)
+
+    def rplan_update_rplan_rules(self, plan_id: int, regles: Restrictions) -> None:
+        self._appeler("rplan_update_rplan_rules", plan_id, _restrictions_vers_wired(regles))
+
+    def rplan_get_rplan_values(self, plan_id: int, debut: date, fin: date) -> dict[int, list[Restrictions]]:
+        """Lit les restrictions d'un plan journalier (un seul plan par appel), de `debut` à `fin` inclus."""
+        methode = "rplan_get_rplan_values"
+        brut = self._appeler(methode, _date(debut), _date(fin), [plan_id])
+        if not isinstance(brut, dict) or str(plan_id) not in brut:
+            raise _reponse_inattendue(methode)
+        chambres = brut[str(plan_id)]
+        if not isinstance(chambres, dict):
+            raise _reponse_inattendue(methode)
+        attendu = (fin - debut).days + 1
+        resultat: dict[int, list[Restrictions]] = {}
+        for chambre, jours in chambres.items():
+            if not isinstance(jours, list) or len(jours) != attendu:
+                raise _reponse_inattendue(methode)
+            resultat[_entier(chambre, methode)] = [_restrictions_depuis_wired(jour, methode) for jour in jours]
+        return resultat
+
+    def rplan_update_rplan_values(
+        self, plan_id: int, debut: date, valeurs: Mapping[int, Sequence[Restrictions | None]]
+    ) -> None:
+        """Écrit les restrictions jour après jour depuis `debut`, par identifiant de chambre (`None` = inchangé)."""
+        if not valeurs:
+            return
+        longueur = max(len(suite) for suite in valeurs.values())
+        if longueur == 0:
+            return
+        self._attendre_si_besoin({chambre: longueur for chambre in valeurs})
+        struct = {
+            str(chambre): [{} if jour is None else _restrictions_vers_wired(jour) for jour in suite]
+            + [{}] * (longueur - len(suite))
+            for chambre, suite in valeurs.items()
+        }
+        self._appeler("rplan_update_rplan_values", plan_id, _date(debut), struct)
 
     def _attendre_si_besoin(self, jours_par_chambre: Mapping[int, int]) -> None:
         """Marque une pause avant qu'une chambre ne dépasse le nombre de jours permis par seconde."""

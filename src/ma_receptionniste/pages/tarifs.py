@@ -12,6 +12,7 @@ from ma_receptionniste.db import get_session
 from ma_receptionniste.facturation import aujourd_hui_hotel
 from ma_receptionniste.models import LiaisonWubook, TypePlanTarifaire
 from ma_receptionniste.pages.composants.dialogues_tarifs import (
+    BADGES_STATUT,
     ouvrir_modification_plan,
     ouvrir_nouveau_plan,
     ouvrir_prix_plan_virtuel,
@@ -53,12 +54,6 @@ from ma_receptionniste.wubook import liaison_wubook_hotel, lire_config_wubook_ho
 _LOGGER = logging.getLogger(__name__)
 
 _DUREES = {31: "1 mois", 92: "3 mois", 183: "6 mois", 366: "1 an", 731: "2 ans"}
-_BADGES_STATUT = {
-    StatutPlan.a_creer: ("À créer sur le Channel Manager", "accent"),
-    StatutPlan.modifie: ("Modifié", "accent"),
-    StatutPlan.a_supprimer: ("À supprimer du Channel Manager", "negative"),
-    StatutPlan.absent: ("Supprimé sur le Channel Manager", "negative"),
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,8 +371,8 @@ class _PageTarifs:
                 ui.label(plan.nom).classes("text-base font-semibold [overflow-wrap:anywhere]").mark("plan-courant")
                 if plan.wubook_id is not None:
                     ui.label(f"ID {plan.wubook_id}").classes("text-xs text-ardoise")
-                if plan.statut in _BADGES_STATUT:
-                    badge(*_BADGES_STATUT[plan.statut])
+                if plan.statut in BADGES_STATUT:
+                    badge(*BADGES_STATUT[plan.statut])
                 if plan.statut == StatutPlan.a_supprimer:
                     ui.button("Restaurer", on_click=lambda: self._restaurer(plan)).props("flat dense size=sm").mark(
                         "restaurer-plan"

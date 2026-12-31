@@ -47,8 +47,10 @@ from ma_receptionniste.models import (
     Hotel,
     IdentiteFacturation,
     LiaisonWubook,
+    PlanRestriction,
     PlanTarifaire,
     TypeChambre,
+    TypePlanRestriction,
     TypePlanTarifaire,
 )
 from ma_receptionniste.tenant import contexte_hotel
@@ -621,6 +623,21 @@ def test_exiger_hotel_sans_wubook_tous_cas() -> None:
     with get_session_globale() as session:
         with pytest.raises(ErreurAdministration, match=msg_cle):
             exiger_hotel_sans_wubook(session, session.get(Hotel, h_plan))
+
+    h_rplan = _creer_hotel_vierge("h-ex-rplan", "PlanRestriction")
+    with contexte_hotel(h_rplan), get_session(h_rplan) as session:
+        session.add(
+            PlanRestriction(
+                hotel_id=h_rplan,
+                nom="Restrictions standard",
+                type_plan=TypePlanRestriction.journalier,
+                wubook_id=0,
+            )
+        )
+        session.commit()
+    with get_session_globale() as session:
+        with pytest.raises(ErreurAdministration, match=msg_cle):
+            exiger_hotel_sans_wubook(session, session.get(Hotel, h_rplan))
 
     h_ct = _creer_hotel_vierge("h-ex-ct", "ChambreTarif")
     with contexte_hotel(h_ct), get_session(h_ct) as session:

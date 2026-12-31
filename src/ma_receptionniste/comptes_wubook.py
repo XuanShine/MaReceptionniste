@@ -25,6 +25,7 @@ from ma_receptionniste.models import (
     Hotel,
     IdentiteFacturation,
     LiaisonWubook,
+    PlanRestriction,
     PlanTarifaire,
     TypeChambre,
     User,
@@ -367,13 +368,21 @@ def exiger_hotel_sans_wubook(session: Session, hotel: Hotel | None) -> Hotel:
             ).first()
             is not None
         )
+        a_plan_restriction = (
+            session.exec(
+                select(PlanRestriction.id)
+                .where(PlanRestriction.hotel_id == hotel.id, PlanRestriction.wubook_id.is_not(None))
+                .limit(1)
+            ).first()
+            is not None
+        )
         a_chambre_tarif = (
             session.exec(select(ChambreTarif.id).where(ChambreTarif.hotel_id == hotel.id).limit(1)).first() is not None
         )
     finally:
         session.execute(text("SELECT set_config('app.current_hotel_id', :hid, true)"), {"hid": ancien_hid})
 
-    if a_type or a_virtuelle or a_plan or a_chambre_tarif:
+    if a_type or a_virtuelle or a_plan or a_plan_restriction or a_chambre_tarif:
         raise ErreurAdministration(message_cle_api)
     return hotel
 

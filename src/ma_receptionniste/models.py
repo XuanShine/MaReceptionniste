@@ -1,3 +1,5 @@
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from datetime import date as Jour
 from enum import StrEnum
@@ -110,6 +112,8 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "plan_tarifaire",
     "prix_journalier",
     "variation_chambre",
+    "plan_restriction",
+    "restriction_journaliere",
     "photo_type_chambre",
     "abonnement",
     "paiement_abonnement",
@@ -447,6 +451,8 @@ class Hotel(SQLModel, table=True):
     wubook_sync_horizon_jours: int = Field(default=365, sa_column_kwargs={"server_default": sa.text("365")})
     # Dernière lecture complète des chambres, plans tarifaires et prix sur WuBook.
     wubook_tarifs_lus_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    # Dernière lecture complète des plans et valeurs de restrictions sur WuBook.
+    wubook_restrictions_lues_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     # Dernière lecture des chambres réelles et virtuelles sur WuBook.
     wubook_chambres_lues_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     cree_le: datetime = Field(
@@ -909,6 +915,98 @@ class VariationChambre(SQLModel, table=True):
     reference_id: int = Field(foreign_key="chambre_tarif.id", ondelete="CASCADE", index=True)
     variation: int
     variation_pourcent: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+
+
+class TypePlanRestriction(StrEnum):
+    journalier = "journalier"
+    fixe = "fixe"
+
+
+@dataclass(frozen=True, slots=True)
+class Restrictions:
+    """Restrictions de vente sur une nuit ou un plan fixe (0 / False = aucune restriction)."""
+
+    sejour_mini: int = 0
+    sejour_mini_arrivee: int = 0
+    sejour_maxi: int = 0
+    sejour_maxi_arrivee: int = 0
+    ferme: bool = False
+    ferme_arrivee: bool = False
+    ferme_depart: bool = False
+
+    def __bool__(self) -> bool:
+        return bool(
+            self.sejour_mini
+            or self.sejour_mini_arrivee
+            or self.sejour_maxi
+            or self.sejour_maxi_arrivee
+            or self.ferme
+            or self.ferme_arrivee
+            or self.ferme_depart
+        )
+
+    def vers_json(self) -> dict[str, int | bool]:
+        resultat: dict[str, int | bool] = {}
+        for champ in ("sejour_mini", "sejour_mini_arrivee", "sejour_maxi", "sejour_maxi_arrivee"):
+            valeur = getattr(self, champ)
+            if valeur:
+                resultat[champ] = int(valeur)
+        for champ in ("ferme", "ferme_arrivee", "ferme_depart"):
+            if getattr(self, champ):
+                resultat[champ] = True
+        return resultat
+
+    @classmethod
+    def depuis_json(cls, brut: Mapping[str, Any] | None) -> "Restrictions":
+        if not brut:
+            return cls()
+        return cls(
+            sejour_mini=int(brut.get("sejour_mini") or 0),
+            sejour_mini_arrivee=int(brut.get("sejour_mini_arrivee") or 0),
+            sejour_maxi=int(brut.get("sejour_maxi") or 0),
+            sejour_maxi_arrivee=int(brut.get("sejour_maxi_arrivee") or 0),
+            ferme=bool(brut.get("ferme")),
+            ferme_arrivee=bool(brut.get("ferme_arrivee")),
+            ferme_depart=bool(brut.get("ferme_depart")),
+        )
+
+
+class PlanRestriction(SQLModel, table=True):
+    """Plan de restrictions géré ici et comparé à WuBook."""
+
+    __tablename__ = "plan_restriction"
+    __table_args__ = (UniqueConstraint("hotel_id", "wubook_id", name="uq_plan_restriction_hotel_wubook_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    # Vide tant que le plan n'existe pas sur WuBook. 0 : les restrictions standard.
+    wubook_id: int | None = None
+    nom: str
+    type_plan: TypePlanRestriction = Field(sa_type=AutoString)
+    # Plan fixe : règles JSONB ({} ou plus). Plan journalier : NULL.
+    regles: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
+    a_supprimer: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    etat_reference: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
+    etat_wubook: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
+
+
+class RestrictionJournaliere(SQLModel, table=True):
+    """Restrictions d'une chambre pour une nuit dans un plan journalier : ici, sur WuBook, et à la dernière égalité."""
+
+    __tablename__ = "restriction_journaliere"
+
+    plan_id: int = Field(foreign_key="plan_restriction.id", ondelete="CASCADE", primary_key=True)
+    chambre_id: int = Field(foreign_key="chambre_tarif.id", ondelete="CASCADE", primary_key=True, index=True)
+    jour: date = Field(primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    valeurs: dict = Field(
+        default_factory=dict,
+        sa_type=JSONB,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'{}'::jsonb")},
+    )
+    valeurs_reference: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
+    valeurs_wubook: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True))
 
 
 class Reservation(SQLModel, table=True):

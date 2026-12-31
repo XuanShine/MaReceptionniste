@@ -14,7 +14,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, getaddresses, make_msgid
 from urllib.parse import urlencode, urlparse
 
-from ma_receptionniste.auth import CHEMIN_REINITIALISER_MOT_DE_PASSE
+from ma_receptionniste.auth import CHEMIN_CONFIRMER_INSCRIPTION, CHEMIN_REINITIALISER_MOT_DE_PASSE
 from ma_receptionniste.chiffrement import est_deploiement_serveur, est_staging
 
 _LOGGER = logging.getLogger(__name__)
@@ -73,6 +73,11 @@ def url_publique_application() -> str:
 def construire_url_reinitialisation(jeton: str) -> str:
     base = url_publique_application()
     return f"{base}{CHEMIN_REINITIALISER_MOT_DE_PASSE}?{urlencode({'token': jeton})}"
+
+
+def construire_url_inscription(jeton: str) -> str:
+    base = url_publique_application()
+    return f"{base}{CHEMIN_CONFIRMER_INSCRIPTION}?{urlencode({'token': jeton})}"
 
 
 def _parser_adresse_email(brut: str) -> Address:
@@ -218,18 +223,20 @@ def envoyer_email(
     return True
 
 
-def envoyer_email_reinitialisation(destinataire: str, nom: str, lien: str, duree_minutes: int) -> bool:
-    nom_propre = (nom or "").strip() or "Utilisateur"
-    mention_test_txt = (
-        "\n[ENVIRONNEMENT DE TEST — Message généré depuis une instance de pré-production]\n" if est_staging() else ""
-    )
-    mention_test_html = (
+def _mentions_test_staging() -> tuple[str, str]:
+    if not est_staging():
+        return "", ""
+    return (
+        "\n[ENVIRONNEMENT DE TEST — Message généré depuis une instance de pré-production]\n",
         '<p style="padding:8px 12px;background:#fef3c7;color:#92400e;border-radius:6px;font-size:13px;">'
         "<strong>Environnement de test</strong> — Message généré depuis une instance de pré-production."
-        "</p>"
-        if est_staging()
-        else ""
+        "</p>",
     )
+
+
+def envoyer_email_reinitialisation(destinataire: str, nom: str, lien: str, duree_minutes: int) -> bool:
+    nom_propre = (nom or "").strip() or "Utilisateur"
+    mention_test_txt, mention_test_html = _mentions_test_staging()
 
     sujet = "Réinitialisation de votre mot de passe — Ma Réceptionniste"
     texte = (
@@ -282,6 +289,82 @@ def envoyer_email_confirmation_changement(destinataire: str, nom: str) -> bool:
         "<p>Toutes vos sessions ouvertes ont été déconnectées par sécurité.</p>"
         '<p style="color:#991b1b;">'
         "Si vous n'êtes pas à l'origine de cette modification, contactez immédiatement un administrateur.</p>"
+        "<p>Cordialement,<br>Ma Réceptionniste</p></body></html>"
+    )
+    return envoyer_email(destinataire, sujet, texte, contenu_html)
+
+
+def envoyer_email_inscription(destinataire: str, nom: str, nom_hotel: str, lien: str, duree_heures: int) -> bool:
+    nom_propre = (nom or "").strip() or "Utilisateur"
+    hotel_propre = (nom_hotel or "").strip()
+    mention_test_txt, mention_test_html = _mentions_test_staging()
+
+    sujet = "Confirmez votre inscription — Ma Réceptionniste"
+    texte = (
+        f"Bonjour {nom_propre},\n"
+        f"{mention_test_txt}\n"
+        f"Une demande d'inscription sur Ma Réceptionniste pour l'établissement "
+        f"« {hotel_propre} » a été enregistrée.\n\n"
+        f"Utilisez le lien ci-dessous (valable {duree_heures} heures) pour confirmer votre inscription :\n"
+        f"{lien}\n\n"
+        "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message : aucun compte ne sera créé.\n\n"
+        "Cordialement,\nMa Réceptionniste"
+    )
+    nom_echappe = html.escape(nom_propre)
+    hotel_echappe = html.escape(hotel_propre)
+    lien_echappe = html.escape(lien, quote=True)
+    contenu_html = (
+        '<!DOCTYPE html><html lang="fr"><body style="font-family:sans-serif;color:#1e293b;line-height:1.5;">'
+        f"{mention_test_html}"
+        f"<p>Bonjour {nom_echappe},</p>"
+        "<p>Une demande d'inscription sur <strong>Ma Réceptionniste</strong> pour l'établissement "
+        f"<strong>{hotel_echappe}</strong> a été enregistrée.</p>"
+        f'<p><a href="{lien_echappe}" style="display:inline-block;padding:10px 18px;'
+        'background:#1f4e5f;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">'
+        "Confirmer mon inscription</a></p>"
+        f'<p style="font-size:13px;color:#475569;">Ce lien est valable {duree_heures} heures. '
+        "Si le bouton ne fonctionne pas, copiez cette adresse dans votre navigateur :<br>"
+        f'<span style="word-break:break-all;">{lien_echappe}</span></p>'
+        '<p style="font-size:13px;color:#64748b;">'
+        "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message : aucun compte ne sera créé.</p>"
+        "<p>Cordialement,<br>Ma Réceptionniste</p></body></html>"
+    )
+    return envoyer_email(destinataire, sujet, texte, contenu_html, lien_debug=lien)
+
+
+def envoyer_email_compte_existant(
+    destinataire: str, nom: str, lien_connexion: str, lien_mot_de_passe_oublie: str
+) -> bool:
+    nom_propre = (nom or "").strip() or "Utilisateur"
+    mention_test_txt, mention_test_html = _mentions_test_staging()
+
+    sujet = "Vous avez déjà un compte — Ma Réceptionniste"
+    texte = (
+        f"Bonjour {nom_propre},\n"
+        f"{mention_test_txt}\n"
+        "Une demande d'inscription sur Ma Réceptionniste a été enregistrée avec cette adresse e-mail, "
+        "mais un compte existe déjà.\n\n"
+        f"Vous pouvez vous connecter ici :\n{lien_connexion}\n\n"
+        f"Si vous avez oublié votre mot de passe, réinitialisez-le ici :\n{lien_mot_de_passe_oublie}\n\n"
+        "Si vous n'êtes pas à l'origine de cette demande, ignorez simplement ce message.\n\n"
+        "Cordialement,\nMa Réceptionniste"
+    )
+    nom_echappe = html.escape(nom_propre)
+    connexion_echappe = html.escape(lien_connexion, quote=True)
+    mdp_echappe = html.escape(lien_mot_de_passe_oublie, quote=True)
+    contenu_html = (
+        '<!DOCTYPE html><html lang="fr"><body style="font-family:sans-serif;color:#1e293b;line-height:1.5;">'
+        f"{mention_test_html}"
+        f"<p>Bonjour {nom_echappe},</p>"
+        "<p>Une demande d'inscription sur <strong>Ma Réceptionniste</strong> a été enregistrée "
+        "avec cette adresse e-mail, mais un compte existe déjà.</p>"
+        f'<p><a href="{connexion_echappe}" style="display:inline-block;padding:10px 18px;'
+        'background:#1f4e5f;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">'
+        "Se connecter</a></p>"
+        f'<p style="font-size:13px;color:#475569;">Mot de passe oublié ? '
+        f'<a href="{mdp_echappe}">Réinitialiser mon mot de passe</a></p>'
+        '<p style="font-size:13px;color:#64748b;">'
+        "Si vous n'êtes pas à l'origine de cette demande, ignorez simplement ce message.</p>"
         "<p>Cordialement,<br>Ma Réceptionniste</p></body></html>"
     )
     return envoyer_email(destinataire, sujet, texte, contenu_html)

@@ -9,6 +9,19 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ### Ajouté
 
+- Page `/abonnement` pour les administrateurs d'hôtel : présentation de l'offre (1 mois d'essai gratuit puis 4 € HT /
+  chambre / mois), estimation mensuelle, formulaire de souscription prérempli, option d'installation remboursable, suivi
+  de l'essai, du Channel Manager et des paiements (factures et avoirs PDF téléchargeables), régularisation d'un impayé,
+  résiliation et reprise ; consultation en lecture seule et badges d'état par hôtel dans `/admin/hotels` ; orientation
+  depuis la page « Prendre abonnement » de Réservations Internet.
+- Abonnement des hôtels : service de souscription par carte (Stancer), période d'essai d'un mois avec rappel par e-mail,
+  prélèvements mensuels selon le nombre de chambres vendables, gestion des impayés, remboursement automatique des frais
+  d'installation après deux mensualités payées, résiliation/reprise, factures et avoirs PDF archivés et activation
+  automatique du compte Channel Manager en production.
+- Administration : configuration du compte Stancer et de l'identité du vendeur sur `/admin/hotels`, et publication des
+  conditions générales de vente de l'abonnement sur `/cgv`.
+- Inscription publique sur `/inscription` : création autonome d'un hôtel et de son compte administrateur après
+  confirmation par e-mail, ou orientation des employés vers leur manager.
 - API : `GET /reservations` donne le détail des séjours (chambre, dates, montant), sans nom de client, pour compter les
   chambres occupées nuit par nuit même après un changement de chambre.
 - Vérification automatique des réservations Internet toutes les heures : l'entrée « Réservations Internet » du menu

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from fastapi.responses import HTMLResponse
 from nicegui import ui
 
+from ma_receptionniste.abonnements import ResumeAbonnement, resumer_abonnements
 from ma_receptionniste.administration import (
     AccesSuperAdminRefuse,
     ErreurAdministration,
@@ -30,6 +31,7 @@ from ma_receptionniste.auth import (
     logout_user,
     selectionner_hotel,
 )
+from ma_receptionniste.compte_stancer import EtatCompteStancer, Vendeur, etat_compte_stancer
 from ma_receptionniste.comptes_wubook import (
     EtatCleAdministrateur,
     enregistrer_cle_administrateur,
@@ -37,8 +39,15 @@ from ma_receptionniste.comptes_wubook import (
     lister_comptes_wubook,
 )
 from ma_receptionniste.envoi_email import smtp_est_configure
-from ma_receptionniste.models import LiaisonWubook
+from ma_receptionniste.models import (
+    ActivationChannelManager,
+    LiaisonWubook,
+    ModeEnvironnementPaiement,
+    StatutAbonnement,
+)
 from ma_receptionniste.page_erreur import reponse_acces_refuse
+from ma_receptionniste.pages.composants.abonnement_admin import ouvrir_abonnement_admin
+from ma_receptionniste.pages.composants.compte_stancer import afficher_carte_compte_stancer
 from ma_receptionniste.pages.composants.liaison_wubook import ouvrir_liaison_wubook
 from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.layout import (
@@ -58,6 +67,14 @@ _BADGES_LIAISON_WUBOOK: dict[LiaisonWubook, tuple[str, str]] = {
     LiaisonWubook.compte_adherent: ("Channel Manager : compte adhérent", "positive"),
 }
 
+_BADGES_RESUME_ABONNEMENT: dict[StatutAbonnement, tuple[str, str]] = {
+    StatutAbonnement.en_attente_carte: ("En attente de carte", "ardoise"),
+    StatutAbonnement.essai: ("Essai", "primary"),
+    StatutAbonnement.actif: ("Abonné", "positive"),
+    StatutAbonnement.impaye: ("Paiement refusé", "negative"),
+    StatutAbonnement.resilie: ("Résilié", "ardoise"),
+}
+
 
 @ui.page(CHEMIN_ADMIN_HOTELS)
 async def console_admin_hotels() -> HTMLResponse | None:
@@ -69,21 +86,26 @@ async def console_admin_hotels() -> HTMLResponse | None:
 
     try:
         hotels = await run_io(lister_hotels_admin) or []
+        resumes_abos = await run_io(resumer_abonnements) or {}
         etat_cle = await run_io(etat_cle_administrateur)
+        etat_stancer = await run_io(etat_compte_stancer)
     except AccesSuperAdminRefuse as erreur:
         return reponse_acces_refuse(str(erreur))
     if etat_cle is None:
         etat_cle = EtatCleAdministrateur(enregistree=False, modifie_le=None)
+    if etat_stancer is None:
+        etat_stancer = EtatCompteStancer(enregistree=False, mode=None, modifie_le=None, vendeur=Vendeur())
 
     mes_hotels = await run_io(hotels_actifs_utilisateur, utilisateur.id) or []
 
     async def actualiser() -> None:
         try:
             nouveaux = await run_io(lister_hotels_admin) or []
+            nouveaux_abos = await run_io(resumer_abonnements) or {}
         except AccesSuperAdminRefuse:
             ui.navigate.to("/login")
             return
-        liste_hotels.refresh(nouveaux)
+        liste_hotels.refresh(nouveaux, nouveaux_abos)
 
     async def actualiser_cle() -> None:
         try:
@@ -93,6 +115,15 @@ async def console_admin_hotels() -> HTMLResponse | None:
             return
         if nouvel_etat is not None:
             carte_cle_administrateur.refresh(nouvel_etat)
+
+    async def actualiser_stancer() -> None:
+        try:
+            nouvel_etat = await run_io(etat_compte_stancer)
+        except AccesSuperAdminRefuse:
+            ui.navigate.to("/login")
+            return
+        if nouvel_etat is not None:
+            carte_stancer.refresh(nouvel_etat)
 
     async def init_template() -> None:
         try:
@@ -177,7 +208,11 @@ async def console_admin_hotels() -> HTMLResponse | None:
                     ).props("outline no-caps").mark("modifier-cle-administrateur")
 
     @ui.refreshable
-    def liste_hotels(items: list[ResumeHotelAdmin]) -> None:
+    def carte_stancer(etat: EtatCompteStancer) -> None:
+        afficher_carte_compte_stancer(etat, actualiser_stancer)
+
+    @ui.refreshable
+    def liste_hotels(items: list[ResumeHotelAdmin], abos: dict[int, ResumeAbonnement]) -> None:
         with ui.column().classes("w-full gap-3"):
             if not items:
                 with ui.card().props("flat bordered").classes("w-full p-6 items-center gap-2 text-ardoise"):
@@ -187,6 +222,7 @@ async def console_admin_hotels() -> HTMLResponse | None:
                     ).classes("text-xs")
                 return
             for h in items:
+                abo = abos.get(h.id)
                 with (
                     ui.card()
                     .props("flat bordered")
@@ -203,6 +239,15 @@ async def console_admin_hotels() -> HTMLResponse | None:
                                 if h.api_active:
                                     badge("API active", "positive")
                                 badge(*_BADGES_LIAISON_WUBOOK[h.liaison_wubook])
+                                if abo is not None:
+                                    libelle_abo, couleur_abo = _BADGES_RESUME_ABONNEMENT[abo.statut]
+                                    if abo.mode == ModeEnvironnementPaiement.test:
+                                        libelle_abo = f"{libelle_abo} · test"
+                                    badge(libelle_abo, couleur_abo)
+                                    if abo.activation == ActivationChannelManager.a_verifier:
+                                        badge("Channel Manager à vérifier", "warning")
+                                    if abo.installation_a_faire:
+                                        badge("Installation à faire", "warning")
                             ui.label(
                                 f"slug: {h.slug} · {h.nb_utilisateurs} compte(s) · "
                                 f"{h.timezone} · {h.devise} · taxe {h.taxe_sejour_centimes / 100:.2f} €"
@@ -214,6 +259,12 @@ async def console_admin_hotels() -> HTMLResponse | None:
                                     icon="open_in_new",
                                     on_click=lambda hid=h.id: ouvrir_modele(hid),
                                 ).props("outline no-caps").mark(f"ouvrir-modele-{h.slug}")
+                            if abo is not None:
+                                ui.button(
+                                    "Abonnement",
+                                    icon="workspace_premium",
+                                    on_click=lambda hotel=h: ouvrir_abonnement_admin(hotel),
+                                ).props("flat no-caps").mark(f"abonnement-{h.slug}")
                             ui.button(
                                 "Membres",
                                 icon="group",
@@ -288,7 +339,8 @@ async def console_admin_hotels() -> HTMLResponse | None:
             ).props("outline no-caps").mark("btn-init-template")
 
         carte_cle_administrateur(etat_cle)
-        liste_hotels(hotels)
+        carte_stancer(etat_stancer)
+        liste_hotels(hotels, resumes_abos)
     return None
 
 

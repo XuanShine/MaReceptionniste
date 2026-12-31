@@ -14,7 +14,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from ma_receptionniste.cache_redis import doit_rafraichir_ttl_session_nicegui, rafraichir_ttl_session_nicegui
 from ma_receptionniste.chiffrement import est_production
 from ma_receptionniste.db import get_session_globale
-from ma_receptionniste.models import Hotel, User, UtilisateurHotel
+from ma_receptionniste.models import Hotel, LiaisonWubook, User, UtilisateurHotel
 from ma_receptionniste.page_erreur import reponse_acces_refuse
 from ma_receptionniste.tenant import contexte_hotel, hotel_id_courant
 
@@ -23,6 +23,9 @@ CHEMIN_CHOIX_HOTEL = "/choisir-hotel"
 CHEMIN_ADMIN_HOTELS = "/admin/hotels"
 CHEMIN_MOT_DE_PASSE_OUBLIE = "/mot-de-passe-oublie"
 CHEMIN_REINITIALISER_MOT_DE_PASSE = "/reinitialiser-mot-de-passe"
+CHEMIN_INSCRIPTION = "/inscription"
+CHEMIN_CONFIRMER_INSCRIPTION = "/inscription/confirmer"
+CHEMIN_CGV = "/cgv"
 CHEMIN_OAUTH_MICROSOFT_CALLBACK = "/parametres/email/oauth/microsoft/callback"
 PREFIXE_PAIEMENT_PUBLIC = "/p/"
 PREFIXE_WEBHOOK_PAIEMENT = "/webhooks/paiements/"
@@ -32,6 +35,9 @@ PUBLIC_ROUTES = {
     CHEMIN_VERROUILLAGE,
     CHEMIN_MOT_DE_PASSE_OUBLIE,
     CHEMIN_REINITIALISER_MOT_DE_PASSE,
+    CHEMIN_INSCRIPTION,
+    CHEMIN_CONFIRMER_INSCRIPTION,
+    CHEMIN_CGV,
     "/favicon.ico",
     "/healthz",
     "/readyz",
@@ -65,6 +71,7 @@ class ContexteRequeteAuth:
     hotel: Hotel | None
     est_admin_hotel: bool
     nb_hotels_actifs: int
+    menu_abonnement: bool = False
 
 
 def hash_password(password: str) -> str:
@@ -373,6 +380,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.url.path in {
             CHEMIN_MOT_DE_PASSE_OUBLIE,
             CHEMIN_REINITIALISER_MOT_DE_PASSE,
+            CHEMIN_CONFIRMER_INSCRIPTION,
             CHEMIN_OAUTH_MICROSOFT_CALLBACK,
         } or request.url.path.startswith(
             (PREFIXE_PAIEMENT_PUBLIC, PREFIXE_WEBHOOK_PAIEMENT, PREFIXE_WEBHOOK_WHATSAPP)
@@ -497,12 +505,22 @@ class AuthMiddleware(BaseHTTPMiddleware):
             app.storage.user.update(hotel_nom=hotel.nom, hotel_uuid=hotel.uuid)
 
         assert etat is not None and etat.hotel_id == hotel.id
+        est_admin_hotel = bool(adhesion is not None and adhesion.est_admin)
+        menu_abonnement = False
+        if est_admin_hotel and not hotel.est_template and hotel.id is not None:
+            if hotel.wubook_liaison == LiaisonWubook.aucune:
+                menu_abonnement = True
+            else:
+                from ma_receptionniste.abonnements import a_un_abonnement
+
+                menu_abonnement = await run.io_bound(a_un_abonnement, hotel.id)
         request.state.session_reception = etat
         request.state.auth_context = ContexteRequeteAuth(
             user=user,
             hotel=hotel,
-            est_admin_hotel=bool(adhesion is not None and adhesion.est_admin),
+            est_admin_hotel=est_admin_hotel,
             nb_hotels_actifs=len(paires),
+            menu_abonnement=menu_abonnement,
         )
         with contexte_hotel(hotel.id):
             return await call_next(request)

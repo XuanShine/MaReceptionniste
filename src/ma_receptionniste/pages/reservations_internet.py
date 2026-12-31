@@ -2,11 +2,12 @@ import asyncio
 
 from nicegui import app, ui
 
+from ma_receptionniste.auth import est_admin_hotel_courant
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import format_euros
 from ma_receptionniste.models import LiaisonWubook
 from ma_receptionniste.pages.composants.reservations_internet import suivre_reservations_internet
-from ma_receptionniste.pages.layout import CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
+from ma_receptionniste.pages.layout import CHEMIN_ABONNEMENT, CHEMIN_RESERVATIONS_INTERNET, etat_vide, page
 from ma_receptionniste.pages.theme import date_courte, date_heure
 from ma_receptionniste.reservations_internet import (
     ErreurImportInternet,
@@ -285,8 +286,24 @@ def _texte_en_attente(lignes: list[dict]) -> str:
 
 
 def page_prendre_abonnement() -> None:
+    requete = getattr(ui.context.client, "request", None)
+    ctx = getattr(requete.state, "auth_context", None) if requete is not None else None
+    est_admin = ctx.est_admin_hotel if ctx is not None else est_admin_hotel_courant()
     with page(CHEMIN_RESERVATIONS_INTERNET, "Prendre abonnement", responsive=True):
-        pass
+        with ui.card().props("flat bordered").classes("w-full max-w-2xl rounded-lg p-4 sm:p-6 gap-4"):
+            ui.label(
+                "Les réservations internet arrivent par le Channel Manager, inclus dans l'abonnement."
+            ).classes("text-sm text-slate-700 [overflow-wrap:anywhere]")
+            if est_admin:
+                ui.button(
+                    "Voir l'abonnement",
+                    icon="workspace_premium",
+                    on_click=lambda: ui.navigate.to(CHEMIN_ABONNEMENT),
+                ).props("no-caps").classes("self-start").mark("voir-abonnement")
+            else:
+                ui.label(
+                    "Demandez à l'administrateur de votre hôtel de prendre l'abonnement."
+                ).classes("text-sm text-ardoise [overflow-wrap:anywhere]")
 
 
 @ui.page(CHEMIN_RESERVATIONS_INTERNET)

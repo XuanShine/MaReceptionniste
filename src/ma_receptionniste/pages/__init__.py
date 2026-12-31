@@ -1,4 +1,5 @@
 from ma_receptionniste.pages import (
+    abonnement,
     admin_hotels,
     analyse_pilotage,
     analyse_previsions,
@@ -7,6 +8,7 @@ from ma_receptionniste.pages import (
     analyse_veille,
     api_admin,
     auth_pages,
+    cgv,
     clients,
     dashboard,
     devis_factures,
@@ -14,6 +16,7 @@ from ma_receptionniste.pages import (
     email_admin,
     evenements,
     fiche,
+    inscription,
     nouvelle_reservation,
     paiements_admin,
     parametres,
@@ -29,6 +32,7 @@ from ma_receptionniste.pages import (
 )
 
 __all__ = [
+    "abonnement",
     "admin_hotels",
     "analyse_pilotage",
     "analyse_previsions",
@@ -37,6 +41,7 @@ __all__ = [
     "analyse_veille",
     "api_admin",
     "auth_pages",
+    "cgv",
     "clients",
     "dashboard",
     "devis_factures",
@@ -44,6 +49,7 @@ __all__ = [
     "email_admin",
     "evenements",
     "fiche",
+    "inscription",
     "nouvelle_reservation",
     "paiements_admin",
     "parametres",

@@ -267,8 +267,7 @@ def lister_comptes_wubook() -> list[CompteWired]:
         raise ErreurAdministration(str(erreur)) from erreur
 
 
-def proposer_compte_wubook(hotel_id: int) -> DemandeCompteWubook:
-    _exiger_super_admin()
+def _proposer_compte_wubook(hotel_id: int) -> DemandeCompteWubook:
     with get_session_globale() as session:
         hotel = session.get(Hotel, hotel_id)
         if hotel is None:
@@ -323,6 +322,11 @@ def proposer_compte_wubook(hotel_id: int) -> DemandeCompteWubook:
             devise=devise,
         ),
     )
+
+
+def proposer_compte_wubook(hotel_id: int) -> DemandeCompteWubook:
+    _exiger_super_admin()
+    return _proposer_compte_wubook(hotel_id)
 
 
 def exiger_hotel_sans_wubook(session: Session, hotel: Hotel | None) -> Hotel:
@@ -384,14 +388,12 @@ def verifier_eligibilite_compte_adherent(hotel_id: int) -> str | None:
     return None
 
 
-def creer_compte_adherent(
+def _creer_compte_adherent(
     hotel_id: int,
     demande: DemandeCompteWubook,
     *,
     confirmer_doublon: bool = False,
-    mot_de_passe_super_admin: str,
 ) -> CompteCree:
-    _exiger_super_admin(mot_de_passe=mot_de_passe_super_admin)
     cle = _exiger_cle_administrateur()
     demande_propre = _valider_demande_compte(demande)
     with get_session_globale() as session:
@@ -442,6 +444,22 @@ def creer_compte_adherent(
             ) from erreur
 
         return cree
+
+
+def creer_compte_adherent(
+    hotel_id: int,
+    demande: DemandeCompteWubook,
+    *,
+    confirmer_doublon: bool = False,
+    mot_de_passe_super_admin: str,
+) -> CompteCree:
+    _exiger_super_admin(mot_de_passe=mot_de_passe_super_admin)
+    return _creer_compte_adherent(hotel_id, demande, confirmer_doublon=confirmer_doublon)
+
+
+def creer_compte_adherent_abonnement(hotel_id: int, demande: DemandeCompteWubook) -> CompteCree:
+    """Crée un compte adhérent lors de l'activation automatique d'un abonnement, sans forcer les doublons."""
+    return _creer_compte_adherent(hotel_id, demande, confirmer_doublon=False)
 
 
 def comptes_adherents_disponibles() -> ComptesDisponibles:

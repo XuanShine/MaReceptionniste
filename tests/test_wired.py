@@ -10,6 +10,7 @@ from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 import pytest
 from faux_wubook import (
     AGENCES,
+    BOOKING,
     DOUBLE_BALCON,
     DOUBLE_CLASSIQUE,
     JETON,
@@ -17,15 +18,18 @@ from faux_wubook import (
     LCODE,
     NON_REMBOURSABLE,
     PARITE,
+    SEMAINE,
     SINGLE_CLASSIQUE,
+    STANDARD,
     FauxWubook,
     Refus,
     servir,
 )
 
 from ma_receptionniste import wired
-from ma_receptionniste.models import NatureHebergement, TypePlanTarifaire
+from ma_receptionniste.models import NatureHebergement, Restrictions, TypePlanRestriction, TypePlanTarifaire
 from ma_receptionniste.wired import (
+    PLAN_STANDARD,
     ChambreWired,
     ClientWired,
     ClientWiredAdministrateur,
@@ -34,6 +38,7 @@ from ma_receptionniste.wired import (
     ErreurWired,
     EtablissementACreer,
     EtablissementWired,
+    PlanRestrictionWired,
     ProprietaireACreer,
     ReponseIncertaine,
 )
@@ -842,3 +847,151 @@ def test_fetch_rooms_format_reel_traductions_et_renvoi_mod_room(faux, client) ->
 
     brut_sans = {c["id"]: c for c in faux._api_fetch_rooms(0)}[DOUBLE_CLASSIQUE]
     assert not any(cle.startswith(("name_", "descr_")) or cle in ("names", "descriptions") for cle in brut_sans)
+
+
+# Restrictions
+
+
+def test_rplan_cycle_de_vie_et_regles(faux, client) -> None:
+    plans = {plan.id: plan for plan in client.rplan_rplans()}
+    assert PLAN_STANDARD not in plans
+    assert plans[SEMAINE] == PlanRestrictionWired(
+        id=SEMAINE,
+        nom="Semaine",
+        type_plan=TypePlanRestriction.fixe,
+        regles=Restrictions(sejour_mini=7),
+    )
+    assert plans[BOOKING] == PlanRestrictionWired(
+        id=BOOKING,
+        nom="Booking",
+        type_plan=TypePlanRestriction.journalier,
+        regles=None,
+    )
+
+    fixe_id = client.rplan_add_rplan("Séjour long", fixe=True)
+    assert faux.appels[-1] == ("rplan_add_rplan", "Séjour long", 1)
+    journalier_id = client.rplan_add_rplan("Haute saison", fixe=False)
+    assert faux.appels[-1] == ("rplan_add_rplan", "Haute saison", 0)
+
+    client.rplan_rename_rplan(fixe_id, "Séjour 3 nuits")
+    assert faux.appels[-1] == ("rplan_rename_rplan", fixe_id, "Séjour 3 nuits")
+
+    client.rplan_update_rplan_rules(
+        fixe_id,
+        Restrictions(sejour_mini=3, sejour_maxi=14, sejour_maxi_arrivee=5, ferme_arrivee=True),
+    )
+    assert faux.appels[-1] == (
+        "rplan_update_rplan_rules",
+        fixe_id,
+        {
+            "min_stay": 3,
+            "min_stay_arrival": 0,
+            "max_stay": 14,
+            "max_stay_arrival": 5,
+            "closed": 0,
+            "closed_arrival": 1,
+            "closed_departure": 0,
+        },
+    )
+    relus = {plan.id: plan for plan in client.rplan_rplans()}
+    assert relus[fixe_id].nom == "Séjour 3 nuits"
+    # Le serveur oublie max_stay_arrival dans un plan fixe.
+    assert relus[fixe_id].regles == Restrictions(sejour_mini=3, sejour_maxi=14, ferme_arrivee=True)
+
+    # Un plan sans nom reçoit « Plan <id> ».
+    faux.plans_restrictions[journalier_id]["name"] = "   "
+    assert {p.id: p.nom for p in client.rplan_rplans()}[journalier_id] == f"Plan {journalier_id}"
+
+    client.rplan_del_rplan(fixe_id)
+    assert faux.appels[-1] == ("rplan_del_rplan", fixe_id)
+    assert fixe_id not in faux.plans_restrictions
+
+
+def test_restrictions_aller_retour_standard_et_journalier_et_complement(faux, client) -> None:
+    r1 = Restrictions(sejour_mini=2, sejour_mini_arrivee=3, sejour_maxi=7, sejour_maxi_arrivee=5, ferme_depart=True)
+    r2 = Restrictions(ferme=True, ferme_arrivee=True)
+    # Chambres de longueurs différentes + None -> complétées avec {}.
+    client.rplan_update_rplan_values(STANDARD, JOUR, {DOUBLE_CLASSIQUE: [r1], DOUBLE_BALCON: [None, r2]})
+    assert faux.appels[-1] == (
+        "rplan_update_rplan_values",
+        STANDARD,
+        "22/12/2026",
+        {
+            str(DOUBLE_CLASSIQUE): [
+                {
+                    "min_stay": 2,
+                    "min_stay_arrival": 3,
+                    "max_stay": 7,
+                    "max_stay_arrival": 5,
+                    "closed": 0,
+                    "closed_arrival": 0,
+                    "closed_departure": 1,
+                },
+                {},
+            ],
+            str(DOUBLE_BALCON): [
+                {},
+                {
+                    "min_stay": 0,
+                    "min_stay_arrival": 0,
+                    "max_stay": 0,
+                    "max_stay_arrival": 0,
+                    "closed": 1,
+                    "closed_arrival": 1,
+                    "closed_departure": 0,
+                },
+            ],
+        },
+    )
+
+    # Lecture du plan standard (closed_departure en texte "0"/"1" et clés supplémentaires ignorées).
+    lus_standard = client.fetch_rooms_values(JOUR, JOUR + timedelta(days=1), [DOUBLE_CLASSIQUE, DOUBLE_BALCON])
+    assert faux.appels[-1] == ("fetch_rooms_values", "22/12/2026", "23/12/2026", [DOUBLE_CLASSIQUE, DOUBLE_BALCON])
+    assert lus_standard == {
+        DOUBLE_CLASSIQUE: [r1, Restrictions()],
+        DOUBLE_BALCON: [Restrictions(), r2],
+    }
+
+    # Lecture et écriture d'un plan journalier (un seul plan par appel).
+    client.rplan_update_rplan_values(BOOKING, JOUR, {DOUBLE_CLASSIQUE: [r2]})
+    lus_booking = client.rplan_get_rplan_values(BOOKING, JOUR, JOUR + timedelta(days=1))
+    assert faux.appels[-1] == ("rplan_get_rplan_values", "22/12/2026", "23/12/2026", [BOOKING])
+    assert lus_booking[DOUBLE_CLASSIQUE] == [r2, Restrictions()]
+    assert lus_booking[DOUBLE_BALCON] == [Restrictions(), Restrictions()]
+
+
+def test_restrictions_textes_0_1_et_reponses_mal_formees(faux, client) -> None:
+    faux._api_fetch_rooms_values = lambda *_: {
+        str(DOUBLE_CLASSIQUE): [{"min_stay": "2", "closed": "1", "closed_arrival": "0", "closed_departure": "1"}]
+    }
+    assert client.fetch_rooms_values(JOUR, JOUR, [DOUBLE_CLASSIQUE]) == {
+        DOUBLE_CLASSIQUE: [Restrictions(sejour_mini=2, ferme=True, ferme_depart=True)]
+    }
+
+    for mauvaise in ("pas un dict", {str(DOUBLE_CLASSIQUE): "pas une liste"}, {str(DOUBLE_CLASSIQUE): []}):
+        faux._api_fetch_rooms_values = lambda *_, r=mauvaise: r
+        with pytest.raises(ErreurWired, match="illisible"):
+            client.fetch_rooms_values(JOUR, JOUR, [DOUBLE_CLASSIQUE])
+
+    for mauvaise in (
+        "pas une liste",
+        ["pas un dict"],
+        [{"name": "Sans id"}],
+        [{"id": 1, "name": "Fixe", "rules": "pas un dict"}],
+        [{"id": 1, "name": "Fixe", "rules": {"min_stay": "deux"}}],
+    ):
+        faux._api_rplan_rplans = lambda *_, r=mauvaise: r
+        with pytest.raises(ErreurWired, match="illisible"):
+            client.rplan_rplans()
+
+    for mauvaise in (
+        "pas un dict",
+        {},
+        {str(BOOKING): "pas un dict"},
+        {str(BOOKING): {str(DOUBLE_CLASSIQUE): []}},
+        {str(BOOKING): {str(DOUBLE_CLASSIQUE): ["pas un dict"]}},
+        {str(BOOKING): {str(DOUBLE_CLASSIQUE): [{"closed": "oui"}]}},
+    ):
+        faux._api_rplan_get_rplan_values = lambda *_, r=mauvaise: r
+        with pytest.raises(ErreurWired, match="illisible"):
+            client.rplan_get_rplan_values(BOOKING, JOUR, JOUR)

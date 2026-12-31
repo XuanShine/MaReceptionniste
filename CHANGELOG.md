@@ -9,6 +9,12 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 
 ### Ajouté
 
+- Page « Plans tarifaires » dans les Paramètres : liste les plans tarifaires (journaliers, virtuels et intensifs),
+  permet de les créer, modifier, supprimer ou restaurer et de synchroniser uniquement les plans avec le Channel
+  Manager.
+- Page « Restrictions » dans les Paramètres : gestion du plan standard, des plans au jour le jour (calendrier
+  chambre × jour, saisie sur une case ou plusieurs jours avec « Ne pas changer ») et des plans fixes, avec lecture,
+  comparaison et synchronisation dans les deux sens avec le Channel Manager.
 - API : `GET /reservations` donne le détail des séjours (chambre, dates, montant), sans nom de client, pour compter les
   chambres occupées nuit par nuit même après un changement de chambre.
 - Vérification automatique des réservations Internet toutes les heures : l'entrée « Réservations Internet » du menu

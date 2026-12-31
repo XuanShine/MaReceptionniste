@@ -148,9 +148,11 @@ src/ma_receptionniste/
   saisie.py                   écritures journalisées : fiche, occupant, lignes, facture
   tarifs.py                   prix par jour, plans tarifaires et variations entre chambres
   tarifs_wubook.py            lecture, comparaison, envoi et téléchargement des tarifs WuBook
+  restrictions.py             restrictions de vente par jour et plans de restrictions
+  restrictions_wubook.py      lecture, comparaison, envoi et téléchargement des restrictions WuBook
   types_wubook.py             lecture, comparaison, envoi et téléchargement des types de chambres WuBook
   photos_types.py             photos des types de chambres
-  wired.py                    client de l'API officielle de WuBook (XML-RPC), pour les types et les tarifs
+  wired.py                    client de l'API officielle de WuBook (XML-RPC), pour les types, les tarifs et les restrictions
   pages/                      paquet des pages NiceGUI
     theme.py                  palette, police, props par défaut, formats de date
     layout.py                 page(actif, titre) : menu latéral et barre de titre
@@ -161,6 +163,8 @@ src/ma_receptionniste/
     fiche.py                  /reservations/{id} (fiche séjour)
     clients.py                /clients
     tarifs.py                 /tarifs (prix par jour, un onglet par plan tarifaire)
+    plans_tarifaires.py       /parametres/plans-tarifaires (gestion des plans tarifaires)
+    restrictions.py           /parametres/restrictions (plans et calendrier de restrictions)
     chambres.py               /chambres
 tests/
 ```
@@ -244,8 +248,10 @@ réservations Internet sont encore en attente), puis n'envoie que le delta (`upd
 
 ## Tarifs synchronisés avec WuBook
 
-La page **Données → Tarifs** gère les prix par jour et par chambre, avec un onglet par plan tarifaire. Elle appelle
-directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html), sans le paquet Python `wubook`.
+La page **Données → Tarifs** gère les prix par jour et par chambre, avec un onglet par plan tarifaire. La page
+**Paramètres → Plans tarifaires** rassemble aussi la gestion des plans tarifaires seuls (création, renommage,
+variation, suppression et synchronisation des plans sans les prix). Elles appellent directement
+l'[API officielle de WuBook](https://tdocs.wubook.net/index.html), sans le paquet Python `wubook`.
 
 1. **Télécharger depuis le Channel Manager** lit les chambres réelles et virtuelles, les plans tarifaires et les prix, d'aujourd'hui
    à l'horizon de synchronisation de l'hôtel. Une lecture n'écrase jamais une valeur modifiée ici.
@@ -264,6 +270,39 @@ directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html), s
   chambres ancrées à une autre (`anchorate`), et les anciens plans « intensifs » sont en lecture seule.
 - **Chambres distinctes du planning** : cette page garde sa propre copie des chambres WuBook, partagée avec la page des
   types de chambres. La mettre à jour complète les valeurs vides des types, sans en écraser aucune ni toucher aux séjours.
+
+## Restrictions synchronisées avec WuBook
+
+La page **Paramètres → Restrictions** gère les restrictions de vente (séjour minimum et maximum, séjour minimum et
+maximum à l'arrivée, fermeture à la vente, interdiction d'arrivée et de départ), avec un onglet par plan de
+restrictions. Elle appelle directement l'[API officielle de WuBook](https://tdocs.wubook.net/index.html), sans le
+paquet Python `wubook`.
+
+- **Plan standard** : restrictions par défaut (`wubook_id = 0`), gérées au jour le jour par chambre ; il ne se renomme
+  pas et ne se supprime pas.
+- **Plans au jour le jour** : affichent un calendrier (une ligne par jour, une colonne par chambre). Cliquer sur une
+  case ou appuyer sur Entrée ouvre la saisie pré-remplie ; **Modifier plusieurs jours** permet d'appliquer uniquement
+  les champs renseignés en laissant les autres sur « Ne pas changer ».
+- **Plans fixes** : appliquent les mêmes règles tous les jours et pour toutes les chambres, sans calendrier.
+
+1. **Télécharger depuis le Channel Manager** lit les chambres, les plans de restrictions et leurs valeurs sur l'horizon
+   de synchronisation de l'hôtel, sans écraser une valeur modifiée ici.
+2. Les plans et les restrictions se modifient localement : rien ne part vers WuBook à ce moment-là.
+3. **Synchroniser**, grisé tant que tout est identique, liste les différences par origine (ici, sur WuBook ou des deux
+   côtés) et demande s'il faut envoyer ou télécharger. L'envoi relit WuBook avant d'écrire (si les différences ne sont
+   plus à jour, rien ne part), puis relit les valeurs envoyées pour signaler celles que le serveur n'a pas gardées.
+
+- **Lecture automatique** : à l'ouverture de la page, si la dernière lecture a plus de 30 minutes et que l'hôtel est
+  relié. Aucun envoi n'est automatique.
+- **Envoi réservé à la production** : comme pour les disponibilités et les tarifs, il faut `APP_ENV=prod`. Le
+  téléchargement est possible partout.
+- **Limites** :
+  - WuBook ignore le séjour maximum à l'arrivée d'un plan fixe ; le champ n'est donc proposé que si le plan en porte
+    déjà un.
+  - Le type d'un plan de restrictions (au jour le jour ou fixe) ne se change pas après sa création.
+  - Les restrictions ne s'appliquent qu'aux ventes du Channel Manager, pas aux réservations saisies dans l'application.
+  - La lecture du plan standard passe par `fetch_rooms_values` et partage son quota (240 appels par 12 h) avec les
+    disponibilités.
 
 ## Évolution du schéma
 

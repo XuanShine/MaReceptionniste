@@ -47,6 +47,8 @@ CHEMIN_FACTURATION = "/parametres/facturation"
 CHEMIN_TAXE_SEJOUR = "/parametres/taxe-sejour"
 CHEMIN_MODES_PAIEMENT = "/parametres/modes-paiement"
 CHEMIN_GESTION_CHAMBRES = "/parametres/chambres"
+CHEMIN_PLANS_TARIFAIRES = "/parametres/plans-tarifaires"
+CHEMIN_RESTRICTIONS = "/parametres/restrictions"
 CHEMIN_REGLAGES_PLANNING = "/parametres/planning"
 CHEMIN_ETIQUETTES = "/parametres/etiquettes"
 CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
@@ -227,6 +229,8 @@ def _entrees_parametres() -> tuple[_Entree, ...]:
         (CHEMIN_TAXE_SEJOUR, "Taxe de séjour", "account_balance", CHEMIN_TAXE_SEJOUR),
         (CHEMIN_MODES_PAIEMENT, "Modes de paiement", "payments", CHEMIN_MODES_PAIEMENT),
         (CHEMIN_GESTION_CHAMBRES, "Gestion des chambres", "bed", CHEMIN_GESTION_CHAMBRES),
+        (CHEMIN_PLANS_TARIFAIRES, "Plans tarifaires", "price_change", CHEMIN_PLANS_TARIFAIRES),
+        (CHEMIN_RESTRICTIONS, "Restrictions", "event_busy", CHEMIN_RESTRICTIONS),
         (CHEMIN_REGLAGES_PLANNING, "Réglages Planning", "calendar_month", CHEMIN_REGLAGES_PLANNING),
         (CHEMIN_ETIQUETTES, "Étiquettes", "label", CHEMIN_ETIQUETTES),
     )

@@ -205,6 +205,9 @@ class Comparaison:
             prix=tuple(ecart for ecart in self.prix if _cle(ecart) in cles),
         )
 
+    def plans_seuls(self) -> "Comparaison":
+        return replace(self, prix=())
+
 
 @dataclass(frozen=True, slots=True)
 class ResultatLecture:

@@ -510,7 +510,7 @@ async def test_ecrans_hotel_sans_liaison_wubook(
     await user.should_see("Types de chambre", retries=30)
     await user.should_not_see(marker="lire-types-wubook")
 
-    # 3. Réservations Internet et routes d'ajout/modification : page « Prendre abonnement » sans contenu.
+    # 3. Réservations Internet et routes d'ajout/modification : page « Prendre abonnement ».
     for chemin in (
         _CHEMIN_RESERVATIONS_INTERNET,
         f"{_CHEMIN_RESERVATIONS_INTERNET}/ajouter/12345",
@@ -518,6 +518,11 @@ async def test_ecrans_hotel_sans_liaison_wubook(
     ):
         await user.open(chemin)
         await user.should_see("Prendre abonnement", retries=30)
+        await user.should_see(
+            "Les réservations internet arrivent par le Channel Manager, inclus dans l'abonnement."
+        )
+        await user.should_see(marker="voir-abonnement")
+        await user.should_see("Voir l'abonnement")
         await user.should_not_see(marker="telecharger-reservations")
         await user.should_not_see("Télécharger les réservations")
         await user.should_not_see("Fiche séjour")

@@ -92,7 +92,7 @@ def _utc(horodatage: datetime) -> datetime:
     return horodatage.astimezone(UTC)
 
 
-def _valider_format_email(email: str) -> str:
+def valider_format_email(email: str) -> str:
     propre = normalize_email(email or "")
     if not propre or len(propre) > 254 or any(c in propre for c in ("\r", "\n")) or not _MOTIF_EMAIL.fullmatch(propre):
         raise ErreurReinitialisation("L'adresse email est invalide.")
@@ -199,7 +199,7 @@ def _emettre_jeton_en_session(
 
 def demander_reinitialisation_mot_de_passe(email: str, client_ip: str) -> None:
     """Enregistre une demande autonome et envoie le lien si le compte est actif."""
-    adresse = _valider_format_email(email)
+    adresse = valider_format_email(email)
     maintenant = time()
     cle_ip = _cle_demande_ip(client_ip)
     cle_email = _cle_demande_email(adresse)
@@ -399,7 +399,7 @@ def creer_reinitialisation_utilisateur(
 
 def forcer_mot_de_passe_utilisateur(email: str, nouveau_mdp: str) -> User:
     """Définit immédiatement un nouveau mot de passe (usage CLI) et révoque sessions et jetons."""
-    adresse = _valider_format_email(email)
+    adresse = valider_format_email(email)
     valider_nouveau_mot_de_passe(nouveau_mdp)
 
     with get_session_globale() as session:

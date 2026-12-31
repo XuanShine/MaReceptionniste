@@ -122,7 +122,7 @@ Variables d'environnement :
 | `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `600` : délai maximal entre la première modification et l'envoi automatique |
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
 | `APP_PUBLIC_URL` | Optionnel : URL publique utilisée dans les liens d'e-mail (sinon `https://${APP_DOMAIN}` ou `http://127.0.0.1:${PORT}`) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT` | Optionnel : configuration SMTP pour l'envoi des e-mails de réinitialisation de mot de passe (en dev/test sans `SMTP_HOST`, le lien est journalisé) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT` | Optionnel : configuration SMTP pour la réinitialisation de mot de passe, l'inscription publique et l'abonnement (en production, l'inscription publique sur `/inscription` et l'abonnement sur `/abonnement` exigent SMTP ; en dev/test sans `SMTP_HOST`, le lien est journalisé) |
 | `API_RATE_LIMIT_PAR_MINUTE` | `120` : quota maximal de requêtes par minute et par clé API |
 | `API_MAX_REQUETES_SIMULTANEES` | `2` appels simultanés par clé API, toutes routes confondues |
 | `API_JOURNAL_RETENTION_JOURS` | `90` : durée de rétention des appels dans `journal_api` en jours (`0` pour désactiver la purge) |
@@ -137,7 +137,13 @@ scripts/
   donnees_exemple.py          base de démonstration, relançable
 src/ma_receptionniste/
   __init__.py                 main() : thème, pages, montage API, démarrage NiceGUI
+  abonnements.py              service d'abonnement (Stancer, facturation PDF, activation Channel Manager, boucle)
+  abonnements_emails.py       e-mails d'abonnement (rappel fin d'essai, impayé, alertes super-admin)
+  abonnement_pdf.py           génération PDF des factures et avoirs d'abonnement
+  compte_stancer.py           réglages du compte Stancer et identité du vendeur
+  stancer.py                  client HTTP Stancer v2
   auth.py                     hash des mots de passe, inscription, login, middleware
+  inscription.py              inscription publique d'un hôtel avec confirmation par e-mail
   api_cles.py                 clés API multi-tenant, 22 scopes granulaires et journal d'activité
   api/                        sous-application FastAPI /api/v1 (schémas, dépendances, erreurs, 10 routeurs)
   db.py                       engine, RLS, sessions multi-tenant, hooks Historique API
@@ -156,7 +162,9 @@ src/ma_receptionniste/
   pages/                      paquet des pages NiceGUI
     theme.py                  palette, police, props par défaut, formats de date
     layout.py                 page(actif, titre) : menu latéral et barre de titre
+    abonnement.py             /abonnement et routes PDF des factures/avoirs d'abonnement
     auth_pages.py             /login, /mot-de-passe-oublie et /reinitialiser-mot-de-passe
+    inscription.py            /inscription et /inscription/confirmer
     api_admin.py              /parametres/api (gestion des clés API et journal)
     planning.py               /  (grille de la semaine)
     reservations.py           /reservations
@@ -169,7 +177,7 @@ src/ma_receptionniste/
 tests/
 ```
 
-Toutes les pages sauf `/login`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe` et `/session/verrouillee` exigent d'être connecté (voir `PUBLIC_ROUTES` dans `auth.py`).
+Toutes les pages sauf `/login`, `/inscription`, `/inscription/confirmer`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/cgv` et `/session/verrouillee` exigent d'être connecté (voir `PUBLIC_ROUTES` dans `auth.py`).
 
 Les montants sont stockés en centimes entiers et affichés par `format_euros` (`13764` donne `137,64 €`).
 
@@ -202,6 +210,32 @@ suite.
 Dans la même console `/admin/hotels`, la carte **Compte administrateur Channel Manager** permet au super-administrateur
 d'enregistrer (chiffrée en base, jamais réaffichée), remplacer et tester la clé API du compte administrateur
 WuBook commun à la plateforme, sans qu'elle soit visible par les hôtels.
+
+## Abonnement des hôtels (Stancer)
+
+Le super-administrateur enregistre la clé secrète Stancer et les informations légales du vendeur dans la carte
+**Compte Stancer** de `/admin/hotels`. Les conditions générales de vente complétées avec cette identité sont publiées
+sur `/cgv`.
+
+- **Clé `stest_…` / `sprod_…`** : une clé `stest_` active le mode test (aucun débit réel) ; une clé `sprod_` active le
+  mode réel. La clé est vérifiée par un appel `/ping` avant d'être enregistrée chiffrée en base.
+- **Garde-fou hors production** : une clé `sprod_` est systématiquement refusée tant que `APP_ENV` n'est pas en
+  production (`prod` ou `production`).
+- **Cycle d'abonnement** : après enregistrement de la carte (avec ou sans option d'installation), l'établissement bénéficie
+  d'un mois d'essai avec rappel par e-mail 3 jours avant la fin, puis d'un prélèvement mensuel au prorata du nombre de
+  chambres vendables (4,00 € HT / chambre, TVA 20 %). Une boucle périodique (démarrage après 60 s puis toutes les 15 min)
+  finalise les souscriptions, active le compte Channel Manager en production uniquement, règle les échéances, vérifie les
+  impayés et rembourse automatiquement les frais d'installation après 2 mensualités payées. Les factures et avoirs PDF
+  sont générés à la demande et archivés dans le stockage avec vérification d'empreinte SHA-256.
+- **Page `/abonnement`** : visible dans le menu latéral pour les administrateurs d'un hôtel sans liaison Channel Manager
+  (ou déjà abonné), jamais pour un employé, un hôtel relié par clé API sans abonnement ni un hôtel modèle. Elle affiche
+  l'offre et l'estimation selon les chambres vendables, le formulaire prérempli (société, hôtel, responsable), l'option
+  d'installation et l'acceptation des CGV, puis redirige vers la page sécurisée de Stancer (rien n'est débité pendant
+  l'essai, hors option d'installation). Une fois abonné, la page affiche l'état, le badge **Mode test** lorsqu'une clé
+  `stest_` est active, le suivi de l'activation Channel Manager, le bandeau de régularisation en cas de paiement refusé,
+  l'historique des paiements avec liens vers les factures et avoirs PDF, ainsi que la résiliation et la reprise. Le
+  super-administrateur suit l'état de chaque hôtel par badges dans `/admin/hotels` et consulte le détail (message
+  technique d'activation inclus) dans un dialogue en lecture seule.
 
 ## Types de chambres synchronisés avec WuBook
 

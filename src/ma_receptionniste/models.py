@@ -44,9 +44,11 @@ TABLES_GLOBALES = frozenset(
     {
         "hotel",
         "configuration_wubook_plateforme",
+        "configuration_abonnement_plateforme",
         "utilisateur",
         "utilisateur_hotel",
         "reinitialisation_mot_de_passe",
+        "inscription_en_attente",
         "route_lien_paiement",
         "route_webhook_whatsapp",
     }
@@ -113,6 +115,8 @@ TABLES_MULTI_TENANT: tuple[str, ...] = (
     "plan_restriction",
     "restriction_journaliere",
     "photo_type_chambre",
+    "abonnement",
+    "paiement_abonnement",
 )
 TABLES_MULTI_TENANT_SET = frozenset(TABLES_MULTI_TENANT)
 
@@ -249,6 +253,36 @@ LIBELLES_FOURNISSEUR_PAIEMENT: dict[FournisseurPaiement, str] = {
 class ModeEnvironnementPaiement(StrEnum):
     test = "test"
     production = "production"
+
+
+class StatutAbonnement(StrEnum):
+    en_attente_carte = "en_attente_carte"
+    essai = "essai"
+    actif = "actif"
+    impaye = "impaye"
+    resilie = "resilie"
+
+
+class ActivationChannelManager(StrEnum):
+    a_faire = "a_faire"
+    en_cours = "en_cours"
+    active = "active"
+    a_verifier = "a_verifier"
+
+
+class TypePaiementAbonnement(StrEnum):
+    carte = "carte"
+    installation = "installation"
+    mensualite = "mensualite"
+
+
+class StatutPaiementAbonnement(StrEnum):
+    prepare = "prepare"
+    en_cours = "en_cours"
+    paye = "paye"
+    refuse = "refuse"
+    annule = "annule"
+    rembourse = "rembourse"
 
 
 class TypeOperationPaiement(StrEnum):
@@ -445,6 +479,35 @@ class ConfigurationWubookPlateforme(SQLModel, table=True):
     )
 
 
+class ConfigurationAbonnementPlateforme(SQLModel, table=True):
+    """Table globale d'une seule ligne : compte Stancer et identité du vendeur de la plateforme (sans RLS)."""
+
+    __tablename__ = "configuration_abonnement_plateforme"
+    __table_args__ = (CheckConstraint("id = 1", name="ligne_unique"),)
+
+    id: int = Field(default=1, primary_key=True, sa_column_kwargs={"autoincrement": False})
+    cle_stancer_chiffree: str | None = None
+    mode_stancer: ModeEnvironnementPaiement | None = Field(default=None, sa_type=AutoString)
+    compte_stancer: str | None = None
+    cle_modifiee_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    denomination: str | None = None
+    forme_juridique: str | None = None
+    capital: str | None = None
+    adresse: str | None = None
+    siren: str | None = None
+    immatriculation: str | None = None
+    numero_tva: str | None = None
+    email: str | None = None
+    telephone: str | None = None
+    dernier_numero_production: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    dernier_numero_test: int = Field(default=0, sa_column_kwargs={"server_default": sa.text("0")})
+    modifie_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+
 class User(SQLModel, table=True):
     __tablename__ = "utilisateur"
 
@@ -488,6 +551,22 @@ class ReinitialisationMotDePasse(SQLModel, table=True):
         max_length=32,
         sa_column_kwargs={"server_default": sa.text("'demande_utilisateur'")},
     )
+
+
+class InscriptionEnAttente(SQLModel, table=True):
+    __tablename__ = "inscription_en_attente"
+
+    id: int | None = Field(default=None, primary_key=True)
+    email: str = Field(max_length=254, index=True, unique=True)
+    nom: str
+    nom_hotel: str
+    token_hash: str = Field(max_length=64, unique=True, index=True)
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    expire_le: datetime = Field(sa_type=DateTime(timezone=True), index=True)
 
 
 class UtilisateurHotel(SQLModel, table=True):
@@ -2098,3 +2177,101 @@ class MessageWhatsApp(SQLModel, table=True):
         sa_type=DateTime(timezone=True),
         sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
     )
+
+
+class Abonnement(SQLModel, table=True):
+    """Abonnement de l'hôtel à la plateforme, payé par carte via Stancer."""
+
+    __tablename__ = "abonnement"
+
+    hotel_id: int | None = champ_hotel_id(primary_key=True)
+    statut: StatutAbonnement = Field(sa_type=AutoString)
+    mode: ModeEnvironnementPaiement = Field(sa_type=AutoString)
+    compte_stancer: str | None = None
+    client_stancer_id: str | None = None
+    carte_stancer_id: str | None = None
+    carte_derniers_chiffres: str | None = Field(default=None, max_length=4)
+    carte_expiration: str | None = None
+    coordonnees: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_type=JSONB,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'{}'")},
+    )
+    cgv_version: str
+    cgv_acceptees_le: datetime = Field(sa_type=DateTime(timezone=True))
+    cgv_acceptees_par_user_id: int | None = Field(default=None, foreign_key="utilisateur.id", ondelete="SET NULL")
+    essai_debute_le: date | None = None
+    essai_fin_le: date | None = None
+    jour_echeance: int | None = None
+    prochain_debit_le: date | None = None
+    rappel_essai_envoye_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    resilie_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    fin_service_le: date | None = None
+    activation: ActivationChannelManager = Field(
+        default=ActivationChannelManager.a_faire,
+        sa_type=AutoString,
+        sa_column_kwargs={"server_default": sa.text("'a_faire'")},
+    )
+    activation_message: str | None = None
+    activation_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    modifie_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+
+
+class PaiementAbonnement(SQLModel, table=True):
+    """Paiement, facture ou avoir lié à l'abonnement d'un hôtel."""
+
+    __tablename__ = "paiement_abonnement"
+    __table_args__ = (
+        Index(
+            "uq_paiement_abonnement_mensualite",
+            "hotel_id",
+            "periode_debut",
+            unique=True,
+            postgresql_where=text("type_paiement = 'mensualite'"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    hotel_id: int | None = champ_hotel_id()
+    uuid: str = Field(default_factory=lambda: str(uuid4()), max_length=36, unique=True, index=True)
+    type_paiement: TypePaiementAbonnement = Field(sa_type=AutoString)
+    statut: StatutPaiementAbonnement = Field(sa_type=AutoString)
+    mode: ModeEnvironnementPaiement = Field(sa_type=AutoString)
+    compte_stancer: str | None = None
+    periode_debut: date | None = None
+    periode_fin: date | None = None
+    nb_chambres: int | None = None
+    montant_ht_centimes: int
+    taux_tva_pour_mille: int
+    montant_tva_centimes: int
+    montant_ttc_centimes: int
+    intent_stancer_id: str | None = Field(default=None, unique=True)
+    url_paiement: str | None = None
+    code_reponse: str | None = None
+    message: str | None = None
+    cree_le: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": text("CURRENT_TIMESTAMP")},
+    )
+    paye_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    remboursement_demande_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    remboursement_stancer_id: str | None = None
+    rembourse_le: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    numero_facture: str | None = Field(default=None, unique=True)
+    numero_avoir: str | None = Field(default=None, unique=True)
+    donnees_facture: dict[str, Any] | None = Field(default=None, sa_type=JSONB(none_as_null=True))
+    pdf_facture_chemin: str | None = None
+    pdf_facture_empreinte: str | None = None
+    pdf_avoir_chemin: str | None = None
+    pdf_avoir_empreinte: str | None = None

@@ -336,13 +336,18 @@ def ouvrir_hotel_template_super_admin(
     return hotel
 
 
-def _valider_infos_utilisateur(email: str, nom: str, mot_de_passe: str) -> tuple[str, str]:
+def _valider_identite_utilisateur(email: str, nom: str) -> tuple[str, str]:
     email_propre = normalize_email(email)
     nom_propre = (nom or "").strip()
     if not nom_propre:
         raise ErreurAdministration("Le nom de l'utilisateur est obligatoire.")
     if not _MOTIF_EMAIL.fullmatch(email_propre):
         raise ErreurAdministration("L'adresse email est invalide.")
+    return email_propre, nom_propre
+
+
+def _valider_infos_utilisateur(email: str, nom: str, mot_de_passe: str) -> tuple[str, str]:
+    email_propre, nom_propre = _valider_identite_utilisateur(email, nom)
     if len(mot_de_passe) < MIN_PASSWORD_LENGTH:
         raise ErreurAdministration(f"Le mot de passe doit contenir au moins {MIN_PASSWORD_LENGTH} caractères.")
     return email_propre, nom_propre
@@ -831,7 +836,8 @@ def creer_hotel_avec_admin(
     slug: str,
     admin_email: str,
     admin_nom: str,
-    admin_mot_de_passe: str,
+    admin_mot_de_passe: str | None = None,
+    admin_password_hash: str | None = None,
     timezone: str = "Europe/Paris",
     devise: str = "EUR",
     taxe_sejour_centimes: int = 200,
@@ -854,7 +860,15 @@ def creer_hotel_avec_admin(
     if not nom_propre:
         raise ErreurAdministration("Le nom de l'hôtel est obligatoire.")
     slug_propre = _valider_slug(slug)
-    email_propre, admin_nom_propre = _valider_infos_utilisateur(admin_email, admin_nom, admin_mot_de_passe)
+    if (admin_mot_de_passe is None) == (admin_password_hash is None):
+        raise ErreurAdministration("Fournissez exactement un des paramètres admin_mot_de_passe ou admin_password_hash.")
+    if admin_mot_de_passe is not None:
+        email_propre, admin_nom_propre = _valider_infos_utilisateur(admin_email, admin_nom, admin_mot_de_passe)
+    else:
+        assert admin_password_hash is not None
+        if not admin_password_hash.strip():
+            raise ErreurAdministration("Le hash du mot de passe administrateur est invalide.")
+        email_propre, admin_nom_propre = _valider_identite_utilisateur(admin_email, admin_nom)
     if taxe_sejour_centimes < 0:
         raise ErreurAdministration("La taxe de séjour ne peut pas être négative.")
     if mot_de_passe_employes is not None and len(mot_de_passe_employes) < MIN_PASSWORD_LENGTH:
@@ -888,10 +902,14 @@ def creer_hotel_avec_admin(
         session.add(hotel)
         session.flush()
 
+        password_hash_admin = (
+            hash_password(admin_mot_de_passe) if admin_mot_de_passe is not None else admin_password_hash
+        )
+        assert password_hash_admin is not None
         admin = User(
             email=email_propre,
             nom=admin_nom_propre,
-            password_hash=hash_password(admin_mot_de_passe),
+            password_hash=password_hash_admin,
             actif=True,
             est_super_admin=False,
         )

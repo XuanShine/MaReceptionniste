@@ -6,6 +6,8 @@ from nicegui import ui
 from ma_receptionniste.auth import (
     CHEMIN_ADMIN_HOTELS,
     CHEMIN_CHOIX_HOTEL,
+    CHEMIN_CONFIRMER_INSCRIPTION,
+    CHEMIN_INSCRIPTION,
     CHEMIN_MOT_DE_PASSE_OUBLIE,
     CHEMIN_REINITIALISER_MOT_DE_PASSE,
     CHEMIN_VERROUILLAGE,
@@ -51,6 +53,8 @@ _CHEMINS_AUTH_EXCLUS_REDIRECT = {
     CHEMIN_CHOIX_HOTEL,
     CHEMIN_MOT_DE_PASSE_OUBLIE,
     CHEMIN_REINITIALISER_MOT_DE_PASSE,
+    CHEMIN_INSCRIPTION,
+    CHEMIN_CONFIRMER_INSCRIPTION,
 }
 
 
@@ -62,7 +66,7 @@ def _connecter(email: str, password: str) -> User | None:
         return user
 
 
-def _client_ip() -> str:
+def client_ip_courant() -> str:
     try:
         requete = ui.context.client.request
     except RuntimeError:
@@ -76,7 +80,7 @@ def _client_ip() -> str:
 
 
 @contextmanager
-def _carte(titre: str, page: str) -> Iterator[None]:
+def carte_auth(titre: str, page: str) -> Iterator[None]:
     ui.page_title(f"{prefixe_titre_staging()}{page} · Ma Réceptionniste")
     ui.query("body").classes("bg-fond")
     ui.query(".nicegui-content").classes("p-0")
@@ -105,13 +109,28 @@ def _cible_apres_auth(redirect_to: str, *, exclure_choix_hotel: bool = True) -> 
     return cible
 
 
-def _destination_apres_login(user: User, hotels: list[Hotel], redirect_to: str) -> str:
+def destination_apres_login(user: User, hotels: list[Hotel], redirect_to: str) -> str:
     cible = _cible_apres_auth(redirect_to)
     if user.est_super_admin and (cible.startswith("/admin") or not hotels):
         return cible if cible.startswith("/admin") else CHEMIN_ADMIN_HOTELS
     if len(hotels) > 1:
         return adresse_auth(CHEMIN_CHOIX_HOTEL, cible)
     return cible
+
+
+async def rediriger_si_connecte(redirect_to: str = "/") -> bool:
+    etat = lire_session()
+    user_courant = current_user(ignorer_echeance=True) if etat is not None else None
+    if etat is not None and user_courant is not None:
+        if etat.verrouillee:
+            ui.navigate.to(adresse_auth(CHEMIN_VERROUILLAGE, redirect_to))
+        else:
+            hotels = await run_io(hotels_actifs_utilisateur, user_courant.id) if user_courant.id is not None else []
+            ui.navigate.to(destination_apres_login(user_courant, hotels or [], redirect_to))
+        return True
+    if etat is not None:
+        logout_user()
+    return False
 
 
 @ui.page("/login")
@@ -124,7 +143,7 @@ async def login(redirect_to: str = "/") -> None:
             ui.navigate.to(adresse_auth(CHEMIN_VERROUILLAGE, redirect_to))
         else:
             hotels = hotels_actifs_utilisateur(user_courant.id) if user_courant.id is not None else []
-            ui.navigate.to(_destination_apres_login(user_courant, hotels, redirect_to))
+            ui.navigate.to(destination_apres_login(user_courant, hotels, redirect_to))
         return
     if etat is not None:
         logout_user()
@@ -138,7 +157,7 @@ async def login(redirect_to: str = "/") -> None:
         generation = generation_navigateur()
         adresse_email = email.value or ""
         mot_de_passe = password.value or ""
-        client_ip = _client_ip()
+        client_ip = client_ip_courant()
         en_cours = True
         try:
             try:
@@ -162,11 +181,11 @@ async def login(redirect_to: str = "/") -> None:
                 return
 
             login_user(compte)
-            ui.navigate.to(_destination_apres_login(compte, hotels or [], redirect_to))
+            ui.navigate.to(destination_apres_login(compte, hotels or [], redirect_to))
         finally:
             en_cours = False
 
-    with _carte("Connexion", "Connexion"):
+    with carte_auth("Connexion", "Connexion"):
         email = ui.input("Email").props("type=email autofocus").classes("w-full").on("keydown.enter", connexion)
         password = (
             ui.input("Mot de passe", password=True, password_toggle_button=True)
@@ -174,7 +193,10 @@ async def login(redirect_to: str = "/") -> None:
             .on("keydown.enter", connexion)
         )
         ui.button("Se connecter", on_click=connexion).classes("w-full")
-        with ui.row().classes("w-full justify-end"):
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+            ui.link("S'inscrire", CHEMIN_INSCRIPTION).classes(
+                "text-xs text-primary no-underline hover:underline"
+            ).mark("lien-inscription")
             ui.link("J'ai oublié mon mot de passe", CHEMIN_MOT_DE_PASSE_OUBLIE).classes(
                 "text-xs text-primary no-underline hover:underline"
             ).mark("lien-mot-de-passe-oublie")
@@ -182,19 +204,10 @@ async def login(redirect_to: str = "/") -> None:
 
 @ui.page(CHEMIN_MOT_DE_PASSE_OUBLIE)
 async def mot_de_passe_oublie() -> None:
-    etat = lire_session()
-    user_courant = current_user(ignorer_echeance=True) if etat is not None else None
-    if etat is not None and user_courant is not None:
-        if etat.verrouillee:
-            ui.navigate.to(adresse_auth(CHEMIN_VERROUILLAGE, "/"))
-        else:
-            hotels = await run_io(hotels_actifs_utilisateur, user_courant.id) if user_courant.id is not None else []
-            ui.navigate.to(_destination_apres_login(user_courant, hotels or [], "/"))
+    if await rediriger_si_connecte("/"):
         return
-    if etat is not None:
-        logout_user()
 
-    with _carte("Mot de passe oublié", "Mot de passe oublié"):
+    with carte_auth("Mot de passe oublié", "Mot de passe oublié"):
         if est_deploiement_serveur() and not smtp_est_configure():
             ui.label(
                 "L'envoi automatique d'e-mails n'est pas activé sur ce serveur. "
@@ -232,7 +245,7 @@ async def mot_de_passe_oublie() -> None:
             en_cours = True
             bouton.disable()
             try:
-                await run_io(demander_reinitialisation_mot_de_passe, adresse, _client_ip())
+                await run_io(demander_reinitialisation_mot_de_passe, adresse, client_ip_courant())
             except TentativesBloquees as erreur:
                 ui.notify(str(erreur), type="negative")
                 return
@@ -271,7 +284,7 @@ async def mot_de_passe_oublie() -> None:
 @ui.page(CHEMIN_REINITIALISER_MOT_DE_PASSE)
 async def reinitialiser_mot_de_passe(token: str = "") -> None:
     ui.run_javascript(f"window.history.replaceState(null, '', '{CHEMIN_REINITIALISER_MOT_DE_PASSE}')")
-    client_ip = _client_ip()
+    client_ip = client_ip_courant()
 
     def afficher_lien_invalide(conteneur: ui.column, message: str) -> None:
         conteneur.clear()
@@ -285,7 +298,7 @@ async def reinitialiser_mot_de_passe(token: str = "") -> None:
                 "text-xs text-primary no-underline hover:underline self-center"
             )
 
-    with _carte("Définir un nouveau mot de passe", "Réinitialisation du mot de passe"):
+    with carte_auth("Définir un nouveau mot de passe", "Réinitialisation du mot de passe"):
         conteneur = ui.column().classes("w-full gap-4")
         try:
             info = await run_io(verifier_jeton_reinitialisation, token, client_ip)
@@ -397,7 +410,7 @@ async def choisir_hotel(redirect_to: str = "/") -> None:
         logout_user()
         ui.navigate.to("/login")
 
-    with _carte("Choisir un établissement", "Établissement"):
+    with carte_auth("Choisir un établissement", "Établissement"):
         ui.label(f"Connecté en tant que {user.nom}").classes("text-sm text-ardoise [overflow-wrap:anywhere]")
         with ui.column().classes("w-full gap-2 max-h-[45dvh] overflow-y-auto"):
             for hotel in hotels:

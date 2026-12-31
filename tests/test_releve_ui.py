@@ -39,7 +39,7 @@ async def test_verrouille_pages_et_telechargements_puis_reprend(user: User, base
     assert (await user.http_client.get("/dashboard")).status_code == 200
 
 
-async def test_inscription_publique_indisponible(user: User, base) -> None:
+async def test_adresse_register_renvoie_a_la_connexion(user: User, base) -> None:
     await user.open("/register")
 
     await user.should_see("Se connecter")

@@ -17,6 +17,7 @@ from ma_receptionniste.auth import (
 from ma_receptionniste.chiffrement import est_staging
 from ma_receptionniste.consultations import uuid_reservation
 from ma_receptionniste.facturation import aujourd_hui_hotel
+from ma_receptionniste.models import LiaisonWubook
 from ma_receptionniste.pages.composants.logo import logo_marque
 from ma_receptionniste.pages.composants.notifications_paiement import ControleurNotificationsPaiement
 from ma_receptionniste.pages.composants.releve import Releve
@@ -51,6 +52,7 @@ CHEMIN_PLANS_TARIFAIRES = "/parametres/plans-tarifaires"
 CHEMIN_RESTRICTIONS = "/parametres/restrictions"
 CHEMIN_REGLAGES_PLANNING = "/parametres/planning"
 CHEMIN_ETIQUETTES = "/parametres/etiquettes"
+CHEMIN_ABONNEMENT = "/abonnement"
 CHEMIN_UTILISATEURS = "/parametres/utilisateurs"
 CHEMIN_EMAIL = "/parametres/email"
 CHEMIN_PAIEMENTS = "/parametres/paiements"
@@ -319,11 +321,26 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
         nb_hotels = ctx.nb_hotels_actifs
         super_admin = bool(ctx.user.est_super_admin)
         admin_hotel = ctx.est_admin_hotel
+        menu_abonnement = ctx.menu_abonnement
     else:
         utilisateur = current_user()
         nb_hotels = len(hotels_actifs_utilisateur(utilisateur.id)) if utilisateur is not None and utilisateur.id else 0
         super_admin = est_super_admin_courant()
         admin_hotel = est_admin_hotel_courant()
+        hotel_courant = hotel_courant_info()
+        menu_abonnement = False
+        if (
+            admin_hotel
+            and hotel_courant is not None
+            and not hotel_courant.est_template
+            and hotel_courant.id is not None
+        ):
+            if hotel_courant.wubook_liaison == LiaisonWubook.aucune:
+                menu_abonnement = True
+            else:
+                from ma_receptionniste.abonnements import a_un_abonnement
+
+                menu_abonnement = a_un_abonnement(hotel_courant.id)
     if toujours_visible and _menu_cache():
         _definir_etat_menu(_largeur_menu())
 
@@ -433,6 +450,14 @@ def _menu(actif: str, releve: Releve, *, toujours_visible: bool = False) -> None
                             _entree_menu(cible, libelle, icone, courant=cle == actif, reduit=True)
                     else:
                         _groupe("Analyse", "analytics", _entrees_analyse(), actif)
+                    if menu_abonnement:
+                        _entree_menu(
+                            CHEMIN_ABONNEMENT,
+                            "Abonnement",
+                            "workspace_premium",
+                            courant=actif == CHEMIN_ABONNEMENT,
+                            reduit=est_reduit,
+                        )
                     _entree_menu(
                         CHEMIN_UTILISATEURS,
                         "Utilisateurs",

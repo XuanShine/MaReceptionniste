@@ -44,6 +44,11 @@ def smtp_est_configure() -> bool:
     return bool((os.environ.get("SMTP_HOST") or "").strip())
 
 
+def envoi_emails_possible() -> bool:
+    """Retourne Faux uniquement sur un serveur (production ou pré-production) sans SMTP configuré."""
+    return not (est_deploiement_serveur() and not smtp_est_configure())
+
+
 def url_publique_application() -> str:
     """Retourne l'URL de base publique de l'application sans dépendre de l'en-tête Host."""
     brut = (os.environ.get("APP_PUBLIC_URL") or "").strip().rstrip("/")

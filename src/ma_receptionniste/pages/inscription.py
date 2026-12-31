@@ -79,8 +79,6 @@ async def page_inscription() -> None:
                         nom_hotel=champ_hotel.value or "",
                         nom=champ_nom.value or "",
                         email=champ_email.value or "",
-                        mot_de_passe=champ_mdp.value or "",
-                        confirmation=champ_confirmation.value or "",
                         client_ip=client_ip_courant(),
                     )
                 except TentativesBloquees as erreur:
@@ -118,21 +116,6 @@ async def page_inscription() -> None:
                     .on("keydown.enter", envoyer)
                     .mark("inscription-email")
                 )
-                champ_mdp = (
-                    ui.input("Mot de passe", password=True, password_toggle_button=True)
-                    .props("autocomplete=new-password")
-                    .classes("w-full")
-                    .on("keydown.enter", envoyer)
-                    .mark("inscription-mdp")
-                )
-                champ_confirmation = (
-                    ui.input("Confirmer le mot de passe", password=True, password_toggle_button=True)
-                    .props("autocomplete=new-password")
-                    .classes("w-full")
-                    .on("keydown.enter", envoyer)
-                    .mark("inscription-confirmation")
-                )
-                ui.label(f"Au moins {MIN_PASSWORD_LENGTH} caractères.").classes("text-xs text-ardoise")
                 bouton = (
                     ui.button("Créer mon compte", on_click=envoyer)
                     .props("no-caps")
@@ -210,7 +193,13 @@ async def page_confirmer_inscription(token: str = "") -> None:
             en_cours = True
             bouton.disable()
             try:
-                await run_io(confirmer_inscription, token, client_ip)
+                await run_io(
+                    confirmer_inscription,
+                    token,
+                    champ_mdp.value or "",
+                    champ_confirmation.value or "",
+                    client_ip,
+                )
             except TentativesBloquees as erreur:
                 ui.notify(str(erreur), type="negative")
                 return
@@ -234,12 +223,28 @@ async def page_confirmer_inscription(token: str = "") -> None:
 
         with conteneur:
             ui.label(
-                "Vérifiez vos informations puis confirmez pour créer votre établissement et votre compte."
+                "Vérifiez vos informations puis choisissez votre mot de passe pour créer votre établissement et votre "
+                "compte."
             ).classes("text-sm text-ardoise")
             with ui.column().classes("w-full gap-1 rounded-lg bg-slate-50 p-3 text-sm"):
                 ui.label(f"Hôtel : {info.nom_hotel}").classes("font-medium [overflow-wrap:anywhere]")
                 ui.label(f"Nom : {info.nom}").classes("text-slate-700 [overflow-wrap:anywhere]")
                 ui.label(f"Email : {info.email}").classes("text-ardoise break-all")
+            champ_mdp = (
+                ui.input("Mot de passe", password=True, password_toggle_button=True)
+                .props("autofocus autocomplete=new-password")
+                .classes("w-full")
+                .on("keydown.enter", confirmer)
+                .mark("inscription-mdp")
+            )
+            champ_confirmation = (
+                ui.input("Confirmer le mot de passe", password=True, password_toggle_button=True)
+                .props("autocomplete=new-password")
+                .classes("w-full")
+                .on("keydown.enter", confirmer)
+                .mark("inscription-confirmation")
+            )
+            ui.label(f"Au moins {MIN_PASSWORD_LENGTH} caractères.").classes("text-xs text-ardoise")
             bouton = (
                 ui.button("Créer mon hôtel", on_click=confirmer)
                 .props("no-caps")

@@ -13,6 +13,7 @@ from sqlmodel import select
 from ma_receptionniste.administration import ErreurAdministration, _exiger_super_admin
 from ma_receptionniste.chiffrement import ErreurChiffrement, chiffrer_secret, dechiffrer_secret
 from ma_receptionniste.db import get_session, get_session_globale
+from ma_receptionniste.envoi_email import envoi_emails_possible
 from ma_receptionniste.models import (
     Abonnement,
     ConfigurationAbonnementPlateforme,
@@ -61,10 +62,11 @@ class EtatCompteStancer:
     mode: ModeEnvironnementPaiement | None
     modifie_le: datetime | None
     vendeur: Vendeur
+    emails_possibles: bool = True
 
     @property
     def souscription_ouverte(self) -> bool:
-        return self.enregistree and self.vendeur.complet
+        return self.enregistree and self.vendeur.complet and self.emails_possibles
 
 
 def _vendeur_depuis_config(config: ConfigurationAbonnementPlateforme | None) -> Vendeur:
@@ -90,6 +92,7 @@ def _etat_depuis_config(config: ConfigurationAbonnementPlateforme | None) -> Eta
         mode=config.mode_stancer if enregistree and config is not None else None,
         modifie_le=config.cle_modifiee_le if enregistree and config is not None else None,
         vendeur=_vendeur_depuis_config(config),
+        emails_possibles=envoi_emails_possible(),
     )
 
 

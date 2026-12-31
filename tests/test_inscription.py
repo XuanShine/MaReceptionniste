@@ -202,69 +202,74 @@ def test_validations_ne_consomment_pas_limite(base, monkeypatch: pytest.MonkeyPa
     )
 
     cas_invalides = [
-        {"nom_hotel": "   ", "nom": "Alice", "email": "a@example.com", "mot_de_passe": _MDP, "confirmation": _MDP},
-        {"nom_hotel": "H" * 121, "nom": "Alice", "email": "a@example.com", "mot_de_passe": _MDP, "confirmation": _MDP},
-        {
-            "nom_hotel": "Hôtel\nInjection",
-            "nom": "Alice",
-            "email": "a@example.com",
-            "mot_de_passe": _MDP,
-            "confirmation": _MDP,
-        },
-        {
-            "nom_hotel": "Hôtel\x00Null",
-            "nom": "Alice",
-            "email": "a@example.com",
-            "mot_de_passe": _MDP,
-            "confirmation": _MDP,
-        },
-        {"nom_hotel": "Hôtel", "nom": "", "email": "a@example.com", "mot_de_passe": _MDP, "confirmation": _MDP},
-        {"nom_hotel": "Hôtel", "nom": "A" * 121, "email": "a@example.com", "mot_de_passe": _MDP, "confirmation": _MDP},
-        {
-            "nom_hotel": "Hôtel",
-            "nom": "Alice\r\n",
-            "email": "a@example.com",
-            "mot_de_passe": _MDP,
-            "confirmation": _MDP,
-        },
-        {"nom_hotel": "Hôtel", "nom": "Alice", "email": "invalide", "mot_de_passe": _MDP, "confirmation": _MDP},
-        {
-            "nom_hotel": "Hôtel",
-            "nom": "Alice",
-            "email": "a@example.com",
-            "mot_de_passe": "court",
-            "confirmation": "court",
-        },
-        {
-            "nom_hotel": "Hôtel",
-            "nom": "Alice",
-            "email": "a@example.com",
-            "mot_de_passe": "x" * (MAX_PASSWORD_LENGTH + 1),
-            "confirmation": "x" * (MAX_PASSWORD_LENGTH + 1),
-        },
-        {
-            "nom_hotel": "Hôtel",
-            "nom": "Alice",
-            "email": "a@example.com",
-            "mot_de_passe": _MDP,
-            "confirmation": "Different2026!",
-        },
+        {"nom_hotel": "   ", "nom": "Alice", "email": "a@example.com"},
+        {"nom_hotel": "H" * 121, "nom": "Alice", "email": "a@example.com"},
+        {"nom_hotel": "Hôtel\nInjection", "nom": "Alice", "email": "a@example.com"},
+        {"nom_hotel": "Hôtel\x00Null", "nom": "Alice", "email": "a@example.com"},
+        {"nom_hotel": "Hôtel", "nom": "", "email": "a@example.com"},
+        {"nom_hotel": "Hôtel", "nom": "A" * 121, "email": "a@example.com"},
+        {"nom_hotel": "Hôtel", "nom": "Alice\r\n", "email": "a@example.com"},
+        {"nom_hotel": "Hôtel", "nom": "Alice", "email": "invalide"},
     ]
 
     for cas in cas_invalides:
         with pytest.raises(ErreurInscription):
             demander_inscription(**cas, client_ip="10.10.0.1")
 
-    # Après 11 saisies invalides sur la même IP, une demande valide passe toujours (la limite IP est de 5).
+    # Après 8 saisies invalides sur la même IP, une demande valide passe toujours (la limite IP est de 5).
     demander_inscription(
         nom_hotel="Hôtel Valide",
         nom="Alice",
         email="alice@example.com",
-        mot_de_passe=_MDP,
-        confirmation=_MDP,
         client_ip="10.10.0.1",
     )
     assert len(envoyes) == 1
+
+
+def test_mot_de_passe_choisi_a_la_confirmation(base, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ = base
+    assert "password_hash" not in InscriptionEnAttente.__table__.columns
+
+    liens: list[str] = []
+    monkeypatch.setattr(
+        inscription,
+        "envoyer_email_inscription",
+        lambda dest, nom, nom_hotel, lien, duree: liens.append(lien) or True,
+    )
+
+    demander_inscription(
+        nom_hotel="Hôtel Mot De Passe",
+        nom="Lucie Moreau",
+        email="lucie@hotel-mdp.fr",
+        client_ip="10.15.0.1",
+    )
+    assert len(liens) == 1
+    jeton = _extraire_jeton(liens[0])
+
+    cas_mdp_invalides = [
+        ("court", "court"),
+        ("x" * (MAX_PASSWORD_LENGTH + 1), "x" * (MAX_PASSWORD_LENGTH + 1)),
+        (_MDP, "Different2026!"),
+    ]
+    # 12 essais invalides (> limite IP de 10) depuis la même IP : jamais TentativesBloquees.
+    for _ in range(4):
+        for mdp, conf in cas_mdp_invalides:
+            with pytest.raises(ErreurInscription) as exc_info:
+                confirmer_inscription(jeton, mdp, conf, "10.15.0.2")
+            assert not isinstance(exc_info.value, JetonInscriptionInvalide)
+
+    with db.get_session_globale() as session:
+        assert (
+            session.exec(select(InscriptionEnAttente).where(InscriptionEnAttente.email == "lucie@hotel-mdp.fr")).first()
+            is not None
+        )
+        assert session.exec(select(User).where(User.email == "lucie@hotel-mdp.fr")).first() is None
+        assert session.exec(select(Hotel).where(Hotel.nom == "Hôtel Mot De Passe")).first() is None
+
+    info = confirmer_inscription(jeton, _MDP, _MDP, "10.15.0.2")
+    assert info.email == "lucie@hotel-mdp.fr"
+    with db.get_session_globale() as session:
+        assert authenticate(session, "lucie@hotel-mdp.fr", _MDP) is not None
 
 
 def test_email_existant_et_echec_envoi_identique(base, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -288,16 +293,12 @@ def test_email_existant_et_echec_envoi_identique(base, monkeypatch: pytest.Monke
         nom_hotel="Hôtel Doublon",
         nom="Autre Nom",
         email="DEJA@Example.com",
-        mot_de_passe=_MDP,
-        confirmation=_MDP,
         client_ip="10.20.0.1",
     )
     retour_nouveau = demander_inscription(
         nom_hotel="Hôtel Neuf",
         nom="Nouveau",
         email="neuf@example.com",
-        mot_de_passe=_MDP,
-        confirmation=_MDP,
         client_ip="10.20.0.2",
     )
     assert retour_existant is None
@@ -330,8 +331,6 @@ def test_email_existant_et_echec_envoi_identique(base, monkeypatch: pytest.Monke
                 nom_hotel="Hôtel A",
                 nom="Alice",
                 email="deja@example.com",
-                mot_de_passe=_MDP,
-                confirmation=_MDP,
                 client_ip=f"10.21.0.{exc_cls.__name__}",
             )
         with pytest.raises(ErreurInscription) as err_nouveau:
@@ -339,8 +338,6 @@ def test_email_existant_et_echec_envoi_identique(base, monkeypatch: pytest.Monke
                 nom_hotel="Hôtel B",
                 nom="Bob",
                 email=f"nouveau-{exc_cls.__name__.lower()}@example.com",
-                mot_de_passe=_MDP,
-                confirmation=_MDP,
                 client_ip=f"10.22.0.{exc_cls.__name__}",
             )
         assert str(err_existant.value) == str(err_nouveau.value)
@@ -362,8 +359,6 @@ def test_limites_ip_email_et_validation(base, monkeypatch: pytest.MonkeyPatch) -
             nom_hotel="Hôtel Limite",
             nom="Alice",
             email="limite@example.com",
-            mot_de_passe=_MDP,
-            confirmation=_MDP,
             client_ip=f"10.30.0.{idx}",
         )
     assert envoyes.count("limite@example.com") == 3
@@ -371,8 +366,6 @@ def test_limites_ip_email_et_validation(base, monkeypatch: pytest.MonkeyPatch) -
         nom_hotel="Hôtel Limite",
         nom="Alice",
         email="limite@example.com",
-        mot_de_passe=_MDP,
-        confirmation=_MDP,
         client_ip="10.30.0.99",
     )
     assert envoyes.count("limite@example.com") == 3
@@ -383,8 +376,6 @@ def test_limites_ip_email_et_validation(base, monkeypatch: pytest.MonkeyPatch) -
             nom_hotel=f"Hôtel {idx}",
             nom="Alice",
             email=f"ip-{idx}@example.com",
-            mot_de_passe=_MDP,
-            confirmation=_MDP,
             client_ip="10.31.0.1",
         )
     with pytest.raises(TentativesBloquees):
@@ -392,8 +383,6 @@ def test_limites_ip_email_et_validation(base, monkeypatch: pytest.MonkeyPatch) -
             nom_hotel="Hôtel 6",
             nom="Alice",
             email="ip-6@example.com",
-            mot_de_passe=_MDP,
-            confirmation=_MDP,
             client_ip="10.31.0.1",
         )
 
@@ -421,7 +410,6 @@ def test_remplacement_lien_jetons_invalides_et_confirmation_complete(base, monke
                 email="expire@example.com",
                 nom="Ancien",
                 nom_hotel="Ancien Hôtel",
-                password_hash=hash_password(_MDP),
                 token_hash=hacher_jeton("jeton-expire"),
                 expire_le=datetime.now(UTC) - timedelta(seconds=5),
             )
@@ -431,14 +419,12 @@ def test_remplacement_lien_jetons_invalides_et_confirmation_complete(base, monke
     with pytest.raises(JetonInscriptionInvalide):
         verifier_inscription("jeton-expire", "10.40.0.1")
     with pytest.raises(JetonInscriptionInvalide):
-        confirmer_inscription("jeton-expire", "10.40.0.1")
+        confirmer_inscription("jeton-expire", _MDP, _MDP, "10.40.0.1")
 
     demander_inscription(
         nom_hotel="Hôtel des Oliviers",
         nom="Claire Martin",
         email="claire@oliviers.fr",
-        mot_de_passe=_MDP,
-        confirmation=_MDP,
         client_ip="10.40.0.2",
     )
     jeton_1 = _extraire_jeton(liens[0])
@@ -455,8 +441,6 @@ def test_remplacement_lien_jetons_invalides_et_confirmation_complete(base, monke
         nom_hotel="Hôtel des Oliviers Nouveau",
         nom="Claire Martin",
         email="claire@oliviers.fr",
-        mot_de_passe=_MDP,
-        confirmation=_MDP,
         client_ip="10.40.0.2",
     )
     jeton_2 = _extraire_jeton(liens[1])
@@ -473,7 +457,7 @@ def test_remplacement_lien_jetons_invalides_et_confirmation_complete(base, monke
     assert info.nom_hotel == "Hôtel des Oliviers Nouveau"
 
     # Confirmation crée l'hôtel, l'administrateur et l'adhésion, puis supprime la ligne en attente.
-    info_conf = confirmer_inscription(jeton_2, "10.40.0.3")
+    info_conf = confirmer_inscription(jeton_2, _MDP, _MDP, "10.40.0.3")
     assert info_conf == info
 
     with db.get_session_globale() as session:
@@ -496,7 +480,7 @@ def test_remplacement_lien_jetons_invalides_et_confirmation_complete(base, monke
 
     # Jeton déjà utilisé refusé.
     with pytest.raises(JetonInscriptionInvalide):
-        confirmer_inscription(jeton_2, "10.40.0.3")
+        confirmer_inscription(jeton_2, _MDP, _MDP, "10.40.0.3")
 
 
 def test_confirmation_compte_cree_entre_temps_et_verrou_timeout(base, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -511,8 +495,6 @@ def test_confirmation_compte_cree_entre_temps_et_verrou_timeout(base, monkeypatc
         nom_hotel="Hôtel Race",
         nom="Marc",
         email="marc@example.com",
-        mot_de_passe=_MDP,
-        confirmation=_MDP,
         client_ip="10.45.0.1",
     )
     jeton = _extraire_jeton(liens[0])
@@ -525,14 +507,14 @@ def test_confirmation_compte_cree_entre_temps_et_verrou_timeout(base, monkeypatc
     with monkeypatch.context() as mp:
         mp.setattr(inscription, "verrou_distribue", verrou_timeout)
         with pytest.raises(ErreurInscription, match="Réessayez"):
-            confirmer_inscription(jeton, "10.45.0.2")
+            confirmer_inscription(jeton, _MDP, _MDP, "10.45.0.2")
 
     # Entre-temps un compte avec le même e-mail est créé.
     with Session(base) as session:
         register_user(session, "marc@example.com", "Marc Existant", _MDP)
 
     with pytest.raises(ErreurInscription, match="Un compte existe déjà avec cette adresse. Connectez-vous."):
-        confirmer_inscription(jeton, "10.45.0.2")
+        confirmer_inscription(jeton, _MDP, _MDP, "10.45.0.2")
 
     with db.get_session_globale() as session:
         assert session.exec(select(InscriptionEnAttente)).all() == []
@@ -553,8 +535,6 @@ def test_concurrence_deux_confirmations_simultanees(base, monkeypatch: pytest.Mo
             nom_hotel="Hôtel Concurrence",
             nom=f"Gérant {idx}",
             email="concurrent@example.com",
-            mot_de_passe=_MDP,
-            confirmation=_MDP,
             client_ip=f"10.50.0.{idx}",
         )
 
@@ -571,7 +551,7 @@ def test_concurrence_deux_confirmations_simultanees(base, monkeypatch: pytest.Mo
 
     def confirmer(idx: int) -> str:
         try:
-            confirmer_inscription(jeton_gagnant, f"10.51.0.{idx}")
+            confirmer_inscription(jeton_gagnant, _MDP, _MDP, f"10.51.0.{idx}")
             return "ok"
         except JetonInscriptionInvalide:
             return "invalide"
@@ -603,12 +583,10 @@ def test_generation_slugs_pris_vide_et_tres_long(base, monkeypatch: pytest.Monke
             nom_hotel=nom_hotel,
             nom="Gérant",
             email=email,
-            mot_de_passe=_MDP,
-            confirmation=_MDP,
             client_ip=ip,
         )
         assert len(liens) == avant + 1
-        confirmer_inscription(_extraire_jeton(liens[-1]), ip)
+        confirmer_inscription(_extraire_jeton(liens[-1]), _MDP, _MDP, ip)
         with db.get_session_globale() as session:
             user = session.exec(select(User).where(User.email == email)).one()
             adh = session.exec(select(UtilisateurHotel).where(UtilisateurHotel.user_id == user.id)).one()
@@ -667,24 +645,12 @@ async def test_parcours_ui_gerant_complet_et_get_sans_creation(
     await user.should_see("Créer un compte", retries=20)
     user.find(marker="choix-gerant").click()
     await user.should_see("Nom de l'hôtel", retries=20)
+    await user.should_not_see(marker="inscription-mdp")
 
-    # Saisie avec erreur (mots de passe différents) -> notification et saisie conservée.
+    # Soumission de la demande sans mot de passe.
     user.find(marker="inscription-hotel").type("Hôtel du Parc")
     user.find(marker="inscription-nom").type("Sophie Laurent")
     user.find(marker="inscription-email").type("sophie@hotel-parc.fr")
-    user.find(marker="inscription-mdp").type(_MDP)
-    user.find(marker="inscription-confirmation").type("MauvaiseConfirmation!")
-    user.find(marker="btn-inscription").click()
-    await user.should_see("Les mots de passe ne correspondent pas.", retries=20)
-
-    champ_hotel = next(iter(user.find(marker="inscription-hotel").elements))
-    assert isinstance(champ_hotel, ui.input)
-    assert champ_hotel.value == "Hôtel du Parc"
-
-    # Correction de la confirmation et soumission valide.
-    champ_conf = next(iter(user.find(marker="inscription-confirmation").elements))
-    assert isinstance(champ_conf, ui.input)
-    champ_conf.set_value(_MDP)
     user.find(marker="btn-inscription").click()
     await user.should_see(
         "Un e-mail vient de vous être envoyé. Ouvrez le lien qu'il contient pour terminer votre inscription. "
@@ -716,7 +682,23 @@ async def test_parcours_ui_gerant_complet_et_get_sans_creation(
     with db.get_session_globale() as session:
         assert session.exec(select(Hotel).where(Hotel.nom == "Hôtel du Parc")).first() is None
 
-    # Clic sur le bouton de confirmation -> création effective, sans connexion automatique.
+    # Saisie d'une confirmation différente -> notification, saisie conservée et rien de créé.
+    user.find(marker="inscription-mdp").type(_MDP)
+    user.find(marker="inscription-confirmation").type("MauvaiseConfirmation!")
+    user.find(marker="btn-confirmer-inscription").click()
+    await user.should_see("Les mots de passe ne correspondent pas.", retries=20)
+    with db.get_session_globale() as session:
+        assert session.exec(select(Hotel).where(Hotel.nom == "Hôtel du Parc")).first() is None
+        assert session.exec(select(User).where(User.email == "sophie@hotel-parc.fr")).first() is None
+
+    champ_mdp = next(iter(user.find(marker="inscription-mdp").elements))
+    assert isinstance(champ_mdp, ui.input)
+    assert champ_mdp.value == _MDP
+
+    # Correction de la confirmation et clic sur le bouton -> création effective, sans connexion automatique.
+    champ_conf = next(iter(user.find(marker="inscription-confirmation").elements))
+    assert isinstance(champ_conf, ui.input)
+    champ_conf.set_value(_MDP)
     user.find(marker="btn-confirmer-inscription").click()
     await user.should_see("Votre hôtel est créé.", retries=20)
 

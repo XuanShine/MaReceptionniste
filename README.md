@@ -122,7 +122,7 @@ Variables d'environnement :
 | `WUBOOK_SYNC_DELAI_MAX_SECONDES` | `600` : délai maximal entre la première modification et l'envoi automatique |
 | `WUBOOK_SYNC_HORIZON_JOURS` | `365` : horizon resynchronisé lors d'une modification de catalogue de chambres |
 | `APP_PUBLIC_URL` | Optionnel : URL publique utilisée dans les liens d'e-mail (sinon `https://${APP_DOMAIN}` ou `http://127.0.0.1:${PORT}`) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT` | Optionnel : configuration SMTP pour la réinitialisation de mot de passe et l'inscription publique (en production, l'inscription publique sur `/inscription` exige SMTP ; en dev/test sans `SMTP_HOST`, le lien est journalisé) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT` | Optionnel : configuration SMTP pour la réinitialisation de mot de passe, l'inscription publique et l'abonnement (en production, l'inscription publique sur `/inscription` et l'abonnement sur `/abonnement` exigent SMTP ; en dev/test sans `SMTP_HOST`, le lien est journalisé) |
 | `API_RATE_LIMIT_PAR_MINUTE` | `120` : quota maximal de requêtes par minute et par clé API |
 | `API_MAX_REQUETES_SIMULTANEES` | `2` appels simultanés par clé API, toutes routes confondues |
 | `API_JOURNAL_RETENTION_JOURS` | `90` : durée de rétention des appels dans `journal_api` en jours (`0` pour désactiver la purge) |

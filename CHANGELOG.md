@@ -17,11 +17,13 @@ le [versionnage sémantique](https://semver.org/lang/fr/). La marche à suivre e
 - Abonnement des hôtels : service de souscription par carte (Stancer), période d'essai d'un mois avec rappel par e-mail,
   prélèvements mensuels selon le nombre de chambres vendables, gestion des impayés, remboursement automatique des frais
   d'installation après deux mensualités payées, résiliation/reprise, factures et avoirs PDF archivés et activation
-  automatique du compte Channel Manager en production.
+  automatique du compte Channel Manager en production ; la souscription reste fermée sur un serveur tant que l'envoi
+  d'e-mails n'est pas configuré.
 - Administration : configuration du compte Stancer et de l'identité du vendeur sur `/admin/hotels`, et publication des
   conditions générales de vente de l'abonnement sur `/cgv`.
 - Inscription publique sur `/inscription` : création autonome d'un hôtel et de son compte administrateur après
-  confirmation par e-mail, ou orientation des employés vers leur manager.
+  confirmation par e-mail (le mot de passe est choisi après l'ouverture du lien reçu par e-mail), ou orientation des
+  employés vers leur manager.
 - Page « Plans tarifaires » dans les Paramètres : liste les plans tarifaires (journaliers, virtuels et intensifs),
   permet de les créer, modifier, supprimer ou restaurer et de synchroniser uniquement les plans avec le Channel
   Manager.

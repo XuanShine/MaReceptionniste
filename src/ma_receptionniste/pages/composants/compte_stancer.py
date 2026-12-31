@@ -51,10 +51,14 @@ def afficher_carte_compte_stancer(
                     )
                 if etat.enregistree and etat.modifie_le is not None:
                     ui.label(f"Enregistrée le {date_heure(etat.modifie_le)}").classes("text-xs text-ardoise")
-                if not etat.souscription_ouverte:
+                if not (etat.enregistree and etat.vendeur.complet):
                     ui.label(
                         "Les hôtels pourront s'abonner quand la clé et les informations du vendeur seront enregistrées."
                     ).classes("text-xs text-ardoise")
+                if not etat.emails_possibles:
+                    ui.label(
+                        "Les abonnements restent fermés tant que l'envoi d'e-mails n'est pas configuré sur le serveur."
+                    ).classes("text-xs text-ardoise").mark("stancer-emails-absents")
             with ui.row().classes("items-center gap-2 flex-wrap"):
                 if etat.enregistree:
                     bouton_tester = (

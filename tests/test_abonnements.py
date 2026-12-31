@@ -383,6 +383,13 @@ def test_refus_souscription_droits_cgv_vendeur_hotel_et_validation(
     # Enregistrer le vendeur pour ouvrir la souscription
     enregistrer_vendeur(_vendeur_complet(), mot_de_passe_super_admin=_MDP_SUPER)
 
+    # Envoi d'e-mails indisponible sur serveur -> souscription fermée
+    with monkeypatch.context() as mp:
+        mp.setattr(compte_stancer, "envoi_emails_possible", lambda: False)
+        with contexte_hotel(hid):
+            with pytest.raises(ErreurAbonnement, match="La souscription n'est pas ouverte pour le moment."):
+                souscrire(_coordonnees_valides(), installation=False, cgv_acceptees=True)
+
     # CGV non cochées
     with contexte_hotel(hid):
         with pytest.raises(ErreurAbonnement, match="Acceptez les conditions générales de vente."):
@@ -1068,6 +1075,7 @@ def test_hotel_desactive_cles_prod_test_et_changement_mode_ou_compte(
     h_ok, admin_ok = _creer_hotel_libre("Hôtel Mode", "hotel-mode", "admin@mode.fr", nb_chambres=4)
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("APP_PUBLIC_URL", "https://app.mareceptionniste.fr")
+    monkeypatch.setattr(compte_stancer, "envoi_emails_possible", lambda: True)
     _souscrire_et_payer(
         monkeypatch,
         faux_stancer,
@@ -1239,6 +1247,7 @@ def test_activation_channel_manager_tous_les_cas(
         session.commit()
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("APP_PUBLIC_URL", "https://app.mareceptionniste.fr")
+    monkeypatch.setattr(compte_stancer, "envoi_emails_possible", lambda: True)
     monkeypatch.setattr(administration, "current_user", lambda: sa_user)
     enregistrer_cle_stancer(_CLE_PROD_1, mot_de_passe_super_admin=_MDP_SUPER)
 
@@ -1659,6 +1668,7 @@ def test_activation_ignoree_si_resilie_puis_activee_apres_reprise(
 ) -> None:
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("APP_PUBLIC_URL", "https://app.mareceptionniste.fr")
+    monkeypatch.setattr(compte_stancer, "envoi_emails_possible", lambda: True)
     _configurer_plateforme(monkeypatch, cle=_CLE_PROD_1)
 
     appels_cm: list[int] = []
@@ -1735,6 +1745,7 @@ def test_vue_ancien_abonnement_autre_cle_retourne_statut_none_et_permet_souscrir
     # Bascule vers clé réelle en production
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("APP_PUBLIC_URL", "https://app.mareceptionniste.fr")
+    monkeypatch.setattr(compte_stancer, "envoi_emails_possible", lambda: True)
     monkeypatch.setattr(administration, "current_user", lambda: sa_user)
     enregistrer_cle_stancer(_CLE_PROD_1, mot_de_passe_super_admin=_MDP_SUPER)
 

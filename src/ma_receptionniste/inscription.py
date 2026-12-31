@@ -22,15 +22,14 @@ from ma_receptionniste.cache_redis import (
     est_bloque_tentatives,
     verrou_distribue,
 )
-from ma_receptionniste.chiffrement import est_deploiement_serveur
 from ma_receptionniste.db import get_session_globale
 from ma_receptionniste.envoi_email import (
     ErreurConfigurationEmail,
     ErreurEnvoiEmail,
     construire_url_inscription,
+    envoi_emails_possible,
     envoyer_email_compte_existant,
     envoyer_email_inscription,
-    smtp_est_configure,
     url_publique_application,
 )
 from ma_receptionniste.models import Hotel, InscriptionEnAttente, User
@@ -88,7 +87,7 @@ class InfoInscription:
 
 def inscription_ouverte() -> bool:
     """Retourne Faux uniquement sur serveur (prod/staging) lorsque SMTP n'est pas configuré."""
-    return not (est_deploiement_serveur() and not smtp_est_configure())
+    return envoi_emails_possible()
 
 
 def _utc(horodatage: datetime) -> datetime:
@@ -145,8 +144,6 @@ def demander_inscription(
     nom_hotel: str,
     nom: str,
     email: str,
-    mot_de_passe: str,
-    confirmation: str,
     client_ip: str,
 ) -> None:
     """Enregistre une demande d'inscription en attente et envoie l'e-mail correspondant."""
@@ -155,10 +152,6 @@ def demander_inscription(
     try:
         adresse = valider_format_email(email)
     except ErreurReinitialisation as erreur:
-        raise ErreurInscription(str(erreur)) from erreur
-    try:
-        valider_nouveau_mot_de_passe(mot_de_passe, confirmation)
-    except MotDePasseInvalide as erreur:
         raise ErreurInscription(str(erreur)) from erreur
 
     maintenant_ts = time()
@@ -174,9 +167,6 @@ def demander_inscription(
         return
 
     enregistrer_echec_tentatives([cle_email], duree_blocage=_FENETRE_RATE_LIMIT_SECONDES, maintenant=maintenant_ts)
-
-    # Hacher le mot de passe avant toute lecture d'existence d'e-mail pour éviter un canal auxiliaire temporel.
-    password_hash = hash_password(mot_de_passe)
 
     maintenant_dt = datetime.now(UTC)
     compte_existant_nom: str | None = None
@@ -198,7 +188,6 @@ def demander_inscription(
                     email=adresse,
                     nom=nom_propre,
                     nom_hotel=nom_hotel_propre,
-                    password_hash=password_hash,
                     token_hash=token_hash,
                     cree_le=maintenant_dt,
                     expire_le=expire_le,
@@ -208,7 +197,6 @@ def demander_inscription(
                     set_={
                         "nom": nom_propre,
                         "nom_hotel": nom_hotel_propre,
-                        "password_hash": password_hash,
                         "token_hash": token_hash,
                         "cree_le": maintenant_dt,
                         "expire_le": expire_le,
@@ -267,8 +255,8 @@ def verifier_inscription(jeton: str, client_ip: str) -> InfoInscription:
         )
 
 
-def confirmer_inscription(jeton: str, client_ip: str) -> InfoInscription:
-    """Confirme définitivement l'inscription, crée l'hôtel et son administrateur, puis supprime l'attente."""
+def confirmer_inscription(jeton: str, mot_de_passe: str, confirmation: str, client_ip: str) -> InfoInscription:
+    """Valide le mot de passe choisi, crée l'hôtel et son administrateur, puis supprime l'attente."""
     maintenant = time()
     cle_ip = _cle_validation_ip(client_ip)
     if est_bloque_tentatives([cle_ip], limite=_LIMITE_VALIDATION_IP, maintenant=maintenant):
@@ -279,6 +267,12 @@ def confirmer_inscription(jeton: str, client_ip: str) -> InfoInscription:
         enregistrer_echec_tentatives([cle_ip], duree_blocage=_FENETRE_RATE_LIMIT_SECONDES, maintenant=maintenant)
         raise JetonInscriptionInvalide()
 
+    try:
+        valider_nouveau_mot_de_passe(mot_de_passe, confirmation)
+    except MotDePasseInvalide as erreur:
+        raise ErreurInscription(str(erreur)) from erreur
+
+    password_hash = hash_password(mot_de_passe)
     empreinte = hacher_jeton(jeton_propre)
     try:
         with verrou_distribue("inscription:creation", ttl_secondes=60, attente_max=15.0):
@@ -315,7 +309,7 @@ def confirmer_inscription(jeton: str, client_ip: str) -> InfoInscription:
                         slug=slug,
                         admin_email=entree.email,
                         admin_nom=entree.nom,
-                        admin_password_hash=entree.password_hash,
+                        admin_password_hash=password_hash,
                         verifier_droits=False,
                     )
                 except ErreurAdministration as erreur:

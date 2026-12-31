@@ -424,6 +424,13 @@ def test_vendeur_validation_texte_cgv_et_souscription_ouverte(monkeypatch: pytes
     assert souscription_ouverte() is True
     assert lire_vendeur().siren == "123456789"
 
+    # En production sans SMTP -> souscription fermée ; avec SMTP_HOST -> ouverte
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    assert souscription_ouverte() is False
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    assert souscription_ouverte() is True
+
     cgv = texte_cgv()
     assert VERSION_CGV in cgv
     assert "{version}" not in cgv
@@ -460,6 +467,7 @@ async def test_ui_super_admin_compte_stancer_et_vendeur(
         await user.should_see("Informations du vendeur")
         await user.should_see("Voir les CGV")
         await user.should_not_see(marker="tester-cle-stancer")
+        await user.should_not_see(marker="stancer-emails-absents")
 
     # Dialogue clé Stancer : mauvais mot de passe puis succès
     user.find(marker="modifier-cle-stancer").click()
@@ -511,6 +519,20 @@ async def test_ui_super_admin_compte_stancer_et_vendeur(
 
     with user.scope(marker="compte-stancer"):
         await user.should_see("Vendeur complet", retries=30)
+        await user.should_not_see(
+            "Les hôtels pourront s'abonner quand la clé et les informations du vendeur seront enregistrées."
+        )
+        await user.should_not_see(marker="stancer-emails-absents")
+
+    # Serveur sans SMTP -> avertissement dédié visible, sans le message clé/vendeur
+    monkeypatch.setattr(compte_stancer, "envoi_emails_possible", lambda: False)
+    await user.open("/admin/hotels")
+    await user.should_see(marker="compte-stancer", retries=30)
+    with user.scope(marker="compte-stancer"):
+        await user.should_see(marker="stancer-emails-absents", retries=30)
+        await user.should_see(
+            "Les abonnements restent fermés tant que l'envoi d'e-mails n'est pas configuré sur le serveur."
+        )
         await user.should_not_see(
             "Les hôtels pourront s'abonner quand la clé et les informations du vendeur seront enregistrées."
         )

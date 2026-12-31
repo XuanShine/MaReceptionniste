@@ -560,7 +560,6 @@ class InscriptionEnAttente(SQLModel, table=True):
     email: str = Field(max_length=254, index=True, unique=True)
     nom: str
     nom_hotel: str
-    password_hash: str
     token_hash: str = Field(max_length=64, unique=True, index=True)
     cree_le: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
